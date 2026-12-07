@@ -1763,6 +1763,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       computer: shellComputer(process.platform, process.env),
       // The Share panel offers "Anyone with the link" (the share service): this daemon can (`webshare.*`).
       webShare: true,
+      ...(process.env.OPEN_ARTIFACTS_HIDE_ASK === '1' ? { hideAsk: true } : {}),
     };
   }
 

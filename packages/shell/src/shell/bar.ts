@@ -51,7 +51,7 @@ export interface BarContext {
 }
 
 /** The bar for a boot. */
-export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' | 'snapshot'>, context: BarContext): BarSlots {
+export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' | 'snapshot' | 'hideAsk'>, context: BarContext): BarSlots {
   const short = boot.type === 'docs';
   const snapshot = snapshotOf(boot);
   if (snapshot) {
@@ -87,7 +87,7 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
     history: true,
     share: true,
     comments: mayComment(role) ? 'write' : 'read',
-    ask: !standalone && mayAsk(role, context.settings ?? boot.cloud?.settings),
+    ask: !standalone && !boot.hideAsk && mayAsk(role, context.settings ?? boot.cloud?.settings),
     account: !!boot.cloud,
     close: !(context.hostToolbar || standalone),
     snapshot: false,

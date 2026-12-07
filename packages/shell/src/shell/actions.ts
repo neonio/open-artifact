@@ -1078,7 +1078,7 @@ export async function handOver(to: HandOverTo, text: string | null, shown?: stri
   } catch (error) {
     return t('adapter' in to ? 'couldNotStart' : 'couldNotAssign', { app: to.label, error: errorText(error) });
   }
-  if (!useShell.getState().barHidden && window.innerWidth >= ASK_BESIDE_MIN) useShell.getState().setAskOpen(true);
+  if (!useShell.getState().barHidden && !useShell.getState().boot?.hideAsk && window.innerWidth >= ASK_BESIDE_MIN) useShell.getState().setAskOpen(true);
   return null;
 }
 
@@ -1088,6 +1088,7 @@ export async function handOver(to: HandOverTo, text: string | null, shown?: stri
  */
 export function showAsk(open: boolean): void {
   const state = useShell.getState();
+  if (open && state.boot?.hideAsk) return;
   state.setAskOpen(open, { byPerson: true });
   const boot = state.boot;
   if (!boot?.empty || state.artifact?.owner || boot.cloud || boot.typeServer) return;
@@ -1102,7 +1103,7 @@ export function showAsk(open: boolean): void {
 /** The Ask pane as the Shell starts (`barHidden`: it shows no bar): open by itself where {@link askOpensByItself} says. */
 export function openAskByItself(barHidden: boolean): void {
   const state = useShell.getState();
-  if (!state.boot) return;
+  if (!state.boot || state.boot.hideAsk) return;
   let closed = false;
   try {
     closed = localStorage.getItem(ASK_CLOSED_KEY) === '1';

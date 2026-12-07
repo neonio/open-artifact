@@ -153,7 +153,8 @@ export function EmptyArtifact() {
   const ownerLive = useShell((state) => state.artifact?.owner?.live ?? true);
   const harness = useShell((state) => state.artifact?.owner?.harnessTitle) ?? owner?.harness ?? '';
   // Handing over is the owner's, on this computer.
-  const choices = useHandOverChoices(!cloud && !owner && role === 'owner');
+  const hideAsk = !!boot.hideAsk;
+  const choices = useHandOverChoices(!cloud && !owner && !hideAsk && role === 'owner');
   const [status, setStatus] = useState('');
   const [starting, setStarting] = useState(false);
   // What the person says it should be goes before the hand-over prompt, so the agent has something to build.
@@ -194,9 +195,19 @@ export function EmptyArtifact() {
       <div data-testid="empty-artifact" data-owned="" className="max-w-2xl px-8 py-10">
         <h2 className="mb-2 mt-0 text-base font-semibold">{t('emptyOwnedTitle', { agent })}</h2>
         <p className="mb-0 mt-0 text-fg-muted">{t(ownerLive ? 'emptyOwnedBody' : 'emptyOwnedOffline', { agent, harness })}</p>
-        <PromptToCopy label={t('emptyOtherSession')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />
+        {hideAsk ? null : <PromptToCopy label={t('emptyOtherSession')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />}
         {startBlankButton ? <div className="mt-2.5 flex flex-wrap gap-2">{startBlankButton}</div> : null}
         {blank ? <p className="mb-0 mt-2 text-xs text-fg-muted">{t('emptyOrBlank')}</p> : null}
+        {said}
+      </div>
+    );
+  }
+  if (hideAsk) {
+    return (
+      <div data-testid="empty-artifact" className="max-w-2xl px-8 py-10">
+        <h2 className="mb-2 mt-0 text-base font-semibold">{t('emptyTitle')}</h2>
+        <p className="mb-3 mt-0 text-fg-muted">{cloud ? t('emptyBodyCloud', { type: boot.typeTitle }) : t('emptyBody', { type: boot.typeTitle, root: boot.root })}</p>
+        {startBlankButton ? <div className="mt-2.5 flex flex-wrap gap-2">{startBlankButton}</div> : null}
         {said}
       </div>
     );

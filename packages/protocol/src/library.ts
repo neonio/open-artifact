@@ -970,6 +970,11 @@ export interface ShellBoot {
    */
   webShare?: boolean;
   /**
+   * The host handles agent conversation in its own UI (`OPEN_ARTIFACTS_HIDE_ASK=1`): hide the Shell's Ask button,
+   * built-in Ask pane, and empty-artifact hand-over prompt while keeping in-page comments.
+   */
+  hideAsk?: boolean;
+  /**
    * The Shell shows a read-only snapshot of the artifact to anyone with a link ({@link ShellSnapshot}): its bar has
    * no artifact menu, Share, History, comments, Ask, peers, save state, account or Close, only the home link, the
    * title (which opens a menu: when the snapshot was updated, then the embedding page's rows), the read-only mark, and

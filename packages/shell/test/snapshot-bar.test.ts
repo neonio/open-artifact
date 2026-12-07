@@ -73,6 +73,10 @@ describe('what the bar shows, by role and host', () => {
     assert.deepEqual(differs(barSlots(base, { hostToolbar: true }), owner), { close: false });
   });
 
+  it('a daemon with hideAsk: no Ask, comments stay enabled', () => {
+    assert.deepEqual(differs(barSlots({ ...base, hideAsk: true }, local), owner), { ask: false });
+  });
+
   it('a type server’s own Shell: the title as text, no Ask, no Close; a viewer only reads the comments', () => {
     assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'owner' } }, local), owner), { title: 'text', ask: false, close: false });
     assert.deepEqual(differs(barSlots({ ...base, typeServer: { role: 'viewer' } }, local), owner), { title: 'text', ask: false, close: false, comments: 'read' });
