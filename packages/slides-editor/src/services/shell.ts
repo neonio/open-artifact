@@ -89,6 +89,22 @@ export function hasSlidesToExport(state = useDeck.getState()): boolean {
   return state.status === 'ready' && playableSlides(state).length > 0;
 }
 
+/**
+ * PowerPoint's kinds. Share → Export lists each under "PowerPoint" (`PowerPoint · Current fonts`), with its own line;
+ * the Download menu lists them on their own, so it names the format (`PowerPoint, current fonts`).
+ */
+export const PPTX_VARIANTS = [
+  { id: 'current', label: 'Current fonts', menu: 'PowerPoint, current fonts', description: 'Editable; uses the deck’s fonts' },
+  { id: 'basic', label: 'Basic fonts', menu: 'PowerPoint, basic fonts', description: 'Editable; fonts every computer has' },
+  { id: 'pictures', label: 'Slides as pictures', menu: 'PowerPoint, slides as pictures', description: 'Each slide as one picture; text can’t be edited' },
+] as const;
+
+/** A variant's name in the Download menu, where no format name stands before it. */
+export function menuLabel(format: string, variant: { id: string; label?: string }): string {
+  const pptx = format === 'pptx' ? PPTX_VARIANTS.find((v) => v.id === variant.id) : undefined;
+  return pptx?.menu ?? variant.label ?? variant.id;
+}
+
 /** The same formats and availability in the toolbar and Share → Export. */
 export function exportFormats(hasSlides: boolean, hasCurrent: boolean, running: boolean): ChromeFormat[] {
   if (!mayExportHere(session().viewer.role, session().downloads)) return [];
@@ -100,11 +116,7 @@ export function exportFormats(hasSlides: boolean, hasCurrent: boolean, running: 
       label: 'PowerPoint',
       description: 'Editable slides',
       disabled,
-      variants: [
-        { id: 'current', label: 'PowerPoint, current fonts' },
-        { id: 'basic', label: 'PowerPoint, basic fonts' },
-        { id: 'pictures', label: 'PowerPoint, slides as pictures' },
-      ],
+      variants: PPTX_VARIANTS.map(({ id, label, description }) => ({ id, label, description })),
     },
     { format: 'html', label: 'Web page (.html)', interactive: true, description: 'A self-contained page that presents the deck', disabled },
     { format: 'png', label: 'Current slide as image (.png)', disabled: disabled || !hasCurrent },

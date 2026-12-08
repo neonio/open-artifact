@@ -250,7 +250,8 @@ page shows and does is the carried command line's `open-artifacts agents … --j
 - **Detected**: each app found (or with something of its plugin's here), with its state as a badge (Not installed, Up
   to date, Update available, Old name, Newer, Broken, Development link) and its version in words (x → y for an
   update), the engine's notes, one main button
-  (the first action offered: Install, Update, Migrate, Repair, Steps…; never one that removes) and a ⋯ menu with the
+  (the first action offered: Install, Update, Migrate, Repair, Steps…; never one that removes; Update and Migrate in
+  the orange of their badge, so they are told from Install's blue) and a ⋯ menu with the
   rest and Show in Finder. Hermes, Devin, Pi, OMP, DeepSeek Harness and Orca install with one click like the others;
   their ⋯ menu also has Steps… (the main button only when their command line is not found), and ZCode, which installs
   its plugin only in its own store, has Steps… alone: a dialog with the numbered steps, their commands to copy and

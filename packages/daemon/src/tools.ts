@@ -65,6 +65,7 @@ import type { HarnessHub } from './harness.ts';
 import { harnessProfile } from './harness-profiles.ts';
 import { commentRouteOf, harnessSkillOptions, runtimeCli } from './harness-skill.ts';
 import type { Inbox } from './inbox.ts';
+import { isFeedback } from './mcp-events.ts';
 import { HOME_HARNESS, type Ownership } from './ownership.ts';
 import { inside, openArtifactsHome, scriptRunner, shellWord } from './paths.ts';
 import { homeProjectDir, projectMatcher, projectOf } from './project.ts';
@@ -454,6 +455,11 @@ export interface ToolsOptions {
    */
   touched?: (caller: SessionRef, id: string) => void;
   /**
+   * Records an explicit `ArtifactComments {action: "reply", url, thread_id: "ask_…", text}` answer on an Ask/page
+   * request of `id` in the request ledger; returns the matched request id, or `null` when `threadId` is not a request.
+   */
+  replyRequest?: (id: string, threadId: string, text: string, options: { acknowledgeDuplicate?: boolean }) => string | null;
+  /**
    * `Artifact import`: downloads the artifact a link names (a copy link of a share, or a design canvas shared on
    * claude.ai) and adds it the way an import of an artifact archive does (`import-link.ts`, the daemon's
    * `importArchive`), in the folder and by the adoption {@link SharedImport} gives. Not given: `import` is unsupported.
@@ -639,8 +645,11 @@ export class Tools {
     throw new OpenArtifactsError('not_granted', `${who} may not ${MAY_WORDS[need]} here (${what}).`, { fix: MAY_FIX[need] });
   }
 
-  /** Runs a tool. Failures come back as `{error}`; what waited in the caller's inbox comes along as `messages`. */
-  async call(name: string, args: Record<string, unknown>, caller: Partial<SessionRef> | null | undefined): Promise<ToolCallResult> {
+  /**
+   * Runs a tool. Failures come back as `{error}`; what waited in the caller's inbox comes along as `messages`, but for
+   * feedback from pages when `options.feedback` is `false` (an MCP client that takes it as events, `mcp-events.ts`).
+   */
+  async call(name: string, args: Record<string, unknown>, caller: Partial<SessionRef> | null | undefined, options: { feedback?: boolean } = {}): Promise<ToolCallResult> {
     const who: SessionRef = { harness: caller?.harness ?? 'unknown', session: caller?.session ?? null, workspace: caller?.workspace ?? null };
     const input = args && typeof args === 'object' ? args : {};
     let result: ToolCallResult;
@@ -661,7 +670,8 @@ export class Tools {
     // What waited for this session goes along, except to a wait, which returns it itself.
     if (!(name === 'ArtifactComments' && input.action === 'wait')) {
       const key = sessionKeyOf(who);
-      const pending = [...(key ? this.o.inbox.take(key).map((m) => m.text) : []), ...(this.o.link?.notices?.() ?? [])];
+      const waiting = !key ? [] : options.feedback === false ? this.o.inbox.takeMatching(key, (m) => !isFeedback(m)) : this.o.inbox.take(key);
+      const pending = [...waiting.map((m) => m.text), ...(this.o.link?.notices?.() ?? [])];
       if (pending.length) result = { ...result, messages: pending };
     }
     return result;
@@ -1544,7 +1554,7 @@ export class Tools {
     // Shown now: a page still waiting for the first write would open it a second time.
     if (shown) this.o.cancelOpenAfterFirstWrite?.(record.id);
     const result: ToolCallResult = shown
-      ? { opened: true, view_url: view, ...(shown === 'browser' || shown === 'desktop' ? { opened_in: shown } : {}) }
+      ? { opened: true, view_url: view, ...(shown === 'browser' || shown === 'desktop' || shown === 'orca' ? { opened_in: shown } : {}) }
       : { opened: false, view_url: view, next: 'Give the person this link to open it in a browser.' };
     if (panel === 'export') {
       const type = this.o.types.get(record.type, record.owner?.workspace ?? undefined);
@@ -2024,6 +2034,8 @@ export class Tools {
         if (!args.thread_id || !args.text) throw new OpenArtifactsError('invalid_argument', 'reply needs thread_id and text.');
         const bytes = Buffer.byteLength(args.text);
         if (bytes > REPLY_MAX_BYTES) throw new OpenArtifactsError('invalid_argument', `A reply is at most ${REPLY_MAX_BYTES} bytes; this one is ${bytes}.`, { fix: REPLY_TOO_LONG_FIX });
+        const requestId = this.o.replyRequest?.(record.id, args.thread_id, args.text, { acknowledgeDuplicate: !!args.acknowledge_duplicate }) ?? null;
+        if (requestId) return { url, thread_id: requestId, request_id: requestId, replied: true };
         const thread = await threadOf(args.thread_id);
         // Only a thread the person sent to the agent is the agent's to answer.
         if (notSent(thread)) return { url, thread_id: thread.id, replied: false, note: NOT_SENT_NOTE };

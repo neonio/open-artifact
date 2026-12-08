@@ -1385,6 +1385,18 @@ button.section-head {
   height: 9px;
   border-width: 1.3px;
 }
+/* Update (and Migrate) is orange, like the "Update available" badge beside it, so it is told from Install's blue at a
+   glance. A deeper orange than the badge's amber, so white text on it reads as well as on the blue (4.5:1 light). */
+.agents-page {
+  --agents-update-bg: #c2570c;
+}
+:root[data-theme='dark'] .agents-page {
+  --agents-update-bg: #cf6d17;
+}
+.agents-page .agents-row .oa-set-btn[data-variant='primary'][data-tone='warning']:not(:disabled) {
+  background: var(--agents-update-bg);
+  color: #fff;
+}
 /* A row and what is said under it; a thin bar runs along its foot while something is under way on it. */
 .agents-item {
   position: relative;

@@ -275,8 +275,8 @@ describe('exports on a cloud host, made in the browser', { skip: skip() }, () =>
     await pickExport(page, 'PDF');
     await clickInPage(page, `[...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.trim() === 'Download')`, 'Download PDF');
     assert.equal((await expectFile(page, 'Slides PDF', { ext: 'pdf', kind: 'pdf', min: 1000 })).name, `${title}.pdf`);
-    for (const variant of ['current fonts', 'basic fonts', 'slides as pictures']) {
-      await pickExport(page, `PowerPoint · PowerPoint, ${variant}`);
+    for (const variant of ['Current fonts', 'Basic fonts', 'Slides as pictures']) {
+      await pickExport(page, `PowerPoint · ${variant}`);
       await expectFile(page, `Slides PowerPoint (${variant})`, { ext: 'pptx', kind: 'zip', min: 1000, parts: ['ppt/presentation.xml', '[Content_Types].xml'] });
     }
     await pickExport(page, 'Web page (.html)');

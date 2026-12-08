@@ -118,6 +118,15 @@ Its other keys (types, trusted projects, sites, the port, the runtime) have comm
 [Sharing an artifact to the web](sharing.md#settings); the older `share`, `cloud` and `remotes` keys it replaces are still read. An install preset (`preset.json`) is a different thing: it gives a
 computer its site at install time and sets nothing on this page.
 
+`orca` is about agents in Orca's terminals on this computer when no Orca plugin speaks for them, as on a Remote Orca
+Server (see [Remote Orca servers](../plugins/orca/README.md#remote-orca-servers-ssh-and-wsl)). When page messages wait
+for such an agent and it is idle, the daemon types one fixed line into its terminal, so its turn starts:
+
+| Key | Default | Means |
+| --- | --- | --- |
+| `orca.wakeIdleAgents` | `auto` | `auto`: where the agent's Orca is a server (`orca serve`, seen from a paired desktop) or this computer has no screen. `on`: everywhere. `off`: never. |
+| `orca.wakeLine` | `Open Artifacts: new messages from an artifact page are waiting. Handle them.` | The line typed for agents whose Open Artifacts hooks hand them the messages. One line of printable text, at most 200 characters, not starting with `-`. |
+
 The home folder also holds `agent-plugins/`, which is not a setting: the plugin folders `open-artifacts agents install`
 assembles for the agent apps (laid out as a marketplace, the apps' own commands install from it; for Hermes and Devin,
 the folder the app is given, which `agents install` makes and `agents update` replaces; for ZCode, the folder
@@ -176,9 +185,10 @@ open-artifacts config unset artifactsLocation [--local | --project]
 ```
 
 - **Keys:** `artifactsLocation`, `artifactsDir`, `homeWorkspace`, `serverPort`, `sharing.enabled`,
-  `sharing.defaultSite`, `sharing.autoShare`, and the older `share.endpoint` and `share.enabled` (written as the
-  `sharing` keys that replaced them). `--project` and `--local` take the first two. The `sharing` keys are about
-  [sharing an artifact to the web](sharing.md#settings), and only your own file has them.
+  `sharing.defaultSite`, `sharing.autoShare`, the older `share.endpoint` and `share.enabled` (written as the
+  `sharing` keys that replaced them), `orca.wakeIdleAgents` and `orca.wakeLine`. `--project` and `--local` take the
+  first two. The `sharing` keys are about [sharing an artifact to the web](sharing.md#settings), the `orca` keys about
+  [waking agents in Orca's terminals](#your-file); only your own file has them.
 - **Which project:** the one the current folder is in; `--workspace <dir>` names another. `--harness <name>` makes
   `list` and `get` answer for that app's sessions (`--harness claude-code`).
 - `list` gives each value a `source`: `local` (you, for this project), `project` (its file), `user` (you),
@@ -196,7 +206,7 @@ an install, an older app or plugin and your own files carry on as they were. New
 
 | Before 0.23 | Now | What happens |
 | --- | --- | --- |
-| The home `~/.agents/open-artifact` | `~/.agents/open-artifacts` | The first program of 0.23 or later that starts (the daemon, the command line, Desktop, an app's adapter) moves it to the new place and leaves a link at the old one (a junction on Windows), so an older version still finds your library. When the move fails (on Windows, while a program of the old version keeps a file in it open), the old folder is used and the next start tries again. When both folders are there, the old one is used and nothing is moved: `open-artifacts doctor` warns and says how to keep one. A home named with `OPEN_ARTIFACTS_HOME` or `--home` is used as it is, unless it names one of these two places. |
+| The home `~/.agents/open-artifact` | `~/.agents/open-artifacts` | The first program of 0.23 or later that starts (the daemon, the command line, Desktop, an app's adapter) moves it to the new place and leaves a link at the old one (a junction on Windows), so an older version still finds your library. If another program is moving the folder, startup can briefly retry and pick up the new path. If the move still fails, for example because an older program keeps a file open on Windows, startup uses the old folder and tries again next time. When both folders are there, startup uses the old one and `open-artifacts doctor` explains how to keep one. A home named with `OPEN_ARTIFACTS_HOME` or `--home` is used as it is, unless it names one of these two places. |
 | Your Open Artifacts folder `~/OpenArtifact` | `~/OpenArtifacts` | Used while your settings name no `homeWorkspace`, `~/OpenArtifacts` is not there and `~/OpenArtifact` is. Nothing is moved. |
 | A project's `.agents/open-artifact/settings.json` | `.agents/open-artifacts/settings.json` | Read when the new file is not there; `config set --project` writes to it. Rename the folder yourself once everyone who works in the repository has 0.23 or later. |
 | `.open-artifact-project.json` in a project's folder under the Open Artifacts folder | `.open-artifacts-project.json` | Still says which project the folder holds. A new folder gets the new name. |
@@ -204,6 +214,9 @@ an install, an older app or plugin and your own files carry on as they were. New
 | The machine policy file `/Library/Application Support/Open Artifact/policy.json`, `/etc/open-artifact/policy.json`, `%ProgramData%\Open Artifact\policy.json` | `Open Artifacts`, `open-artifacts` | Read when the new file is not there ([Runtime and updates](integrating/runtime.md)). |
 | A self-hosted site's data `~/.open-artifact-host` | `~/.open-artifacts-host` | Used while `OA_DATA_DIR` is not set and only the old folder is there ([Self-hosting](hosting.md)). |
 | The Motion voice-over package in `~/.cache/open-artifact/tts` | `~/.cache/open-artifacts/tts` | Used where it is; a new install goes into the new folder. |
+
+On macOS and Linux, if you set up the old home as a symbolic link, migration creates a link to the same library at
+the new path and keeps your original link.
 
 ## Settings on the home page
 

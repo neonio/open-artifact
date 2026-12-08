@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import type { RuntimeStatus } from '@openartifactsai/protocol';
 import { api, errorText } from '../../lib/api.ts';
+import { dismissedAfterStatus, runtimeCheckDue } from '../library/page.ts';
 
 const DISMISSED_KEY = 'open-artifacts.update.dismissed';
 
@@ -39,13 +40,26 @@ export const useRuntimeUpdate = create<RuntimeUpdateState>()(() => ({
   dismissed: readDismissed(),
 }));
 
-/** Loads the daemon's runtime status; triggers one initial registry check if none has run yet and policy allows it. */
+/** Keeps a runtime status answer (from `runtime.status` or `runtime.check`); an explicit check or a different version unfolds a folded offer. */
+export function adoptRuntimeStatus(status: RuntimeStatus, checked = false): void {
+  const current = useRuntimeUpdate.getState().dismissed;
+  const next = dismissedAfterStatus(current, status, checked);
+  if (next !== current && next === '') {
+    try {
+      localStorage.removeItem(DISMISSED_KEY);
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+  useRuntimeUpdate.setState({ status, ...(next !== current ? { dismissed: next } : {}) });
+}
+
+/** Loads the daemon's runtime status; triggers a registry check if none has run yet (or the last one is older than a day) and policy allows it. */
 export async function loadRuntimeStatus(): Promise<void> {
   try {
     const status = await api.runtimeStatus();
-    useRuntimeUpdate.setState({ status });
-    const policy = status.policy.update;
-    if (!status.check && policy !== 'off' && policy !== 'bundled') {
+    adoptRuntimeStatus(status, false);
+    if (runtimeCheckDue(status)) {
       void checkForRuntimeUpdate();
     }
   } catch {
@@ -59,13 +73,8 @@ export async function checkForRuntimeUpdate(): Promise<void> {
   useRuntimeUpdate.setState({ checking: true });
   try {
     const status = await api.runtimeCheck();
-    const available = status.check?.available ?? '';
-    const dismissed = useRuntimeUpdate.getState().dismissed;
-    useRuntimeUpdate.setState({
-      status,
-      checking: false,
-      ...(available && available !== dismissed ? { dismissed: '' } : {}),
-    });
+    adoptRuntimeStatus(status, false);
+    useRuntimeUpdate.setState({ checking: false });
   } catch (error) {
     useRuntimeUpdate.setState({ checking: false, error: errorText(error) });
   }

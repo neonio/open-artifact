@@ -96,6 +96,8 @@ export interface AskResult {
   status?: string;
   /** The request's id: `request/state` and the artifact's `requests` say where it stands by it. */
   id?: string;
+  /** For `inbox`: the daemon nudged the idle session so a turn starts now. */
+  nudged?: boolean;
 }
 
 /** `POST /api/open-artifacts.artifacts.delete`'s answer. Not in `@openartifactsai/protocol` yet. */

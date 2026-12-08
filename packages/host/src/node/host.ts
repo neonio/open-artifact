@@ -1,7 +1,7 @@
 /**
  * The Node host, assembled: the catalog in `<dataDir>/host.db`, the embedded type server (rooms), the app origin's
- * handler over Node `http` (the app's routes, then the Link API), content hosts sent to the rooms, and the upkeep
- * timer.
+ * handler over Node `http` (the app's routes, then the Link API), content hosts sent to the rooms, the upkeep
+ * timer, and, while `OA_MCP_EVENTS` names `webhook`, the runner of MCP webhook deliveries (`startMcpWebhooks`).
  *
  * `startHost` does the work; `main.ts` turns the environment and command line into its options.
  */
@@ -27,6 +27,8 @@ import { parseMcpConfig, type McpConfig } from '../core/mcp/config.ts';
 import { ConfigError, signInMethodsProblem } from '../core/config.ts';
 import { connectedAppRoutes } from '../core/mcp/oauth.ts';
 import { isMcpPath, MCP_MAX_BODY_BYTES } from '../core/mcp/routes.ts';
+import { startMcpWebhooks } from '../core/mcp/webhooks.ts';
+import { nodeWebhookFetch } from './webhook-fetch.ts';
 import type { McpServices } from '../core/mcp/services.ts';
 import type { HostConfig } from '../core/types.ts';
 import { emitEvent, forgetPluginRoles, pluginServices, purgeExpiredPluginKv, startSitePlugins, type LoadedPlugin, type Plugins } from '../core/plugins/index.ts';
@@ -68,8 +70,11 @@ export interface StartHostOptions {
   providers?: ProviderDeps;
   /** Read the Shell and home templates on every request (development). */
   reloadUi?: boolean;
-  /** Remote MCP: its settings (default from `OA_MCP_ORIGINS`/`OA_OAUTH_CLIENTS`), the types folder (`OA_TYPES_DIR`), and the metadata fetcher (tests stub it). */
-  mcp?: { config?: McpConfig; typesDir?: string; cimd?: McpServices['cimd']; waitCapMs?: number };
+  /**
+   * Remote MCP: its settings (default from `OA_MCP_ORIGINS`/`OA_OAUTH_CLIENTS`/`OA_MCP_EVENTS`), the types folder
+   * (`OA_TYPES_DIR`), and the metadata fetcher and webhook requests (tests stub them).
+   */
+  mcp?: { config?: McpConfig; typesDir?: string; cimd?: McpServices['cimd']; webhooks?: McpServices['webhooks']; waitCapMs?: number };
   /** Days an artifact stays in the trash before the upkeep deletes it for good (`OA_TRASH_DAYS`; 0 never). */
   trashDays?: number;
   /** How often the upkeep runs, ms (default {@link UPKEEP_MS}; tests make it short). */
@@ -362,6 +367,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
   if (link.siteTypes) siteTypeRoutes(router);
   const appHandler = createAppHandler({ router });
   // Remote MCP and its OAuth are machine routes, outside the app's same-origin rule for writes.
+  const mcpConfig = options.mcp?.config ?? parseMcpConfig(process.env, config);
   const mcp = await nodeMcpServices({
     rooms,
     events,
@@ -372,9 +378,15 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     version: HOST_VERSION,
     typesDir: options.mcp?.typesDir ?? (process.env.OA_TYPES_DIR?.trim() || undefined),
     ...(options.mcp?.cimd ? { cimd: options.mcp.cimd } : {}),
+    // An app on a local origin (development, tests) may deliver to local addresses.
+    webhooks: options.mcp?.webhooks ?? nodeWebhookFetch({ allowPrivate: mcpConfig.local }),
   });
   // The OAuth authorization page reads the session cookie: the same duplicate-cookie guard as the app's routes.
-  const handleMcp = guardAppOrigin<AppCtx>(mcpRoutes({ config: options.mcp?.config ?? parseMcpConfig(process.env, config), services: mcp, ...(options.mcp?.waitCapMs ? { waitCapMs: options.mcp.waitCapMs } : {}) }));
+  const handleMcp = guardAppOrigin<AppCtx>(mcpRoutes({ config: mcpConfig, services: mcp, ...(options.mcp?.waitCapMs ? { waitCapMs: options.mcp.waitCapMs } : {}) }));
+  // Webhook deliveries: woken by the outbox events of this process, and by its own timer for retries.
+  const webhooks = mcpConfig.events?.delivery.includes('webhook')
+    ? startMcpWebhooks({ catalog, config: mcpConfig, signingKeys: config.signingKeys, events, deps: mcp.webhooks ?? mcp.cimd, log })
+    : null;
   const handler: Handler<AppCtx> = (request, ctx) => (isMcpPath(new URL(request.url).pathname) ? handleMcp(request, ctx) : appHandler(request, ctx));
   const ctx: AppCtx = { config, catalog, now: () => new Date(), log, ...services, ...(link.siteTypes ? { siteTypes: link.siteTypes } : {}), ...(plugins ? { plugins } : {}) };
   const appOrigin = new URL(config.appOrigin);
@@ -456,6 +468,10 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
         events.emit('access-changed', { id });
       }
       if (sessions || codes || trashed) log(`upkeep: purged ${sessions} expired session(s), ${codes} device code(s), ${trashed} artifact(s) from the trash`);
+      if (webhooks) {
+        const expired = await webhooks.webhooks.purgeExpired();
+        if (expired) log(`upkeep: removed ${expired} expired MCP webhook subscription(s)`);
+      }
     } catch (error) {
       log(`upkeep failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -480,6 +496,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
       stopping ??= (async () => {
         clearInterval(timer);
         link.stop();
+        await webhooks?.stop();
         const closed = new Promise<void>((done) => server.close(() => done()));
         server.closeAllConnections();
         await rooms.stop();

@@ -162,6 +162,8 @@ const canUpdate = (skill: SkillView | null) => !!skill && (skill.state === 'outd
 const detected = (app: AgentAppView) => app.app.found || app.plugin.state !== 'absent';
 /** The actions a menu shows in the danger colour (never an app's main button). */
 const DANGER = new Set(['uninstall', 'remove-legacy']);
+/** The main buttons that bring an older copy up to date: orange, like the badge that asks for them, not Install's blue. */
+const UPDATES = new Set(['update', 'migrate']);
 /** An app's main button (the first action offered, unless it removes something) and the actions of its ⋯ menu. */
 const split = (app: AgentAppView) => {
   const [first, ...rest] = app.actions;
@@ -358,6 +360,7 @@ function AppRow({
           variant={primary === 'guide' ? 'default' : 'primary'}
           data-testid="agent-primary"
           data-action={primary}
+          data-tone={UPDATES.has(primary) ? 'warning' : undefined}
           disabled={locked}
           onClick={() => onAct(primary)}
         >
@@ -444,7 +447,7 @@ function PlaceRow({
         </SettingsButton>
       )}
       {canUpdate(skill) && (
-        <SettingsButton variant="primary" data-testid="agent-skill-update" disabled={locked} onClick={onUpdate}>
+        <SettingsButton variant="primary" data-testid="agent-skill-update" data-tone="warning" disabled={locked} onClick={onUpdate}>
           {busy === 'update' && <Spinner />}
           {busy === 'update' ? busyWord(t, 'update') : t('agents.action.update')}
         </SettingsButton>

@@ -150,7 +150,7 @@ export function EmptyArtifact() {
   const blank = !cloud && !boot.read_only && builtinStartOf(boot.type) === 'blank';
   // The library's record once it is read (it follows a hand-over), the boot's until then.
   const owner = useShell((state) => (state.artifact ? state.artifact.owner : state.boot?.owner) ?? null);
-  const ownerLive = useShell((state) => state.artifact?.owner?.live ?? true);
+  const ownerLive = useShell((state) => (state.artifact?.owner ? !!(state.artifact.owner.live || state.artifact.owner.wakes || state.artifact.owner.working) : true));
   const harness = useShell((state) => state.artifact?.owner?.harnessTitle) ?? owner?.harness ?? '';
   // Handing over is the owner's, on this computer.
   const hideAsk = !!boot.hideAsk;

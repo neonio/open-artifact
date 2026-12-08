@@ -19,7 +19,7 @@
  *
  * Where the command line is: `OPEN_ARTIFACTS_PASEO` / `OPEN_ARTIFACTS_ORCA` (a path, or `off` to not use the host),
  * else `PATH`, else where the app installs it (`~/` is `OPEN_ARTIFACTS_APP_HOME` when that is set, as for a profile's
- * `start`).
+ * `start`). On Linux, Orca's is `orca-ide` first, and never `/usr/bin/orca` (GNOME's screen reader there).
  */
 
 import { execFile } from 'node:child_process';
@@ -40,8 +40,8 @@ import { appHome } from './nudge.ts';
 /** What a run printed, or that it did not run or failed (with what it printed then). */
 export type HostRunResult = { ok: true; stdout: string } | { ok: false; stdout: string; stderr: string; message: string };
 
-/** Runs a host's command line (`cwd`: the folder it runs in). */
-export type HostRun = (command: string, args: string[], options: { cwd?: string; timeoutMs: number }) => Promise<HostRunResult>;
+/** Runs a host's command line (`cwd`: the folder it runs in; `env`: its environment, this process's when left out). */
+export type HostRun = (command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<HostRunResult>;
 
 /** {@link HostStarters}' options. */
 export interface HostStartersOptions {
@@ -90,9 +90,17 @@ export function hostStarterOf(id: string): { host: SessionHost; agent: string } 
 /** The env variable that says where a host's command line is, or `off`. */
 const HOST_ENV: Record<SessionHost, string> = { paseo: 'OPEN_ARTIFACTS_PASEO', orca: 'OPEN_ARTIFACTS_ORCA' };
 
+/** GNOME's screen reader, which Linux desktops install as `orca`: never Orca's command line. */
+const SCREEN_READER = ['/usr/bin/orca', '/bin/orca'];
+
 /**
  * Where a host's command line is: its env variable ({@link HOST_ENV}; `off`, `0` or empty: not used), else the first
  * of `PATH` and the places the app installs it that exists, else `null`.
+ *
+ * Orca on Linux: its command line is `orca-ide` (`/usr/bin` from the .deb and .rpm, `~/.local/bin` from the AppImage,
+ * `/opt/orca-server/bin` from the server-only tarball), so that comes first. Then `orca` (a packaged `orca serve`
+ * writes one into `~/.local/bin`; Orca's terminals have one on `PATH`), but never `/usr/bin/orca`: GNOME's screen
+ * reader.
  */
 export function hostProgram(
   host: SessionHost,
@@ -104,10 +112,23 @@ export function hostProgram(
     return !value || /^(off|0|false|no)$/i.test(value) ? null : value;
   }
   const { delimiter, join } = platform === 'win32' ? win32 : posix;
+  const dirs = String(env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
+  if (platform === 'linux' && host === 'orca') {
+    const places = [
+      ...dirs.map((dir) => join(dir, 'orca-ide')),
+      join(home, '.local', 'bin', 'orca-ide'),
+      '/usr/bin/orca-ide',
+      '/opt/orca-server/bin/orca-ide',
+      ...dirs.map((dir) => join(dir, 'orca')),
+      join(home, '.local', 'bin', 'orca'),
+      '/usr/local/bin/orca',
+    ];
+    return places.find((path) => !SCREEN_READER.includes(path) && exists(path)) ?? null;
+  }
   const name = platform === 'win32' ? `${host}.exe` : host;
   const app = HOST_TITLES[host];
   const places: string[] = [];
-  for (const dir of String(env.PATH ?? env.Path ?? '').split(delimiter)) if (dir) places.push(join(dir, name));
+  for (const dir of dirs) places.push(join(dir, name));
   if (platform === 'darwin') places.push(`/Applications/${app}.app/Contents/Resources/bin/${host}`, join(home, 'Applications', `${app}.app`, 'Contents', 'Resources', 'bin', host));
   if (platform === 'win32') {
     if (env.LOCALAPPDATA) places.push(join(env.LOCALAPPDATA, 'Programs', app, 'resources', 'bin', name));
@@ -115,9 +136,10 @@ export function hostProgram(
   return places.find((path) => exists(path)) ?? null;
 }
 
-const defaultRun: HostRun = (command, args, { cwd, timeoutMs }) =>
+/** Runs a command line without a shell, each value one argument. */
+export const defaultRun: HostRun = (command, args, { cwd, env, timeoutMs }) =>
   new Promise((done) => {
-    execFile(command, args, { ...(cwd ? { cwd } : {}), timeout: timeoutMs, windowsHide: true, shell: false, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, args, { ...(cwd ? { cwd } : {}), ...(env ? { env } : {}), timeout: timeoutMs, windowsHide: true, shell: false, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
       const out = String(stdout ?? '');
       if (!error) return done({ ok: true, stdout: out });
       done({ ok: false, stdout: out, stderr: String(stderr ?? ''), message: (error as Error).message });
@@ -143,7 +165,7 @@ const text = (value: unknown): string => (typeof value === 'string' ? value.trim
 const capital = (id: string): string => (id ? id[0]!.toUpperCase() + id.slice(1) : id);
 
 /** An Orca envelope (`{ok, result}` or `{ok: false, error: {code, message, data}}`) from a run's output, or `null`. */
-function envelopeOf(run: HostRunResult): { ok: boolean; result: Record<string, unknown> | null; code: string; message: string; data: Record<string, unknown> | null } | null {
+export function envelopeOf(run: HostRunResult): { ok: boolean; result: Record<string, unknown> | null; code: string; message: string; data: Record<string, unknown> | null } | null {
   for (const out of run.ok ? [run.stdout] : [run.stdout, run.stderr]) {
     const value = record(jsonOf(out));
     if (!value || typeof value.ok !== 'boolean') continue;
@@ -154,7 +176,7 @@ function envelopeOf(run: HostRunResult): { ok: boolean; result: Record<string, u
 }
 
 /** Why a run failed, in a line. */
-function failure(run: HostRunResult): string {
+export function failure(run: HostRunResult): string {
   if (run.ok) return '';
   const said = (run.stderr || run.stdout).trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ');
   return (said || run.message).slice(0, 300);

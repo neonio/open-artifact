@@ -1,7 +1,13 @@
 /**
  * What remote MCP keeps in the catalog's database beyond the catalog's own methods (migration 6): how each OAuth
  * client came to be known, which agent tokens an OAuth grant made (and for which resource), what an MCP agent last
- * saw of an artifact's files, and the claiming of wakes from the outbox.
+ * saw of an artifact's files, and the claiming of wakes from the outbox, also as MCP events (migration 16: the rows a
+ * connection took that way are its event log, `events.ts`), and webhook subscriptions with the deliveries still to
+ * make (migration 17, `webhooks.ts`): a wake reserved for a subscription is in the log only once its endpoint confirmed
+ * it (`events_pending` holds the reserving delivery's id until then), so until then no replay sends it. A reservation
+ * is bound to its delivery: only that delivery confirms it, so a row released and taken again (by anyone, or by the
+ * same subscription anew) is never confirmed by the old attempt. A release leaves alone a delivery whose attempt is
+ * under way (`leased_until`): its runner releases or confirms it when the POST ends.
  *
  * Plain SQL over the catalog's {@link SqlDriver}, in the SQLite/Postgres common subset, like the catalog.
  */
@@ -9,6 +15,160 @@
 import type { Catalog } from '../catalog/catalog.ts';
 import { sha256Hex } from '../crypto.ts';
 import type { OutboxRecord, SqlDriver } from '../types.ts';
+
+/** The site counter the claims of wakes as events are numbered from (`outbox.events_seq`); numbers never come back. */
+const EVENTS_SEQ_KEY = 'mcp.events.seq';
+
+/** A place in a connection's event log: after the row `id` of the claim `seq`. `{seq: 0, id: 0}` is before all. */
+export interface EventPosition {
+  seq: number;
+  id: number;
+}
+
+/** A wake a connection took as an event: the outbox row and its claim's number. */
+export interface EventWakeRecord extends OutboxRecord {
+  eventsSeq: number;
+}
+
+/** A webhook subscription (`webhooks.ts`): one agent token's, for one event name, to one URL. */
+export interface WebhookSubscriptionRecord {
+  id: string;
+  tokenId: string;
+  userId: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  url: string;
+  /** The signing secret, sealed with the first signing key. */
+  secretEnc: string;
+  /** The secret a refresh replaced, which signs too until `previousUntil`. */
+  previousSecretEnc: string | null;
+  previousUntil: string | null;
+  createdAt: string;
+  refreshedAt: string;
+  expiresAt: string;
+  verifiedAt: string | null;
+  /** False: suspended after a delivery's retries ran out, until a refresh. */
+  active: boolean;
+  lastDeliveryAt: string | null;
+  lastError: string | null;
+  failedSince: string | null;
+}
+
+/** A POST still to make for a subscription: a reserved wake, or (`replay`) a row of the connection's log sent again. */
+export interface WebhookDeliveryRecord {
+  /** The `webhook-id`. */
+  id: string;
+  subscriptionId: string;
+  outboxId: number;
+  replay: boolean;
+  /** Attempts made (or started). */
+  attempts: number;
+  dueAt: string;
+}
+
+interface SubscriptionDbRow {
+  id: string;
+  token_id: string;
+  user_id: string;
+  name: string;
+  arguments_json: string;
+  url: string;
+  secret_enc: string;
+  previous_secret_enc: string | null;
+  previous_until: string | null;
+  created_at: string;
+  refreshed_at: string;
+  expires_at: string;
+  verified_at: string | null;
+  active: number;
+  last_delivery_at: string | null;
+  last_error: string | null;
+  failed_since: string | null;
+}
+
+const toSubscription = (r: SubscriptionDbRow): WebhookSubscriptionRecord => {
+  let args: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(r.arguments_json) as unknown;
+    if (value && typeof value === 'object' && !Array.isArray(value)) args = value as Record<string, unknown>;
+  } catch {
+    args = {};
+  }
+  return {
+    id: r.id,
+    tokenId: r.token_id,
+    userId: r.user_id,
+    name: r.name,
+    arguments: args,
+    url: r.url,
+    secretEnc: r.secret_enc,
+    previousSecretEnc: r.previous_secret_enc,
+    previousUntil: r.previous_until,
+    createdAt: r.created_at,
+    refreshedAt: r.refreshed_at,
+    expiresAt: r.expires_at,
+    verifiedAt: r.verified_at,
+    active: Number(r.active) === 1,
+    lastDeliveryAt: r.last_delivery_at,
+    lastError: r.last_error,
+    failedSince: r.failed_since,
+  };
+};
+
+interface DeliveryDbRow {
+  id: string;
+  subscription_id: string;
+  outbox_id: number;
+  replay: number;
+  attempts: number;
+  due_at: string;
+}
+
+const toDelivery = (r: DeliveryDbRow): WebhookDeliveryRecord => ({
+  id: r.id,
+  subscriptionId: r.subscription_id,
+  outboxId: Number(r.outbox_id),
+  replay: Number(r.replay) === 1,
+  attempts: Number(r.attempts),
+  dueAt: r.due_at,
+});
+
+/** A new `webhook-id` in SQL (`msg_` and 32 hex digits), one per row of an `INSERT … SELECT`. */
+const NEW_MESSAGE_ID = "'msg_' || lower(hex(randomblob(16)))";
+
+/**
+ * The deliveries that are next in their subscription's order (`events_seq`, then the outbox id): a subscription
+ * sends one event at a time, and the next only once that one is confirmed or given up on. Declined rows (`due_at`
+ * NULL) are not deliveries.
+ */
+const HEADS = `SELECT d.id, d.subscription_id, d.outbox_id, d.replay, d.attempts, d.due_at FROM mcp_event_deliveries d JOIN outbox o ON o.id = d.outbox_id
+  WHERE d.due_at IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM mcp_event_deliveries e JOIN outbox p ON p.id = e.outbox_id
+     WHERE e.subscription_id = d.subscription_id AND e.due_at IS NOT NULL AND (p.events_seq < o.events_seq OR (p.events_seq = o.events_seq AND p.id < o.id)))`;
+
+interface OutboxDbRow {
+  id: number;
+  artifact_id: string;
+  to_user: string;
+  kind: string;
+  payload_json: string;
+  created_at: string;
+  delivered_at: string | null;
+  acked_at: string | null;
+  events_seq?: number | null;
+}
+
+const toOutbox = (r: OutboxDbRow): OutboxRecord => {
+  let payload: unknown = null;
+  try {
+    payload = JSON.parse(r.payload_json);
+  } catch {
+    payload = null;
+  }
+  return { id: Number(r.id), artifactId: r.artifact_id, toUser: r.to_user, kind: r.kind, payload, createdAt: r.created_at, deliveredAt: r.delivered_at, ackedAt: r.acked_at };
+};
+
+const toWake = (r: OutboxDbRow): EventWakeRecord => ({ ...toOutbox(r), eventsSeq: Number(r.events_seq ?? 0) });
 
 /** How a client came to be known. */
 export type OAuthClientKind = 'cimd' | 'dcr' | 'config';
@@ -194,19 +354,11 @@ export class McpStore {
 
   /** A user's wakes no one has taken yet (not sent to a Link, not taken by an MCP call), oldest first. */
   async openWakes(userId: string, artifactId?: string, limit = 20): Promise<OutboxRecord[]> {
-    const rows = await this.#driver.all<{ id: number; artifact_id: string; to_user: string; kind: string; payload_json: string; created_at: string; delivered_at: string | null; acked_at: string | null }>(
+    const rows = await this.#driver.all<OutboxDbRow>(
       `SELECT * FROM outbox WHERE to_user = ? AND kind = 'wake' AND delivered_at IS NULL AND acked_at IS NULL${artifactId ? ' AND artifact_id = ?' : ''} ORDER BY id LIMIT ?`,
       artifactId ? [userId, artifactId, limit] : [userId, limit],
     );
-    return rows.map((r) => {
-      let payload: unknown = null;
-      try {
-        payload = JSON.parse(r.payload_json);
-      } catch {
-        payload = null;
-      }
-      return { id: Number(r.id), artifactId: r.artifact_id, toUser: r.to_user, kind: r.kind, payload, createdAt: r.created_at, deliveredAt: r.delivered_at, ackedAt: r.acked_at };
-    });
+    return rows.map(toOutbox);
   }
 
   /**
@@ -220,5 +372,325 @@ export class McpStore {
   /** {@link claimWake} for several wakes in one statement: the ids this caller took. */
   claimWakes(ids: readonly number[], userId: string): Promise<number[]> {
     return this.#catalog.claimOutboxForMcp(ids, userId);
+  }
+
+  // ---- Wakes as MCP events ------------------------------------------------------------------------------------------
+
+  /**
+   * The wakes an MCP connection (agent token `tokenId`, of user `userId`) may take as events, oldest first: the user's
+   * wakes no one has taken, on artifacts the connection read or wrote (`mcp_seen`). `since`: only those queued then or
+   * later (ISO).
+   */
+  async claimableWakes(userId: string, tokenId: string, options: { since?: string; limit: number }): Promise<OutboxRecord[]> {
+    const rows = await this.#driver.all<OutboxDbRow>(
+      `SELECT * FROM outbox WHERE to_user = ? AND kind = 'wake' AND delivered_at IS NULL AND acked_at IS NULL
+         AND artifact_id IN (SELECT artifact_id FROM mcp_seen WHERE token_id = ?)${options.since ? ' AND created_at >= ?' : ''} ORDER BY id LIMIT ?`,
+      [userId, tokenId, ...(options.since ? [options.since] : []), options.limit],
+    );
+    return rows.map(toOutbox);
+  }
+
+  /** The next claim's number (the site counter {@link EVENTS_SEQ_KEY}). */
+  async nextEventsSeq(): Promise<number> {
+    const [taken] = await this.#driver.all<{ value: string }>(
+      "INSERT INTO site (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(site.value AS INTEGER) + 1 AS TEXT) RETURNING value",
+      [EVENTS_SEQ_KEY],
+    );
+    return Number(taken!.value);
+  }
+
+  /** The last claim's number handed out (0 before the first). */
+  async eventsSeqNow(): Promise<number> {
+    const row = await this.#driver.get<{ value: string }>('SELECT value FROM site WHERE key = ?', [EVENTS_SEQ_KEY]);
+    return row ? Number(row.value) : 0;
+  }
+
+  /**
+   * Takes wakes for an MCP connection as events, in one statement ({@link Catalog.claimOutboxForMcp} with the token
+   * and the claim's number): the ids it took, as {@link claimWakes} answers.
+   */
+  claimWakesAsEvents(ids: readonly number[], userId: string, tokenId: string, seq: number): Promise<number[]> {
+    return this.#catalog.claimOutboxForMcp(ids, userId, { token: tokenId, seq });
+  }
+
+  /** The last event a connection took (`{seq: 0, id: 0}` when it took none); a reservation not yet confirmed is none. */
+  async eventsHead(tokenId: string): Promise<EventPosition> {
+    const row = await this.#driver.get<{ events_seq: number; id: number }>('SELECT events_seq, id FROM outbox WHERE events_token = ? AND events_pending IS NULL ORDER BY events_seq DESC, id DESC LIMIT 1', [tokenId]);
+    return row ? { seq: Number(row.events_seq), id: Number(row.id) } : { seq: 0, id: 0 };
+  }
+
+  /**
+   * What a connection took as events after `after`, in the order it took them (`events_seq`, then `id`), leaving out
+   * reservations not yet confirmed. `since`: only those queued then or later (ISO). `newest`: the last `limit` of them
+   * (still in that order) rather than the first.
+   */
+  async replayWakes(tokenId: string, after: EventPosition, options: { since?: string; limit: number; newest?: boolean }): Promise<EventWakeRecord[]> {
+    const order = options.newest ? 'events_seq DESC, id DESC' : 'events_seq, id';
+    const rows = await this.#driver.all<OutboxDbRow>(
+      `SELECT * FROM outbox WHERE events_token = ? AND events_pending IS NULL AND (events_seq > ? OR (events_seq = ? AND id > ?))${options.since ? ' AND created_at >= ?' : ''} ORDER BY ${order} LIMIT ?`,
+      [tokenId, after.seq, after.seq, after.id, ...(options.since ? [options.since] : []), options.limit],
+    );
+    const wakes = rows.map(toWake);
+    return options.newest ? wakes.reverse() : wakes;
+  }
+
+  /** Whether a connection took as events, after `after`, a wake queued before `since` (ISO): one a replay leaves out. */
+  async olderWakesAfter(tokenId: string, after: EventPosition, since: string): Promise<boolean> {
+    const row = await this.#driver.get<{ id: number }>('SELECT id FROM outbox WHERE events_token = ? AND events_pending IS NULL AND (events_seq > ? OR (events_seq = ? AND id > ?)) AND created_at < ? LIMIT 1', [
+      tokenId,
+      after.seq,
+      after.seq,
+      after.id,
+      since,
+    ]);
+    return row !== undefined;
+  }
+
+  // ---- Webhook subscriptions and their deliveries -------------------------------------------------------------------
+
+  async webhookSubscription(id: string): Promise<WebhookSubscriptionRecord | undefined> {
+    const row = await this.#driver.get<SubscriptionDbRow>('SELECT * FROM mcp_event_subscriptions WHERE id = ?', [id]);
+    return row && toSubscription(row);
+  }
+
+  /** An agent token's subscription to an event name (there is at most one). */
+  async webhookSubscriptionOf(tokenId: string, name: string): Promise<WebhookSubscriptionRecord | undefined> {
+    const row = await this.#driver.get<SubscriptionDbRow>('SELECT * FROM mcp_event_subscriptions WHERE token_id = ? AND name = ?', [tokenId, name]);
+    return row && toSubscription(row);
+  }
+
+  /**
+   * Writes a subscription, new or refreshed (by `id`): a refresh replaces the secret (keeping the one it replaced while
+   * `previousUntil`), the expiry and the verification, and makes it active again; what it delivered and failed is kept.
+   */
+  async putWebhookSubscription(input: Omit<WebhookSubscriptionRecord, 'createdAt' | 'refreshedAt' | 'active' | 'lastDeliveryAt' | 'lastError' | 'failedSince'>): Promise<void> {
+    const now = this.#iso();
+    await this.#driver.run(
+      `INSERT INTO mcp_event_subscriptions (id, token_id, user_id, name, arguments_json, url, secret_enc, previous_secret_enc, previous_until, created_at, refreshed_at, expires_at, verified_at, active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+       ON CONFLICT (id) DO UPDATE SET secret_enc = excluded.secret_enc, previous_secret_enc = excluded.previous_secret_enc, previous_until = excluded.previous_until,
+         refreshed_at = excluded.refreshed_at, expires_at = excluded.expires_at, verified_at = excluded.verified_at, active = 1, failed_since = NULL`,
+      [input.id, input.tokenId, input.userId, input.name, JSON.stringify(input.arguments), input.url, input.secretEnc, input.previousSecretEnc, input.previousUntil, now, now, input.expiresAt, input.verifiedAt],
+    );
+  }
+
+  /** The active subscriptions that have not expired, of `users` (all users: `null`). */
+  async activeWebhookSubscriptions(users: readonly string[] | null): Promise<WebhookSubscriptionRecord[]> {
+    if (users !== null && users.length === 0) return [];
+    const rows = await this.#driver.all<SubscriptionDbRow>(
+      `SELECT * FROM mcp_event_subscriptions WHERE active = 1 AND verified_at IS NOT NULL AND expires_at > ?${users === null ? '' : ' AND user_id IN (SELECT value FROM json_each(?))'} ORDER BY id`,
+      [this.#iso(), ...(users === null ? [] : [JSON.stringify([...users])])],
+    );
+    return rows.map(toSubscription);
+  }
+
+  /** Subscriptions whose time ran out. */
+  async expiredWebhookSubscriptions(limit = 100): Promise<WebhookSubscriptionRecord[]> {
+    const rows = await this.#driver.all<SubscriptionDbRow>('SELECT * FROM mcp_event_subscriptions WHERE expires_at <= ? ORDER BY expires_at LIMIT ?', [this.#iso(), limit]);
+    return rows.map(toSubscription);
+  }
+
+  /**
+   * The statements that put a subscription's unconfirmed reservations back in the outbox and remove its deliveries
+   * (`declined`: the declined marks too), except a delivery whose attempt is under way, unless it is `own` (the runner
+   * releasing its own).
+   */
+  #releaseAll(subscriptionId: string, options: { own?: string; declined: boolean }): Array<{ sql: string; params: Array<string | number | null> }> {
+    const now = this.#iso();
+    const free = '(leased_until IS NULL OR leased_until <= ? OR id = ?)';
+    const own = options.own ?? '';
+    return [
+      {
+        sql: `UPDATE outbox SET delivered_at = NULL, acked_at = NULL, events_token = NULL, events_seq = NULL, events_pending = NULL
+               WHERE events_pending IN (SELECT id FROM mcp_event_deliveries WHERE subscription_id = ? AND replay = 0 AND due_at IS NOT NULL AND ${free})`,
+        params: [subscriptionId, now, own],
+      },
+      { sql: `DELETE FROM mcp_event_deliveries WHERE subscription_id = ? AND ${free}${options.declined ? '' : ' AND due_at IS NOT NULL'}`, params: [subscriptionId, now, own] },
+    ];
+  }
+
+  /** The statement that puts the row one delivery holds back in the outbox (none when it holds none any more). */
+  #releaseOne(deliveryId: string): { sql: string; params: Array<string | number | null> } {
+    return { sql: 'UPDATE outbox SET delivered_at = NULL, acked_at = NULL, events_token = NULL, events_seq = NULL, events_pending = NULL WHERE events_pending = ?', params: [deliveryId] };
+  }
+
+  /**
+   * Deletes a subscription: its unconfirmed reservations go back to the outbox, its deliveries go; a delivery whose
+   * attempt is under way stays for its runner (`own`: the caller's own attempt, released too).
+   */
+  async deleteWebhookSubscription(id: string, own?: string): Promise<void> {
+    await this.#driver.batch([...this.#releaseAll(id, { declined: true, ...(own ? { own } : {}) }), { sql: 'DELETE FROM mcp_event_subscriptions WHERE id = ?', params: [id] }]);
+  }
+
+  /**
+   * Suspends a subscription (`active` 0) after a failure (`error`): its reservations go back to the outbox and its
+   * deliveries go (declined rows stay declined; one under way stays for its runner, unless `own`); nothing is reserved
+   * for it until a refresh.
+   */
+  async suspendWebhookSubscription(id: string, error: string, own?: string): Promise<void> {
+    const now = this.#iso();
+    await this.#driver.batch([
+      ...this.#releaseAll(id, { declined: false, ...(own ? { own } : {}) }),
+      { sql: 'UPDATE mcp_event_subscriptions SET active = 0, last_error = ?, failed_since = COALESCE(failed_since, ?) WHERE id = ?', params: [error, now, id] },
+    ]);
+  }
+
+  /** The wakes a subscription may reserve, oldest first: those its token may take as events, less those it declined. */
+  async reservableWakes(subscription: Pick<WebhookSubscriptionRecord, 'id' | 'userId' | 'tokenId'>, limit: number): Promise<OutboxRecord[]> {
+    const rows = await this.#driver.all<OutboxDbRow>(
+      `SELECT * FROM outbox WHERE to_user = ? AND kind = 'wake' AND delivered_at IS NULL AND acked_at IS NULL
+         AND artifact_id IN (SELECT artifact_id FROM mcp_seen WHERE token_id = ?)
+         AND id NOT IN (SELECT outbox_id FROM mcp_event_deliveries WHERE subscription_id = ? AND due_at IS NULL) ORDER BY id LIMIT ?`,
+      [subscription.userId, subscription.tokenId, subscription.id, limit],
+    );
+    return rows.map(toOutbox);
+  }
+
+  /**
+   * Reserves wakes for a subscription, in one transaction, while it exists and is active: each becomes a delivery due
+   * at `dueAt` (ISO), and the row is taken for every other taker (delivered and acknowledged), recorded as the token's
+   * claim `seq` and held by that delivery (`events_pending`): it is no event of the token's log, and its requests are
+   * not taken, until the endpoint confirms it. The ids reserved (one a Link, a call or another connection took first is
+   * not).
+   */
+  async reserveWakes(subscription: Pick<WebhookSubscriptionRecord, 'id' | 'userId' | 'tokenId'>, ids: readonly number[], seq: number, dueAt: string): Promise<number[]> {
+    if (ids.length === 0) return [];
+    const now = this.#iso();
+    const list = JSON.stringify([...ids]);
+    await this.#driver.batch([
+      {
+        sql: `INSERT INTO mcp_event_deliveries (id, subscription_id, outbox_id, replay, attempts, due_at, created_at)
+              SELECT ${NEW_MESSAGE_ID}, ?, id, 0, 0, ?, ? FROM outbox
+               WHERE to_user = ? AND delivered_at IS NULL AND acked_at IS NULL AND id IN (SELECT value FROM json_each(?))
+                 AND id NOT IN (SELECT outbox_id FROM mcp_event_deliveries WHERE subscription_id = ?)
+                 AND EXISTS (SELECT 1 FROM mcp_event_subscriptions WHERE id = ? AND active = 1)`,
+        params: [subscription.id, dueAt, now, subscription.userId, list, subscription.id, subscription.id],
+      },
+      {
+        sql: `UPDATE outbox SET delivered_at = ?, acked_at = ?, events_token = ?, events_seq = ?,
+                events_pending = (SELECT d.id FROM mcp_event_deliveries d WHERE d.subscription_id = ? AND d.outbox_id = outbox.id AND d.replay = 0 AND d.due_at IS NOT NULL)
+               WHERE to_user = ? AND delivered_at IS NULL AND acked_at IS NULL AND id IN (SELECT value FROM json_each(?))
+                 AND id IN (SELECT outbox_id FROM mcp_event_deliveries WHERE subscription_id = ? AND replay = 0 AND due_at IS NOT NULL)`,
+        params: [now, now, subscription.tokenId, seq, subscription.id, subscription.userId, list, subscription.id],
+      },
+      // What was not reserved (another taker was first) leaves no delivery behind.
+      {
+        sql: `DELETE FROM mcp_event_deliveries WHERE subscription_id = ? AND replay = 0 AND due_at IS NOT NULL AND outbox_id IN (SELECT value FROM json_each(?))
+               AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id = mcp_event_deliveries.outbox_id AND o.events_pending = mcp_event_deliveries.id)`,
+        params: [subscription.id, list],
+      },
+    ]);
+    const rows = await this.#driver.all<{ id: number }>('SELECT id FROM outbox WHERE events_token = ? AND events_seq = ? AND events_pending IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY id', [
+      subscription.tokenId,
+      seq,
+      list,
+    ]);
+    return rows.map((row) => Number(row.id));
+  }
+
+  /** Queues rows of a token's log (confirmed ones) to be sent again to its subscription, each a delivery due at `dueAt`. */
+  async queueReplays(subscription: Pick<WebhookSubscriptionRecord, 'id' | 'tokenId'>, ids: readonly number[], dueAt: string): Promise<void> {
+    if (ids.length === 0) return;
+    await this.#driver.run(
+      `INSERT INTO mcp_event_deliveries (id, subscription_id, outbox_id, replay, attempts, due_at, created_at)
+       SELECT ${NEW_MESSAGE_ID}, ?, id, 1, 0, ?, ? FROM outbox
+        WHERE events_token = ? AND events_pending IS NULL AND id IN (SELECT value FROM json_each(?))
+          AND id NOT IN (SELECT outbox_id FROM mcp_event_deliveries WHERE subscription_id = ?)`,
+      [subscription.id, dueAt, this.#iso(), subscription.tokenId, JSON.stringify([...ids]), subscription.id],
+    );
+  }
+
+  /** The deliveries due by now that are next in their subscription's order, earliest due first. */
+  async dueWebhookDeliveries(limit: number): Promise<WebhookDeliveryRecord[]> {
+    const rows = await this.#driver.all<DeliveryDbRow>(`${HEADS} AND d.due_at <= ? ORDER BY d.due_at LIMIT ?`, [this.#iso(), limit]);
+    return rows.map(toDelivery);
+  }
+
+  /** When the next delivery that is next in its subscription's order is due (ms since the epoch), or null for none. */
+  async nextWebhookDue(): Promise<number | null> {
+    const row = await this.#driver.get<{ due: string | null }>(`SELECT MIN(due_at) AS due FROM (${HEADS})`);
+    return row?.due ? Date.parse(row.due) : null;
+  }
+
+  /**
+   * Takes a delivery's next attempt: one more attempt counted, held until `leaseUntil` (ISO; no release takes it from
+   * its runner meanwhile) and due again then in case this one never ends (the process stops). False when another
+   * runner took it first (it is no longer due at `dueAt`).
+   */
+  async leaseWebhookDelivery(delivery: Pick<WebhookDeliveryRecord, 'id' | 'dueAt'>, leaseUntil: string): Promise<boolean> {
+    const { changes } = await this.#driver.run('UPDATE mcp_event_deliveries SET due_at = ?, leased_until = ?, attempts = attempts + 1 WHERE id = ? AND due_at = ?', [leaseUntil, leaseUntil, delivery.id, delivery.dueAt]);
+    return changes === 1;
+  }
+
+  /** An outbox row as the event log has it (with its claim's number). */
+  async eventWake(id: number): Promise<EventWakeRecord | undefined> {
+    const row = await this.#driver.get<OutboxDbRow>('SELECT * FROM outbox WHERE id = ?', [id]);
+    return row && toWake(row);
+  }
+
+  /**
+   * The endpoint confirmed a delivery: the reservation this delivery holds (none when it was released meanwhile, and so
+   * perhaps taken by another) joins the token's log and its waiting requests are taken (the page then says so), in one
+   * transaction with the delivery's removal; the subscription notes the delivery. The requests and threads taken, for
+   * the page.
+   */
+  async confirmWebhookDelivery(delivery: WebhookDeliveryRecord, tokenId: string): Promise<Array<{ artifactId: string; kind: 'request' | 'thread'; id: string }>> {
+    const now = this.#iso();
+    const held = 'SELECT id FROM outbox WHERE id = ? AND events_token = ? AND events_pending = ?';
+    const taken = delivery.replay
+      ? []
+      : await this.#driver.all<{ artifact_id: string; kind: string; request_id: string }>(`SELECT artifact_id, kind, request_id FROM request_states WHERE state = 'waiting' AND outbox_id IN (${held})`, [
+          delivery.outboxId,
+          tokenId,
+          delivery.id,
+        ]);
+    await this.#driver.batch([
+      ...(delivery.replay
+        ? []
+        : [
+            {
+              sql: `UPDATE request_states SET state = 'taken', state_at = ?, taker = 'mcp' WHERE state = 'waiting' AND outbox_id IN (${held})`,
+              params: [now, delivery.outboxId, tokenId, delivery.id],
+            },
+            { sql: 'UPDATE outbox SET events_pending = NULL WHERE id = ? AND events_token = ? AND events_pending = ?', params: [delivery.outboxId, tokenId, delivery.id] },
+          ]),
+      { sql: 'DELETE FROM mcp_event_deliveries WHERE id = ?', params: [delivery.id] },
+      { sql: 'UPDATE mcp_event_subscriptions SET last_delivery_at = ?, last_error = NULL, failed_since = NULL WHERE id = ?', params: [now, delivery.subscriptionId] },
+    ]);
+    return taken.map((row) => ({ artifactId: row.artifact_id, kind: row.kind === 'thread' ? 'thread' : 'request', id: row.request_id }));
+  }
+
+  /**
+   * The endpoint declined a delivery for good (410, 413): a reservation goes back to the outbox and its delivery stays
+   * as a mark (`due_at` NULL) that this subscription does not reserve the row again; a replay's delivery just goes.
+   */
+  async declineWebhookDelivery(delivery: WebhookDeliveryRecord): Promise<void> {
+    if (delivery.replay) {
+      await this.#driver.run('DELETE FROM mcp_event_deliveries WHERE id = ?', [delivery.id]);
+      return;
+    }
+    await this.#driver.batch([this.#releaseOne(delivery.id), { sql: 'UPDATE mcp_event_deliveries SET due_at = NULL, leased_until = NULL WHERE id = ?', params: [delivery.id] }]);
+  }
+
+  /** Drops a delivery that has nothing left to send (its row or its subscription went): the row it holds goes back first. */
+  async dropWebhookDelivery(delivery: Pick<WebhookDeliveryRecord, 'id'>): Promise<void> {
+    await this.#driver.batch([this.#releaseOne(delivery.id), { sql: 'DELETE FROM mcp_event_deliveries WHERE id = ?', params: [delivery.id] }]);
+  }
+
+  /** A failed attempt: the delivery is due again at `dueAt` (ISO); the subscription notes the failure. */
+  async retryWebhookDelivery(delivery: WebhookDeliveryRecord, dueAt: string, error: string): Promise<void> {
+    await this.#driver.batch([
+      { sql: 'UPDATE mcp_event_deliveries SET due_at = ?, leased_until = NULL WHERE id = ?', params: [dueAt, delivery.id] },
+      { sql: 'UPDATE mcp_event_subscriptions SET last_error = ?, failed_since = COALESCE(failed_since, ?) WHERE id = ?', params: [error, this.#iso(), delivery.subscriptionId] },
+    ]);
+  }
+
+  /** The place in a subscription's log before its first delivery still to make, or null when none is to make. */
+  async webhookBacklogStart(subscriptionId: string): Promise<EventPosition | null> {
+    const row = await this.#driver.get<{ events_seq: number; id: number }>(
+      'SELECT o.events_seq, o.id FROM mcp_event_deliveries d JOIN outbox o ON o.id = d.outbox_id WHERE d.subscription_id = ? AND d.due_at IS NOT NULL ORDER BY o.events_seq, o.id LIMIT 1',
+      [subscriptionId],
+    );
+    return row ? { seq: Number(row.events_seq), id: Number(row.id) - 1 } : null;
   }
 }

@@ -11,7 +11,7 @@ import { SHARES_ROUTES, SITES_ROUTES } from '@openartifactsai/protocol';
 import type { PageApi } from '../src/api.ts';
 import { en, zh } from '../src/i18n.ts';
 import { SETTINGS_ROUTES, settingsRouteOf } from '../src/library/index.ts';
-import { DEFAULT_USAGE_SORT, draftProblem, emptyDraft, limitsRequestOf, siteTypeOffer, sortUsageRows, usageCsv, type UsageRow } from '../src/settings/logic/index.ts';
+import { DEFAULT_USAGE_SORT, draftProblem, emptyDraft, limitsRequestOf, runtimeStanding, siteTypeOffer, sortUsageRows, usageCsv, type UsageRow } from '../src/settings/logic/index.ts';
 import { SETTINGS_EN, SETTINGS_ZH } from '../src/settings/words.ts';
 import { createPageStore, type PageHost } from '../src/store.ts';
 import { PAGE_CSS } from '../src/styles.ts';
@@ -97,6 +97,15 @@ describe('settings logic, from its own entry', () => {
     });
     assert.deepEqual(siteTypeOffer({ page, standing: 'update', local: { id: 'chart', version: '1.0.0', scope: 'user', installedFrom: page } }), { action: 'update', open: { update: 'chart' } });
     assert.deepEqual(siteTypeOffer({ page, standing: 'installed', local: null }), { action: 'none', label: 'installed' });
+  });
+
+  it('describes how the runtime stands in About, offering only a newer version', () => {
+    const t = ((key: string, params?: Record<string, string>) => (params?.version ? `${key}:${params.version}` : key)) as never;
+    const base = { running: '0.25.0', policy: { update: 'prompt', source: 'default' }, check: { at: '2026-12-07T01:33:12Z', available: '0.25.1' }, pending: null } as never;
+    assert.deepEqual(runtimeStanding(base, t), { tone: 'info', text: 'updateAvailable:0.25.1' });
+    assert.deepEqual(runtimeStanding({ ...(base as object), running: '0.25.1' } as never, t), { tone: 'success', text: 'versionUpToDate' });
+    assert.deepEqual(runtimeStanding({ ...(base as object), pending: '0.25.1' } as never, t), { tone: 'info', text: 'versionPending:0.25.1' });
+    assert.deepEqual(runtimeStanding({ ...(base as object), policy: { update: 'bundled', source: 'adapter' } } as never, t), { tone: 'info', text: 'versionPolicyBundled' });
   });
 
   it('sorts the usage rows and exports them as CSV', () => {

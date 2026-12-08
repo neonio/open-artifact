@@ -101,8 +101,9 @@ Windows 候选包的源码和文件摘要，创建草稿、上传并下载对比
 
 ## Windows
 
-Windows job（`build-windows`，运行在 `windows-latest`，不需要任何 Secret）构建 runtime、运行桌面 `check`，然后执行
-`npm run package:release` 和 `npm run test:packaged`。`scripts/package.ts` 在 Windows 上打 x64 包，图标是
+Windows job（`build-windows`，运行在 `windows-latest`，不需要任何 Secret）先把 runner 的屏幕设为 1920x1080（应用
+1280x820 的窗口放不进 runner 1024x768 的屏幕，而桌面测试需要窗口保持原尺寸），再构建 runtime、运行桌面 `check`，
+然后执行 `npm run package:release` 和 `npm run test:packaged`。`scripts/package.ts` 在 Windows 上打 x64 包，图标是
 `scripts/placeholder-icon.ts` 画的 `.ico`；加 `--release` 时由 `scripts/windows-distribution.ts` 生成：
 
 | 文件 | 说明 |

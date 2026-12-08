@@ -3,7 +3,7 @@
  * `open-artifacts`: the Open Artifacts command line.
  *
  *   open-artifacts daemon run [--port <n>] | ensure | status | stop | restart
- *   open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel]   stdio MCP server, bridged to the daemon (--session-env: the variable holding the session id; --channel: push comment notices, claude/channel)
+ *   open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events]   stdio MCP server, bridged to the daemon (--session-env: the variable holding the session id; --channel: push comment notices, claude/channel; --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events)
  *   open-artifacts types [list] [--workspace <dir>]
  *   open-artifacts types new <id> [--scope user|project] [--template page|data] [--name <name>] | check <id|dir> [--for-share]
  *   open-artifacts types from <page artifact | saved page folder|.html> --id <id> [--scope user|project] | enable|disable <id> | trust|untrust [<dir>]
@@ -38,18 +38,20 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { endProcess } from '@openartifactsai/server-sdk/child';
-import { LIBRARY_ROUTES, currentArtifactsUrl, readSse, withLegacyHeaderNames, type ConfigScope, type ConfigSetRequest, type ConfigSetResponse, type DaemonState, type SessionRef, type ToolCallResult, type TypesFromResponse, type TypesNewResponse, type TypePackagePreview, type TypesSettingResponse, type TypesPublishResponse, type TypesUnpublishResponse } from '@openartifactsai/protocol';
+import { LIBRARY_ROUTES, MCP_PROTOCOL_VERSIONS, currentArtifactsUrl, modernRequestHeaders, readSse, requestEra, withLegacyHeaderNames, type McpMessage, type ConfigScope, type ConfigSetRequest, type ConfigSetResponse, type DaemonState, type SessionRef, type ToolCallResult, type TypesFromResponse, type TypesNewResponse, type TypePackagePreview, type TypesSettingResponse, type TypesPublishResponse, type TypesUnpublishResponse } from '@openartifactsai/protocol';
 import { agentSessionOf, dataChoice, dataLeftOut, DATA_QUESTION, personOnlyRefusal, saidYes, type PersonAct } from '../agent-session.ts';
 import { api, ensureDaemon, readDaemon, restartDaemon } from '../client.ts';
 import { harnessProfile, shippedProfilesDir } from '../harness.ts';
 import { addUserProfile, listProfiles, removeProfile } from '../harness-profiles.ts';
 import { hookDialectOf } from '../hook-dialects.ts';
+import { extractHookReply } from '../hook-reply.ts';
 import { clientShowsApps } from '../mcp-app.ts';
 import { relaySamplingStream, samplingOf } from '../models/mcp-sampling.ts';
 import { files, openArtifactsHome } from '../paths.ts';
 import { remoteRemovedText, remoteStatusText } from '../remote-status.ts';
 import type { CloudStatus, RemoteStatus } from '../link.ts';
 import { CONFIG_KEYS, configList } from '../config.ts';
+import { orcaPaneKey } from '../orca-cli.ts';
 import { loadSettings } from '../settings.ts';
 import { TypeRegistry } from '../types.ts';
 import { checkType, typeDirOf } from '../type-authoring.ts';
@@ -68,8 +70,9 @@ import pkg from '../../package.json' with { type: 'json' };
 const argv = process.argv.slice(2);
 
 const USAGE = `open-artifacts daemon run [--port <n>] | ensure | status | stop | restart
-open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel]   stdio MCP server, bridged to the daemon
-                                                     (--session-env: the variable that holds the session id; --channel: push comment notices, claude/channel)
+open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events]   stdio MCP server, bridged to the daemon
+                                                     (--session-env: the variable that holds the session id; --channel: push comment notices, claude/channel;
+                                                     --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events)
 open-artifacts types [list] [--workspace <dir>]   the types here (JSON): scope, source (builtin | local | installed), version, uid…
 open-artifacts types new <id> [--scope user|project] [--template page|data] [--name <name>]
                                                      make a starter type (default: in the user root, the page template)
@@ -106,8 +109,10 @@ open-artifacts config [list] [--workspace <dir>] [--harness <name>]   the settin
 open-artifacts config get <key> [--workspace <dir>]   one value in effect
 open-artifacts config set <key> <value> [--project | --local]   set artifactsLocation (home | workspace), artifactsDir,
                                                      homeWorkspace, serverPort, share.endpoint (the share service's
-                                                     https address) or share.enabled (true | false: sharing to the web
-                                                     at all) in your settings.json; --project: in
+                                                     https address), share.enabled (true | false: sharing to the web
+                                                     at all), orca.wakeIdleAgents (auto | on | off: type a line to wake
+                                                     an idle agent in an Orca terminal) or orca.wakeLine (that line)
+                                                     in your settings.json; --project: in
                                                      this project's .agents/open-artifacts/settings.json (for everyone
                                                      who uses the repository); --local: for you, in this project only
 open-artifacts config unset <key> [--project | --local]   remove it there, so the next source decides
@@ -425,10 +430,21 @@ async function watch(): Promise<void> {
   watchWakes({ harness, session, daemon, depth: 4, notify: ({ url, title }) => out(`Open Artifacts: ${wakeNotice(url, title)}`) });
 }
 
+/**
+ * `open-artifacts mcp`: one stdio MCP client, bridged to the daemon's `/mcp` (each line one POST).
+ *
+ * `--events` (or `OPEN_ARTIFACTS_EVENTS=1`) also bridges MCP revision 2026-07-28 and its Events extension: the client's
+ * `server/discover` probe is answered (without it, the bridge answers it and `events/*` with method not found, so a
+ * client that speaks both revisions keeps to `initialize`); an `events/stream` is relayed as notifications on stdout,
+ * until the client cancels it (`notifications/cancelled`) or closes stdin; a stream the daemon ends (it restarted or
+ * went idle) is opened again, once a daemon runs, with the last cursor seen and the same request id.
+ */
 async function mcpBridge(): Promise<void> {
   const harness = flag('harness', process.env.OPEN_ARTIFACTS_HARNESS ?? 'mcp');
   const channel = argv.includes('--channel') || process.env.OPEN_ARTIFACTS_CHANNEL === '1';
   if (argv.includes('--channel')) argv.splice(argv.indexOf('--channel'), 1);
+  const events = argv.includes('--events') || process.env.OPEN_ARTIFACTS_EVENTS === '1';
+  if (argv.includes('--events')) argv.splice(argv.indexOf('--events'), 1);
   const session = sessionFromEnv(harness);
   const workspace = ownWorkspace();
   const ppids = ancestors(process.ppid, 4).join(',');
@@ -450,8 +466,10 @@ async function mcpBridge(): Promise<void> {
   });
   const write = (line: string): void => void process.stdout.write(`${line}\n`);
   let watching = false;
+  /** The open event streams, by request id: aborted by the client's `notifications/cancelled`. */
+  const streams = new Map<string, AbortController>();
   const send = async (line: string): Promise<void> => {
-    let message: { id?: unknown; method?: string; params?: { capabilities?: unknown } };
+    let message: { id?: unknown; method?: string; params?: { capabilities?: unknown; requestId?: unknown } };
     try {
       message = JSON.parse(line) as typeof message;
     } catch {
@@ -461,7 +479,19 @@ async function mcpBridge(): Promise<void> {
       apps = clientShowsApps(message.params?.capabilities);
       if (samplingOf(message.params?.capabilities).sampling) initialize = JSON.stringify(message);
     }
-    if (channel && message.method === 'notifications/initialized' && !watching) {
+    if (message.method === 'notifications/cancelled' && streams.has(JSON.stringify(message.params?.requestId))) {
+      streams.get(JSON.stringify(message.params?.requestId))!.abort();
+      return;
+    }
+    const modernOnly = message.method === 'server/discover' || !!message.method?.startsWith('events/');
+    if (modernOnly && !events) {
+      // Revision 2026-07-28 is off on this bridge: a client that probes for it keeps to `initialize`.
+      if (message.id !== undefined) write(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } }));
+      return;
+    }
+    if (message.method === 'events/stream' && message.id !== undefined && message.id !== null) return relayEvents(message as McpStreamRequest);
+    const discover = message.method === 'server/discover';
+    if (channel && (message.method === 'notifications/initialized' || discover) && !watching) {
       watching = true;
       watchWakes({
         harness,
@@ -477,9 +507,12 @@ async function mcpBridge(): Promise<void> {
           ),
       });
     }
+    // A request of revision 2026-07-28 carries its revision, method and name in headers too, which the daemon checks.
+    const asMcp = message as McpMessage;
+    const modern = requestEra(asMcp, MCP_PROTOCOL_VERSIONS).era === 'modern' ? { ...modernRequestHeaders(asMcp), Accept: 'application/json, text/event-stream' } : {};
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await fetch(`${state.url}/mcp`, { method: 'POST', headers: headers(), body: JSON.stringify(message) });
+        const response = await fetch(`${state.url}/mcp`, { method: 'POST', headers: { ...headers(), ...modern }, body: JSON.stringify(message) });
         if (response.status === 401 && attempt === 0) {
           // The daemon restarted with a new token (e.g. after idle exit); refresh once and retry.
           state = await ensureDaemon();
@@ -488,7 +521,7 @@ async function mcpBridge(): Promise<void> {
         if (response.status === 202) return;
         if (message.method === 'initialize' && initialize) startSampling(response.headers.get('mcp-session-id'));
         let text = await response.text();
-        if (channel && message.method === 'initialize' && text) {
+        if (channel && (message.method === 'initialize' || discover) && text) {
           // Declare the channel and say what its messages mean.
           try {
             const reply = JSON.parse(text) as { result?: { capabilities?: Record<string, unknown>; instructions?: string } };
@@ -511,6 +544,86 @@ async function mcpBridge(): Promise<void> {
     }
     if (message.id !== undefined) {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32002, message: 'The open-artifacts daemon is not reachable.' } })}\n`);
+    }
+  };
+  /**
+   * Relays one `events/stream`: its notifications go to stdout as they come. When the daemon ends the stream (its
+   * final result, or the connection breaks) it is opened again once a daemon runs (this does not start one), with the
+   * last cursor seen; the client sees a new `notifications/events/active`. An answer that is no stream (an error) is
+   * written as it is and ends it, as does `notifications/events/terminated`.
+   */
+  const relayEvents = async (message: McpStreamRequest): Promise<void> => {
+    const key = JSON.stringify(message.id);
+    streams.get(key)?.abort();
+    const controller = new AbortController();
+    streams.set(key, controller);
+    const { signal } = controller;
+    let cursor: unknown = message.params?.cursor ?? null;
+    const pause = (ms: number): Promise<void> =>
+      new Promise((done) => {
+        const timer = setTimeout(done, ms);
+        signal.addEventListener('abort', () => (clearTimeout(timer), done()), { once: true });
+      });
+    let fresh = true;
+    try {
+      while (!signal.aborted) {
+        if (!fresh) {
+          // Waits for a daemon rather than starting one, as the sampling relay does; a little jitter.
+          const running = await readDaemon();
+          if (!running) {
+            await pause(2000 + Math.random() * 1000);
+            continue;
+          }
+          state = running;
+        }
+        fresh = false;
+        const body = { ...message, params: { ...(message.params ?? {}), cursor } };
+        let response: Response;
+        try {
+          response = await fetch(`${state.url}/mcp`, {
+            method: 'POST',
+            headers: { ...headers(), ...modernRequestHeaders(body), Accept: 'application/json, text/event-stream' },
+            body: JSON.stringify(body),
+            signal,
+          });
+        } catch {
+          await pause(1000 + Math.random() * 1000);
+          continue;
+        }
+        if (response.status === 401) {
+          await response.body?.cancel().catch(() => undefined);
+          await pause(1000);
+          continue;
+        }
+        if (!String(response.headers.get('content-type') ?? '').includes('text/event-stream') || !response.body) {
+          const text = await response.text().catch(() => '');
+          if (text && !signal.aborted) write(text.replace(/\n/g, ' '));
+          return;
+        }
+        let terminated = false;
+        try {
+          for await (const { data } of readSse(response.body)) {
+            if (!data || signal.aborted) continue;
+            let frame: { id?: unknown; method?: string; params?: { cursor?: unknown } };
+            try {
+              frame = JSON.parse(data) as typeof frame;
+            } catch {
+              continue;
+            }
+            // The daemon's final result: it is going away. The stream goes on once it is back.
+            if (frame.method === undefined && frame.id !== undefined) continue;
+            if (frame.params && 'cursor' in frame.params && frame.params.cursor !== undefined) cursor = frame.params.cursor;
+            if (frame.method === 'notifications/events/terminated') terminated = true;
+            write(data.replace(/\n/g, ' '));
+          }
+        } catch {
+          // the stream broke: open it again
+        }
+        if (terminated) return;
+        await pause(500 + Math.random() * 1000);
+      }
+    } finally {
+      if (streams.get(key) === controller) streams.delete(key);
     }
   };
   let relaying = false;
@@ -554,8 +667,14 @@ async function mcpBridge(): Promise<void> {
   lines.on('line', (line) => {
     if (line.trim()) void send(line);
   });
-  lines.on('close', () => setTimeout(() => process.exit(0), 50));
+  lines.on('close', () => {
+    for (const controller of streams.values()) controller.abort();
+    setTimeout(() => process.exit(0), 50);
+  });
 }
+
+/** An `events/stream` request as the bridge relays it. */
+type McpStreamRequest = { jsonrpc?: '2.0'; id: string | number; method: 'events/stream'; params?: Record<string, unknown> & { cursor?: unknown } };
 
 /** A harness hook: registers the session and hands it what waited. */
 async function hook(event: string | undefined): Promise<void> {
@@ -578,9 +697,19 @@ async function hook(event: string | undefined): Promise<void> {
   if (!running && canonical !== 'SessionStart') return;
   const state = running ?? (await ensureDaemon());
   const take = !dialect.leaves(event, input);
-  const body = await api<{ messages?: string[] }>(state, 'hook', { event: canonical, harness, session, workspace, pids: ancestors(process.ppid, 4), take }).catch(
-    () => ({ messages: [] }),
-  );
+  // In an Orca terminal: the pane, where the daemon types a line to wake the agent when it is idle (orca-wake.ts).
+  const pane = orcaPaneKey(process.env.ORCA_PANE_KEY);
+  const reply = canonical === 'Stop' ? extractHookReply(input) : null;
+  const body = await api<{ messages?: string[] }>(state, 'hook', {
+    event: canonical,
+    harness,
+    session,
+    workspace,
+    pids: ancestors(process.ppid, 4),
+    take,
+    ...(pane ? { orca: { pane } } : {}),
+    ...(reply ? { reply } : {}),
+  }).catch(() => ({ messages: [] }));
   const messages = body.messages ?? [];
   if (!messages.length) return;
   const answer = dialect.answer(event, messages.join('\n\n'), input);

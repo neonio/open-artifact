@@ -93,6 +93,7 @@ node <skill>/scripts/open-artifacts.mjs artifact --file request.json
    - 否则，在内容就绪后（对于 `motion` 粗剪或 `docs` 骨架等支持实时观看进度的类型，在第一批可播放/可预览内容写入后立即展示），只要应用提供内置浏览器（浏览器面板、标签页或 `browser` 子代理），**默认在内置浏览器中打开 `view_url`**。不要用 `ShowArtifact` 替代内置浏览器（`ShowArtifact` 只会在对话中渲染一张内联卡片，不会打开浏览器标签页，且长任务中容易折叠或被后续步骤淹没）。
    - 仅当没有内置浏览器时：如果当前应用支持可见内联渲染 MCP Apps，可调用 `ShowArtifact {url}`；如果没有内置浏览器且无法确认内联预览已可见展示，则调用一次 `Artifact {action: "open", url}` 打开系统浏览器。
    - 人在 Open Artifacts Desktop 的设置里打开了 **agent 做的作品在这个 App 里打开**（默认关）时，`Artifact {action: "open"}` 原本打开浏览器的那一步改交给这个 App：在 App 里开一个标签页（App 没在运行时，用作品的 `open-artifacts://` 链接启动它；启动失败就回到浏览器）。这时结果里是 `opened_in: "desktop"`。自己显示页面的应用不受影响。这个设置只有人能改：在 agent 的会话里，daemon 会拒绝。
+   - daemon 打不开这台电脑的浏览器（没有屏幕，比如在服务器上），或者你在 Orca 服务器（有屏幕的也算）的终端里，而这里有 Orca 的命令行时，`Artifact {action: "open"}` 会在包含你工作文件夹的 Orca 工作区里把页面开成一个标签页，已经开着就切到前面。用 Remote Orca Server 时，这个标签页显示在和它配对的 Orca 桌面端上。这时结果里是 `opened_in: "orca"`。`OPEN_ARTIFACTS_BROWSER=orca` 让有屏幕的电脑也这样做，`OPEN_ARTIFACTS_BROWSER=none` 关掉所有自动打开，`OPEN_ARTIFACTS_ORCA` 指定 Orca 的命令行（或写 `off`）。
 7. **简短汇报**
    - 用一两句话说明做了什么，并提醒用户可以直接在页面编辑、留评论并点 **Send to agent**。无论页面是否已自动打开，最终回复中都应附上 `view_url` 链接，方便用户随时打开或回到页面。
 
@@ -114,6 +115,12 @@ node <skill>/scripts/open-artifacts.mjs artifact --file request.json
 
 用户在页面点击 **Send to agent** 后，消息会以 `[Artifact comment sent to agent]` 或 `[Artifact edit request sent to agent]` 开头送达 Agent（通过插件 hooks、后台 monitor、工具返回中的 `messages` 字段，或 `ArtifactComments {action: "wait", timeout_ms: 600000}`）。
 
+如果你的应用的 MCP 客户端用 MCP 修订版 `2026-07-28` 和 Events 扩展通信（Beta；本地是 `open-artifacts mcp --events` 或
+`OPEN_ARTIFACTS_EVENTS=1`，站点上由运营者设 `OA_MCP_EVENTS`），同样的消息会以 `artifact.feedback` 事件一发出就到，消息文字
+就是事件的 `text`，工具结果里不会再带。照常处理和回复。见 [MCP 事件](integrating/mcp-events.zh-CN.md)。
+
+你在 Orca 的终端里空闲、又没有 Orca 插件负责你时（比如在远程 Orca 服务器上），daemon 会自己让你开始这一轮：你完成之后，它往你的终端输入固定的一行 `Open Artifacts: new messages from an artifact page are waiting. Handle them.`（用户可以用 `orca.wakeLine` 改），接着你的 hook 把消息交给你。没有 Open Artifacts hook 的 agent（通过 `orca` MCP 服务器接入的）收到的那一行会写明该调用哪个工具，比如 `ArtifactComments {action: "read", url: "open-artifacts://artifact/<id>"}`。这一行里从来没有页面上的文字，把它当作去处理等着的消息的信号。你的 hook 会告诉 daemon 你在哪个终端里（`ORCA_PANE_KEY`）；`orca.wakeIdleAgents`（`auto`、`on` 或 `off`）只由用户来改。
+
 评论发给拥有这份作品的会话。没有会话拥有的作品（用户在主页新建或从文件夹打开的）发出的消息会一直等着，直到有会话成为它的归属，然后只交给这个会话、只交一次，开头有一句说明原因：这是用户新建的作品、用户在页面的 Ask 面板里选了这个会话，或者做它的那个会话已经不是归属了。这句还会写明消息是什么时候发的（不知道时也会直说）：旧请求先确认仍然有效再动手。会话成为归属的方式有三种：调 `Artifact {action: "adopt", url}`；通过工具写这份作品（结果的 `notes` 会说它现在归你）；用户选中它，可以是此刻在线的会话，也可以是用户让某个已连接的应用为这份作品新开的会话。
 
 在评论框里（新评论、回复或编辑时）可以输入 `@` 点名房间里的人；有会话在等这份作品时也可以点名 agent。点名 agent 的评论会像 **Send to agent** 一样发给你，被点名的人记在消息的 `to` 里。在 Docs 的已有线程里，只要提交时勾选 **Send to agent**，用户直接写下的追问也会发给你。评论可以编辑，每种类型的 All comments 面板里都有 **Add comment** 输入框。
@@ -123,7 +130,7 @@ node <skill>/scripts/open-artifacts.mjs artifact --file request.json
 2. 如果评论指代当前画面（“这个卡片”“把它加宽”）而锚点不够明确，调用 `Artifact {action: "call", url, name: "context"}` 查看用户当前视角和选中项。
 3. 重新读取作品最新内容（用户可能在留评论的同时手动改了页面）。
 4. 完成修改，必要时运行 `check`。
-5. **只回复发给你的线程**：
+5. **只回复发给你的线程或 Ask 面板请求**：
    ```json
    ArtifactComments {
      "action": "reply",
@@ -133,7 +140,8 @@ node <skill>/scripts/open-artifacts.mjs artifact --file request.json
      "resolve": true
    }
    ```
-6. 在对话里简短告知已在评论线程中回复即可。
+   对于来自作品侧边 Ask 面板的 `[Artifact edit request sent to agent]` 消息（`Request: ask_…`），可以把 `ask_…` 作为 `thread_id` 传入来回传回复（无需 `resolve`）；在安装了 `Stop` hook 的应用里，也可以直接在每轮最终回复中作答，hook 会自动把本轮回复同步回 Ask 面板。
+6. 回复页面钉选评论线程后，在主对话里简短告知已在评论线程中回复即可。
 
 ### 新建作品类型（`/open-artifacts new-type`）
 

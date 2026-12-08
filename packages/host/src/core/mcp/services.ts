@@ -8,6 +8,7 @@ import type { AccessCache } from '../authz/access.ts';
 import type { HostEvents } from '../events.ts';
 import type { ArtifactFiles, PageServices, SiteTypeServices } from '../link/services.ts';
 import type { CimdDeps } from './cimd.ts';
+import type { WebhookFetch } from './webhooks.ts';
 
 /** One of a type's actions, as `Artifact call` runs it. */
 export interface McpTypeAction {
@@ -76,6 +77,8 @@ export interface McpServices {
   access: AccessCache;
   /** The metadata-document fetcher's platform parts. */
   cimd: Omit<CimdDeps, 'allowPrivate'>;
+  /** Webhook delivery's requests and resolver (the verification a subscribe makes); absent: the metadata fetcher's. */
+  webhooks?: WebhookFetch;
   /** The host's version. */
   version: string;
 }

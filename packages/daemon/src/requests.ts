@@ -21,13 +21,18 @@
 
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { ARTIFACT_ID, isRequestSettled, wakeItemsOf, type ArtifactRequest, type RequestState, type WakeItemIds } from '@openartifactsai/protocol';
+import { ARTIFACT_ID, OpenArtifactsError, isRequestSettled, wakeItemsOf, type ArtifactRequest, type RequestState, type WakeItemIds } from '@openartifactsai/protocol';
+import { cleanReplyText, HOOK_REPLY_MAX_BYTES } from './hook-reply.ts';
 import { ensureDir, files, readJson, writeJson } from './paths.ts';
 
 /** What the ledger reads of a message: the artifact it is about, the items it carries, and when it was sent. */
 export interface LedgerMessage {
   artifactId?: string;
-  source?: WakeItemIds | null;
+  source?:
+    | (WakeItemIds & {
+        requests?: ReadonlyArray<{ id: string; label?: string; userText?: string }>;
+      })
+    | null;
   at?: string;
 }
 
@@ -47,15 +52,20 @@ export interface RequestLedgerOptions {
   changed?: (artifactId: string, entry: LedgerEntry) => void;
   /** How long a settled entry is kept, ms. Default ten minutes. */
   keepMs?: number;
+  /** How long a settled Ask-pane exchange (with `text` or `reply`) is kept, ms. Default seven days. */
+  askKeepMs?: number;
   /** After how long a taken entry whose session was not heard of counts as stopped, and a drafted one is dropped, ms. */
   goneMs?: () => number;
   now?: () => number;
 }
 
 const KEEP_MS = 10 * 60_000;
+const ASK_KEEP_MS = 7 * 24 * 60 * 60_000;
 const GONE_MS = 2 * 60 * 60_000;
 /** Most entries kept for one artifact: the oldest settled ones go first. */
 const MAX_ENTRIES = 200;
+/** Most settled Ask-pane exchanges kept for one artifact. */
+const MAX_ASK_ENTRIES = 50;
 
 const keyOf = (item: Pick<ArtifactRequest, 'id' | 'kind'>): string => `${item.kind}:${item.id}`;
 
@@ -133,18 +143,71 @@ export class RequestLedger {
     this.move(messages, 'drafted');
   }
 
-  /** A turn of the session with one of `keys` ended: what it took is done. */
-  turnEnded(keys: readonly (string | null | undefined)[]): void {
+  /**
+   * Records an explicit agent reply (`ArtifactComments {action: "reply", url, thread_id: "ask_…", text}`) on a request
+   * of `artifactId` matched by full id or unique prefix (at least three characters). Returns `null` when no request of
+   * `artifactId` matches (the caller may still look for a comment thread with that id).
+   */
+  reply(artifactId: string, idOrPrefix: string, rawText: string, options: { acknowledgeDuplicate?: boolean } = {}): LedgerEntry | null {
+    const entries = this.entries.get(artifactId);
+    const target = idOrPrefix.trim();
+    if (!entries || !target) return null;
+    const requests = [...entries.values()].filter((entry) => entry.kind === 'request');
+    let match = requests.find((entry) => entry.id === target);
+    if (!match && target.length >= 3) {
+      const matches = requests.filter((entry) => entry.id.startsWith(target));
+      if (matches.length > 1) {
+        throw new OpenArtifactsError('invalid_argument', `"${target}" matches ${matches.length} requests (${matches.map((m) => m.id).join(', ')}): pass a longer prefix or the full request ID.`);
+      }
+      match = matches[0];
+    }
+    if (!match) return null;
+    const bytes = Buffer.byteLength(rawText, 'utf8');
+    if (bytes > HOOK_REPLY_MAX_BYTES) {
+      throw new OpenArtifactsError('invalid_argument', `A reply is at most ${HOOK_REPLY_MAX_BYTES} bytes; this one is ${bytes}.`);
+    }
+    const text = cleanReplyText(rawText);
+    if (!text) throw new OpenArtifactsError('invalid_argument', 'reply needs non-empty text.');
+    if (!options.acknowledgeDuplicate && typeof match.reply === 'string' && match.reply.trim() === text.trim()) {
+      throw new OpenArtifactsError('duplicate', 'This is the same as your last reply to this request: nothing was sent.');
+    }
+    match.reply = text;
+    match.repliedAt = new Date(this.now).toISOString();
+    try {
+      this.options.changed?.(artifactId, { ...match });
+    } catch {
+      /* a listener's failure is not the ledger's */
+    }
+    this.save(artifactId);
+    return { ...match };
+  }
+
+  /**
+   * A turn of the session with one of `keys` ended: what it took is done. When `rawReply` carries the session's final
+   * response (from its `Stop` hook), it is attached to the latest Ask/page request settled in this turn on each artifact
+   * unless the session already replied explicitly to one of those requests.
+   */
+  turnEnded(keys: readonly (string | null | undefined)[], rawReply?: string | null): void {
     const mine = new Set(keys.filter((key): key is string => !!key));
     if (!mine.size) return;
+    const reply = cleanReplyText(rawReply);
     for (const [artifactId, entries] of this.entries) {
-      let changed = false;
+      const taken: LedgerEntry[] = [];
       for (const entry of entries.values()) {
-        if (entry.state !== 'taken' || !entry.takenBy || !mine.has(entry.takenBy)) continue;
-        this.set(artifactId, entry, 'done');
-        changed = true;
+        if (entry.state === 'taken' && entry.takenBy && mine.has(entry.takenBy)) taken.push(entry);
       }
-      if (changed) this.save(artifactId);
+      if (!taken.length) continue;
+      if (reply && !taken.some((entry) => !!entry.reply)) {
+        const candidates = taken.filter((entry) => entry.kind === 'request');
+        const askCandidates = candidates.filter((entry) => !!entry.text || entry.id.startsWith('ask_'));
+        const target = (askCandidates.length ? askCandidates : candidates).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        if (target) {
+          target.reply = reply;
+          target.repliedAt = new Date(this.now).toISOString();
+        }
+      }
+      for (const entry of taken) this.set(artifactId, entry, 'done');
+      this.save(artifactId);
     }
   }
 
@@ -182,12 +245,24 @@ export class RequestLedger {
     }
   }
 
-  /** Where the artifact's requests and threads stand: those not settled, and those settled a moment ago; oldest first. */
-  of(artifactId: string): ArtifactRequest[] {
+  /**
+   * Where the artifact's requests and threads stand: those not settled, those settled a moment ago, and recent Ask-pane
+   * exchanges; oldest first. `summary: true` leaves out `text` and `reply` (for untrusted page presence).
+   */
+  of(artifactId: string, options: { summary?: boolean } = {}): ArtifactRequest[] {
     const entries = this.entries.get(artifactId);
     if (!entries) return [];
     if (this.age(artifactId, entries)) this.save(artifactId);
-    return [...entries.values()].sort((a, b) => a.at.localeCompare(b.at)).map(({ id, kind, state, at }) => ({ id, kind, state, at }));
+    const sorted = [...entries.values()].sort((a, b) => a.at.localeCompare(b.at));
+    if (options.summary) return sorted.map(({ id, kind, state, at }) => ({ id, kind, state, at }));
+    return sorted.map(({ id, kind, state, at, text, reply, repliedAt }) => ({
+      id,
+      kind,
+      state,
+      at,
+      ...(text ? { text } : {}),
+      ...(reply ? { reply, ...(repliedAt ? { repliedAt } : {}) } : {}),
+    }));
   }
 
   /** Every entry the remote `origin` sent, as it stands now: what that site is told again after it was out of reach. */
@@ -226,11 +301,25 @@ export class RequestLedger {
       if (!artifactId || !ARTIFACT_ID.test(artifactId)) continue;
       const items = wakeItemsOf(message);
       if (!items.length) continue;
+      const askTexts = new Map<string, string>();
+      for (const req of Array.isArray(message.source?.requests) ? message.source.requests : []) {
+        if (typeof req?.id === 'string' && req.id.startsWith('ask_') && !req.label && typeof req.userText === 'string' && req.userText.trim()) {
+          askTexts.set(req.id, req.userText.trim());
+        }
+      }
       let entries = this.entries.get(artifactId);
       if (!entries) this.entries.set(artifactId, (entries = new Map()));
       for (const item of items) {
         const known = entries.get(keyOf(item));
-        const entry: LedgerEntry = known ?? { ...item, state, at: message.at ?? new Date(this.now).toISOString(), stateAt: '' };
+        const askText = item.kind === 'request' ? askTexts.get(item.id) : undefined;
+        const entry: LedgerEntry = known ?? {
+          ...item,
+          state,
+          at: message.at ?? new Date(this.now).toISOString(),
+          stateAt: '',
+          ...(askText ? { text: askText } : {}),
+        };
+        if (known && askText && !known.text) known.text = askText;
         if (known && known.state === state && known.takenBy === by) continue;
         if (!known) {
           entries.set(keyOf(item), entry);
@@ -263,16 +352,25 @@ export class RequestLedger {
   private age(artifactId: string, entries: Map<string, LedgerEntry>): boolean {
     const now = this.now;
     const keepMs = this.options.keepMs ?? KEEP_MS;
+    const askKeepMs = this.options.askKeepMs ?? ASK_KEEP_MS;
     let changed = false;
     for (const [key, entry] of entries) {
       const since = now - Date.parse(entry.stateAt);
+      const isAsk = !!(entry.text || entry.reply);
       if (entry.state === 'taken' && since > this.goneMs) {
         this.set(artifactId, entry, 'stopped');
         changed = true;
-      } else if ((isRequestSettled(entry.state) && since > keepMs) || (entry.state === 'drafted' && since > this.goneMs)) {
+      } else if ((isRequestSettled(entry.state) && since > (isAsk ? askKeepMs : keepMs)) || (entry.state === 'drafted' && since > (isAsk ? askKeepMs : this.goneMs))) {
         entries.delete(key);
         changed = true;
       }
+    }
+    const settledAsks = [...entries.entries()]
+      .filter(([, entry]) => (entry.text || entry.reply) && isRequestSettled(entry.state))
+      .sort((a, b) => a[1].at.localeCompare(b[1].at));
+    if (settledAsks.length > MAX_ASK_ENTRIES) {
+      for (const [key] of settledAsks.slice(0, settledAsks.length - MAX_ASK_ENTRIES)) entries.delete(key);
+      changed = true;
     }
     if (entries.size > MAX_ENTRIES) {
       const oldest = [...entries.entries()].sort((a, b) => Number(isRequestSettled(b[1].state)) - Number(isRequestSettled(a[1].state)) || a[1].stateAt.localeCompare(b[1].stateAt));

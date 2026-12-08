@@ -13,10 +13,12 @@ import {
   daemonApi,
   daemonChangelog,
   daemonSettings,
+  dismissedAfterStatus,
   folderOfHash,
   hashOfFolder,
   hashOfSettings,
   libraryHost,
+  runtimeCheckDue,
   runtimeUpdates,
   settingsOfHash,
   syncFolderHash,
@@ -193,10 +195,17 @@ describe('library page: daemon API', () => {
   });
 
   it("calls the settings routes with the table's methods: a read's query in the address, a write's JSON body", async () => {
-    const { fetcher, calls } = fakeFetch({ 'models.catalog': { models: [] }, 'types.enable': { ok: true }, 'runtime.check': { running: '0.23.0' } });
-    const settings = daemonSettings(fetcher);
+    const { fetcher, calls } = fakeFetch({
+      'models.catalog': { models: [] },
+      'types.enable': { ok: true },
+      'runtime.status': { running: '0.25.0' },
+      'runtime.check': { running: '0.25.0', check: { at: '2026-12-07T00:00:00Z', available: '0.25.1' } },
+    });
+    const seen: Array<[unknown, boolean]> = [];
+    const settings = daemonSettings(fetcher, (status, checked) => seen.push([status, checked]));
     assert.deepEqual(await settings.call('models.catalog', { query: { provider: 'work', refresh: '1' } }), { models: [] });
     await settings.call('types.enable', { body: { id: 'chart' } });
+    await settings.call('runtime.status');
     // A write without a body still sends one: the daemon reads JSON from every POST.
     await settings.call('runtime.check');
     assert.deepEqual(
@@ -204,12 +213,17 @@ describe('library page: daemon API', () => {
       [
         ['/api/open-artifacts.models.catalog?provider=work&refresh=1', 'GET'],
         ['/api/open-artifacts.types.enable', 'POST'],
+        ['/api/open-artifacts.runtime.status', 'GET'],
         ['/api/open-artifacts.runtime.check', 'POST'],
       ],
     );
     assert.equal(calls[0]?.init?.cache, 'no-store');
     assert.deepEqual(bodyOf(calls[1]!), { id: 'chart' });
-    assert.deepEqual(bodyOf(calls[2]!), {});
+    assert.deepEqual(bodyOf(calls[3]!), {});
+    assert.deepEqual(seen, [
+      [{ running: '0.25.0' }, false],
+      [{ running: '0.25.0', check: { at: '2026-12-07T00:00:00Z', available: '0.25.1' } }, true],
+    ]);
   });
 
   it("throws the daemon's words, and calls no route outside the table", async () => {
@@ -363,6 +377,23 @@ describe('library page: runtime update', () => {
     assert.notEqual(updates.getSnapshot(), first);
     assert.equal(updates.t('later'), 'home:updateLater');
     assert.equal(updates.t('done.restart'), 'home:updateDonePending');
+  });
+
+  it('asks for a check when none ran or the last one is older than a day, and unfolds a dismissed offer on an explicit check', () => {
+    const now = Date.parse('2026-12-07T12:00:00Z');
+    assert.equal(runtimeCheckDue(status({ check: null }), now), true);
+    assert.equal(runtimeCheckDue(status({ check: { at: '2026-12-07T00:00:00Z', available: null } }), now), false);
+    assert.equal(runtimeCheckDue(status({ check: { at: '2026-12-06T12:00:00Z', available: null } }), now), true);
+    assert.equal(runtimeCheckDue(status({ policy: { update: 'off', source: 'machine' }, check: null }), now), false);
+    assert.equal(runtimeCheckDue(status({ policy: { update: 'bundled', source: 'adapter' } as never, check: null }), now), false);
+
+    const offered = status({ running: '0.25.0', check: { at: '2026-12-07T01:33:12Z', available: '0.25.1' } });
+    // A passive status read keeps a folded offer of the same version folded, but unfolds for another version.
+    assert.equal(dismissedAfterStatus('0.25.1', offered, false), '0.25.1');
+    assert.equal(dismissedAfterStatus('0.25.0', offered, false), '');
+    // An explicit Check for updates unfolds even the version that was folded earlier.
+    assert.equal(dismissedAfterStatus('0.25.1', offered, true), '');
+    assert.equal(dismissedAfterStatus('0.25.1', status({ check: { at: '2026-12-07T01:33:12Z', available: null } }), true), '0.25.1');
   });
 });
 

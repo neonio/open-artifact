@@ -315,6 +315,26 @@ describe('the page report (chrome protocol)', async () => {
     assert.ok(exportEntries({ hasContent: false, formats: [{ format: 'pdf' }] }).every((r) => r.disabled));
   });
 
+  it('gives a variant its own description, else the format\'s', () => {
+    const report = normalizeReport({
+      formats: [{
+        format: 'pptx',
+        label: 'PowerPoint',
+        description: 'Editable slides',
+        variants: [{ id: 'current', label: 'Current fonts' }, { id: 'pictures', label: 'Slides as pictures', description: ' Each slide as one picture\u0007 ' }, { id: 'long', description: 'x'.repeat(300) }],
+      }],
+    });
+    assert.equal(report.formats?.[0]?.variants?.[1]?.description, 'Each slide as one picture');
+    assert.equal(report.formats?.[0]?.variants?.[2]?.description?.length, 160);
+    assert.deepEqual(
+      exportEntries(report).slice(0, 2).map((r) => [r.label, r.description]),
+      [
+        ['PowerPoint · Current fonts', 'Editable slides'],
+        ['PowerPoint · Slides as pictures', 'Each slide as one picture'],
+      ],
+    );
+  });
+
   it('shows the print dialog row as PDF, with no download arrow', () => {
     const [row] = exportEntries(normalizeReport({ formats: [{ format: 'print' }] }));
     assert.deepEqual([row?.label, row?.prints, row?.more, row?.kind], ['PDF', true, false, 'PDF print']);

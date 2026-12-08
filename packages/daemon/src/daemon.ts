@@ -28,6 +28,14 @@ import {
   currentArtifactsUrl,
   withLegacyMarker,
   LIBRARY_ROUTES,
+  MCP_MODERN_ERRORS,
+  MCP_PROTOCOL_VERSIONS,
+  McpEventsError,
+  eventsRequest,
+  mcpError,
+  modernHeaderMismatch,
+  modernHttpStatus,
+  requestEra,
   WEB_SHARE_ROUTES,
   SITES_ROUTES,
   SHARES_ROUTES,
@@ -92,6 +100,7 @@ import {
   type TypesProject,
   type TypesResponse,
   type TypesSitesResponse,
+  type WakePayload,
   THIRD_PARTY_NOTICE,
   type ConfigSetRequest,
   type DesktopSettings,
@@ -133,11 +142,15 @@ import { LinkHub } from './link.ts';
 import { WebShareHub } from './web-share.ts';
 import { SiteRegistry } from './sites.ts';
 import { Shares } from './shares.ts';
-import { callerFromRequest, handleMcp, uiFromRequest, type McpMessage, type McpReply } from './mcp.ts';
-import { nudgeReady, nudgeSession } from './nudge.ts';
+import { callerFromRequest, handleMcp, namesSession, uiFromRequest, type McpMessage, type McpReply } from './mcp.ts';
+import { McpEventsHub } from './mcp-events.ts';
+import { nudgeableSession, nudgeReady, nudgeSession } from './nudge.ts';
 import { startOf } from './harness-profiles.ts';
 import { profileSessionModels, profileStarterHarness, profileStarters, startProfileSession } from './session-starter.ts';
 import { HostStarters, hostStarterOf } from './host-starters.ts';
+import { openPageInOrca } from './orca-open.ts';
+import { OrcaKindProbe, orcaPaneKey } from './orca-cli.ts';
+import { OrcaWaker, type OrcaWakerOptions } from './orca-wake.ts';
 import { HOME_HARNESS, Ownership, ownerGoneMs } from './ownership.ts';
 import { ensureDir, expandHome, files, homeResolution, inside, openArtifactsHome, readJson, realInside, writeJson } from './paths.ts';
 import { ACTION_CALL_MS, TypeServers } from './servers.ts';
@@ -552,12 +565,27 @@ export interface DaemonOptions {
    * connected): true when it was started. `null` never does. Default {@link systemLaunchDesktop}.
    */
   launchDesktop?: ((url: string) => Promise<boolean>) | null;
+  /**
+   * Shows an agent's page in the Orca workspace that holds the session's folder (`workspace`), when the browser step
+   * did not open it (no screen here, or `$OPEN_ARTIFACTS_BROWSER` `orca`): true when it was shown. `null` never does.
+   * Default {@link openPageInOrca}.
+   */
+  openInOrca?: ((workspace: string, url: string) => Promise<boolean>) | null;
   /** How long a closed `sample` consent dialog keeps an artifact from asking again, ms (tests). Default 30 s. */
   sampleConsentCooldownMs?: number;
+  /** The bounds of an MCP event stream's heartbeat, ms (tests). Default `EVENT_HEARTBEAT` (`mcp-events.ts`). */
+  mcpEventsHeartbeat?: { minMs: number; maxMs: number; defaultMs: number };
   /** The agent apps' command lines that can answer pages' model calls (tests). Default: the profiles' `generate`. */
   harnessCli?: () => Promise<CliSource[]>;
   /** The agents of the apps that host several (Paseo, Orca) the daemon can start a session of (default: the real ones). */
   hostStarters?: HostStarters;
+  /**
+   * Waking idle agents in Orca terminals (`orca-wake.ts`), over the real Orca, screen and clock (tests): Orca's command
+   * line and how it runs, whether this computer has a screen, timers and timings.
+   */
+  orcaWake?: Pick<OrcaWakerOptions, 'program' | 'run' | 'env' | 'screen' | 'now' | 'setTimer' | 'clearTimer' | 'timing'>;
+  /** Wakes an idle session by its harness profile's `nudge` (tests). Default {@link nudgeSession}. */
+  nudge?: (target: SessionRef, payload: WakePayload) => void;
 }
 
 /** A resolved artifact page. */
@@ -609,10 +637,17 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   /** The library's folders (`folders.json`): how the person organizes the library. */
   readonly folders: FolderStore;
   readonly inbox: Inbox;
+  /** MCP clients' event streams and polls, and the logs of what they took (`mcp-events.ts`). */
+  readonly mcpEvents: McpEventsHub;
   /** Where what pages sent to the agent stands, by request (`requests.ts`). */
   readonly requests: RequestLedger;
   /** The session keys whose harness runs a hook when the agent stops: the daemon hears those sessions' turns end. */
+  /** Sessions that have run a `Stop` hook, by key: their turns end there, not when an artifact's page goes quiet. */
   private readonly stopHooks = new Set<string>();
+  /** Whether the caller supplied a custom `nudge` callback (tests). */
+  private readonly customNudge: boolean;
+  /** Short-lived cache of `nudgeReady(harness)` so listing many artifacts checks an app's hub/command at most every 2 s. */
+  private readonly nudgeChecks = new Map<string, { at: number; ok: boolean }>();
   readonly wake: WakeRouter;
   readonly servers: TypeServers;
   readonly tools: Tools;
@@ -641,6 +676,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   readonly mcpSampling = new McpSampling();
   /** The agents of Paseo and Orca that can start a session for an artifact (`host:<host>:<agent>`, host-starters.ts). */
   readonly hostStarters: HostStarters;
+  /** Wakes idle agents in Orca terminals by typing a line, where no Orca plugin does (`orca-wake.ts`). */
+  readonly orcaWaker: OrcaWaker;
+  /** Which Orca the sessions' Orca terminals belong to: a server, seen from a paired desktop, or the app here. */
+  readonly orcaKind: OrcaKindProbe;
   /** Tool calls running now (a runtime switch waits for none). */
   private toolCalls = 0;
   readonly shellDir: string;
@@ -739,7 +778,16 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.requests = new RequestLedger({
       goneMs: ownerGoneMs,
       changed: (artifactId, entry) => {
-        this.broadcast({ type: 'request/state', artifactId, id: entry.id, kind: entry.kind, state: entry.state });
+        this.broadcast({
+          type: 'request/state',
+          artifactId,
+          id: entry.id,
+          kind: entry.kind,
+          state: entry.state,
+          at: entry.at,
+          ...(entry.text ? { text: entry.text } : {}),
+          ...(entry.reply ? { reply: entry.reply, ...(entry.repliedAt ? { repliedAt: entry.repliedAt } : {}) } : {}),
+        });
         // One a site sent here: its pages read where it stands from the site, which is told.
         if (entry.origin) this.link?.requestState(entry.origin, artifactId, entry);
       },
@@ -762,6 +810,35 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     });
     // What the ledger says waits and no inbox holds went nowhere while the daemon was down.
     this.requests.reconcile(this.inbox.all());
+    this.mcpEvents = new McpEventsHub({
+      inbox: this.inbox,
+      ownerOf: (id) => this.store.get(id)?.owner ?? null,
+      logLine: log,
+      ...(options.mcpEventsHeartbeat ? { heartbeat: options.mcpEventsHeartbeat } : {}),
+    });
+    const orcaCli = options.orcaWake ?? {};
+    this.orcaKind = new OrcaKindProbe({
+      ...(orcaCli.program ? { program: orcaCli.program } : {}),
+      ...(orcaCli.run ? { run: orcaCli.run } : {}),
+      ...(orcaCli.env ? { env: orcaCli.env } : {}),
+      ...(orcaCli.now ? { now: orcaCli.now } : {}),
+      log,
+    });
+    this.orcaWaker = new OrcaWaker({
+      ...orcaCli,
+      settings: () => this.settings.orca,
+      server: () => this.orcaKind.known() === 'server',
+      // The hub is made below; it is there before any wake.
+      paneOf: (target) => this.harnesses?.orcaPaneOf(target) ?? null,
+      workspaceOf: (target) => this.harnesses?.workspaceOf(target) ?? target.workspace,
+      waiting: (target) => {
+        const key = sessionKeyOf(target);
+        return key ? this.inbox.count(key) : 0;
+      },
+      log,
+    });
+    this.customNudge = !!options.nudge;
+    const nudge = options.nudge ?? ((target: SessionRef, payload: WakePayload) => void nudgeSession(target, payload.artifact, { log }));
     this.wake = new WakeRouter({
       store: this.store,
       inbox: this.inbox,
@@ -770,7 +847,17 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       viewUrl: (id) => this.viewUrl(id),
       log,
       emit: (event) => this.broadcast(event),
-      nudge: (target, payload) => void nudgeSession(target, payload.artifact, { log }),
+      // A session in an Orca terminal, where nothing else starts its turn: a line typed there does, instead of its
+      // profile's nudge (Codex's `codex queue` included), as the Orca plugin does where it runs.
+      nudge: (target, payload) => {
+        if (this.orcaWaker.claims(target)) {
+          this.orcaWaker.add(target, payload);
+          return true;
+        }
+        const ok = this.wakesSession(target);
+        nudge(target, payload);
+        return ok;
+      },
       delivered: (session, artifactId) => this.harnesses?.touch(session, artifactId, 'wake'),
       routeUnowned: process.env.OPEN_ARTIFACTS_HIDE_ASK === '1',
       claimed: (artifactId, owner) => {
@@ -935,6 +1022,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         },
       }),
       touched: (caller, id) => this.harnesses?.touch(caller, id),
+      replyRequest: (id, threadId, text, opts) => this.requests.reply(id, threadId, text, opts)?.id ?? null,
       handOff: (id, owner, how) => this.wake.handOff(id, owner, how),
       importShared: async (source, how) => {
         const copy = await fetchLinkedCopy(source);
@@ -993,6 +1081,11 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       browse,
       openInDesktop: () => this.settings.openInDesktop === true,
       launchDesktop: options.launchDesktop === undefined ? systemLaunchDesktop : options.launchDesktop,
+      openInOrca: options.openInOrca === undefined ? (workspace, url) => openPageInOrca({ workspace, viewUrl: url }, { log }) : options.openInOrca,
+      orcaServer: async (ref) => {
+        const folder = this.harnesses?.workspaceOf(ref) ?? ref.workspace;
+        return (await this.orcaKind.read(folder && isAbsolute(folder) && existsSync(folder) ? folder : undefined)) === 'server';
+      },
       openArtifacts: async (url, caller) => {
         const result = await this.tools.call('Artifact', { action: 'open', url }, caller);
         if (result.error) throw new OpenArtifactsError(result.error.code, result.error.message);
@@ -1333,10 +1426,10 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         return refusal ? { code: refusal.code, message: refusal.message, ...(refusal.fix ? { fix: refusal.fix } : {}) } : null;
       },
     });
-    this.tools.call = async (name, args, caller) => {
+    this.tools.call = async (name, args, caller, options) => {
       this.toolCalls += 1;
       try {
-        return await guard.call(name, args, caller, call);
+        return await guard.call(name, args, caller, options ? (n, a, c) => call(n, a, c, options) : call);
       } finally {
         this.toolCalls -= 1;
       }
@@ -1394,7 +1487,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     try {
       await this.openPage(record);
       const shown = await this.harnesses.show(caller, { url: artifactUrl(id), view_url: this.viewUrl(id), title: record.title });
-      this.log(`opened ${id} after the first write${shown === 'browser' ? ' in the browser' : shown === 'desktop' ? ' in Open Artifacts Desktop' : shown ? '' : ': the app did not show it'}`);
+      this.log(`opened ${id} after the first write${shown === 'browser' ? ' in the browser' : shown === 'desktop' ? ' in Open Artifacts Desktop' : shown === 'orca' ? ' in Orca' : shown ? '' : ': the app did not show it'}`);
     } catch (error) {
       this.log(`opening ${id} after the first write failed: ${(error as Error)?.message ?? error}`);
     }
@@ -1445,6 +1538,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     this.closed = true;
     clearInterval(this.timer);
     this.runtime.close();
+    this.orcaWaker.stop();
     this.servers.closeAll();
     for (const id of [...this.watchers.keys()]) this.unwatch(id);
     for (const stop of [...this.pendingOpens.values()]) stop();
@@ -1455,6 +1549,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     for (const client of this.typeEventClients) client.res.end();
     this.harnesses.close();
     this.mcpSampling.close();
+    this.mcpEvents.closeAll();
     this.models.close();
     void this.pageMcp.close();
     for (const res of this.eventClients) res.end();
@@ -2151,10 +2246,25 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     return take;
   }
 
+  /** Whether the daemon can start a turn in an unattached `target` session now (Orca terminal or profile `nudge`). */
+  private wakesSession(target: SessionRef | null | undefined): boolean {
+    if (!target) return false;
+    if (this.orcaWaker.claims(target)) return true;
+    if (this.customNudge) return !!target.session;
+    if (!nudgeableSession(target.session)) return false;
+    const now = Date.now();
+    const cached = this.nudgeChecks.get(target.harness);
+    if (cached && now - cached.at < 2_000) return cached.ok;
+    const ok = nudgeReady(target.harness);
+    this.nudgeChecks.set(target.harness, { at: now, ok });
+    return ok;
+  }
+
   /** One artifact as lists show it. */
   artifactView(record: ArtifactRecord): ArtifactView {
     const type = this.typeOf(record);
     const live = this.harnesses.statusOf(record.owner);
+    const wakes = !live.live && this.wakesSession(record.owner);
     return {
       id: record.id,
       url: artifactUrl(record.id),
@@ -2170,7 +2280,14 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       view_url: this.viewUrl(record.id),
       page_url: this.pages.get(record.id)?.page_url ?? this.viewUrl(record.id),
       owner: record.owner
-        ? { harness: record.owner.harness, session: record.owner.session, workspace: record.owner.workspace, ...live, working: this.harnesses.workingOn(record.owner, record.id) }
+        ? {
+            harness: record.owner.harness,
+            session: record.owner.session,
+            workspace: record.owner.workspace,
+            ...live,
+            working: this.harnesses.workingOn(record.owner, record.id),
+            ...(wakes ? { wakes: true } : {}),
+          }
         : null,
       pinned: !!record.pinnedAt,
       createdAt: record.createdAt,
@@ -2756,7 +2873,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       agentName: this.agentNameOf(record),
       wakesIdle: this.harnesses.wakesIdle(record.owner?.harness),
       waiting: this.requests.waitingCount(record.id),
-      requests: this.requests.of(record.id),
+      requests: this.requests.of(record.id, { summary: true }),
     };
   }
 
@@ -2837,7 +2954,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         ];
         const result = (await Promise.all(waits)).at(-1)!;
         const status: WakeStatus =
-          result.via === 'live' ? (result.status === 'resumed' ? 'resumed' : result.status === 'failed' ? 'failed' : 'delivered') : result.via === 'wait' ? 'delivered' : result.via === 'inbox' ? 'inbox' : 'failed';
+          result.via === 'live' ? (result.status === 'resumed' ? 'resumed' : result.status === 'failed' ? 'failed' : 'delivered') : result.via === 'wait' || result.via === 'events' ? 'delivered' : result.via === 'inbox' ? 'inbox' : 'failed';
         // Drafted stays `delivered` for pages older than the field; `drafted` lets a newer one say so.
         const answer: TypeApiWakeResult = {
           status,
@@ -4151,17 +4268,36 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       case 'hook': {
         // A harness hook (`open-artifacts hook <event>`): remember the session and its processes, hand it what waited
         // (unless `take: false`: a later hook of the same turn hands it over).
-        const body = await readJsonBody<{ harness: string; session: string; workspace: string; pids: number[]; take?: boolean; event?: string }>(req);
+        const body = await readJsonBody<{
+          harness: string;
+          session: string;
+          workspace: string;
+          pids: number[];
+          take?: boolean;
+          event?: string;
+          orca?: { pane?: unknown };
+          reply?: unknown;
+        }>(req);
         const ref: SessionRef = { harness: String(body.harness ?? 'mcp'), session: body.session || null, workspace: body.workspace || null };
         for (const pid of Array.isArray(body.pids) ? body.pids : []) this.harnesses.registerPid(Number(pid), ref);
-        this.harnesses.remember(ref);
+        // The Orca pane the agent runs in (`ORCA_PANE_KEY`), where a line wakes it (`orca-wake.ts`); a hook that names
+        // none says the session is not in Orca now.
+        const pane = orcaPaneKey(body.orca && typeof body.orca === 'object' ? body.orca.pane : null);
+        this.harnesses.remember(ref, { orca: pane ? { pane } : null });
+        // Learn now which Orca that is (a server's person is elsewhere), before a page or a message needs it.
+        if (pane) void this.orcaKind.read(ref.workspace && isAbsolute(ref.workspace) && existsSync(ref.workspace) ? ref.workspace : undefined);
         const keys = [sessionKeyOf(ref), sessionKeyOf({ harness: ref.harness, session: null, workspace: ref.workspace })].filter((k): k is string => !!k);
+        // Start or refresh the hook turn before taking the inbox so wakes taken here mark their artifacts at work.
+        if (body.event === 'UserPromptSubmit' || (body.event === 'Stop' && body.take !== false)) this.harnesses.hookRunning(keys);
         const messages = body.take === false ? [] : [...new Set(keys)].flatMap((key) => this.inbox.take(key)).map((m) => m.text);
         // The hook that runs when the agent stops, with nothing to hand over: the session's turn ended, and what it
         // took is done. One that hands messages over continues the turn with them.
         if (body.event === 'Stop') {
           for (const key of keys) this.stopHooks.add(key);
-          if (!messages.length) this.requests.turnEnded(keys);
+          if (!messages.length) {
+            this.requests.turnEnded(keys, typeof body.reply === 'string' ? body.reply : null);
+            this.harnesses.hookStopped(keys);
+          }
         }
         return sendJson(res, 200, { messages });
       }
@@ -4425,6 +4561,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       return;
     }
     body = Array.isArray(body) ? messages : messages[0]!;
+    // Revision 2026-07-28: one request per POST, its headers checked against it, and no session.
+    if (!Array.isArray(body) && requestEra(body, MCP_PROTOCOL_VERSIONS).era === 'modern') return this.mcpModern(req, res, body, ui);
     let sampling: string | null = null;
     const one = (message: McpMessage): Promise<McpReply | null> => {
       const caller = callerFromRequest(req, this.harnesses, message?.params?._meta);
@@ -4441,6 +4579,72 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     // A client that samples gets its own session, for its stream; the others share one.
     if (out) return sendJson(res, 200, out, { 'Mcp-Session-Id': sampling ?? (this.mcpSampling.knows(mcpSession) ? mcpSession! : 'open-artifacts') });
     res.writeHead(202).end();
+  }
+
+  /**
+   * A request of revision 2026-07-28 (it names it in `_meta`): its `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`
+   * headers must match its body (`400`, `-32020`); it gets no `Mcp-Session-Id`; an unknown method is `404`. An
+   * `events/stream` is answered with a stream of its own ({@link mcpEventStream}).
+   */
+  private async mcpModern(req: IncomingMessage, res: ServerResponse, message: McpMessage, ui: boolean): Promise<void> {
+    const header = (name: string): string | undefined => {
+      const value = req.headers[name];
+      return Array.isArray(value) ? value[0] : value;
+    };
+    const mismatch = modernHeaderMismatch(message, header);
+    if (mismatch) return sendJson(res, 400, mcpError(MCP_MODERN_ERRORS.headerMismatch, mismatch, message.id ?? null));
+    if (message.method === 'events/stream' && message.id !== undefined && message.id !== null) {
+      // An unsupported revision is answered by serveMcp (-32022), as for any other method.
+      const era = requestEra(message, MCP_PROTOCOL_VERSIONS);
+      if (era.era === 'modern' && era.supported) return this.mcpEventStream(req, res, message);
+    }
+    const caller = callerFromRequest(req, this.harnesses, message.params?._meta);
+    const out = await handleMcp(message, { tools: this.tools, caller, version: VERSION, workspaceOf: (ref) => this.harnesses.workspaceOf(ref), ui, origin: this.origin, events: this.mcpEvents });
+    if (!out) {
+      res.writeHead(202).end();
+      return;
+    }
+    sendJson(res, modernHttpStatus(out), out);
+  }
+
+  /**
+   * `events/stream`: a `text/event-stream` answer, one JSON-RPC message per `data:` frame, open until the client closes
+   * it (its cancellation) or the daemon stops (the final result is sent then). A request the hub refuses (an unknown
+   * event, arguments, no session) is answered with its error as JSON, and no stream.
+   */
+  private mcpEventStream(req: IncomingMessage, res: ServerResponse, message: McpMessage): void {
+    const meta = message.params?._meta ?? {};
+    const find = (): SessionRef => {
+      const ref = callerFromRequest(req, this.harnesses, meta);
+      if (!ref.workspace) ref.workspace = this.harnesses.workspaceOf(ref) ?? null;
+      return ref;
+    };
+    let started = false;
+    const sink = {
+      send: (frame: Record<string, unknown>): boolean => {
+        if (res.writableEnded || res.destroyed) return false;
+        if (!started) {
+          started = true;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        }
+        res.write(`data: ${JSON.stringify(frame)}\n\n`);
+        return true;
+      },
+      end: (): void => {
+        if (!res.writableEnded) res.end();
+      },
+    };
+    let close: (() => void) | null = null;
+    try {
+      const request = eventsRequest(message.params, this.mcpEvents.types(), 'push');
+      close = this.mcpEvents.stream({ ref: find(), ...(namesSession(req, meta) ? {} : { again: find }) }, message.id!, request, sink);
+    } catch (error) {
+      if (!(error instanceof McpEventsError)) throw error;
+      const refused = mcpError(error.code, error.message, message.id ?? null, error.data);
+      return sendJson(res, modernHttpStatus(refused), refused);
+    }
+    // The client closed it: its cancellation (Streamable HTTP has no other).
+    res.on('close', () => close?.());
   }
 
   // ---- upgrades ---------------------------------------------------------------------------------------------------

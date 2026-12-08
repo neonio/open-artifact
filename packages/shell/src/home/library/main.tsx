@@ -26,6 +26,7 @@ import { createRoot } from 'react-dom/client';
 import { hostsForHellos } from '../../lib/host-origins.ts';
 import { locale, t as homeWords, type MessageKey } from '../../lib/i18n.ts';
 import {
+  adoptRuntimeStatus,
   closeRuntimeUpdate,
   laterRuntimeUpdate,
   loadRuntimeStatus,
@@ -79,7 +80,7 @@ async function copyText(text: string): Promise<void> {
 }
 
 const api = daemonApi(undefined, () => app);
-const settings = daemonSettings();
+const settings = daemonSettings(undefined, adoptRuntimeStatus);
 const store = createPageStore({
   api,
   t,
@@ -173,6 +174,9 @@ syncFolderHash(store, browserAddress(window));
 
 injectStyles('open-artifacts-library/page.css', TOKEN_CSS + PAGE_CSS + UPDATE_CSS);
 void loadRuntimeStatus();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void loadRuntimeStatus();
+});
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Page />

@@ -906,12 +906,16 @@ export class Catalog {
     return rows.map(toArtifact);
   }
 
-  /** Deletes an artifact's record with its grants, links, guests, pins, outbox entries and what MCP agents saw of it (its files are the caller's). */
+  /**
+   * Deletes an artifact's record with its grants, links, guests, pins, outbox entries (and the webhook deliveries of
+   * them still to make) and what MCP agents saw of it (its files are the caller's).
+   */
   async deleteArtifact(id: string): Promise<void> {
     await this.driver.batch([
       { sql: 'DELETE FROM guests WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM links WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM grants WHERE artifact_id = ?', params: [id] },
+      { sql: 'DELETE FROM mcp_event_deliveries WHERE outbox_id IN (SELECT id FROM outbox WHERE artifact_id = ?)', params: [id] },
       { sql: 'DELETE FROM outbox WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM request_states WHERE artifact_id = ?', params: [id] },
       { sql: 'DELETE FROM pins WHERE artifact_id = ?', params: [id] },
@@ -2026,14 +2030,16 @@ export class Catalog {
 
   /**
    * {@link claimOutbox} with `mcp` for several rows in one statement: the ids this caller took (each is gone for every
-   * other taker), in no particular order.
+   * other taker), in no particular order. `events`: an MCP connection takes them as events, and the same statement
+   * records which agent token took them and in which claim (`events_token`, `events_seq`), so the rows are that
+   * connection's event log from the moment they are taken.
    */
-  async claimOutboxForMcp(ids: readonly number[], toUser: string): Promise<number[]> {
+  async claimOutboxForMcp(ids: readonly number[], toUser: string, events?: { token: string; seq: number }): Promise<number[]> {
     if (ids.length === 0) return [];
     const now = this.#iso();
     const rows = await this.driver.all<{ id: number }>(
-      'UPDATE outbox SET delivered_at = ?, acked_at = ? WHERE to_user = ? AND delivered_at IS NULL AND acked_at IS NULL AND id IN (SELECT value FROM json_each(?)) RETURNING id',
-      [now, now, toUser, JSON.stringify([...ids])],
+      `UPDATE outbox SET delivered_at = ?, acked_at = ?${events ? ', events_token = ?, events_seq = ?' : ''} WHERE to_user = ? AND delivered_at IS NULL AND acked_at IS NULL AND id IN (SELECT value FROM json_each(?)) RETURNING id`,
+      [now, now, ...(events ? [events.token, events.seq] : []), toUser, JSON.stringify([...ids])],
     );
     const took = rows.map((row) => Number(row.id));
     if (took.length) await this.driver.run(`UPDATE request_states SET state = 'taken', state_at = ?, taker = 'mcp' WHERE state = 'waiting' AND outbox_id IN (${placeholders(took.length)})`, [now, ...took]);

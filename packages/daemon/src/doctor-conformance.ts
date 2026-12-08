@@ -376,7 +376,7 @@ const openStep: DoctorCheck = {
       const ms = Date.now() - started;
       if (result.opened && !result.opened_in) found.push({ status: 'ok', message: `Conformance open: host.open answered opened in ${ms} ms` });
       else if (ms >= 29_000) found.push({ status: 'fail', message: `Conformance open: host.open did not answer within the daemon's 30 s`, fix: 'Answer host.open at once ({opened: true} once the page is shown, or {opened: false}); show the page after answering.' });
-      else found.push({ status: 'warn', message: `Conformance open: host.open answered not opened in ${ms} ms${result.opened_in === 'browser' ? ' (the daemon opened the browser instead)' : result.opened_in === 'desktop' ? ' (the daemon handed it to Open Artifacts Desktop instead)' : ''}`, fix: 'Answer {opened: true} when the host shows the page; not opened is right only when the person declined.' });
+      else found.push({ status: 'warn', message: `Conformance open: host.open answered not opened in ${ms} ms${result.opened_in === 'browser' ? ' (the daemon opened the browser instead)' : result.opened_in === 'desktop' ? ' (the daemon handed it to Open Artifacts Desktop instead)' : result.opened_in === 'orca' ? ' (the daemon opened it in Orca instead)' : ''}`, fix: 'Answer {opened: true} when the host shows the page; not opened is right only when the person declined.' });
     } catch (error) {
       found.push({ status: 'fail', message: `Conformance open: ${message(error)}`, fix: 'Answer host.open within 30 s.' });
     }

@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -168,17 +169,64 @@ describe('resolveHome: the home before 0.23 moved once, or kept', () => {
     assert.equal(readFileSync(join(fresh, 'settings.json'), 'utf8'), 'new\n');
   });
 
+  it('seeing the same directory at both paths during a rename selects the new path', ({ mock }) => {
+    const { user, fresh, old } = userFolder();
+    library(old);
+    const directory = lstatSync(old, { bigint: true });
+    fs.renameSync(old, fresh);
+    const stat = fs.lstatSync;
+    const intercepted = mock.method(fs, 'lstatSync', (path: Parameters<typeof stat>[0]) =>
+      path === old ? directory : stat(path, { bigint: true }),
+    );
+    syncBuiltinESMExports();
+    try {
+      assert.equal(resolveHome({ userHome: user, env: {} }), fresh);
+    } finally {
+      intercepted.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('the old home is a link to a folder elsewhere (the person put it there): moved too, and still leads there', () => {
     const { user, fresh, old } = userFolder();
     const elsewhere = join(user, 'Dropbox', 'oa');
     library(elsewhere, 'kept elsewhere\n');
     mkdirSync(join(user, '.agents'));
-    symlinkSync(elsewhere, old, process.platform === 'win32' ? 'junction' : 'dir');
+    const linkTarget = process.platform === 'win32' ? elsewhere : '../Dropbox/oa';
+    symlinkSync(linkTarget, old, process.platform === 'win32' ? 'junction' : 'dir');
     const found = resolveHomeDetail({ userHome: user, env: {}, cache: false });
     assert.equal(found.choice, 'moved');
     assert.equal(realpathSync(fresh), realpathSync(elsewhere));
     assert.equal(realpathSync(old), realpathSync(elsewhere));
+    if (process.platform !== 'win32') assert.equal(readlinkSync(old), linkTarget);
     assert.equal(readFileSync(join(fresh, 'settings.json'), 'utf8'), 'kept elsewhere\n');
+  });
+
+  it('a competing move cannot replace a linked home with a link to itself', { skip: process.platform === 'win32' ? 'POSIX can replace an existing symlink with rename' : false }, ({ mock }) => {
+    const { user, fresh, old } = userFolder();
+    const elsewhere = join(user, 'library');
+    library(elsewhere);
+    mkdirSync(join(user, '.agents'));
+    symlinkSync(elsewhere, old, 'dir');
+    const stat = fs.statSync;
+    const intercepted = mock.method(fs, 'statSync', (path: Parameters<typeof stat>[0]) => {
+      const result = stat(path, { bigint: true });
+      if (path === old && !existsSync(fresh)) {
+        // Another process completes its move just after the current one sees the old link.
+        fs.renameSync(old, fresh);
+        symlinkSync(fresh, old, 'dir');
+      }
+      return result;
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(resolveHome({ userHome: user, env: {} }), fresh);
+      assert.equal(realpathSync(fresh), elsewhere);
+      assert.equal(realpathSync(old), elsewhere);
+    } finally {
+      intercepted.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('the old home cannot be moved: it is used this time, with a note and a fix', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'needs a folder its user cannot write to' : false }, () => {
@@ -208,6 +256,32 @@ describe('resolveHome: the home before 0.23 moved once, or kept', () => {
     rmSync(fresh, { recursive: true });
     assert.equal(resolveHomeDetail({ userHome: user, env: {} }), first);
     assert.equal(resolveHome({ userHome: user, env: {} }), fresh);
+  });
+
+  it('retries when a rename reports contention before the destination is visible', ({ mock }) => {
+    const { user, fresh, old } = userFolder();
+    library(old);
+    const rename = fs.renameSync;
+    const errors = ['EEXIST', 'EBUSY'];
+    const intercepted = mock.method(fs, 'renameSync', (from: string, to: string) => {
+      if (from === old && to === fresh) {
+        const code = errors.shift();
+        if (code) throw Object.assign(new Error(code), { code });
+      }
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      const found = resolveHomeDetail({ userHome: user, env: {} });
+      assert.equal(found.choice, 'moved', found.note);
+      assert.equal(found.path, fresh);
+      assert.equal(intercepted.mock.calls.filter(({ arguments: [from, to] }) => from === old && to === fresh).length, 3);
+      assert.equal(realpathSync(old), realpathSync(fresh));
+      assert.equal(readFileSync(join(fresh, 'settings.json'), 'utf8'), 'library\n');
+    } finally {
+      intercepted.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('several processes at once: every one gets the new home, the library moved once', async () => {

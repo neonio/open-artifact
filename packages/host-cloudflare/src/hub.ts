@@ -15,6 +15,11 @@
  *   the user's outbox rows, with the core's own delivery (the atomic `claimOutbox` of a wake, redelivery of what was
  *   not acknowledged, every open connection of a user pumped on each `outbox` event). The same heartbeat ends a
  *   stream whose daemon left.
+ * - An MCP connection's event stream (`POST /mcp` of an `events/stream`, while `OA_MCP_EVENTS` offers push; the core's
+ *   `mcpEventStreamHandler`) is served here too, for the same reason: the Worker forwards it, the hub checks the token
+ *   and the request, and takes the connection's feedback from the D1 outbox whenever it hears the user's `outbox`
+ *   event, never on a timer. The same heartbeat ends a stream whose client left; the stream's own heartbeat
+ *   notifications (at the interval it granted) carry where it stands.
  * - The outbox feed (`startLinkFeed`): people's edits (`artifact-touched`, `artifact-changed`) become outbox rows for
  *   a linked owner, as in the Node host. The Link's own pushes carry the author `agent` and are not fed back.
  * - A presence registry (`POST /presence`, `GET /presence?user=&room=`): which users have an agent connected over Link
@@ -41,9 +46,19 @@
  *   user's request makes one call, and no Worker invocation makes more calls than its plan allows. A room that is not
  *   running is never woken for it.
  *
+ * - Webhook delivery of MCP feedback events (while `OA_MCP_EVENTS` names `webhook`; the core's `McpWebhooks`): the
+ *   Worker answers `events/subscribe`, and the hub makes the deliveries. A user's `outbox` event (a new wake, a
+ *   subscription made) is written to the hub's SQLite (the users to run for, and the run due now) and the alarm set;
+ *   the alarm runs delivery for them, at most {@link WEBHOOK_POSTS_PER_ALARM} POSTs, and keeps when the next delivery
+ *   is due (a retry) as the alarm's next time, the earlier of that and the refresh queue's. The hourly cron asks for a
+ *   sweep (`POST /webhooks/sweep`): expired subscriptions removed, and a run for everyone. The deliveries' own state is
+ *   all in D1, so an evicted hub or a run cut short loses nothing: a delivery held by an attempt is due again after
+ *   its lease.
+ *
  * Eviction or a redeploy ends the hub's instance: its streams close, and browsers' `EventSource` reconnects (the
  * Library then reads its list again, as after any reconnect). Nothing is lost that matters: wakes are in the D1 outbox,
- * the presence registry refills as Links reconnect (a Link whose stream closed reconnects too).
+ * the presence registry refills as Links reconnect (a Link whose stream closed reconnects too), and an MCP client
+ * opens its event stream again with its cursor.
  */
 
 import { LINK_API_PREFIX, LINK_ROUTES } from '@openartifactsai/protocol';
@@ -57,12 +72,19 @@ import {
   errorResponse,
   httpError,
   linkApiRoutes,
+  MCP_PATH,
+  McpWebhooks,
+  WEBHOOK_LEASE_MS,
+  WEBHOOK_RUN_RETRY_MS,
+  mcpEventStreamHandler,
   startLinkFeed,
   type EventStreamCtx,
   type HostConfig,
   type HostEventMap,
   type HostEventName,
   type LinkServices,
+  type McpConfig,
+  type WebhookFetch,
 } from '@openartifactsai/host';
 import type { FetchStub } from './room-calls.ts';
 import type { HubLink } from './room-host.ts';
@@ -88,6 +110,12 @@ export const REFRESH_TIMEOUT_MS = 10_000;
 /** The hub's tables: the live rooms, and the refreshes still to make. */
 export const LIVE_ROOMS_TABLE = 'oa_live_rooms';
 export const REFRESH_QUEUE_TABLE = 'oa_refresh_queue';
+/** The hub's tables for webhook delivery: the users whose subscriptions a run is wanted for (`*`: everyone), and when it is due. */
+export const WEBHOOK_USERS_TABLE = 'oa_webhook_users';
+export const HUB_DUE_TABLE = 'oa_hub_due';
+/** Most webhook POSTs one alarm makes (each is a subrequest); more due set the alarm again at once. */
+export const WEBHOOK_POSTS_PER_ALARM = 10;
+
 /** Ids bound in one statement (the platform's limit on bound parameters is 100). */
 const IDS_PER_QUERY = 90;
 
@@ -109,6 +137,8 @@ export interface SiteHubOptions {
   heartbeatMs?: number;
   /** The host's version (the Link routes' services). */
   version?: string;
+  /** Remote MCP's settings: with events that offer push, the hub serves MCP event streams (`POST /mcp`). */
+  mcp?: McpConfig;
   /** Run the outbox feed of people's edits (default true). */
   linkFeed?: boolean;
   /** Tells an artifact's room that its owner's agent came or went (the product: the room's `agent-changed` call). */
@@ -118,14 +148,17 @@ export interface SiteHubOptions {
   /** Tells an artifact's room that its published type changed (the product: the room's `type-changed` call). */
   notifyType?: (artifactId: string, type: string) => Promise<unknown>;
   /**
-   * The hub object's storage: the live rooms and the refresh queue are kept there, worked by its alarm. Absent (tests):
-   * both in memory, a queued refresh made at once.
+   * The hub object's storage: the live rooms, the refresh queue and when webhook delivery is due are kept there, worked
+   * by its alarm. Absent (tests): in memory, a queued refresh made at once, a run of webhook delivery made on each
+   * `outbox` event (a retry waits for the next event or sweep).
    */
   storage?: HubStorage;
   /** Clock for the queue (tests), ms. */
   clock?: () => number;
   /** {@link REFRESH_TIMEOUT_MS} (tests). */
   refreshTimeoutMs?: number;
+  /** Webhook delivery's requests (default the Workers `fetch`, with no DNS lookup: see `agents.ts`). */
+  webhookFetch?: WebhookFetch;
 }
 
 /** What the hub reports. */
@@ -148,6 +181,8 @@ export interface HubStats {
   liveRooms: number;
   /** Refreshes queued and not made yet. */
   queuedRefreshes: number;
+  /** When webhook delivery is next due (ms), or null. */
+  webhooksDue: number | null;
 }
 
 export class SiteHub {
@@ -176,6 +211,10 @@ export class SiteHub {
   /** Without storage: the live rooms in memory (room → when it said so). */
   readonly #liveMemory = new Map<string, number>();
   #tablesMade = false;
+  /** Webhook delivery, while `OA_MCP_EVENTS` names `webhook`. */
+  readonly #webhooks: Promise<McpWebhooks> | null;
+  /** Without storage: the runs of webhook delivery, one after another. */
+  #webhookRuns: Promise<void> = Promise.resolve();
 
   constructor(options: SiteHubOptions) {
     this.#options = options;
@@ -185,6 +224,7 @@ export class SiteHub {
     this.#access.catch(() => undefined);
     eventRoutes(this.#router);
     linkApiRoutes(this.#router, this.#linkServices(options.version ?? '0.0.0'));
+    if (this.#mcpStreams) this.#router.post(MCP_PATH, mcpEventStreamHandler({ config: options.mcp!, events: this.events }));
     this.#feed =
       options.linkFeed === false
         ? Promise.resolve()
@@ -194,6 +234,27 @@ export class SiteHub {
             },
             (error: unknown) => log(`hub: the outbox feed did not start: ${error instanceof Error ? error.message : String(error)}`),
           );
+    this.#webhooks = options.mcp?.events?.delivery.includes('webhook')
+      ? options.catalog().then(
+          (catalog) =>
+            new McpWebhooks({
+              catalog,
+              config: options.mcp!,
+              signingKeys: options.config.signingKeys,
+              events: this.events,
+              deps: options.webhookFetch ?? { fetch: (url, init) => fetch(url, init) },
+              now: options.now ?? (() => new Date(this.#now())),
+              log,
+            }),
+        )
+      : null;
+    this.#webhooks?.catch(() => undefined);
+    if (this.#webhooks) this.events.on('outbox', ({ userId }) => this.#wantWebhooks(userId));
+  }
+
+  /** Whether the hub serves MCP event streams. */
+  get #mcpStreams(): boolean {
+    return !!this.#options.mcp?.events?.delivery.includes('push');
   }
 
   /** The Link services the hub's event stream uses: presence and events; it serves no other Link route. */
@@ -353,6 +414,8 @@ export class SiteHub {
     if (!this.#tablesMade) {
       storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${LIVE_ROOMS_TABLE} (room TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`);
       storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${REFRESH_QUEUE_TABLE} (room TEXT PRIMARY KEY, due INTEGER NOT NULL, attempts INTEGER NOT NULL) WITHOUT ROWID`);
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${WEBHOOK_USERS_TABLE} (user TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID`);
+      storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${HUB_DUE_TABLE} (name TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`);
       this.#tablesMade = true;
     }
     return storage.sql;
@@ -409,16 +472,91 @@ export class SiteHub {
     return rooms.length;
   }
 
-  /** The hub's alarm: one batch of the queue, then the alarm again for what is left. */
+  /** The hub's alarm: one batch of the queue and, when due, a run of webhook delivery; then the alarm again for what is left. */
   async alarm(): Promise<void> {
     const sql = this.#sql;
     if (!sql) return;
     const now = this.#now();
     const due = sql.exec<{ room: string; due: number; attempts: number }>(`SELECT room, due, attempts FROM ${REFRESH_QUEUE_TABLE} WHERE due <= ? ORDER BY due LIMIT ?`, now, REFRESH_BATCH).toArray();
     try {
-      await this.#refreshEach(due, now);
+      await Promise.all([this.#refreshEach(due, now), this.#webhooksDue(now)]);
     } finally {
       await this.#schedule();
+    }
+  }
+
+  // ---- webhook delivery (see the module comment) -------------------------------------------------------------------
+
+  /**
+   * A run of webhook delivery is wanted for `userId` (`*`: everyone): kept in SQLite (with a count, so a run takes off
+   * only the wants it saw) and the alarm set, or run now without storage.
+   */
+  #wantWebhooks(userId: string): void {
+    const sql = this.#sql;
+    if (!sql) {
+      this.#webhookRuns = this.#webhookRuns.then(() => this.#runWebhooks(userId === '*' ? 'all' : [userId]).then(() => undefined));
+      return;
+    }
+    sql.exec(`INSERT INTO ${WEBHOOK_USERS_TABLE} (user, n) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET n = n + 1`, userId);
+    this.#webhooksAt(this.#now());
+    this.#schedule().catch((error: unknown) => this.#options.log?.(`hub: setting the alarm failed: ${error instanceof Error ? error.message : String(error)}`));
+  }
+
+  /** Webhook delivery is wanted at `at` (ms), unless it already is earlier. */
+  #webhooksAt(at: number): void {
+    this.#sql?.exec(`INSERT INTO ${HUB_DUE_TABLE} (name, at) VALUES ('webhooks', ?) ON CONFLICT (name) DO UPDATE SET at = MIN(at, excluded.at)`, at);
+  }
+
+  /**
+   * The alarm's part: when webhook delivery is due, one run for the users wanted. Before the run the due time moves to
+   * a fallback ({@link WEBHOOK_LEASE_MS} on: a hub evicted or an alarm killed mid-run runs again then) and the wants
+   * stay; after it, the wants it saw go, and the due time is the next delivery's, or earlier when wanted meanwhile. A
+   * failed run keeps the wants and tries again after {@link WEBHOOK_RUN_RETRY_MS}.
+   */
+  async #webhooksDue(now: number): Promise<void> {
+    const sql = this.#sql;
+    if (!sql || !this.#webhooks) return;
+    const at = sql.exec<{ at: number }>(`SELECT at FROM ${HUB_DUE_TABLE} WHERE name = 'webhooks'`).toArray()[0]?.at;
+    if (at === undefined || Number(at) > now) return;
+    const fallback = now + WEBHOOK_LEASE_MS;
+    sql.exec(`UPDATE ${HUB_DUE_TABLE} SET at = ? WHERE name = 'webhooks'`, fallback);
+    const seen = sql.exec<{ user: string; n: number }>(`SELECT user, n FROM ${WEBHOOK_USERS_TABLE}`).toArray();
+    const users = seen.map((row) => row.user);
+    const next = await this.#runWebhooks(users.includes('*') ? 'all' : users);
+    if (next.ok) for (const row of seen) sql.exec(`DELETE FROM ${WEBHOOK_USERS_TABLE} WHERE user = ? AND n = ?`, row.user, row.n);
+    // Wanted again during the run: that time (now) stays; else the next delivery's, or none.
+    const current = sql.exec<{ at: number }>(`SELECT at FROM ${HUB_DUE_TABLE} WHERE name = 'webhooks'`).toArray()[0]?.at;
+    if (current !== undefined && Number(current) !== fallback) {
+      if (next.at !== null) this.#webhooksAt(next.at);
+    } else if (next.at === null) sql.exec(`DELETE FROM ${HUB_DUE_TABLE} WHERE name = 'webhooks'`);
+    else sql.exec(`INSERT INTO ${HUB_DUE_TABLE} (name, at) VALUES ('webhooks', ?) ON CONFLICT (name) DO UPDATE SET at = excluded.at`, next.at);
+  }
+
+  /** One run of webhook delivery (at most {@link WEBHOOK_POSTS_PER_ALARM} POSTs): whether it ran, and when the next is wanted (ms), or null. */
+  async #runWebhooks(users: readonly string[] | 'all'): Promise<{ ok: boolean; at: number | null }> {
+    try {
+      const run = await (await this.#webhooks!).run(users, { maxPosts: WEBHOOK_POSTS_PER_ALARM });
+      if (!this.#sql && run.more) this.#wantWebhooks('*');
+      return { ok: true, at: run.more ? this.#now() : run.next };
+    } catch (error) {
+      this.#options.log?.(`hub: webhook delivery failed: ${error instanceof Error ? error.message : String(error)}`);
+      return { ok: false, at: this.#now() + WEBHOOK_RUN_RETRY_MS };
+    }
+  }
+
+  /** The hourly sweep (the cron): expired subscriptions removed, then a run for everyone. Nothing while webhooks are off. */
+  async sweepWebhooks(): Promise<number> {
+    if (!this.#webhooks) return 0;
+    const expired = await (await this.#webhooks).purgeExpired();
+    this.#wantWebhooks('*');
+    return expired;
+  }
+
+  /** Settles once the runs of webhook delivery made without storage are done, those they asked for included (tests). */
+  async webhooksIdle(): Promise<void> {
+    for (let runs = this.#webhookRuns; ; runs = this.#webhookRuns) {
+      await runs;
+      if (runs === this.#webhookRuns) return;
     }
   }
 
@@ -464,12 +602,14 @@ export class SiteHub {
     }
   }
 
-  /** Sets the alarm for the queue's next due refresh (now, when one is due), unless one is set earlier. */
+  /** Sets the alarm for what is next due, the queue's refresh or webhook delivery (now, when one is due), unless one is set earlier. */
   async #schedule(): Promise<void> {
     const storage = this.#options.storage;
     const sql = this.#sql;
     if (!storage || !sql) return;
-    const next = sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM ${REFRESH_QUEUE_TABLE}`).toArray()[0]?.due;
+    const next = sql
+      .exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM (SELECT MIN(due) AS due FROM ${REFRESH_QUEUE_TABLE} UNION ALL SELECT at AS due FROM ${HUB_DUE_TABLE} WHERE name = 'webhooks')`)
+      .toArray()[0]?.due;
     if (next === null || next === undefined) return;
     const at = Math.max(Number(next), this.#now());
     const current = await storage.getAlarm();
@@ -496,6 +636,7 @@ export class SiteHub {
       typeRooms: this.#roomType.size,
       liveRooms: this.#sql ? Number(this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${LIVE_ROOMS_TABLE}`).toArray()[0]?.n ?? 0) : this.#liveMemory.size,
       queuedRefreshes: this.#sql ? Number(this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${REFRESH_QUEUE_TABLE}`).toArray()[0]?.n ?? 0) : 0,
+      webhooksDue: ((at) => (at === undefined ? null : Number(at)))(this.#sql?.exec<{ at: number }>(`SELECT at FROM ${HUB_DUE_TABLE} WHERE name = 'webhooks'`).toArray()[0]?.at),
     };
   }
 
@@ -510,6 +651,7 @@ export class SiteHub {
       }
     }
     if ((url.pathname === EVENTS_PATH || url.pathname === LINK_EVENTS_PATH) && request.method === 'GET') return this.#stream(request);
+    if (url.pathname === MCP_PATH && request.method === 'POST' && this.#mcpStreams) return this.#stream(request);
     return Response.json({ code: 'not_found', message: `No hub route ${url.pathname}.` }, { status: 404 });
   }
 
@@ -567,6 +709,8 @@ export class SiteHub {
         const body = (await request.json()) as { type?: unknown };
         return Response.json({ rooms: typeof body.type === 'string' ? await this.typeChanged(body.type) : 0 });
       }
+      case '/webhooks/sweep':
+        return Response.json({ expired: await this.sweepWebhooks() });
       case '/stats':
         return Response.json(this.stats());
       default:
@@ -574,7 +718,10 @@ export class SiteHub {
     }
   }
 
-  /** The Library's or the Link's stream: the core's route, with a heartbeat that notices a client that left. */
+  /**
+   * The Library's, the Link's or an MCP connection's stream: the core's route, with a heartbeat that notices a client
+   * that left. An answer that is not a stream (a refusal) goes back as it is.
+   */
   async #stream(request: Request): Promise<Response> {
     const catalog = await this.#options.catalog();
     const access = await this.#access;
@@ -590,7 +737,7 @@ export class SiteHub {
       access,
     };
     const response = await this.#router.handle(inner, ctx);
-    if (!response.ok || !response.body) return response;
+    if (!response.ok || !response.body || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream')) return response;
     this.#streams++;
     const heartbeatMs = this.#options.heartbeatMs ?? STREAM_HEARTBEAT_MS;
     const reader = response.body.getReader();
@@ -722,11 +869,19 @@ export class HubClient implements HubLink {
     await (await this.#call('presence', { json: { userId, connection, online } })).body?.cancel();
   }
 
+  /** The hourly sweep of webhook delivery (expired subscriptions removed, a run for everyone); how many expired. */
+  async sweepWebhooks(): Promise<number> {
+    return ((await (await this.#call('webhooks/sweep', { method: 'POST' })).json()) as { expired: number }).expired;
+  }
+
   async stats(): Promise<HubStats> {
     return (await (await this.#call('stats')).json()) as HubStats;
   }
 
-  /** Forwards a browser's Library stream request (its cookies), or a daemon's Link stream (its Bearer token), to the hub. */
+  /**
+   * Forwards a browser's Library stream request (its cookies), a daemon's Link stream or an MCP client's event stream
+   * (their Bearer token) to the hub.
+   */
   stream(request: Request): Promise<Response> {
     const headers = new Headers(request.headers);
     headers.delete(HUB_CALL_HEADER);

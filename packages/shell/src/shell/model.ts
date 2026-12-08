@@ -339,7 +339,7 @@ export function agentNameOf(host: HostInfo | null, boot: Pick<ShellBoot, 'agentN
  * the owner, which the Shell refreshes on every harness change, decides when there is one.
  */
 export function isWorking(owner: Owner | null | undefined, report: ChromeReport): boolean {
-  if (owner) return owner.live && owner.status === 'running' && owner.working !== false;
+  if (owner) return owner.working === true || (owner.live && owner.status === 'running' && owner.working !== false);
   return !!report.agent?.busy;
 }
 
@@ -350,7 +350,7 @@ export type OwnerState = 'none' | 'working' | 'idle' | 'offline';
 export function ownerState(owner: Owner | null | undefined, report: ChromeReport): OwnerState {
   if (isWorking(owner, report)) return 'working';
   if (!owner) return 'none';
-  return owner.live ? 'idle' : 'offline';
+  return owner.live || owner.wakes ? 'idle' : 'offline';
 }
 
 /** The host can show the owner session: it offers sessions and a session owns the artifact. */
@@ -542,7 +542,8 @@ export type Delivery = 'delivered' | 'drafted' | 'inbox' | 'failed';
 export function deliveryOf(via: string | undefined, status?: string): Delivery {
   // The harness put it in the conversation for the person to send there: delivered, but not yet to the agent.
   if (via === 'live' && status === 'drafted') return 'drafted';
-  if (via === 'live' || via === 'wait') return 'delivered';
+  // `events`: an MCP client of the session had an event stream open, which took it at once.
+  if (via === 'live' || via === 'wait' || via === 'events') return 'delivered';
   // A cloud host whose owner's computer is connected: it has it now.
   if (via === 'link' && status === 'delivered') return 'delivered';
   // `link`: a cloud host keeps it until the owner's computer connects; like the inbox, the agent sees it later.
@@ -550,7 +551,7 @@ export function deliveryOf(via: string | undefined, status?: string): Delivery {
   return 'failed';
 }
 
-/** One message the person sent from the Shell (kept in session storage). */
+/** One message the person sent from the Shell (kept in session storage, and hydrated from the daemon's request ledger). */
 export interface SentMessage {
   text: string;
   /** ISO time. */
@@ -558,10 +559,21 @@ export interface SentMessage {
   delivery: Delivery;
   /** The request's id, when the host follows requests: where it stands is read by it ({@link sentAfterRequests}). */
   id?: string;
+  /** Terminal state once the session's turn ended (`done`) or the session went away (`stopped`). */
+  settled?: 'done' | 'stopped';
+  /** The agent's reply to this request, once answered. */
+  reply?: string;
+  /** ISO time when the agent replied. */
+  repliedAt?: string;
 }
 
-/** Appends a sent message, keeping the last `limit`. */
+/**
+ * Appends a sent message, keeping the last `limit`. One whose request the list already holds is not added again: the
+ * host says where a request stands (`request/state`, with what was sent) as soon as it waits, before the send's answer,
+ * which comes after the wake merge window. The list keeps what the host said; the same list comes back.
+ */
 export function appendSent(list: SentMessage[], message: SentMessage, limit = 50): SentMessage[] {
+  if (message.id !== undefined && list.some((m) => m.id === message.id)) return list;
   return [...list, message].slice(-limit);
 }
 
@@ -583,22 +595,65 @@ export function deliveryOfState(state: RequestState): Delivery {
   return state === 'failed' ? 'failed' : 'delivered';
 }
 
+const settledOfState = (state: RequestState): SentMessage['settled'] =>
+  state === 'done' ? 'done' : state === 'stopped' ? 'stopped' : undefined;
+
 /**
  * This tab's sent messages after the host said where requests stand (`request/state`, one at a time, or the artifact's
- * `requests`): each message the host names, by its id, is shown as the host says. One it does not name keeps what it
- * had. The same list when nothing changes.
+ * `requests`): each message the host names, by its id, is shown as the host says (with any agent `reply`), and Ask-pane
+ * requests the daemon kept (`text` set) that this tab does not yet hold are restored. One it does not name keeps what
+ * it had. The same list when nothing changes.
  */
-export function sentAfterRequests(list: SentMessage[], requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'>>): SentMessage[] {
-  if (!requests.length || !list.some((m) => m.id !== undefined)) return list;
-  const said = new Map(requests.map((r) => [r.id, deliveryOfState(r.state)]));
+export function sentAfterRequests(
+  list: SentMessage[],
+  requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'> & Partial<Pick<ArtifactRequest, 'kind' | 'at' | 'text' | 'reply' | 'repliedAt'>>>,
+  limit = 50,
+): SentMessage[] {
+  if (!requests.length) return list;
+  const byId = new Map(requests.map((r) => [r.id, r]));
+  const haveIds = new Set<string>();
   let changed = false;
-  const next = list.map((m) => {
-    const delivery = m.id !== undefined ? said.get(m.id) : undefined;
-    if (delivery === undefined || delivery === m.delivery) return m;
+  const updated = list.map((m) => {
+    if (m.id !== undefined) haveIds.add(m.id);
+    const r = m.id !== undefined ? byId.get(m.id) : undefined;
+    if (!r) return m;
+    const delivery = deliveryOfState(r.state);
+    const settled = settledOfState(r.state);
+    const reply = typeof r.reply === 'string' && r.reply ? r.reply : m.reply;
+    const repliedAt = typeof r.repliedAt === 'string' && r.repliedAt ? r.repliedAt : m.repliedAt;
+    if (delivery === m.delivery && settled === m.settled && reply === m.reply && repliedAt === m.repliedAt) return m;
     changed = true;
-    return { ...m, delivery };
+    const next: SentMessage = {
+      text: m.text,
+      at: m.at,
+      delivery,
+      id: m.id!,
+      ...(settled ? { settled } : {}),
+      ...(reply ? { reply } : {}),
+      ...(repliedAt ? { repliedAt } : {}),
+    };
+    return next;
   });
-  return changed ? next : list;
+  const added: SentMessage[] = [];
+  for (const r of requests) {
+    if (haveIds.has(r.id) || (r.kind && r.kind !== 'request') || typeof r.text !== 'string' || !r.text) continue;
+    haveIds.add(r.id);
+    const settled = settledOfState(r.state);
+    const reply = typeof r.reply === 'string' && r.reply ? r.reply : undefined;
+    const repliedAt = typeof r.repliedAt === 'string' && r.repliedAt ? r.repliedAt : undefined;
+    added.push({
+      text: r.text,
+      at: typeof r.at === 'string' && r.at ? r.at : new Date().toISOString(),
+      delivery: deliveryOfState(r.state),
+      id: r.id,
+      ...(settled ? { settled } : {}),
+      ...(reply ? { reply } : {}),
+      ...(repliedAt ? { repliedAt } : {}),
+    });
+  }
+  if (!changed && !added.length) return list;
+  if (!added.length) return updated;
+  return [...updated, ...added].sort((a, b) => a.at.localeCompare(b.at)).slice(-limit);
 }
 
 /** Parses stored sent messages, dropping anything malformed. */
@@ -615,6 +670,9 @@ export function parseSent(raw: string | null): SentMessage[] {
       at: m.at,
       delivery: m.delivery === 'inbox' || m.delivery === 'failed' || m.delivery === 'drafted' ? m.delivery : 'delivered',
       ...(typeof m.id === 'string' && m.id ? { id: m.id } : {}),
+      ...(m.settled === 'done' || m.settled === 'stopped' ? { settled: m.settled } : {}),
+      ...(typeof m.reply === 'string' && m.reply ? { reply: m.reply } : {}),
+      ...(typeof m.repliedAt === 'string' && m.repliedAt ? { repliedAt: m.repliedAt } : {}),
     }));
   } catch {
     return [];
@@ -774,8 +832,15 @@ export function normalizeReport(raw: unknown): ChromeReport {
             .slice(0, MAX_VARIANTS)
             .map((v) => {
               const vLabel = shortText(v.label, 80);
+              const vDescription = shortText(v.description, 160);
               const vReason = shortText(v.disabledReason, 160);
-              return { id: v.id as string, ...(vLabel ? { label: vLabel } : {}), ...(v.disabled === true ? { disabled: true } : {}), ...(vReason ? { disabledReason: vReason } : {}) };
+              return {
+                id: v.id as string,
+                ...(vLabel ? { label: vLabel } : {}),
+                ...(vDescription ? { description: vDescription } : {}),
+                ...(v.disabled === true ? { disabled: true } : {}),
+                ...(vReason ? { disabledReason: vReason } : {}),
+              };
             })
         : undefined;
       formats.push({
@@ -990,11 +1055,13 @@ export function exportEntries(report: ChromeReport): ExportEntry[] {
         const off = !!f.disabled || !!v.disabled;
         // The variant's own reason when it alone is off, else the format's.
         const reason = off ? ((v.disabled && v.disabledReason) || f.disabledReason) : undefined;
+        // The variant's own line when it has one (pictures of slides are not editable slides), else the format's.
+        const description = v.description ?? f.description;
         out.push({
           ...base,
           key: `${f.format}:${v.id}`,
           label: `${name} · ${v.label ?? humanize(v.id)}`,
-          ...(f.description ? { description: f.description } : {}),
+          ...(description ? { description } : {}),
           variant: v.id,
           disabled: empty || off,
           ...(reason ? { disabledReason: reason } : {}),

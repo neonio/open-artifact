@@ -230,6 +230,33 @@ describe('slides', { skip: skipFor('slides') }, () => {
     }
   });
 
+  // 2026-12-07 (#134): Share → Export read "PowerPoint · PowerPoint, current fonts", and every PowerPoint row said
+  // "Editable slides", slides as pictures too.
+  it('names each PowerPoint once in Share → Export, with its own line, and in full in the Download menu', { skip: browserSkip }, async () => {
+    const shell = await browser.load(publicUrl + '#slide-~cover', { ready: `document.querySelector('[data-comments-button]')` });
+    const tab = await browser.load(url + '#slide-~cover', { ready: `document.querySelector('[data-open-artifacts-mode="edit"][data-open-artifacts-slide="cover"]')` });
+    try {
+      await shell.evaluate(`document.querySelector('header button[aria-label="Share"]').click()`);
+      const exportTab = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Export')`;
+      assert.ok(await shell.waitFor(exportTab, 4000), await shell.evaluate('document.body.innerText'));
+      await shell.evaluate(exportTab + '.click()');
+      const rows = `[...document.querySelectorAll('[data-export-row^="PowerPoint"]')].map(el => [el.dataset.exportRow, el.querySelector('.text-xs')?.textContent ?? ''])`;
+      assert.ok(await shell.waitFor(`(${rows}).length === 3`, 4000), await shell.evaluate('document.body.innerText'));
+      assert.deepEqual(await shell.evaluate(rows), [
+        ['PowerPoint · Current fonts', 'Editable; uses the deck’s fonts'],
+        ['PowerPoint · Basic fonts', 'Editable; fonts every computer has'],
+        ['PowerPoint · Slides as pictures', 'Each slide as one picture; text can’t be edited'],
+      ]);
+      await tab.click(...await middle(tab, `document.querySelector('button[aria-label="Download"]')`));
+      const items = `[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(el => el.textContent.trim()).filter(text => text.startsWith('PowerPoint'))`;
+      assert.ok(await tab.waitFor(`(${items}).length === 3`, 4000), 'the Download menu did not open');
+      assert.deepEqual(await tab.evaluate(items), ['PowerPoint, current fonts', 'PowerPoint, basic fonts', 'PowerPoint, slides as pictures']);
+    } finally {
+      await shell.close();
+      await tab.close();
+    }
+  });
+
   it('returns cancellation to the global export menu for both option dialogs', { skip: browserSkip }, async () => {
     for (const item of ['PDF', 'Web page']) {
       await chooseExport(item);
@@ -286,7 +313,8 @@ describe('slides', { skip: skipFor('slides') }, () => {
   it('downloads editable PowerPoint with East Asian text, notes and a 4:3 picture deck', { skip: browserSkip }, async () => {
     const xml = (file, name) => execFileSync('unzip', ['-p', file, name], { encoding: 'utf8' });
     for (const option of ['current fonts', 'basic fonts', 'slides as pictures']) {
-      const file = await download('PowerPoint, ' + option, '.pptx');
+      // Share → Export's row: `PowerPoint · Current fonts`.
+      const file = await download('PowerPoint · ' + option[0].toUpperCase() + option.slice(1), '.pptx');
       const first = xml(file, 'ppt/slides/slide1.xml');
       assert.match(first, /<p:pic>/);
       if (option !== 'slides as pictures') {

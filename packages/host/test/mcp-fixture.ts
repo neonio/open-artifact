@@ -102,7 +102,7 @@ export interface McpHost {
   fetched: string[];
   advance(ms: number): void;
   /** A request to the MCP handler (or, for `/api/`, the connected-apps routes). */
-  fetch(path: string, init?: { method?: string; token?: string; body?: unknown; form?: Record<string, string>; headers?: Record<string, string>; cookie?: string; origin?: string | null }): Promise<Response>;
+  fetch(path: string, init?: { method?: string; token?: string; body?: unknown; form?: Record<string, string>; headers?: Record<string, string>; cookie?: string; origin?: string | null; signal?: AbortSignal }): Promise<Response>;
   person(name: string): Promise<{ user: UserRecord; cookie: string }>;
   /** Runs the whole code flow for a person and returns the token answer. */
   connect(cookie: string, options?: { clientId?: string; redirectUri?: string; scope?: string }): Promise<{ access_token: string; refresh_token: string; scope: string; expires_in: number }>;
@@ -115,7 +115,9 @@ export interface McpHost {
   close(): Promise<void>;
 }
 
-export async function makeMcpHost(options: { env?: Record<string, string>; waitCapMs?: number; registrationRate?: { limit: number; windowMs: number } } = {}): Promise<McpHost> {
+export async function makeMcpHost(
+  options: { env?: Record<string, string>; waitCapMs?: number; registrationRate?: { limit: number; windowMs: number }; eventHeartbeat?: { minMs: number; maxMs: number; defaultMs: number } } = {},
+): Promise<McpHost> {
   const dir = await mkdtemp(join(tmpdir(), 'open-artifacts-host-mcp-'));
   const dataDir = join(dir, 'data');
   await mkdir(join(dataDir, 'artifacts'), { recursive: true });
@@ -221,7 +223,13 @@ export async function makeMcpHost(options: { env?: Record<string, string>; waitC
     version: '0.0.0-test',
   };
   const ctx: BaseCtx = { config, catalog, now, log: () => undefined };
-  const handler = mcpHandler({ config: mcp, services, ...(options.waitCapMs ? { waitCapMs: options.waitCapMs } : {}), ...(options.registrationRate ? { registrationRate: options.registrationRate } : {}) });
+  const handler = mcpHandler({
+    config: mcp,
+    services,
+    ...(options.waitCapMs ? { waitCapMs: options.waitCapMs } : {}),
+    ...(options.registrationRate ? { registrationRate: options.registrationRate } : {}),
+    ...(options.eventHeartbeat ? { eventHeartbeat: options.eventHeartbeat } : {}),
+  });
   const apps = connectedAppRoutes(new Router());
   const session = sessionCookie(config).name;
 
@@ -255,7 +263,7 @@ export async function makeMcpHost(options: { env?: Record<string, string>; waitC
         if (!headers.has('content-type')) headers.set('content-type', 'application/json');
       }
       const method = init.method ?? (body === undefined ? 'GET' : 'POST');
-      const request = new Request(path.startsWith('http') ? path : `${APP}${path}`, { method, headers, ...(body === undefined ? {} : { body }) });
+      const request = new Request(path.startsWith('http') ? path : `${APP}${path}`, { method, headers, ...(body === undefined ? {} : { body }), ...(init.signal ? { signal: init.signal } : {}) });
       return path.startsWith('/api/') ? apps.handle(request, ctx) : handler(request, ctx);
     },
     async person(name) {

@@ -125,7 +125,12 @@ The unit tests pass on Windows, and a new test has to as well. What usually brea
   its children, and gives an ended process its exit code before it lets go of its files and its port. The desktop
   suite (`apps/desktop/test/lib/env.ts`) lists processes with PowerShell (`Win32_Process`), finds a test's daemon by
   the pid in its `daemon.json` and the processes under it, stops it with `taskkill /T /F`, and waits until it is gone
-  from the list; the kit's `stopDaemon` waits for the daemon's port there.
+  from the list; the kit's `stopDaemon` waits for the daemon's port there. Windows reuses pids, so a process counts as
+  another's child only when it started after it (an old browser or `winlogon.exe` may name a pid a test's daemon has
+  now).
+- **The screen (desktop suite).** The app's window is 1280x820. On a smaller screen Windows makes it smaller, and a
+  narrow editor hides parts the tests look at (the Slides rail under 1024 px); the Desktop release's Windows job sets
+  the runner's screen to 1920x1080 (`Set-DisplayResolution`). The desktop suite is not part of Check (Windows).
 - **The room in Node.** The room's SQLite file system uses POSIX paths, as in workerd. The product room host suite
   loads hosted code with POSIX path handling on every platform. The standalone room suite is skipped on Windows.
 
@@ -219,8 +224,9 @@ restricted to `main` and desktop tags, and a Windows job on `windows-latest` tha
 `validate` (default, private-key signing probe and Apple access), `package` (signed/notarized macOS candidate and the
 Windows candidate only), and `publish` (existing tag required, checked against package/lock/runtime and
 `origin/main`). Only the credential step receives Apple secrets; it uses an ephemeral keychain cleaned with `always()`.
-Each build runs desktop `check` and `test:packaged` on its own system. The Windows job runs `package:release` there
-(`scripts/windows-distribution.ts`): the packaged x64 folder as a portable ZIP (Windows' own `tar.exe`) and a
+Each build runs desktop `check` and `test:packaged` on its own system; the Windows job first sets the runner's screen
+to 1920x1080, since the app's 1280x820 window does not fit its 1024x768 one. The Windows job runs `package:release`
+there (`scripts/windows-distribution.ts`): the packaged x64 folder as a portable ZIP (Windows' own `tar.exe`) and a
 Squirrel.Windows installer (`electron-winstaller`), unsigned, with checksums and `release-win32-x64.json`. The
 publisher receives only the public files (macOS: ZIP, DMG, two checksums, release report, update feed; Windows:
 installer, ZIP, two checksums, report), validates the feed against the signed ZIP and the Windows report against the

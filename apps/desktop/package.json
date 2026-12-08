@@ -1,7 +1,7 @@
 {
   "name": "open-artifacts-desktop",
   "private": true,
-  "version": "0.25.1",
+  "version": "0.26.0",
   "type": "module",
   "description": "Open Artifacts Desktop: the Electron app that shows the local library's artifacts in tabs, with no agent.",
   "main": "out/main.mjs",

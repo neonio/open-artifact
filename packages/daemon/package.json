@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/daemon",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The Open Artifacts daemon (`open-artifacts`): type registry, artifact library, type servers, agent tools, wake routing, the Harness API, MCP and the Shell.",
@@ -12,11 +12,11 @@
     "./client": "./src/client.ts"
   },
   "dependencies": {
-    "@openartifactsai/harness-kit": "0.25.1",
-    "@openartifactsai/library-page": "0.25.1",
-    "@openartifactsai/model-gateway": "0.25.1",
-    "@openartifactsai/protocol": "0.25.1",
-    "@openartifactsai/server-sdk": "0.25.1"
+    "@openartifactsai/harness-kit": "0.26.0",
+    "@openartifactsai/library-page": "0.26.0",
+    "@openartifactsai/model-gateway": "0.26.0",
+    "@openartifactsai/protocol": "0.26.0",
+    "@openartifactsai/server-sdk": "0.26.0"
   },
   "license": "Apache-2.0"
 }

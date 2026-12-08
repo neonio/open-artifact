@@ -7,7 +7,9 @@
  *   `waitUntil` (`ForwardingEvents`). So the agent routes are mounted per request, over that request's services:
  *   {@link linkDispatch} and {@link mcpDispatch}. The device sign-in (`device`, `token`, the `/link/device` page) is
  *   mounted once, so its rate limit counts across the isolate's requests.
- * - The Link's event stream is served by the hub (`hub.ts`): the Worker forwards it.
+ * - The Link's event stream is served by the hub (`hub.ts`): the Worker forwards it. So is an MCP `events/stream`
+ *   (while `OA_MCP_EVENTS` offers push), told apart by its `Mcp-Method` header without reading the body: the hub hears
+ *   the `outbox` events that wake it.
  * - Request bodies are capped lower than the core's (the Worker holds a body whole in a 128 MB isolate, and the object
  *   holds it again): {@link CLOUDFLARE_LINK_LIMITS}, which `link.hello` advertises instead of the core's constants.
  * - The installed types (`McpTypeService`) come from the build's table (each type's manifest and skill text), with
@@ -26,13 +28,15 @@
  *   core still refuses literal private and loopback addresses and local names, any scheme but https, a redirect to
  *   another host, slow and large answers. A public name that resolves to a private address is not caught here; the
  *   Workers runtime does not route a subrequest into the deployment's private network, which is what that check
- *   guards on the Node host.
+ *   guards on the Node host. MCP webhook delivery (`events/subscribe` here, the POSTs from the hub) uses the same
+ *   `fetch`, without a lookup, for the same reason.
  */
 
 import { LINK_API_PREFIX, LINK_FOLDER_ROUTES, LINK_ROUTES, type LinkHello } from '@openartifactsai/protocol';
 import { actionsOfType, isTypeName, TYPES } from '@openartifactsai/type-server';
 import {
   httpError,
+  isEventStreamRequest,
   json,
   LINK_AUTHOR,
   LINK_REFUSED_ACTIONS,
@@ -308,6 +312,8 @@ export function mcpDispatch(site: AgentSite, env: Record<string, string | undefi
   const config: McpConfig = parseMcpConfig(env, { appOrigin });
   const types = mcpTypesOf(site.build.types, site.pages?.build);
   return async (request, ctx) => {
+    // An event stream is the hub's, which hears the outbox (its own checks: the token, the headers, the body).
+    if (config.events?.delivery.includes('push') && isEventStreamRequest(request, config)) return site.hub.stream(request);
     // The published types' rows, for `publishedType` (synchronous in the tools: the third-party notice, a type's
     // name), read fresh for each MCP call (one query), not for the discovery and OAuth routes. Listing and making
     // artifacts read the catalog themselves (`McpServices.siteTypes`).

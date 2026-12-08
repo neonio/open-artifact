@@ -36,6 +36,7 @@ it shows.
 | On Windows a nudge, and a profile's `start`, runs only an `.exe`; a `.cmd` or `.bat` is skipped and logged, because Node runs those only through a shell. | Point the command at the `.exe`, or rely on the inbox and hooks. |
 | HTTP polling adapters get no events and cannot show pages. | Use the WebSocket or the stdio bridge. |
 | An artifact with no owner (made by a call with no caller, or by the person on the home page) keeps its wakes until a session owns it. | Always pass a caller; the session that adopts or writes it, or the one the person picks, gets them. |
+| [MCP events](mcp-events.md) are Beta, on MCP revision `2026-07-28` only, and the daemon sends no webhooks. | Poll or keep a stream open; on the `initialize` era, take feedback from tool results, hooks or `wait`. |
 
 ## Model calls and connectors
 

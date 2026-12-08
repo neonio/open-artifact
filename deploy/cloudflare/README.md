@@ -146,7 +146,7 @@ The bindings `wrangler.jsonc` already declares:
 | `ROOMS` | Durable Object `ArtifactObject` (SQLite) | One per artifact: its files, its comments, its data. |
 | `HUB` | Durable Object `SiteHubObject` (SQLite) | One for the site: events, the event streams, who is online. |
 | `ASSETS` | Static assets (`dist/assets`) | The editors, the Shell's and home page's files, `support.js`. |
-| cron `17 * * * *` | Trigger | Hourly upkeep: expired sessions and device codes; the trash's timer ([Deleting](#deleting-the-trash-and-purge)). |
+| cron `17 * * * *` | Trigger | Hourly upkeep: expired sessions and device codes; the trash's timer ([Deleting](#deleting-the-trash-and-purge)); with `OA_MCP_EVENTS` naming `webhook`, the hub's sweep of MCP webhook subscriptions. |
 
 The other settings have the names and meanings of the Node host's (`packages/host/README.md`, "Settings"), set as
 `vars` or, when secret, with `wrangler secret put`:
@@ -156,6 +156,7 @@ The other settings have the names and meanings of the Node host's (`packages/hos
 | `OA_AUTH` | Sign-in providers, a JSON array. Holds client secrets: set it as a secret. Adds `cloudflare-access` ([Cloudflare Access](#cloudflare-access)). |
 | `OA_OWNERS`, `OA_OWNER_NAME`, `OA_SIGNUP`, `OA_PUBLIC_ACCESS`, `OA_LINK_MAX_ROLE`, `OA_SITE_NAME`, `OA_SITE_ICON` | As on Node. |
 | `OA_OAUTH_CLIENTS`, `OA_MCP_ORIGINS` | Remote MCP's pre-registered clients and browser origins, as on Node. |
+| `OA_MCP_EVENTS` | Feedback as MCP events (Beta), as on Node: unset off; `1` for `poll,push`; or a list that may name `webhook`. Event streams and webhook POSTs run in the site hub (`docs/hosting-cloudflare.md`, "Feedback as MCP events"). |
 | `OA_TRASH_DAYS` | Days an artifact stays in the trash before the hourly upkeep deletes it for good (default 30, `0` never). |
 | `OA_ROOM_IDLE_CLOSE_MS` | How long an artifact's object keeps the artifact open with no page and no request, in ms (default 60000, `0` never). After that the stores are flushed and every timer stops; the next request opens it again. |
 | `OA_SSE_HEARTBEAT_MS` | How often an idle event stream of a page gets an SSE comment, in ms (default 1000, `0` never). The write is how the object notices a page that left. See [Going quiet](#going-quiet) before you change it. |

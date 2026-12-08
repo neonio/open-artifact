@@ -975,8 +975,10 @@ function markSentTaken(): void {
   keepSent(takenSent(useShell.getState().sent));
 }
 
-/** Shows each sent message as the host says its request stands, by its id. */
-function followSent(requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'>> | undefined): void {
+/** Shows each sent message as the host says its request stands, by its id (with any agent reply). */
+function followSent(
+  requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'> & Partial<Pick<ArtifactRequest, 'kind' | 'at' | 'text' | 'reply' | 'repliedAt'>>> | undefined,
+): void {
   if (requests?.length) keepSent(sentAfterRequests(useShell.getState().sent, requests));
 }
 
@@ -1002,7 +1004,20 @@ export async function ask(text: string, agent: string): Promise<boolean> {
     if (cloudAgent && delivery !== 'failed') {
       const said = cloudSentLine(out.status, cloudAgent);
       store.setAskStatus(t(said.key, said.vars));
-    } else store.setAskStatus(delivery === 'inbox' ? t('sentInbox', { agent }) : delivery === 'drafted' ? t('sentDrafted', { agent }) : delivery === 'delivered' ? t('sent') : t('notDelivered'));
+    } else {
+      const wakes = out.nudged === true || state.artifact?.owner?.wakes === true;
+      store.setAskStatus(
+        delivery === 'inbox'
+          ? wakes
+            ? t('sent')
+            : t('sentInbox', { agent })
+          : delivery === 'drafted'
+            ? t('sentDrafted', { agent })
+            : delivery === 'delivered'
+              ? t('sent')
+              : t('notDelivered'),
+      );
+    }
     toHost({ openArtifacts: 'comment_summon', text: body });
     return true;
   } catch (error) {

@@ -491,7 +491,7 @@ const COMMENTS_SCHEMA: ToolInputSchema = {
   properties: {
     action: { type: 'string', enum: COMMENTS_ACTIONS, description: 'What to do: read, reply, resolve, reopen or wait.' },
     url: { type: 'string', description: 'The artifact (open-artifacts://artifact/<id>). wait: optional.' },
-    thread_id: { type: 'string', description: 'read / reply / resolve / reopen: the full thread ID (after ";thread=" in the message), or a unique prefix of at least three characters.' },
+    thread_id: { type: 'string', description: 'read / reply / resolve / reopen: the full thread ID (after ";thread=" in the message), a unique prefix of at least three characters, or a Request ID ("ask_…") for reply.' },
     text: { type: 'string', description: 'reply: the answer.' },
     resolve: { type: 'boolean', description: 'reply: resolve the thread too.' },
     all: { type: 'boolean', description: 'read: resolved threads too.' },
@@ -527,7 +527,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   ArtifactData:
     'Read and write the document store of an artifact whose type keeps one (its instructions say so). get, list and query read documents with their sha256; set, update, delete, str_replace and batch write them. update merges fields, and {"__delete__": true} removes one; str_replace changes one passage of a long text field. Replacing or deleting an existing document needs if_match: the sha256 you read, or "*". Your writes show live on open pages.',
   ArtifactComments:
-    'Comments the person leaves on their artifact\'s page, kept in the artifact\'s own folder on this computer (no outside service). read lists the threads; reply answers one (thread_id is after ";thread=" in the message), with resolve: true when it is done; resolve and reopen change a thread\'s state. A thread sent to you is the person asking for your answer in it, so replying there is what they asked for. Answer only threads sent to you, in one or two lines. wait blocks until the next message for this session: use it only when nothing else can wake you.',
+    'Comments and Ask-pane requests the person leaves on their artifact\'s page, kept on this computer (no outside service). read lists the threads; reply answers one (thread_id is after ";thread=" in the message, or a Request ID "ask_…" from the Ask pane), with resolve: true when a comment thread is done; resolve and reopen change a thread\'s state. A thread or request sent to you is the person asking for your answer in it, so replying there is what they asked for. Answer only threads or requests sent to you, in one or two lines. wait blocks until the next message for this session: use it only when nothing else can wake you.',
 };
 
 /**

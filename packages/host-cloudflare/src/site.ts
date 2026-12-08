@@ -57,6 +57,7 @@ import {
   linkRoutes,
   pageRoutes,
   pageTokenClaims,
+  parseMcpConfig,
   parseTrashDays,
   purgeExpiredTrash,
   Router,
@@ -464,7 +465,19 @@ export class Site {
     return response;
   }
 
-  /** The hourly upkeep (cron): expired sessions and device codes, and artifacts past `OA_TRASH_DAYS` in the trash. */
+  /** Whether `OA_MCP_EVENTS` names `webhook` (settings it refuses: no). */
+  #webhooksOn(): boolean {
+    try {
+      return !!parseMcpConfig(stringVars(this.env), { appOrigin: this.config.appOrigin }).events?.delivery.includes('webhook');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The hourly upkeep (cron): expired sessions and device codes, artifacts past `OA_TRASH_DAYS` in the trash, and (the
+   * hub's) expired MCP webhook subscriptions.
+   */
   async scheduled(): Promise<void> {
     if (this.configError) return;
     const catalog = await this.ready();
@@ -478,6 +491,9 @@ export class Site {
       ...(plugins ? { onPurged: (artifact: ArtifactRow) => emitEvent({ plugins }, 'artifact.deleted', { artifact: artifactRef(artifact), by: { kind: 'system', id: null }, reason: 'expired' }) } : {}),
     });
     if (this.pluginRegistry) await purgeExpiredPluginKv(catalog.driver, this.#now());
+    // MCP webhook delivery is the hub's: expired subscriptions removed, and a run for everyone.
+    const expired = this.#webhooksOn() ? await this.hub.sweepWebhooks() : 0;
+    if (expired) this.#log(`upkeep: removed ${expired} expired MCP webhook subscription(s)`);
     // The cron's own waitUntil holds this answer: what the plugins still do in the background is waited for here.
     await plugins?.idle();
     if (sessions || codes || trashed) this.#log(`upkeep: purged ${sessions} expired session(s), ${codes} device code(s), ${trashed} artifact(s) from the trash`);

@@ -40,6 +40,7 @@ services:
       OA_PUBLIC_ACCESS: ${OA_PUBLIC_ACCESS:-true}
       OA_MCP_ORIGINS: ${OA_MCP_ORIGINS:-}
       OA_OAUTH_CLIENTS: ${OA_OAUTH_CLIENTS:-}
+      OA_MCP_EVENTS: ${OA_MCP_EVENTS:-}
       # Host plugins (docs/plugins.md): the list inline (JSON), or a list file other than /data/plugins.json. Plugin
       # files go in the oa-data volume (e.g. /data/plugins/header-auth.mjs); they import @openartifactsai/host-plugin
       # without installing it. A setting written {"env": "NAME"} reads NAME: add it here too (NAME: ${NAME:-}).

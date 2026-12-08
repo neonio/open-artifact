@@ -7,10 +7,27 @@
  *
  * Revisions: this speaks the `initialize` era of MCP (2024-11-05 to 2025-11-25). A client that names another
  * revision is told the versions it can use, so a client that also speaks the earlier era falls back to `initialize`.
+ * An endpoint that sets {@link McpEndpoint.modern} also serves revision 2026-07-28 (`mcp-modern.ts`) to a request
+ * that names it in `_meta`, and with {@link McpEndpoint.events} the Events extension (`mcp-events.ts`).
  */
 
 import { RPC_ERRORS } from './harness.ts';
 import { currentMcpUiUri } from './legacy-wire.ts';
+import {
+  MCP_EVENTS_EXTENSION,
+  MCP_EVENTS_ERRORS,
+  McpEventsError,
+  eventsRequest,
+  webhookSubscribeRequest,
+  webhookUnsubscribeRequest,
+  type McpEventType,
+  type McpEventsPollResult,
+  type McpEventsRequest,
+  type McpWebhookSubscribeRequest,
+  type McpWebhookSubscribeResult,
+  type McpWebhookUnsubscribeRequest,
+} from './mcp-events.ts';
+import { MCP_META, MCP_MODERN_ERRORS, MCP_MODERN_VERSIONS, clientCapabilitiesOf, requestEra } from './mcp-modern.ts';
 import type { ToolCallResult, ToolDefinition } from './tools.ts';
 
 /** The revision answered when a client names none it shares with us. */
@@ -114,11 +131,33 @@ export interface McpEndpoint {
     list(): unknown[];
     read(uri: string): unknown | null;
   };
+  /**
+   * Serves revision 2026-07-28 as well: a request that names it in `_meta` is answered by that revision (its version
+   * and capabilities on each request, `server/discover`, `resultType`). Off: every request is answered as before.
+   */
+  modern?: boolean;
+  /** The Events extension (needs {@link modern}); absent: `events/*` is not found. */
+  events?: {
+    list(): McpEventType[];
+    /** One poll; throws {@link McpEventsError}. `meta` is the request's `_meta`. */
+    poll(request: McpEventsRequest, meta: McpMeta & Record<string, unknown>): Promise<McpEventsPollResult> | McpEventsPollResult;
+    /**
+     * Webhook delivery: one `events/subscribe` (a new subscription or a refresh of one); throws
+     * {@link McpEventsError}. Absent: `events/subscribe` and `events/unsubscribe` are Unsupported.
+     */
+    subscribe?(request: McpWebhookSubscribeRequest, meta: McpMeta & Record<string, unknown>): Promise<McpWebhookSubscribeResult>;
+    /** One `events/unsubscribe`; throws {@link McpEventsError} (NotFound for no such subscription). */
+    unsubscribe?(request: McpWebhookUnsubscribeRequest, meta: McpMeta & Record<string, unknown>): Promise<void>;
+  };
 }
 
 /** One JSON-RPC message → its answer (`null` for a notification). */
 export async function serveMcp(message: McpMessage, endpoint: McpEndpoint): Promise<McpReply | null> {
   const { id, method, params } = message ?? {};
+  if (endpoint.modern && method !== 'initialize') {
+    const era = requestEra(message, MCP_PROTOCOL_VERSIONS);
+    if (era.era === 'modern') return serveModern(message, endpoint, era);
+  }
   const reply = (result: unknown): McpReply | null => (id === undefined ? null : { jsonrpc: '2.0', id, result });
   const fail = (code: number, text: string): McpReply | null => (id === undefined ? null : mcpError(code, text, id));
   switch (method) {
@@ -158,6 +197,104 @@ export async function serveMcp(message: McpMessage, endpoint: McpEndpoint): Prom
       if (id === undefined) return null;
       return fail(RPC_ERRORS.methodNotFound, `Method not found: ${method}`);
   }
+}
+
+/**
+ * One request of revision 2026-07-28 → its answer. Its client capabilities are its own (`_meta`), never an earlier
+ * request's; every result says `resultType` and the server's name, and the results the revision lets a client keep a
+ * while (`server/discover`, the lists, `resources/read`) say for how long: not at all (`ttlMs: 0`), since what is listed
+ * depends on the caller's folder and app, and only for this caller (`private`).
+ */
+async function serveModern(message: McpMessage, endpoint: McpEndpoint, era: { version: string; supported: boolean }): Promise<McpReply | null> {
+  const { id, method, params } = message;
+  const fail = (code: number, text: string, data?: unknown): McpReply | null => (id === undefined ? null : mcpError(code, text, id, data));
+  if (!era.supported) return fail(MCP_MODERN_ERRORS.unsupportedVersion, 'Unsupported protocol version', { supported: [...MCP_MODERN_VERSIONS], requested: era.version });
+  const complete = (result: Record<string, unknown>, cacheable = false): McpReply | null => {
+    if (id === undefined) return null;
+    const meta = result._meta && typeof result._meta === 'object' ? (result._meta as Record<string, unknown>) : {};
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        ...result,
+        resultType: 'complete',
+        ...(cacheable ? { ttlMs: 0, cacheScope: 'private' } : {}),
+        _meta: { ...meta, [MCP_META.serverInfo]: { name: 'open-artifacts', version: endpoint.version } },
+      },
+    };
+  };
+  const capabilities = clientCapabilitiesOf(message);
+  const apps = (): boolean => endpoint.apps(method ?? '', capabilities);
+  const meta = (params?._meta ?? {}) as McpMeta & Record<string, unknown>;
+  switch (method) {
+    case 'server/discover': {
+      const shows = apps();
+      return complete(
+        {
+          supportedVersions: [...MCP_MODERN_VERSIONS],
+          capabilities: {
+            tools: {},
+            ...(shows && endpoint.resources ? { resources: {} } : {}),
+            ...(endpoint.events ? { extensions: { [MCP_EVENTS_EXTENSION]: {} } } : {}),
+          },
+          instructions: endpoint.instructions(shows),
+        },
+        true,
+      );
+    }
+    case 'ping':
+      return complete({});
+    case 'tools/list':
+      return complete({ tools: endpoint.tools(apps()).map(mcpTool) }, true);
+    case 'resources/list':
+      return complete({ resources: endpoint.resources?.list() ?? [] }, true);
+    case 'resources/templates/list':
+      return complete({ resourceTemplates: [] }, true);
+    case 'resources/read': {
+      const contents = typeof params?.uri === 'string' ? (endpoint.resources?.read(currentMcpUiUri(params.uri)) ?? null) : null;
+      if (!contents) return fail(RPC_ERRORS.invalidParams, `No resource ${String(params?.uri)}.`);
+      return complete({ contents: [{ ...contents, uri: params!.uri }] }, true);
+    }
+    case 'tools/call': {
+      const name = String(params?.name ?? '');
+      const result = await endpoint.call(name, params?.arguments ?? {}, meta);
+      return complete(toolCallContent(result, !!endpoint.structured?.(name)));
+    }
+    case 'events/list':
+      if (!endpoint.events) break;
+      return complete({ events: endpoint.events.list() });
+    case 'events/poll': {
+      if (!endpoint.events) break;
+      try {
+        const request = eventsRequest(params, endpoint.events.list(), 'poll');
+        return complete({ ...(await endpoint.events.poll(request, meta)) });
+      } catch (error) {
+        if (error instanceof McpEventsError) return fail(error.code, error.message, error.data);
+        throw error;
+      }
+    }
+    case 'events/stream':
+      // The transport answers it with a stream of its own; here (in a batch, say) it cannot be.
+      if (!endpoint.events) break;
+      return fail(MCP_EVENTS_ERRORS.unsupported, 'events/stream needs a request of its own.', { feature: 'deliveryMode', value: 'push' });
+    case 'events/subscribe':
+    case 'events/unsubscribe': {
+      const events = endpoint.events;
+      if (!events) break;
+      if (!events.subscribe || !events.unsubscribe) return fail(MCP_EVENTS_ERRORS.unsupported, 'Webhook delivery is not offered.', { feature: 'deliveryMode', value: 'webhook' });
+      try {
+        if (method === 'events/subscribe') return complete({ ...(await events.subscribe(webhookSubscribeRequest(params, events.list()), meta)) });
+        await events.unsubscribe(webhookUnsubscribeRequest(params, events.list()), meta);
+        return complete({});
+      } catch (error) {
+        if (error instanceof McpEventsError) return fail(error.code, error.message, error.data);
+        throw error;
+      }
+    }
+    default:
+      if (method?.startsWith('notifications/') || id === undefined) return null;
+  }
+  return fail(RPC_ERRORS.methodNotFound, `Method not found: ${method}`);
 }
 
 /** The artifact card's resource (MCP Apps). */

@@ -5,8 +5,8 @@
  * - The default export's `fetch` is `site.ts` (one {@link Site} per isolate); `scheduled` is its hourly upkeep.
  * - {@link ArtifactObject} (binding `ROOMS`): one artifact's room, with the product {@link RoomHost} over D1, and the
  *   Worker's calls (`room-calls.ts`).
- * - {@link SiteHubObject} (binding `HUB`, one instance named `hub`): the site's events, the Library streams and the
- *   presence registry (`hub.ts`).
+ * - {@link SiteHubObject} (binding `HUB`, one instance named `hub`): the site's events, the Library, Link and MCP event
+ *   streams and the presence registry (`hub.ts`).
  *
  * `open-artifacts:build` is made by the build: the version, the type table and skills from `artifact-types/*`, and the
  * Shell's and home page's templates. `open-artifacts:plugins` is `deploy/cloudflare/plugins.mjs` (or the file
@@ -16,7 +16,7 @@
 
 import BUILD from 'open-artifacts:build';
 import PLUGINS from 'open-artifacts:plugins';
-import { Catalog, type HostConfig, type Plugins } from '@openartifactsai/host';
+import { Catalog, parseMcpConfig, type HostConfig, type McpConfig, type Plugins } from '@openartifactsai/host';
 import type { ExecutionContext, ProductEnv } from './bindings.ts';
 import { parseCloudflareConfig, parseRoomTimings, stringVars } from './config.ts';
 import { d1Driver, ensureMigrated, type D1Driver } from './d1.ts';
@@ -157,8 +157,17 @@ export class SiteHubObject {
     }
     const driver = d1Driver(env.DB);
     const catalog = new Catalog(driver, { signingKeys: parsed.config.signingKeys });
+    // Remote MCP's settings, for its event streams and webhook delivery; settings it refuses leave the hub without them (the Worker's `/mcp`
+    // answers with the error).
+    let mcp: McpConfig | undefined;
+    try {
+      mcp = parseMcpConfig(stringVars(env), parsed.config);
+    } catch {
+      mcp = undefined;
+    }
     this.#hub = new SiteHub({
       config: parsed.config,
+      ...(mcp ? { mcp } : {}),
       catalog: async () => {
         await ensureMigrated(driver, env.DB);
         return catalog;
@@ -169,12 +178,12 @@ export class SiteHubObject {
       refreshRoom: (id) => new RoomClient(env.ROOMS.get(env.ROOMS.idFromName(id)), id).refresh(),
       // A published type changed: the rooms that run an artifact of it move to what its row says now.
       notifyType: (id, type) => new RoomClient(env.ROOMS.get(env.ROOMS.idFromName(id)), id).typeChanged(type),
-      // The live rooms and the refresh queue, worked by the alarm below.
+      // The live rooms, the refresh queue and webhook delivery's due time, worked by the alarm below.
       storage: state.storage,
     });
   }
 
-  /** The refresh queue's alarm (`hub.ts`). */
+  /** The hub's alarm: the refresh queue and MCP webhook delivery (`hub.ts`). */
   async alarm(): Promise<void> {
     await this.#hub?.alarm();
   }

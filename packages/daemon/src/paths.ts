@@ -105,6 +105,8 @@ export const files = {
   /** The library's folders, all in one file so a move or a delete that changes several lands at once (`folders.ts`). */
   folders: (): string => join(openArtifactsHome(), 'folders.json'),
   inbox: (): string => join(openArtifactsHome(), 'inbox'),
+  /** What MCP clients took through the Events extension, a log per session key (`mcp-event-log.ts`). */
+  mcpEvents: (): string => join(openArtifactsHome(), 'mcp-events'),
   /** The request ledger: where what pages sent to the agent stands, a file per artifact (`requests.ts`). */
   requests: (): string => join(openArtifactsHome(), 'requests'),
   harnesses: (): string => join(openArtifactsHome(), 'harnesses'),

@@ -416,6 +416,68 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE UNIQUE INDEX folders_link_key ON folders (owner_user, link_key)',
     ],
   },
+  {
+    version: 16,
+    name: 'mcp-events',
+    // Wakes an MCP connection took as events (`events/poll`, `events/stream`): which agent token took the row
+    // (`events_token`) and in which claim (`events_seq`, from the site counter `mcp.events.seq`). The rows themselves
+    // are the connection's event log: a client that comes back with an earlier cursor is sent them again, in
+    // `(events_seq, id)` order (`McpStore.replayWakes`).
+    statements: [
+      'ALTER TABLE outbox ADD COLUMN events_token TEXT',
+      'ALTER TABLE outbox ADD COLUMN events_seq INTEGER',
+      'CREATE INDEX outbox_events ON outbox (events_token, events_seq, id)',
+    ],
+  },
+  {
+    version: 17,
+    name: 'mcp-webhooks',
+    // MCP events by webhook (`mcp/webhooks.ts`). A subscription is one agent token's for one event name (its id is
+    // derived from the token, the URL, the name and the arguments); its signing secret is sealed with the first signing
+    // key (`secret_enc`), and the one it replaced, for a short while after a refresh (`previous_secret_enc`,
+    // `previous_until`), signs too. A wake reserved for a subscription is taken for everyone else but not yet
+    // confirmed (`outbox.events_pending`: the id of the delivery that holds it, until the endpoint answers 2xx); each
+    // POST still to make is a delivery (its id is the `webhook-id`): `replay` 1 for a row of the connection's log sent
+    // again, which is no reservation; `due_at` NULL for a row the endpoint declined (410, 413), which that subscription
+    // does not reserve again; `leased_until` while an attempt's POST is under way (a release leaves it to the runner).
+    statements: [
+      `CREATE TABLE mcp_event_subscriptions (
+        id TEXT PRIMARY KEY,
+        token_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        arguments_json TEXT NOT NULL,
+        url TEXT NOT NULL,
+        secret_enc TEXT NOT NULL,
+        previous_secret_enc TEXT,
+        previous_until TEXT,
+        created_at TEXT NOT NULL,
+        refreshed_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        verified_at TEXT,
+        active INTEGER NOT NULL DEFAULT 1,
+        last_delivery_at TEXT,
+        last_error TEXT,
+        failed_since TEXT
+      )`,
+      'CREATE UNIQUE INDEX mcp_event_subscriptions_token_name ON mcp_event_subscriptions (token_id, name)',
+      'CREATE INDEX mcp_event_subscriptions_user ON mcp_event_subscriptions (user_id, active)',
+      'CREATE INDEX mcp_event_subscriptions_expires ON mcp_event_subscriptions (expires_at)',
+      'ALTER TABLE outbox ADD COLUMN events_pending TEXT',
+      `CREATE TABLE mcp_event_deliveries (
+        id TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL,
+        outbox_id INTEGER NOT NULL,
+        replay INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        due_at TEXT,
+        leased_until TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX mcp_event_deliveries_key ON mcp_event_deliveries (subscription_id, outbox_id)',
+      'CREATE INDEX mcp_event_deliveries_due ON mcp_event_deliveries (due_at)',
+    ],
+  },
 ];
 
 /** Applies the migrations not yet applied; returns the versions it applied. */

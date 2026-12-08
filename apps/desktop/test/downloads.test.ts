@@ -155,7 +155,8 @@ describe('downloads and exports', () => {
     await exportRow(view, 'Whole folder (.zip)');
     const second = await newFile([...before, first], '.zip');
     assert.equal(second, first.replace(/\.zip$/, ' (2).zip'));
-    assert.ok(app.lines.some((line) => line.includes('"via":"download"') && line.includes(second)));
+    // The file can be on disk a moment before the app's log line about it arrives.
+    assert.ok(await until(() => app.lines.some((line) => line.includes('"via":"download"') && line.includes(second)), 10_000), 'no download line');
     await noticeOf(second);
   });
 

@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/host-cloudflare",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The Open Artifacts cloud host on Cloudflare: a node:fs over a Durable Object's SQLite, the Fetch and WebSocket bridges to the type server, and the per-artifact room object. The wrangler project that bundles it is deploy/cloudflare.",
@@ -10,12 +10,12 @@
     "./fs/promises": "./src/fs/promises.ts"
   },
   "dependencies": {
-    "@openartifactsai/host": "0.25.1",
-    "@openartifactsai/host-plugin": "0.25.1",
-    "@openartifactsai/protocol": "0.25.1",
-    "@openartifactsai/runtime": "0.25.1",
-    "@openartifactsai/server-sdk": "0.25.1",
-    "@openartifactsai/type-server": "0.25.1"
+    "@openartifactsai/host": "0.26.0",
+    "@openartifactsai/host-plugin": "0.26.0",
+    "@openartifactsai/protocol": "0.26.0",
+    "@openartifactsai/runtime": "0.26.0",
+    "@openartifactsai/server-sdk": "0.26.0",
+    "@openartifactsai/type-server": "0.26.0"
   },
   "license": "Apache-2.0"
 }

@@ -8,11 +8,14 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   ARTIFACTS_LOCATIONS,
   DEFAULT_SETTINGS,
+  ORCA_WAKE_MODES,
   PROJECT_SETTINGS_FILE,
   PROJECT_SETTINGS_KEYS,
   type ArtifactsLocation,
   type CloudSettings,
   type OpenArtifactsSettings,
+  type OrcaSettings,
+  type OrcaWakeMode,
   type ProjectSettings,
   type ShareSettings,
   type SiteSettings,
@@ -69,6 +72,13 @@ export function loadSettings(preset: Pick<CloudPreset, 'publish'> = {}): OpenArt
   else delete merged.share;
   // `sharing` is read by `sharingOf`, which checks each key; one that is not an object is no setting.
   if (!isObject(saved.sharing)) delete merged.sharing;
+  // `orca`: only the values it can have; what is not set is its default (`orca-wake.ts`).
+  const orca: OrcaSettings = {};
+  const savedOrca = isObject(saved.orca) ? (saved.orca as OrcaSettings) : {};
+  if (ORCA_WAKE_MODES.includes(savedOrca.wakeIdleAgents as OrcaWakeMode)) orca.wakeIdleAgents = savedOrca.wakeIdleAgents;
+  if (typeof savedOrca.wakeLine === 'string') orca.wakeLine = savedOrca.wakeLine;
+  if (Object.keys(orca).length) merged.orca = orca;
+  else delete merged.orca;
   return merged;
 }
 

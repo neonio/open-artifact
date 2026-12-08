@@ -126,8 +126,12 @@ export interface ChromeFormat {
   interactive?: boolean;
   /** The row opens something first (a dialog) instead of downloading at once: a chevron for the download arrow. `interactive` shows it too. */
   more?: boolean;
-  /** Kinds of the format (e.g. one slide or all; at most 16); each is its own entry. */
-  variants?: { id: string; label?: string; disabled?: boolean; disabledReason?: string }[];
+  /**
+   * Kinds of the format (e.g. one slide or all; at most 16); each is its own entry, shown as `<label> · <variant label>`,
+   * so a variant's label leaves out the format's name. A variant's `description` (at most 160 characters) replaces the
+   * format's on its row.
+   */
+  variants?: { id: string; label?: string; description?: string; disabled?: boolean; disabledReason?: string }[];
 }
 
 /**

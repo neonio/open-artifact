@@ -171,17 +171,26 @@ function folderOf(answer: { folder?: FolderView }): PageFolder {
 
 /**
  * The settings view's routes, over the daemon's Library API on the page's own origin: each with the method the table
- * gives it (a POST always sends a JSON body), and nothing outside the table.
+ * gives it (a POST always sends a JSON body), and nothing outside the table. `onRuntimeStatus` hears the status
+ * `runtime.status` and `runtime.check` answer (`checked: true` for `runtime.check`), so the page's update offer stays
+ * in step with Settings → About.
  */
-export function daemonSettings(fetcher: typeof fetch = (...args) => fetch(...args)): SettingsApi {
+export function daemonSettings(
+  fetcher: typeof fetch = (...args) => fetch(...args),
+  onRuntimeStatus?: (status: RuntimeStatus, checked: boolean) => void,
+): SettingsApi {
   return {
-    call<T>(route: SettingsRoute, init?: SettingsCall): Promise<T> {
+    async call<T>(route: SettingsRoute, init?: SettingsCall): Promise<T> {
       // The type keeps the view to the table; this keeps a caller that got around it there too.
-      if (!settingsRouteOf(route)) return Promise.reject(new Error(`not a settings route: ${String(route)}`));
-      return libraryCall<T>(fetcher, route, {
+      if (!settingsRouteOf(route)) throw new Error(`not a settings route: ${String(route)}`);
+      const answer = await libraryCall<T>(fetcher, route, {
         ...(init?.query ? { query: init.query } : {}),
         ...(SETTINGS_ROUTES[route] === 'POST' ? { body: init?.body ?? {} } : {}),
       });
+      if ((route === 'runtime.status' || route === 'runtime.check') && answer && typeof answer === 'object') {
+        onRuntimeStatus?.(answer as unknown as RuntimeStatus, route === 'runtime.check');
+      }
+      return answer;
     },
   };
 }
@@ -308,6 +317,24 @@ export interface RuntimeUpdateView {
 }
 
 const NO_STATE: UpdateState = { updates: [], phase: 'idle', to: '', restart: false, failure: null, dismissed: '' };
+const RUNTIME_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Whether opening the library page should ask the daemon to check npm now: policy allows it, and the last check is missing or older than a day. */
+export function runtimeCheckDue(status: RuntimeStatus, now = Date.now()): boolean {
+  const policy = status.policy.update;
+  if (policy === 'off' || policy === 'bundled') return false;
+  if (!status.check) return true;
+  const at = Date.parse(status.check.at);
+  return !Number.isFinite(at) || now - at >= RUNTIME_CHECK_INTERVAL_MS || at > now;
+}
+
+/** What stays dismissed after reading `status`: an explicit `runtime.check` or a different version unfolds the offer. */
+export function dismissedAfterStatus(dismissed: string, status: RuntimeStatus, checked: boolean): string {
+  const available = status.check?.available ?? '';
+  if (!available) return dismissed;
+  if (checked || available !== dismissed) return '';
+  return dismissed;
+}
 
 /** The panel's state for a runtime update view (an offer only while checks are the daemon's to make). */
 export function updateStateOf(view: RuntimeUpdateView): UpdateState {

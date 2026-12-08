@@ -18,7 +18,7 @@
  * Everything outside is passed in (`deps`), so the tests run it against a fake daemon and a fake Orca.
  */
 
-import { HOOKED, NUDGED, OTHER_HARNESS, WOKEN_ELSEWHERE, harnessOf, isLocalWorkspace, sessionStatus, toolLine, wakeLine, DEFAULT_AGENTS, DEFAULT_WAKE_LINE } from './agents.mjs';
+import { HOOKED, NUDGED, OTHER_HARNESS, WOKEN_ELSEWHERE, harnessOf, isLocalWorkspace, sessionStatus, toolLine, wakeLine, workspaceHost, DEFAULT_AGENTS, DEFAULT_WAKE_LINE } from './agents.mjs';
 import { openTab } from './cli.mjs';
 
 /** The settings when the person has not changed them (`contributes.settings` gives the same defaults). */
@@ -529,26 +529,59 @@ export function createWorker(orca, deps) {
     };
   }
 
+  /**
+   * The workspace in front: its `workspace.list` row. One whose id Orca's list does not have, read again now and not
+   * cut short, is on another computer: Orca lists this computer's workspaces only, and a paired Orca server's are not
+   * among them (`workspace.readContext` gives the server's own id). Such a one comes back as `{ elsewhere: true }`, with
+   * the name Orca shows. Only an older Orca, whose context gives no id, is matched by name and branch.
+   */
   async function focusedWorkspace() {
+    let context;
     try {
-      const context = await call('workspace.readContext', {});
-      if (!context) return null;
-      return (
-        (context.workspaceId && workspaces.get(context.workspaceId)) ??
-        [...workspaces.values()].find((row) => row.name === context.displayName && (row.branch ?? '') === (context.branch ?? '')) ??
-        null
-      );
+      context = await call('workspace.readContext', {});
     } catch {
       return null;
     }
+    if (!context) return null;
+    const id = typeof context.workspaceId === 'string' && context.workspaceId ? context.workspaceId : null;
+    if (!id) return [...workspaces.values()].find((row) => row.name === context.displayName && (row.branch ?? '') === (context.branch ?? '')) ?? null;
+    const known = workspaces.get(id);
+    if (known) return known;
+    // Made since the last read, or not on this computer: read the list again.
+    let answer;
+    try {
+      answer = await call('workspace.list', {});
+    } catch (error) {
+      log(`workspace.list: ${message(error)}`);
+      return null;
+    }
+    const rows = Array.isArray(answer?.workspaces) ? answer.workspaces : [];
+    const row = rows.find((candidate) => candidate?.id === id);
+    if (row) return row;
+    // A list cut short says nothing about what it left out.
+    if (answer?.truncated === true) return null;
+    return { id, name: typeof context.displayName === 'string' && context.displayName ? context.displayName : null, path: null, elsewhere: true };
   }
 
-  /** The artifacts of a workspace (else of every workspace), newest first, for the panel. */
+  /**
+   * The artifacts of a workspace (else of every workspace), newest first, for the panel. A workspace on another
+   * computer (a paired Orca server, an SSH host, WSL) gets `remote` and no artifacts: its agents use the daemon there,
+   * and this computer's would list its own.
+   */
   async function list(input) {
-    const state = await deps.readDaemon(home).catch(() => null);
-    if (!state) return { daemon: false, workspace: null, artifacts: [] };
-    if (!workspaces.size) await sync();
+    if (!workspaces.size) {
+      try {
+        await sync();
+      } catch (error) {
+        log(`sync: ${message(error)}`);
+      }
+    }
     const workspace = (input?.workspaceId && workspaces.get(input.workspaceId)) || (await focusedWorkspace());
+    const state = await deps.readDaemon(home).catch(() => null);
+    // Not in Orca's list of this computer's workspaces: on a paired Orca server, the one host Orca leaves out of it.
+    const where = workspace?.elsewhere ? 'runtime' : workspaceHost(workspace);
+    if (where && where !== 'local') return { daemon: !!state, workspace: { id: workspace.id, name: workspace.name, path: workspace.path }, remote: { kind: where }, artifacts: [] };
+    if (!state) return { daemon: false, workspace: null, artifacts: [] };
     let artifacts = [];
     try {
       artifacts = (await deps.api(state, 'artifacts'))?.artifacts ?? [];

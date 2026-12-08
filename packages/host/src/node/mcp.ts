@@ -1,8 +1,9 @@
 /**
  * The Node host's remote MCP services: the installed types read from an `artifact-types` folder (each type's
  * `artifact-type.json` and `SKILL.md`, limited to the types the embedded type server runs), a new artifact's folder
- * made the way the type server makes one, the artifact files and actions over the rooms, and the client metadata
- * fetcher's `fetch` and DNS lookup.
+ * made the way the type server makes one, the artifact files and actions over the rooms, the client metadata
+ * fetcher's `fetch` and DNS lookup, and webhook delivery's requests (`webhook-fetch.ts`: the address connected to is
+ * the one checked).
  *
  * Wiring (in `startHost`):
  *
@@ -27,6 +28,7 @@ import { LINK_REFUSED_ACTIONS } from '../core/link/routes.ts';
 import { mcpHandler, type McpRouteDeps } from '../core/mcp/routes.ts';
 import type { McpServices, McpTypeAction, McpTypeInfo, McpTypeService } from '../core/mcp/services.ts';
 import { createArtifactFiles } from './files.ts';
+import { nodeWebhookFetch } from './webhook-fetch.ts';
 import type { HostRooms } from './rooms.ts';
 
 /** This checkout's `artifact-types` folder, resolved from this package (`packages/host/src/node/`). */
@@ -183,6 +185,8 @@ export async function nodeMcpServices(input: {
   siteTypes?: McpServices['siteTypes'];
   /** The metadata-document fetcher's `fetch` and lookup (tests stub them). */
   cimd?: McpServices['cimd'];
+  /** Webhook delivery's `fetch` and lookup (tests stub them); default {@link nodeWebhookFetch}, private addresses refused. */
+  webhooks?: McpServices['webhooks'];
 }): Promise<McpServices> {
   const { rooms } = input;
   const types = readMcpTypes(input.typesDir ?? DEFAULT_TYPES_DIR, { pages: !!rooms.frames });
@@ -199,6 +203,7 @@ export async function nodeMcpServices(input: {
     events: input.events,
     access: input.access,
     cimd: input.cimd ?? { fetch: (url, init) => fetch(url, init), lookup: resolveAll },
+    webhooks: input.webhooks ?? nodeWebhookFetch(),
     version: input.version,
   };
 }

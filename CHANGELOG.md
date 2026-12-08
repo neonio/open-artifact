@@ -8,6 +8,81 @@ the entries before 0.23.0 keep those names. Since 0.9.0 they all share one versi
 Each entry is written from the commits since the previous tag (`node scripts/changelog.mjs` lists them); see
 [Releasing](README.md#releasing).
 
+## [0.26.0] - 2026-12-08
+
+Feedback from a page can reach an MCP client as events (Beta), and the move to the new home holds up when two programs start at once.
+
+### Added
+
+- Feedback as MCP events (Beta): what a person sends to the agent from an artifact's page ("Send to agent" on a comment, an edit request, the Ask pane) can reach an MCP client as an `artifact.feedback` event as soon as it is sent, instead of in the result of the agent's next tool call. It uses the MCP Events extension (`io.modelcontextprotocol/events`) on MCP revision `2026-07-28`; clients that never use that revision see no change. See [MCP events](docs/integrating/mcp-events.md).
+- The daemon's `/mcp` answers revision `2026-07-28` for a client that asks for it, with `events/poll` and `events/stream` (push). Feedback goes to the session the artifact belongs to, and a client that comes back with its cursor gets the events it missed, each with the same `eventId`.
+- `open-artifacts mcp --events` (or `OPEN_ARTIFACTS_EVENTS=1`) turns events on for the stdio bridge. It relays `events/stream` as notifications and opens the stream again with the last cursor when the daemon restarts.
+- Self-hosted sites (Node and Cloudflare): `OA_MCP_EVENTS` turns events on. It is off unless set; `1` offers poll and push, and webhooks (signed with Standard Webhooks) only when `webhook` is named. A connection gets feedback on the artifacts it read or wrote. The Docker Compose set-up passes `OA_MCP_EVENTS` through from `.env`.
+
+### Fixed
+
+- Security: the private-address check judges an IPv6 literal by its bytes, so an IPv4-mapped address written in hexadecimal no longer passes as public. The client metadata fetch of a self-hosted site uses the same check. Webhook requests on Node connect only to an address that was checked, so a name that later resolves to a private address cannot be reached.
+- Moving the home from `~/.agents/open-artifact` to `~/.agents/open-artifacts`: when another program is moving it at the same time (on Windows in particular), startup retries briefly and picks up the new path instead of falling back to the old one, and recognizes the same home when the rename lands in between. When the old home is a symbolic link (macOS and Linux), the link is kept and a link to the same library is made at the new path.
+
+### Integrators
+
+- The MCP Events extension on revision `2026-07-28` (`server/discover`, `events/list`, `events/poll`, `events/stream`, `events/subscribe`, `events/unsubscribe`, webhooks) is a new way to take feedback, next to tool results, hooks, `wait`, `wake.deliver` and Links. An app that already has a Harness API adapter needs none of it. See [MCP events](docs/integrating/mcp-events.md).
+- `wake/state` can report `via: "events"` (`WakeVia`): an MCP client of the owner session had an `events/stream` open and took the wake at once.
+- The stdio bridge takes `--events` (`OPEN_ARTIFACTS_EVENTS=1`). Without it, it answers `server/discover` and `events/*` with `-32601`, so a client that speaks both revisions falls back to `initialize`. On revision `2026-07-28` there is no `Mcp-Session-Id`, so the bridge cannot relay MCP sampling for that client.
+- `harness-kit`'s home migration retries a contended move and keeps a legacy symbolic link pointing to its library; nothing an app calls changed.
+
+## [0.25.4] - 2026-12-07
+
+Tell a paired Orca server from the Orca app, and name each PowerPoint export once.
+
+### Fixed
+
+- Orca plugin: the sidebar panel no longer lists this computer's artifacts for a workspace on a paired Orca server, even when a local workspace has the same name and branch; it says the workspace runs on another computer. The panel also reloads when another workspace comes to the front.
+- On an Orca server that has a screen of its own (a desktop reached over remote desktop or VNC), agents in Orca's terminals get their pages as tabs in the paired desktop's Orca instead of the server's own browser, and `orca.wakeIdleAgents` `auto` wakes them when they are idle. The daemon asks `orca status` which Orca it is. `OPEN_ARTIFACTS_BROWSER` and `orca.wakeIdleAgents` `on`/`off` still decide when set.
+- When another agent starts in an Orca terminal, the wake line meant for the agent that ran there before is no longer typed into it. That session's messages stay in its inbox for its next turn.
+- Share → Export lists each PowerPoint kind once (Current fonts, Basic fonts, Slides as pictures), each with its own description. The Download menu keeps the full names.
+
+### Changed
+
+- The Codex plugin's README says which Codex CLI versions run the hooks of this plugin format (0.176 and later; 0.174 and earlier skip them, and comments reach an idle thread through `codex queue`).
+
+### Integrators
+
+- An export format's variant in `ChromeFormat.variants` can carry a `description` (at most 160 characters), shown on that variant's row in place of the format's. A variant's `label` is shown after the format's name, so it should leave that name out.
+
+## [0.25.3] - 2026-12-07
+
+Read agent replies in the Ask pane and pick up the conversation after reloading the artifact.
+
+### Added
+
+- The Ask pane shows replies from the agent alongside your requests and keeps the conversation when you reload the page. It also shows whether the agent is available to take a new request.
+
+### Fixed
+
+- Each sent request and its reply appears once in the Ask pane, including after a reload.
+
+### Integrators
+
+- Ask-pane `ArtifactRequest` records can include `text`, `reply`, and `repliedAt`. Agents can reply through `ArtifactComments` with the `ask_…` request ID as `thread_id`, or through a `Stop` hook that forwards the final response. See [the agent guide](docs/agent-guide.md).
+
+## [0.25.2] - 2026-12-06
+
+Open artifacts and wake agents on remote Orca servers, and see runtime updates as soon as the library finds them.
+
+### Added
+
+- Agents running on a remote Orca server open artifact pages in tabs on the paired Orca desktop. The Orca panel identifies remote workspaces and links to setup instructions. See [the Orca guide](plugins/orca/README.md#remote-orca-servers-ssh-and-wsl).
+- When an artifact sends a message to an idle agent on a remote Orca server, the daemon can wake the agent in its terminal. The `orca.wakeIdleAgents` and `orca.wakeLine` settings control when it does so and what it types. See [Settings](docs/settings.md#your-file).
+
+### Changed
+
+- Desktop uses orange for **Update** and **Migrate** on the Agent plugins page, matching the badges beside those actions.
+
+### Fixed
+
+- **Settings → About → Check for updates** refreshes the library's update offer immediately. The library also checks when its last check is more than a day old and refreshes its status when the tab comes back into view.
+
 ## [0.25.1] - 2026-12-06
 
 Install and update the plugin in every agent app from one place, and run Open Artifacts Desktop on Windows.
@@ -1097,6 +1172,10 @@ One version for every package, with Docs and Sheets in every plugin.
 - Plugins for Claude Code, Codex, Cursor, Copilot, ChatGPT and DeepSeek Harness.
 - English and Chinese READMEs, under Apache-2.0.
 
+[0.26.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.4...v0.26.0
+[0.25.4]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.3...v0.25.4
+[0.25.3]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.2...v0.25.3
+[0.25.2]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.1...v0.25.2
 [0.25.1]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.23.0...v0.24.0

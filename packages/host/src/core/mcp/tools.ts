@@ -23,7 +23,8 @@
  * Wakes (comments and requests people send to the agent) wait in the owner's outbox. A call naming an artifact takes
  * that artifact's wakes along as `messages`; `ArtifactComments wait` takes any of the person's, waiting at most
  * {@link MCP_WAIT_CAP_MS}. Taking a wake marks it delivered and acknowledged in one statement, so it reaches either a
- * Link or an MCP caller, once.
+ * Link or an MCP caller, once. A client that takes feedback as MCP events (`events.ts`) gets none along with its calls;
+ * `wait` still takes it.
  */
 
 import {
@@ -364,8 +365,12 @@ export class HostTools {
     return `${agentPrompt({ types })}\n\n${REMOTE_NOTE}`;
   }
 
-  /** Runs a tool. Failures come back as `{error}`; the named artifact's waiting wakes come along as `messages`. */
-  async call(name: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  /**
+   * Runs a tool. Failures come back as `{error}`; the named artifact's waiting wakes come along as `messages`, but for a
+   * client that takes them as MCP events (`options.feedback: false`, `events.ts`): its streams are told instead that
+   * the artifact has some waiting, since this call may be the first to make it the connection's.
+   */
+  async call(name: string, args: Record<string, unknown>, options: { feedback?: boolean } = {}): Promise<ToolCallResult> {
     const input = isRecord(args) ? args : {};
     this.#reached = null;
     let result: ToolCallResult;
@@ -387,7 +392,8 @@ export class HostTools {
     if (published && !('error' in result)) result = { ...result, third_party_notice: `${THIRD_PARTY_NOTICE} ${PAGE_CONTENT_NOTICE}` };
     if (!(name === 'ArtifactComments' && input.action === 'wait')) {
       const id = typeof input.url === 'string' ? this.#idOf(input.url) : null;
-      if (id) {
+      if (id && options.feedback === false) await this.#feedbackWaits(id).catch(() => undefined);
+      else if (id) {
         const messages = await this.#takeWakes(id).catch(() => []);
         if (messages.length) result = { ...result, messages };
       }
@@ -437,6 +443,13 @@ export class HostTools {
       });
     }
     return access as Access;
+  }
+
+  /** Tells the person's event streams that wakes wait on an artifact, when some do (they take what is theirs). */
+  async #feedbackWaits(artifactId: string): Promise<void> {
+    if (!this.#agent.scopes.includes('comments')) return;
+    const me = this.#agent.user.id;
+    if ((await this.#store.openWakes(me, artifactId, 1)).length) this.#s.events.emit('outbox', { userId: me });
   }
 
   async #takeWakes(artifactId?: string): Promise<string[]> {
@@ -730,6 +743,8 @@ export class HostTools {
     await this.#ctx.catalog.appendAudit({ actorKind: 'agent', actorId: this.#agent.id, artifactId: id, action: 'artifact.create', detail: { type: typeId, via: 'mcp', ...(published ? { typeUid: published.row.uid, version: published.row.version } : {}) } });
     this.#s.events.emit('artifact-changed', { id, author: MCP_AUTHOR });
     if (capabilities) await this.#s.pages!.setCapabilities(id, capabilities, MCP_AUTHOR);
+    // What this connection made is one it touched: feedback on it reaches the connection as events.
+    if (this.#config.events) await this.#store.saw(this.#agent.id, id, (await this.#changes(id)).etags);
     const check = type.actions.some((a) => a.name === 'check');
     return {
       url: artifactUrl(id),

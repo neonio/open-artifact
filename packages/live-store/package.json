@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/live-store",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The live document engine every document-store type shares: keeps a value in step with the db capability (debounced, coalesced merge-patch writes, retries and backoff, a saved copy on the device), plus the JSON merge-patch helpers and the store's document hash.",

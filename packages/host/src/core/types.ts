@@ -73,6 +73,8 @@ export interface AgentPrincipal {
   label: string;
   harness?: string;
   scopes: string[];
+  /** When the access token the request carried stops working (ISO), where known (remote MCP): a stream ends then. */
+  accessExpiresAt?: string;
 }
 
 /** Nobody in particular: a public, read-only visit. */

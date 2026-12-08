@@ -4,6 +4,7 @@
  * the default site, turning one off), and the types of connected sites. The settings view draws it; the Shell's own
  * panels and the tests use it as it is.
  */
+export * from './about.ts';
 export * from './access.ts';
 export * from './connected-site-types.ts';
 export * from './model-picker.ts';

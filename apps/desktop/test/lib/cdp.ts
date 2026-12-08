@@ -271,10 +271,12 @@ export class Page {
   /**
    * Clicks `element` (an expression in the page's own world) once it has a box that holds still and nothing covers
    * it (a menu still opening moves its rows): the element's own `click()` (a window that is never shown gets no real
-   * mouse). Throws when there is nothing to click in `timeoutMs`.
+   * mouse). It is scrolled into view first, as a person would (a smaller window, such as a CI runner's, leaves a
+   * panel's lower rows out of sight). Throws when there is nothing to click in `timeoutMs`.
    */
   async clickOn(element: string, { timeoutMs = 10_000 } = {}) {
-    const middle = `(() => { const el = (${element}); const r = el?.getBoundingClientRect(); if (!r?.width) return null;
+    const middle = `(() => { const el = (${element}); el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      const r = el?.getBoundingClientRect(); if (!r?.width) return null;
       const x = r.x + r.width / 2, y = r.y + r.height / 2; const hit = document.elementFromPoint(x, y);
       return hit && (hit === el || el.contains(hit)) ? [x, y] : null; })()`;
     const deadline = Date.now() + timeoutMs;
@@ -283,7 +285,15 @@ export class Page {
       const at = await this.evaluate<[number, number] | null>(middle).catch(() => null);
       if (at && was && at[0] === was[0] && at[1] === was[1]) return this.evaluate(`(${element}).click(), true`);
       was = at;
-      if (Date.now() > deadline) throw new Error(`nothing to click: ${element}`);
+      if (Date.now() > deadline) {
+        // Why: no such element, no box, out of the window, or covered (and by what).
+        const why = await this.evaluate<string>(`(() => { const el = (${element}); const view = innerWidth + 'x' + innerHeight;
+          if (!el) return 'none; window ' + view; const r = el.getBoundingClientRect();
+          const hit = r.width ? document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) : null;
+          const name = (n) => n ? n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + (typeof n.className === 'string' && n.className ? '.' + n.className.trim().split(/\\s+/).slice(0, 3).join('.') : '') : 'nothing';
+          return 'box ' + [r.x, r.y, r.width, r.height].map(Math.round).join(',') + '; window ' + view + '; hit ' + name(hit); })()`).catch((error: unknown) => String(error));
+        throw new Error(`nothing to click: ${element} (${why})`);
+      }
       await sleep(100);
     }
   }

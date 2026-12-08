@@ -10,7 +10,7 @@
     {
       "name": "open-artifacts",
       "source": ".",
-      "version": "0.25.1",
+      "version": "0.26.0",
       "description": "Decks, design canvases, whiteboards, spreadsheets, dashboards, docs, animated films and free pages you view, edit and comment on in one local page, with comments sent back to the agent.",
       "icon": "https://raw.githubusercontent.com/openartifactsai/open-artifacts/main/plugins/zcode/assets/icon.png"
     }

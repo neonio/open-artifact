@@ -7,6 +7,7 @@ import { OpenArtifactsError } from '@openartifactsai/protocol';
 import { AGENT_REFRESH_REPLAY_MS, Catalog, newArtifactId, normalizeUserCode } from '../src/core/catalog/catalog.ts';
 import { MIGRATIONS, migrate } from '../src/core/catalog/schema.ts';
 import { sha256Hex } from '../src/core/crypto.ts';
+import { McpStore } from '../src/core/mcp/store.ts';
 import { openSqlite, type SqliteDriver } from '../src/node/sqlite.ts';
 
 const KEYS = ['k'.repeat(32)];
@@ -414,7 +415,7 @@ test('migration 11 starts outbox ids after the largest one there', async () => {
   try {
     await migrate(old, MIGRATIONS.filter((m) => m.version < 11));
     for (const id of [3, 7]) await old.run("INSERT INTO outbox (id, artifact_id, to_user, kind, payload_json, created_at) VALUES (?, 'art_x', 'usr_x', 'files', 'null', '2026-01-01T00:00:00.000Z')", [id]);
-    assert.deepEqual(await migrate(old), [11, 12, 13, 14, 15]);
+    assert.deepEqual(await migrate(old), [11, 12, 13, 14, 15, 16, 17]);
     const next = await new Catalog(old, { signingKeys: KEYS }).appendOutbox({ artifactId: 'art_x', toUser: 'usr_x', kind: 'files', payload: null });
     assert.equal(next.id, 8);
   } finally {
@@ -488,6 +489,184 @@ test('requests: a computer that does not report leaves no row behind; one that d
   assert.deepEqual((await catalog.requestsOf(art)).map((r) => `${r.id} ${r.state}`), ['new taken']);
   await catalog.deleteArtifact(art);
   assert.deepEqual(await catalog.requestsOf(art), []);
+});
+
+test('outbox: wakes an MCP connection takes as events, in one claim, are its log in the order it took them', async () => {
+  const me = await owner('Events');
+  const store = new McpStore(catalog, () => clock);
+  const seen = (await catalog.createArtifact({ type: 'whiteboard', title: 'Seen', ownerUser: me })).id;
+  const later = (await catalog.createArtifact({ type: 'whiteboard', title: 'Later', ownerUser: me })).id;
+  await store.saw('tok_a', seen, {});
+  const early = await catalog.appendOutbox({ artifactId: later, toUser: me, kind: 'wake', payload: { requests: [{ id: 'early', text: 'e' }] } });
+  advance(1000);
+  const mine = await catalog.appendOutbox({ artifactId: seen, toUser: me, kind: 'wake', payload: { requests: [{ id: 'mine', text: 'm' }] } });
+  // Only the artifact the connection touched; another token touched none.
+  assert.deepEqual((await store.claimableWakes(me, 'tok_a', { limit: 10 })).map((r) => r.id), [mine.id]);
+  assert.deepEqual(await store.claimableWakes(me, 'tok_b', { limit: 10 }), []);
+  assert.deepEqual((await store.claimableWakes(me, 'tok_a', { since: new Date(clock.getTime() + 1).toISOString(), limit: 10 })).map((r) => r.id), []);
+  assert.deepEqual(await store.eventsHead('tok_a'), { seq: 0, id: 0 });
+  const before = await store.eventsSeqNow();
+  const seq = await store.nextEventsSeq();
+  assert.equal(seq, before + 1);
+  assert.deepEqual(await store.claimWakesAsEvents([mine.id], me, 'tok_a', seq), [mine.id]);
+  // One claim: taken for every other way, and the request is taken.
+  assert.equal(await catalog.claimOutbox(mine.id, me, 'link'), false);
+  assert.deepEqual(await store.claimWakesAsEvents([mine.id], me, 'tok_b', seq), []);
+  assert.deepEqual(await catalog.claimOutboxForMcp([mine.id], me), []);
+  assert.equal((await catalog.requestsOf(seen)).find((r) => r.id === 'mine')?.state, 'taken');
+  // The older wake, taken later in a second claim, comes after it.
+  await store.saw('tok_a', later, {});
+  const seq2 = await store.nextEventsSeq();
+  assert.deepEqual(await store.claimWakesAsEvents([early.id], me, 'tok_a', seq2), [early.id]);
+  assert.deepEqual(await store.eventsHead('tok_a'), { seq: seq2, id: early.id });
+  const log = await store.replayWakes('tok_a', { seq: 0, id: 0 }, { limit: 10 });
+  assert.deepEqual(log.map((r) => [r.id, r.eventsSeq]), [[mine.id, seq], [early.id, seq2]]);
+  assert.deepEqual((await store.replayWakes('tok_a', { seq, id: mine.id }, { limit: 10 })).map((r) => r.id), [early.id]);
+  assert.deepEqual(await store.replayWakes('tok_b', { seq: 0, id: 0 }, { limit: 10 }), []);
+  assert.equal(await store.olderWakesAfter('tok_a', { seq: 0, id: 0 }, new Date(clock.getTime() - 500).toISOString()), true);
+  assert.equal(await store.olderWakesAfter('tok_a', { seq, id: mine.id }, new Date(clock.getTime() - 500).toISOString()), true);
+  assert.equal(await store.olderWakesAfter('tok_a', { seq: seq2, id: early.id }, clock.toISOString()), false);
+  assert.equal(await store.eventsSeqNow(), seq2);
+});
+
+test('outbox: a webhook subscription reserves wakes, confirms, declines and gives them back; one delivery at a time', async () => {
+  const me = await owner('Hooks');
+  const store = new McpStore(catalog, () => clock);
+  const art = (await catalog.createArtifact({ type: 'whiteboard', title: 'Hooked', ownerUser: me })).id;
+  await store.saw('tok_h', art, {});
+  const iso = (offset = 0): string => new Date(clock.getTime() + offset).toISOString();
+  const sub = { id: 'sub_test', tokenId: 'tok_h', userId: me, name: 'artifact.feedback', arguments: {}, url: 'https://hooks.example/in', secretEnc: 'sealed', previousSecretEnc: null, previousUntil: null, expiresAt: iso(HOUR), verifiedAt: iso() };
+  await store.putWebhookSubscription(sub);
+  assert.equal((await store.webhookSubscriptionOf('tok_h', 'artifact.feedback'))?.id, 'sub_test');
+  assert.deepEqual((await store.activeWebhookSubscriptions([me])).map((s) => s.id), ['sub_test']);
+  assert.deepEqual(await store.activeWebhookSubscriptions([]), []);
+
+  const one = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'h1', text: '1' }] } });
+  const two = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'h2', text: '2' }] } });
+  const three = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'h3', text: '3' }] } });
+  assert.deepEqual((await store.reservableWakes(sub, 10)).map((r) => r.id), [one.id, two.id, three.id]);
+  // A Link takes the third first: it is not reserved.
+  assert.equal(await catalog.claimOutbox(three.id, me, 'link'), true);
+  const seq = await store.nextEventsSeq();
+  assert.deepEqual(await store.reserveWakes(sub, [one.id, two.id, three.id], seq, iso()), [one.id, two.id]);
+  // Reserved: taken for every other taker, but no event of the log and its request still waiting.
+  assert.equal(await catalog.claimOutbox(one.id, me, 'link'), false);
+  assert.deepEqual(await catalog.claimOutboxForMcp([one.id], me), []);
+  assert.deepEqual(await store.reservableWakes(sub, 10), []);
+  assert.deepEqual(await store.replayWakes('tok_h', { seq: 0, id: 0 }, { limit: 10 }), []);
+  assert.deepEqual(await store.eventsHead('tok_h'), { seq: 0, id: 0 });
+  assert.equal(await store.olderWakesAfter('tok_h', { seq: 0, id: 0 }, iso(1)), false);
+  assert.equal((await catalog.requestsOf(art)).find((r) => r.id === 'h1')?.state, 'waiting');
+  assert.deepEqual(await store.webhookBacklogStart('sub_test'), { seq, id: one.id - 1 });
+
+  // Only the first is due (one at a time, in order); a lease holds it, and a second lease of the same attempt fails.
+  let due = await store.dueWebhookDeliveries(10);
+  assert.deepEqual(due.map((d) => d.outboxId), [one.id]);
+  assert.match(due[0]!.id, /^msg_[0-9a-f]{32}$/);
+  assert.equal(await store.nextWebhookDue(), Date.parse(due[0]!.dueAt));
+  assert.equal(await store.leaseWebhookDelivery(due[0]!, iso(60_000)), true);
+  assert.equal(await store.leaseWebhookDelivery(due[0]!, iso(60_000)), false);
+  assert.deepEqual(await store.dueWebhookDeliveries(10), [], 'leased: the next waits');
+  // A failure: due again later, the subscription notes it.
+  await store.retryWebhookDelivery({ ...due[0]!, attempts: 1 }, iso(10_000), 'http_5xx');
+  assert.equal((await store.webhookSubscription('sub_test'))?.lastError, 'http_5xx');
+  assert.equal(await store.nextWebhookDue(), clock.getTime() + 10_000);
+  advance(10_000);
+  due = await store.dueWebhookDeliveries(10);
+  assert.equal(due[0]!.attempts, 1);
+  // Confirmed: in the log, its request taken; the next is due.
+  assert.deepEqual(await store.confirmWebhookDelivery(due[0]!, 'tok_h'), [{ artifactId: art, kind: 'request', id: 'h1' }]);
+  assert.equal((await catalog.requestsOf(art)).find((r) => r.id === 'h1')?.state, 'taken');
+  assert.deepEqual(await store.eventsHead('tok_h'), { seq, id: one.id });
+  assert.deepEqual((await store.replayWakes('tok_h', { seq: 0, id: 0 }, { limit: 10 })).map((r) => r.id), [one.id]);
+  const sub2 = await store.webhookSubscription('sub_test');
+  assert.equal(sub2?.lastError, null);
+  assert.equal(sub2?.lastDeliveryAt, clock.toISOString());
+  due = await store.dueWebhookDeliveries(10);
+  assert.deepEqual(due.map((d) => d.outboxId), [two.id]);
+  // Declined (a 410): back in the outbox for others, and never reserved by this subscription again.
+  await store.declineWebhookDelivery(due[0]!);
+  assert.ok((await catalog.listOutbox(me)).some((r) => r.id === two.id));
+  assert.deepEqual(await store.reservableWakes(sub, 10), []);
+  assert.deepEqual(await store.dueWebhookDeliveries(10), []);
+  assert.equal(await store.nextWebhookDue(), null);
+
+  // A replay of the log: a delivery that reserves nothing, and is confirmed without taking anything.
+  await store.queueReplays(sub, [one.id], iso());
+  due = await store.dueWebhookDeliveries(10);
+  assert.deepEqual(
+    due.map((d) => [d.outboxId, d.replay]),
+    [[one.id, true]],
+  );
+  assert.deepEqual(await store.confirmWebhookDelivery(due[0]!, 'tok_h'), []);
+
+  // Suspending gives back what is reserved and not confirmed; a refresh makes it active again.
+  const four = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'h4', text: '4' }] } });
+  assert.deepEqual(await store.reserveWakes(sub, [four.id], await store.nextEventsSeq(), iso()), [four.id]);
+  await store.suspendWebhookSubscription('sub_test', 'timeout');
+  assert.ok((await catalog.listOutbox(me)).some((r) => r.id === four.id));
+  const suspended = await store.webhookSubscription('sub_test');
+  assert.equal(suspended?.active, false);
+  assert.equal(suspended?.failedSince, clock.toISOString());
+  assert.deepEqual(await store.activeWebhookSubscriptions(null).then((s) => s.filter((x) => x.id === 'sub_test')), []);
+  assert.deepEqual(await store.dueWebhookDeliveries(10), []);
+  await store.putWebhookSubscription({ ...sub, expiresAt: iso(HOUR) });
+  assert.equal((await store.webhookSubscription('sub_test'))?.active, true);
+  // Deleting it (unsubscribed, revoked, expired) gives back its reservations; an artifact deleted takes its deliveries.
+  assert.deepEqual(await store.reserveWakes(sub, [four.id], await store.nextEventsSeq(), iso()), [four.id]);
+  advance(HOUR + 1);
+  assert.deepEqual((await store.expiredWebhookSubscriptions()).map((s) => s.id), ['sub_test']);
+  await store.deleteWebhookSubscription('sub_test');
+  assert.equal(await store.webhookSubscription('sub_test'), undefined);
+  assert.ok((await catalog.listOutbox(me)).some((r) => r.id === four.id));
+  await store.putWebhookSubscription({ ...sub, id: 'sub_gone', expiresAt: iso(HOUR) });
+  assert.deepEqual(await store.reserveWakes({ ...sub, id: 'sub_gone' }, [four.id], await store.nextEventsSeq(), iso()), [four.id]);
+  await catalog.deleteArtifact(art);
+  assert.deepEqual(await store.dueWebhookDeliveries(10), []);
+  await store.deleteWebhookSubscription('sub_gone');
+});
+
+test('outbox: a webhook reservation is bound to its delivery: an old attempt never confirms a row released and taken again', async () => {
+  const me = await owner('Bound');
+  const store = new McpStore(catalog, () => clock);
+  const art = (await catalog.createArtifact({ type: 'whiteboard', title: 'Bound', ownerUser: me })).id;
+  await store.saw('tok_b1', art, {});
+  await store.saw('tok_b2', art, {});
+  const iso = (offset = 0): string => new Date(clock.getTime() + offset).toISOString();
+  const sub = (id: string, tokenId: string) => ({ id, tokenId, userId: me, name: 'artifact.feedback', arguments: {}, url: 'https://hooks.example/in', secretEnc: 'sealed', previousSecretEnc: null, previousUntil: null, expiresAt: iso(HOUR), verifiedAt: iso() });
+  const a = sub('sub_bound_a', 'tok_b1');
+  const b = sub('sub_bound_b', 'tok_b2');
+  await store.putWebhookSubscription(a);
+  await store.putWebhookSubscription(b);
+  const row = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'bound', text: 'b' }] } });
+  assert.deepEqual(await store.reserveWakes(a, [row.id], await store.nextEventsSeq(), iso()), [row.id]);
+  const [old] = await store.dueWebhookDeliveries(10);
+  // Released (unsubscribed, no attempt under way) and reserved by another connection.
+  await store.deleteWebhookSubscription(a.id);
+  assert.deepEqual(await store.reserveWakes(b, [row.id], await store.nextEventsSeq(), iso()), [row.id]);
+  // The old attempt's 2xx takes nothing: the row stays the other's, its request waiting.
+  assert.deepEqual(await store.confirmWebhookDelivery(old!, 'tok_b1'), []);
+  assert.equal((await catalog.requestsOf(art)).find((r) => r.id === 'bound')?.state, 'waiting');
+  const held = await driver.get<{ events_token: string; events_pending: string }>('SELECT events_token, events_pending FROM outbox WHERE id = ?', [row.id]);
+  assert.equal(held?.events_token, 'tok_b2');
+  const [mine] = await store.dueWebhookDeliveries(10);
+  assert.equal(held?.events_pending, mine!.id);
+  // A delivery whose attempt is under way is left to its runner by a release; that runner's 2xx then takes it.
+  assert.ok(await store.leaseWebhookDelivery(mine!, iso(60_000)));
+  await store.deleteWebhookSubscription(b.id);
+  assert.equal(await catalog.claimOutbox(row.id, me, 'link'), false, 'still held by the attempt');
+  assert.deepEqual(await store.confirmWebhookDelivery({ ...mine!, attempts: 1 }, 'tok_b2'), [{ artifactId: art, kind: 'request', id: 'bound' }]);
+  assert.equal((await catalog.requestsOf(art)).find((r) => r.id === 'bound')?.state, 'taken');
+  // A suspended or missing subscription reserves nothing.
+  await store.putWebhookSubscription(a);
+  await store.suspendWebhookSubscription(a.id, 'timeout');
+  const next = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'bound2', text: 'b' }] } });
+  assert.deepEqual(await store.reserveWakes(a, [next.id], await store.nextEventsSeq(), iso()), []);
+  assert.deepEqual(await store.reserveWakes(b, [next.id], await store.nextEventsSeq(), iso()), []);
+  assert.ok((await catalog.listOutbox(me)).some((r) => r.id === next.id));
+  assert.deepEqual(await store.dueWebhookDeliveries(10), []);
+  await store.deleteWebhookSubscription(a.id);
+  await catalog.deleteArtifact(art);
 });
 
 // 2026-12-03: requests sent in one millisecond came back in the order of their ids, which are random, not in the

@@ -17,9 +17,11 @@ import {
   sharingOf,
   siteNameFor,
   siteOrigin,
+  ORCA_WAKE_MODES,
   PROJECT_SETTINGS_FILE,
   PROJECT_SETTINGS_KEYS,
   type ArtifactsLocation,
+  type OrcaWakeMode,
   type ConfigListResponse,
   type ConfigScope,
   type ConfigSetRequest,
@@ -28,6 +30,7 @@ import {
 import { files, readJson, samePath, writeJson } from './paths.ts';
 import { projectMatcher, projectOf, projectPath } from './project.ts';
 import { artifactsLocationOf, artifactsPlacement, loadSettings, projectArtifactsDirOf, savedSettings } from './settings.ts';
+import { WAKE_LINE_MAX, wakeLine, wakeLineOf } from './orca-wake.ts';
 import { sameService } from './web-share.ts';
 import { checkShareEndpoint } from './web-share-client.ts';
 
@@ -90,6 +93,18 @@ const KEYS: Record<string, { project: boolean; parse(value: string, scope: Confi
       const v = value.trim().toLowerCase();
       return v === 'auto' || v === 'manual' ? v : fail('sharing.autoShare is auto or manual.');
     },
+  },
+  // Waking idle agents in Orca terminals (orca-wake.ts): the person's own only, as a line typed into a terminal is.
+  'orca.wakeIdleAgents': {
+    project: false,
+    parse: (value) => {
+      const v = value.trim().toLowerCase();
+      return ORCA_WAKE_MODES.includes(v as OrcaWakeMode) ? v : fail('orca.wakeIdleAgents is auto (on where this computer has no screen), on or off.');
+    },
+  },
+  'orca.wakeLine': {
+    project: false,
+    parse: (value) => wakeLineOf(value) ?? fail(`orca.wakeLine is one line of printable text, at most ${WAKE_LINE_MAX} characters, not starting with -.`),
   },
 };
 
@@ -278,6 +293,8 @@ export function configList(workspace: string | null, harness: string | null, har
     'sharing.enabled': { value: sharing.enabled, source: enabledSet ? 'user' : 'default' },
     'sharing.defaultSite': { value: sharing.defaultSite, source: endpointSet || savedValue(saved, 'cloud.default') !== undefined ? 'user' : 'default' },
     'sharing.autoShare': { value: sharing.autoShare, source: savedValue(saved, 'sharing.autoShare') !== undefined || savedValue(saved, 'cloud.publish') !== undefined ? 'user' : 'default' },
+    'orca.wakeIdleAgents': { value: settings.orca?.wakeIdleAgents ?? 'auto', source: settings.orca?.wakeIdleAgents ? 'user' : 'default' },
+    'orca.wakeLine': { value: wakeLine(settings.orca?.wakeLine), source: wakeLineOf(settings.orca?.wakeLine) ? 'user' : 'default' },
   };
   if (!workspace) {
     const user = artifactsLocationOf(saved.artifactsLocation);

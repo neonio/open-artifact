@@ -362,7 +362,28 @@ at a file that exists in this repository.
   - `ShowArtifact` (`packages/daemon/src/mcp-app.ts`): exposed only to MCP clients declaring the `io.modelcontextprotocol/ui` extension. Its `_meta["com.google.antigravity/ui"].entrypoints` registers `aux_pane` and `global` (left sidebar) entrypoints titled **Open Artifacts**; calling `ShowArtifact` with `{}` (no `url`) returns the daemon's library page (`http://127.0.0.1:<port>/_open-artifacts/home/library/`, `LIBRARY_PATH`, the same page `/` serves), which the view frames full-bleed. That page (`packages/shell/src/home/library/`) is `@openartifactsai/library-page` over the daemon's same-origin Library API (including `runtime.changelog`, backed by `packages/daemon/src/changelog.ts` and `vendor/CHANGELOG.md`, for the version badge beside the title, "What's new" and the changelog), speaking the home page's host protocol: it says `home_hello`, the view answers `host_hello` (`caps.artifacts`, its theme) to the frame's origin, and a card or a type tile (which makes an untitled artifact through `artifacts.create`, blank when the type's editor starts blank) sends `open_artifact`; the view takes it only from the library's origin and a valid id, frames that artifact's Shell, and shows a **Library** button back. The page can also go elsewhere by itself (the Shell's Switch artifact, All artifacts or close button set `location.href`), so the view follows what its frame says without loading it again: a `shell_hello` from the daemon's origin for another artifact (`art_…` id) puts that artifact in the bar, Open in browser and Send comments, and a `home_hello` while an artifact shows takes the view back to its library (for a card in the conversation, which had none, the home page it reached becomes its library). The view keeps the address its frame is at, not the iframe's `src`, so reopening an artifact after such a move loads it. Its view frames the Shell or library page from the daemon's loopback origin (`_meta.ui.csp.frameDomains`) and declares `_meta["openai/ui"].permissions.loopbackNetwork` (`localNetwork` for a private-network origin), so a host that keeps apps on a public origin may let the frame past Chromium's Local Network Access. Codex keeps only https frame domains in a card's CSP, so it refuses the page; the view hears the refusal (`securitypolicyviolation`) and shows a notice with Open in browser and the address to copy at once. It takes the Shell's `shell_hello` (or the library's `home_hello`) as the sign the page showed; when none comes in time, the notice adds Retry. When `ui/open-link` fails or gets no answer, the notice points to the address.
 - **CLI parity**: `skills/open-artifacts/scripts/open-artifacts.mjs` invokes the exact same daemon tool handlers over local HTTP (`artifact`, `data`, `comments`, `open`, `wait`, `mcp`, `hook`). `open-artifacts --version` / `-v` prints the runtime's version.
 - **Wake routing**: When a user clicks **Send to agent** in the Shell, comments go to the session that owns the artifact: live to a connected Harness API adapter of its harness (`wake.deliver`), else into the daemon inbox (an adapter's `held` answer also lands there, without the profile's nudge: the app starts the turn itself), delivered via app-specific hooks (`packages/daemon/harnesses/<name>.json`), background monitors/extensions (`open-artifacts watch`, which exits once its parent, or past any shells the first ancestor that is not one, is gone: `lifeline.ts`), the `messages` array in tool responses, or `ArtifactComments {action: "wait"}`. `session.attach` takes the inbox; what an adapter took on a re-attach and could not hand on comes back with `inbox.return` (`Inbox.giveBack`: an open wait takes it, else it waits again ahead of newer messages). Taking an inbox (`Inbox.take`, or an open wait taking a message as it comes) and putting messages back report it through `Inbox`'s `taken`/`returned` options, and `WakeRouter.deliverWaiting` sends `taken` itself once what waited went live (an `artifacts.assign`); the daemon then broadcasts `wake/state` with `via: "taken"` (or `"inbox"`) per artifact that key owns, and the Shell's Ask pane marks what it sent delivered (`takenSent`).
-- **Request ledger** (`packages/daemon/src/requests.ts`): where each request and comment thread a page sent stands, by its id (`waiting`, `taken`, `drafted`, `done`, `stopped`, `failed`), a file per artifact under `requests/`. It is the one place that state is kept: `Inbox`'s `queued`/`taken`/`returned` options, the router's live delivery and the hub's `turnEnded`/`pollTook` tell it, and nothing else works the state out. Pages read it by id (`TypeApiPresence.requests` → `AgentStatus.requests`; `request/state` on the event stream and `ArtifactView.requests` for the Shell). What waits for an artifact follows its owner (`WakeRouter.follow`: a message that comes to wait in an inbox whose session no longer owns the artifact moves on). `packages/daemon/test/request-ledger.model.test.ts` plays seeded random sequences of sends, attaches, polls, hooks, give-backs and owner changes against a real daemon and checks after every step that each request is in exactly one place and that the ledger agrees with the inboxes. On a site the catalog's `request_states` table is the same record (`Catalog.requestsOf`), written with the outbox row; the owner's daemon reports changes over `link.requests` (`LinkHub.requestState`), and both hosts give it in `typeApi.presence`. See [wake.md](../integrating/wake.md#where-each-request-stands).
+- **Feedback as MCP events** (Beta; [mcp-events.md](../integrating/mcp-events.md)): MCP revision `2026-07-28` and the
+  Events extension (`io.modelcontextprotocol/events`), one event type `artifact.feedback`. Protocol, no Node imports:
+  `packages/protocol/src/mcp-modern.ts` (per-request `_meta`, `server/discover`, the mirrored `MCP-Protocol-Version`/
+  `Mcp-Method`/`Mcp-Name` headers, `-32020`–`-32022`), `mcp-events.ts` (`events/*` params, errors `-32023`–`-32027`,
+  the stream's notifications, Standard Webhooks signing, control envelopes), `mcp-feedback.ts` (the event's `data` and
+  schema, shared by both servers), and `serveModern` in `mcp.ts` (an `McpEndpoint` with `modern`/`events`). Daemon:
+  `/mcp` always answers a request that names the revision (`Daemon.mcpModern`; `events/stream` as SSE in
+  `mcpEventStream`); `McpEventsHub` (`src/mcp-events.ts`) is one more taker of a session key's inbox
+  (`Inbox.listen`, consulted after an open wait, so `WakeRouter` reports `via: "events"`; `Inbox.takeMatching` for
+  polls and a stream's start), logging first to `EventLog` (`src/mcp-event-log.ts`, `<home>/mcp-events/<key>.jsonl`,
+  header `{epoch, floor}`, cursor `<epoch>:<seq>`, 500 entries / 14 days); `Tools.call(..., {feedback: false})` for a
+  client that declares the extension. The stdio bridge opts in with `--events` / `OPEN_ARTIFACTS_EVENTS=1` and relays
+  streams, reopening them with the last cursor. Host (`OA_MCP_EVENTS`, `core/mcp/config.ts`): `core/mcp/events.ts`
+  (`HostFeedbackEvents`: one agent token with `comments`, wakes on artifacts in its `mcp_seen`; a claim marks outbox
+  rows delivered and acked with `events_token`/`events_seq`, migration 16, and those rows are the replay log; cursor
+  `<seq>.<id>`, `eventId` `fb_<outbox id>`), `core/mcp/webhooks.ts` (`McpWebhooks`: subscriptions and deliveries in
+  `mcp_event_subscriptions`/`mcp_event_deliveries` and `outbox.events_pending`, migration 17; reserve, then a 2xx
+  confirms; retries 10 s/30 s/2 min/5 min, then suspended; run by `startMcpWebhooks` on Node), and `routes.ts`
+  (`serveModernPost`, `mcpEventStreamHandler`). On Cloudflare the Worker hands an `events/stream` (by its `Mcp-Method`
+  header) to the site hub, which serves it from the `outbox` events it hears; the hub also runs webhook delivery from
+  its alarm (`oa_webhook_users`, `oa_hub_due`, at most 10 POSTs an alarm) and the hourly cron's sweep.
+- **Request ledger** (`packages/daemon/src/requests.ts`): where each request and comment thread a page sent stands, by its id (`waiting`, `taken`, `drafted`, `done`, `stopped`, `failed`), a file per artifact under `requests/`. For Ask-pane messages (`ask_…`), it also keeps the person's `text` and the agent's `reply` / `repliedAt` (captured from the session's `Stop` hook via `hook-reply.ts`, or recorded explicitly with `ArtifactComments {action: "reply", url, thread_id: "ask_…", text}`), so the Shell and Desktop render two-way Ask replies and restore them across reloads (`ArtifactView.requests` and `request/state`; stripped from untrusted `TypeApiPresence.requests`). It is the one place that state is kept: `Inbox`'s `queued`/`taken`/`returned` options, the router's live delivery and the hub's `turnEnded`/`pollTook` tell it, and nothing else works the state out. Pages read it by id (`TypeApiPresence.requests` → `AgentStatus.requests`; `request/state` on the event stream and `ArtifactView.requests` for the Shell). What waits for an artifact follows its owner (`WakeRouter.follow`: a message that comes to wait in an inbox whose session no longer owns the artifact moves on). `packages/daemon/test/request-ledger.model.test.ts` plays seeded random sequences of sends, attaches, polls, hooks, give-backs and owner changes against a real daemon and checks after every step that each request is in exactly one place and that the ledger agrees with the inboxes. On a site the catalog's `request_states` table is the same record (`Catalog.requestsOf`), written with the outbox row; the owner's daemon reports changes over `link.requests` (`LinkHub.requestState`), and both hosts give it in `typeApi.presence`. See [wake.md](../integrating/wake.md#where-each-request-stands).
 
 - **What the person typed and selected** (`wake.request.parts`; `normalizeUserText`, `normalizeSelectionSnapshot` and
   `withRequestParts` in `packages/protocol/src/wake.ts`): an editor's `agent.send` may add `userText` (its words) and
@@ -740,7 +761,9 @@ at a file that exists in this repository.
 - **A new session in an app that hosts several agents** (`packages/daemon/src/host-starters.ts`, `startByHost` in
   `daemon.ts`; `HOST_STARTER_PREFIX`, `SESSION_HOSTS` in the protocol): Paseo and Orca. `HostStarters` asks each
   host's own command line (`hostProgram`: `OPEN_ARTIFACTS_PASEO` / `OPEN_ARTIFACTS_ORCA`, a path or `off`, else `PATH`,
-  else where the app installs it, `~/` being `appHome`) for its agents: Paseo's providers that are enabled and
+  else where the app installs it, `~/` being `appHome`; Orca on Linux is `orca-ide` first, on `PATH`, then
+  `~/.local/bin`, `/usr/bin`, `/opt/orca-server/bin`, then `orca` on `PATH`, `~/.local/bin`, `/usr/local/bin`, never
+  `/usr/bin/orca` or `/bin/orca`, GNOME's screen reader) for its agents: Paseo's providers that are enabled and
   `available` (`paseo provider ls --json`, only while `paseo daemon status --json` says `localDaemon: running`, so
   listing never starts its daemon; asked again after 5 s while one is `loading`), Orca's `agent installed` (its JSON
   envelope; no answer while Orca is not running). `GET harnesses` appends one starter per agent
@@ -756,6 +779,61 @@ at a file that exists in this repository.
   `orca repo add --kind=folder` and launches again. Neither prints the new session's id: the session adopts the
   artifact from its first message. The tests set both variables to `off` (`scripts/test-env.mjs`, `e2e/run.mjs`);
   `DaemonOptions.hostStarters` takes a stand-in.
+
+- **Agents' artifacts in Orca** (`packages/daemon/src/orca-open.ts`, for a Remote Orca Server: `orca-ide serve` on a
+  machine without a screen, the Orca desktop a paired client): after `HarnessHub.show`'s browser step did not open the
+  page (`systemBrowse` is false on Linux without `DISPLAY`/`WAYLAND_DISPLAY`, and for `OPEN_ARTIFACTS_BROWSER=orca`),
+  or skipped it and the Desktop step for a session in an Orca pane whose Orca is a server (`HarnessHubOptions.orcaServer`:
+  the daemon's `OrcaKindProbe` in `orca-cli.ts` runs `orca status --json` in the session's folder; `orcaKindOf` reads
+  `runtime.remoteUpdateSupport.installMode`, `interactive` the app and `…-headless-serve` a server, else
+  `app.desktopWindowStatus` `available`/`blocked`; a known answer holds 10 minutes, none 30 s, and the hook route reads
+  it as soon as a hook names a pane, so a server with a screen is told apart from the app),
+  `DaemonOptions.openInOrca` (default `openPageInOrca`; `null` never) gets the session's `workspace` and the
+  `view_url`. Nothing runs when `OPEN_ARTIFACTS_BROWSER` is `none`/`off`/`0`/`false`, for an address that is not
+  http(s), a workspace that is not an absolute folder, or no command line (`hostProgram('orca')`). It runs Orca's
+  command line without a shell, in the workspace, with `ORCA_CLI_CWD`, `ORCA_WORKTREE_ID`, `ORCA_WORKSPACE_ID`,
+  `ORCA_TERMINAL_HANDLE`, `ORCA_PANE_KEY`, `ORCA_TAB_ID` and `ORCA_ENVIRONMENT` left out of its environment (the daemon
+  may have them from the terminal that started it; `ORCA_USER_DATA_PATH` stays): `tab list --worktree active --json`
+  (8 s; a failure ends it), then `tab switch --page <browserPageId>` for a tab of the same artifact on the same daemon
+  (host and `/a/<id>`), else (or when the switch fails) `tab create --url <view_url>`, both `--worktree active --json
+  --focus` (15 s; asked again without `--focus` when this Orca does not know it). Orca puts the tab on the paired desktop and carries its loopback
+  traffic back to the server. `Artifact open` answers `opened_in: "orca"`; the hub logs `shown in Orca`, the step
+  logs what Orca said when it fails. Tested with a fake run (`orca-open.test.ts`), an injected step
+  (`orca-open-daemon.test.ts`) and a stand-in script (`e2e/orca-open.test.mjs`); not run against a real Remote Orca
+  Server here. Finding the command line, the environment without those variables, running it and reading its `--json`
+  envelope are `packages/daemon/src/orca-cli.ts` (`orcaProgram`, `orcaEnv`, `orcaRunner`, `envelopeOf`, `saidBy`,
+  `unknownFlag`), shared with the waker below.
+
+- **Waking idle agents in Orca terminals** (`packages/daemon/src/orca-wake.ts`, for a Remote Orca Server, where the Orca
+  plugin cannot run): `open-artifacts hook` adds `orca: { pane }` to its `hook` body when `ORCA_PANE_KEY` is a pane key
+  (`orcaPaneKey` in `orca-cli.ts`: `<tab id>:<UUID or number>`, at most 200 characters); the daemon's `hook` route keeps it
+  with the session in `sessions.json` (`HarnessHub.remember(ref, { orca })`; a hook without one clears it, and one that
+  names a pane clears it from any other session that had it, by key or UUID leaf, `sameOrcaPane`: a pane runs one agent
+  at a time).
+  `HarnessHub.orcaPaneOf` answers that pane, or the session id of an `orca` session (its MCP server's
+  `--session-env ORCA_PANE_KEY`). The `nudge` the daemon gives `WakeRouter` asks `OrcaWaker.claims(target)` first:
+  waking is on (`settings.orca.wakeIdleAgents`: `on`, or `auto`, the default, when `hasScreen` is false or
+  `OrcaKindProbe.known()` says `server`), Orca's
+  command line is found (`OPEN_ARTIFACTS_ORCA=off` turns it off), the session has a pane and a folder, and its harness
+  is not `claude-code` (its plugin's monitor wakes it). Claimed, `OrcaWaker.add` replaces the profile's nudge (Codex's
+  `codex queue` too, as the Orca plugin's `held` does); `NUDGE_REPEAT_MS` in the router still joins wakes on their way.
+  While sessions wait the waker reads `orca worktree ps --json --agent-wait --limit 10000` once a tick for all of them
+  (3 s after a wake or a change, doubling to 30 s while nothing changes; asked again without `--agent-wait` for an Orca
+  that does not know it), finds each pane's row (`paneKey`, else the same UUID leaf), forgets a session whose row shows another kind of agent
+  (`agentType`, mapped by `rowHarness` to a harness with a profile, not the session's; not for `orca` sessions), and
+  types only when the session's
+  inbox still holds messages (`Inbox.count`; empty: forgotten), wakes came since the last line, the row is `done` with
+  an `address`, `hasLivePty` is not false, `agentWait` is null or absent, and it has been done 1.5 s (`stateStartedAt`,
+  else when the waker first saw it). It runs `orca terminal send --terminal <address> --text <line> --enter --json`:
+  `orca.wakeLine` (`wakeLine`, as the plugin's: one printable line, at most 200 characters, not starting with `-`) for a
+  harness whose profile has a `hookDialect`, else `toolLine` (an `ArtifactComments` call for the artifact, or `wait`).
+  An `accepted: false` or error envelope is not typed and is tried again (three times); no envelope at all (a timeout)
+  counts as typed. A session that left Orca, or waited 24 hours, is forgotten; `Daemon.close` stops it. Logs: `orca
+  wake: typed the wake line for <key>`, and why a session in a pane was not claimed. `DaemonOptions.orcaWake` (Orca,
+  screen, clock, timings) and `DaemonOptions.nudge` are for tests: `orca-wake.test.ts` (fake run and clock),
+  `orca-wake-daemon.test.ts` (the hook route, the CLI's pane, the wiring, the settings), `orca-kind.test.ts`
+  (`orcaKindOf`, the probe, `sameOrcaPane`, `rowHarness`), `orca-server-daemon.test.ts` (an Orca server with a screen:
+  pages, `auto`, a pane taken over, another kind of agent) and `e2e/orca-wake.test.mjs` (a stand-in script). The person's "assign artifact to a session" (`artifacts.assign`) still runs the profile's nudge.
 
 - **Where a new artifact goes** (`Tools.place` in `packages/daemon/src/tools.ts`, `project.ts`, `settings.ts`,
   `config.ts`): a `publish` that names no `folder` is placed by `artifactsLocation`, `home`
@@ -819,9 +897,12 @@ at a file that exists in this repository.
   (`paths.ts` `homeResolution()` keeps it): a named home that is not one of the two defaults is used as is; else, with
   `~/.agents/open-artifacts` a folder, it is used unless `~/.agents/open-artifact` is a real folder too, then the old
   one is used and nothing moves (`both`); with only the old one, it is renamed to the new path and a link (a junction
-  on Windows) is left at the old one (`moved`; if the link cannot be made the rename is undone, and a failed rename
-  uses the old one, `move-failed`); with neither, the new one. It checks the new folder before the old one so a
-  process that lost a race to rename sees the winner's folder; the result is cached per user home. The daemon logs the
+  on Windows, built at a temporary path before renaming it into place) is left at the old one (`moved`; if the link
+  cannot be made the rename is undone, and a failed rename uses the old one, `move-failed`). A user-created POSIX
+  symlink is copied to the new path with exclusive creation, so a concurrent migration cannot replace it with a link
+  to itself. With neither home, it uses the new path. It checks the new folder before the old one, treats two
+  observations of the same directory as one home, and retries briefly on contention before falling back. The result
+  is cached per user home. The daemon logs the
   choice's `note` to `daemon.log`, and the `home` doctor check warns with its `fix` for `both` and `move-failed`.
   Desktop's `profile.ts` resolves it only for an unguarded run (`findHome`), and a guarded one refuses either default.
   Also read: the project file `.agents/open-artifact/settings.json` when the new one is missing
@@ -1277,7 +1358,8 @@ Agent apps integrate through the Harness API, JSON-RPC 2.0 over the WebSocket `/
 | `harness.ts` | The WebSocket and polling endpoints, `hello`, sessions, tool calls, `host.open`, `wake.deliver`, events. |
 | `harness-features.ts` | The feature names `hello` lists and the protocol versions (`PROTOCOL_MIN`/`PROTOCOL_MAX`). Within a version, only additions. |
 | `stdio-bridge.ts` | `harness --stdio`: JSON lines on stdin/stdout; starts the daemon, says `hello` with the token, reconnects and attaches sessions again. |
-| `harness-profiles.ts`, `hook-dialects.ts`, `nudge.ts`, `session-starter.ts` | Shipped (`packages/daemon/harnesses/*.json`), adapter-reported and person-added profiles; hook input/output formats; waking idle sessions; starting a session of an app by its profile's `start` command. |
+| `harness-profiles.ts`, `hook-dialects.ts`, `hook-reply.ts`, `nudge.ts`, `session-starter.ts` | Shipped (`packages/daemon/harnesses/*.json`), adapter-reported and person-added profiles; hook input/output formats and `Stop`-hook reply extraction; waking idle sessions; starting a session of an app by its profile's `start` command. |
+| `orca-cli.ts`, `orca-open.ts`, `orca-wake.ts` | Orca's command line as the daemon runs it (where it is, its environment, its envelope, pane keys); agents' pages in Orca's browser; waking idle agents in Orca terminals by typing a line. |
 | `harness-skill.ts` | `skill.get` and `commands.list`: the skill and the per-type commands rendered for a harness. |
 | `harness-embed.ts`, `harness-view.ts` | Declared host origins and view tickets for top-level views; `view.open` (this daemon's own artifacts only, `localArtifactIdOf`; no session); `view.context` for the owner session. |
 | `ownership.ts`, `release-guard.ts` | Which session owns an artifact (and when that moves); artifacts written by a newer type release are read-only. |

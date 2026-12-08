@@ -61,7 +61,7 @@ await fake.close();
 | `OPEN_ARTIFACTS_HOME` | 一个临时目录 |
 | `OPEN_ARTIFACTS_DAEMON_BIN` | 要启动的 `open-artifacts` 入口（或给 `createHarness` 传 `runtime`） |
 | `OPEN_ARTIFACTS_PORT` | `0`：任意空闲端口 |
-| `OPEN_ARTIFACTS_BROWSER` | `none` |
+| `OPEN_ARTIFACTS_BROWSER` | `none`：什么都不会自己打开，浏览器和 Orca 都不会 |
 | `OPEN_ARTIFACTS_DESKTOP_LAUNCH` | `off`：永远不用 `open-artifacts://` 链接启动 Open Artifacts Desktop |
 | `OPEN_ARTIFACTS_USER_TYPES` | 放着你自己一个小类型的目录，这样测试不需要构建好的类型 |
 | `OPEN_ARTIFACTS_BUILTIN_TYPES` | 一个空目录 |

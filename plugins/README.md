@@ -15,7 +15,7 @@ every type, with each type's own editor and comments inside. `/open-artifacts sl
 | [`grok/`](grok/README.md) | Grok Build (`grok` CLI and terminal UI) | MCP tools, skill, hooks | after each tool call, and at the end of a turn (the turn goes on); an idle session gets them on its next turn |
 | [`zcode/`](zcode/README.md) | ZCode | MCP tools, skill, hooks, extension | at session start, with the person's next message, at the end of a turn (the turn goes on), and while the session idles (the extension starts a turn the moment they are sent) |
 | [`devin/`](devin/README.md) | Devin (the `devin` CLI, Devin Desktop's local agent) | MCP tools, skill, hooks | at session start, with the person's next message, at the end of a turn (the turn goes on) |
-| [`orca/`](orca/README.md) | Orca (the agents in its terminals) | pages as tabs in Orca's browser, a sidebar panel, a status bar item; for agents with no plugin of their own, an MCP server you add in Orca's settings | through each agent's own plugin; when the agent is done (idle), the plugin also types one fixed line into its terminal so the turn starts (a worker on `harness-kit` that answers `held`) |
+| [`orca/`](orca/README.md) | Orca (the agents in its terminals, on the computer its desktop runs on; a paired Orca server uses the Open Artifacts installed there, see [Remote Orca servers](orca/README.md#remote-orca-servers-ssh-and-wsl)) | pages as tabs in Orca's browser, a sidebar panel, a status bar item; for agents with no plugin of their own, an MCP server you add in Orca's settings | through each agent's own plugin; when the agent is done (idle), the plugin also types one fixed line into its terminal so the turn starts (a worker on `harness-kit` that answers `held`) |
 | [`dsh/`](dsh/README.md) | DeepSeek Harness | native tools, the Open Artifacts sidebar page, comment cards, `/open-artifacts`, a new session started from an artifact's page with the model and reasoning effort you pick | right away: a new turn when the session idles, added to the running turn otherwise (a full adapter, L3) |
 | [`pi/`](pi/README.md) | Pi (`pi` CLI) | native tools, skill, system prompt section, `/open-artifacts` | right away: the owner's words as a user message (a new turn when Pi is idle, steered into the running turn otherwise), anyone else's as a custom message the model reads (a full adapter, L3) |
 | [`omp/`](omp/README.md) | OMP (`omp` CLI) | native tools, skill, system prompt, `/open-artifacts` | right away: the owner's words as a user message (a new turn when OMP is idle, steered into the running turn otherwise), anyone else's as a custom message the model reads (a full adapter, L3) |
@@ -24,7 +24,7 @@ every type, with each type's own editor and comments inside. `/open-artifacts sl
 | [`../skills/open-artifacts/`](../skills/open-artifacts/SKILL.md) | any other agent that reads skills (`npx skills add openartifactsai/open-artifacts-skills -g`) | the command line | in the result of any call, or by `wait` |
 
 Whatever the app, comments also come back in the `messages` of any Open Artifacts tool result, and an agent can
-wait for them (`ArtifactComments {action: "wait"}`). A full thread ID and its unique prefix identify the same discussion across adapters.
+wait for them (`ArtifactComments {action: "wait"}`). A full thread ID and its unique prefix identify the same discussion across adapters; for an Ask-pane request (`Request: ask_…`), `ArtifactComments {action: "reply", url, thread_id: "ask_…", text}` (or the turn's final response, in apps with a `Stop` hook) sends the agent's reply back to the Ask pane.
 
 Comments go to the session that owns the artifact. One the person made on the home page or opened from a folder has
 no owner session: what is sent from it waits, and goes once to the session that becomes its owner, by `adopt`, by
@@ -96,7 +96,18 @@ Pages open where the person already is: in the app itself when its adapter can s
 in the agent app's built-in browser (Codex, Cursor, Claude, Antigravity, VS Code), which the agent opens with the page's
 `view_url`. The daemon opens the computer's browser only when the agent asks it to (`Artifact {action: "open"}`), which
 it does when it has no browser of its own. When the person has turned on "Open agents' artifacts in this app" in Open
-Artifact Desktop (off by default), that browser step goes to the app instead (`opened_in: "desktop"`).
+Artifact Desktop (off by default), that browser step goes to the app instead (`opened_in: "desktop"`). Where the
+daemon cannot open a browser (no screen, as on a Remote Orca Server) and Orca's command line is there, the page becomes
+a tab in the Orca workspace that holds the agent's folder, on the Orca desktop paired with it (`opened_in: "orca"`).
+So does a page of an agent in a terminal of an Orca server that has a screen (`orca status` says which Orca it is).
+`OPEN_ARTIFACTS_BROWSER=orca` asks for that for every agent, `OPEN_ARTIFACTS_BROWSER=none` turns all automatic
+opening off, and `OPEN_ARTIFACTS_ORCA` names Orca's command line (or `off`).
+
+Comments for an idle agent in an Orca terminal where no Orca plugin runs (a Remote Orca Server) start its turn the same
+way the Orca plugin does: the daemon types one fixed line into the agent's terminal once Orca says it is done (`orca
+worktree ps`, then `orca terminal send`), instead of the profile's nudge. The agent's hooks name its terminal
+(`ORCA_PANE_KEY`); Claude Code is left to its monitor. `orca.wakeIdleAgents` (`auto`: where Orca is a server or the
+computer has no screen; `on`; `off`) and `orca.wakeLine` are the person's settings ([Settings](../docs/settings.md#your-file)).
 
 On a Gemini model (Antigravity), design work pairs well with Google's `gemini-frontend-design` skill. No plugin
 here ships it: [the Antigravity guide](antigravity/README.md#recommended-with-gemini-models-gemini-frontend-design)
@@ -463,6 +474,11 @@ told it may write the Open Artifacts folder. The whole of it, with what was meas
 - **`--session-env <VAR>`:** `mcp --session-env ORCA_PANE_KEY` takes the session id from that variable, for an app
   that sets it in every terminal (Orca), so it cannot be a profile's `sessionEnv` without marking the person's own
   commands as an agent's.
+- **`--events`** (or `OPEN_ARTIFACTS_EVENTS=1`, Beta): the bridge also speaks MCP revision `2026-07-28` and its Events
+  extension, so a client that uses them gets comments and page requests as `artifact.feedback` events
+  (`events/poll`, `events/stream`) instead of in tool results. Off by default: without it the bridge answers
+  `server/discover` with method not found and the client stays on `initialize`. No shipped plugin turns it on. See
+  [docs/integrating/mcp-events.md](../docs/integrating/mcp-events.md).
 - **Version:** `… open-artifacts.mjs --version` (or `-v`) prints the version of the runtime a plugin carries.
 - **Harness profiles** (`packages/daemon/harnesses/<name>.json`) give the page the agent's name ("Ask Claude",
   "Ask Codex", …) and the session variable.

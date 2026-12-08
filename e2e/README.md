@@ -432,6 +432,11 @@ engine's unit tests (`packages/daemon/test/agent-apps-*.test.ts`) run it in proc
 - A real daemon from source in a temporary home, the built Whiteboard type in the Shell, and a session attached with `harness-kit` whose adapter holds what it is sent, so a request waits in the session's inbox.
 - **Ask** on a board with a note sends a request: its row says Queued. The session's turn starts and its next tool call hands the request over: the row says Sent. The turn ends with no claim written on the board: the row says Done.
 
+**The Ask pane with a session that runs on hooks** (`shell-ask-reply.test.mjs`, Chrome only)
+
+- A real daemon from source in a temporary home, the built Page type in the Shell, and an owner session with no adapter: its `UserPromptSubmit` and `Stop` hooks run through the command line (`open-artifacts hook --harness claude-code`), as its app runs them.
+- A message sent from the Shell's Ask pane shows once after the send answers (the daemon's `request/state` says the request waits before that answer, which comes after the wake merge window). The turn takes it, and its `Stop` hook hands over the agent's last message (`last_assistant_message`): the reply shows once, under the message, which says "handled". After a reload, still one message and one reply. Before, the message and the reply showed twice, also after a reload.
+
 **Making an artifact without an agent** (`home-new.test.mjs`, Chrome only)
 
 - A real daemon, started in the test's own process from source in a temporary home, and no agent session.
@@ -487,6 +492,25 @@ engine's unit tests (`packages/daemon/test/agent-apps-*.test.ts`) run it in proc
 - The library (`ShowArtifact {}`, `?show=library`, skipped when the build has no library page): the view frames `/_open-artifacts/home/library/` with no bar, light as the host says, no notice. Clicking the `linked` card shows that artifact's Shell in the same view with the bar and a **Library** button; **Library** goes back to the cards. Clicking a type tile makes one more artifact, titled "Untitled …" (or "未命名…"), and shows it.
 - When the Shell in the view goes elsewhere itself, as Switch artifact and the close button do (`location.href` in its frame): switched to a second artifact, the bar names it, the Shell is not loaded again, and Send comments (`ui/message`, which the host offers) and Open in browser name the second artifact; closed to the home page `/`, the card shows it as its library, without the bar. In the library, an artifact the frame navigated to itself (as when the page took no `host_hello`) gets the bar with **Library**, and closing back to `/` hides it again.
 - With a Codex card's CSP, the view hears the refusal (`securitypolicyviolation`) and says so before its 4 s wait for `shell_hello` ends: the app does not let the page's address show in the conversation, with Open in browser and the address to copy, no Retry, and the browser's own error page hidden. Open in browser sends `ui/open-link`, and the notice stays as it was after the wait.
+
+**Feedback from a page as MCP events** (`mcp-events.test.mjs`, Chrome only)
+
+- A real daemon (`open-artifacts daemon run` from source, in a temporary `OPEN_ARTIFACTS_HOME` and `HOME` on a free port) with the built Slides type, and MCP clients on the real stdio bridge (`open-artifacts mcp --events`, one process per session, `OPEN_ARTIFACTS_SESSION` naming it) speaking revision 2026-07-28: no `initialize`, each request's `_meta` naming the revision and declaring the Events extension (`io.modelcontextprotocol/events`).
+- Session A: `server/discover` lists the extension, `events/list` lists `artifact.feedback`; a tool call makes a three-slide deck, and A's bridge exits.
+- Session B opens `events/stream` with no cursor. In the Shell, the person comments on slide 3's heading with the deck's own comment tool (the composer says `Slide 3 › Close`), ticks **Send to Agent** and sends. B gets no event.
+- A comes back and opens a stream with no cursor: exactly one `artifact.feedback` event, on the deck, for session A. A comment sent to the agent arrives as a request made from its thread: `reason` is `request`, `requests[0].label` is `Comment: Slide 3 › Close`, and `text` carries the words and the thread's location (`"slideIndex":3`); no structured field holds the slide's number.
+- A stream from the cursor `notifications/events/active` gave before that event sends it again with the same `eventId`; A's next tool call does not carry it, and B still has nothing.
+- A bridge without `--events` answers `server/discover` itself with `-32601`.
+
+**Feedback as MCP events on a cloud host** (`host-mcp-events.test.mjs`, Chrome only)
+
+- The real host (`packages/host`) on a free port with `OA_MCP_EVENTS=poll,push,webhook` and a pre-registered OAuth client (`OA_OAUTH_CLIENTS`), and an imported whiteboard. The owner signs in in Chrome; two MCP connections of theirs (A and B, each its own OAuth code flow with that session) speak revision 2026-07-28 over `/mcp`, declaring the Events extension.
+- `server/discover` offers the extension and `events/list` lists `artifact.feedback` by `poll`, `push` and `webhook`. A reads the board with a tool call; B never touches it. A opens `events/stream` with no cursor (`notifications/events/active` comes first); both note their cursor with an `events/poll` of no cursor.
+- On the cloud page the owner comments with "Send to <agent>" on (the box shows because A's token was just used). A's stream gets one `artifact.feedback` event on the board: its `artifact` has `id`, `url`, `title` and `viewUrl` and no `root`, there is no `session`, `from` is the owner, and `text` carries the comment's words. The suite prints the event.
+- A's poll from its earlier cursor gets the same `eventId` again; B's poll from its cursor gets nothing; A's next tool call carries no feedback. A then closes its stream.
+- By webhook: a receiver on `127.0.0.1` (an http server in the test; the app's origin is local, so http and a loopback address are allowed) and a third connection C that reads the board and sends `events/subscribe` with a `whsec_` secret. The answer (`sub_…` id, `refreshBefore` an hour on) comes only after the receiver got the `verification` envelope (`webhook-id` `msg_verification_…`, `X-MCP-Subscription-Id`, signed) and echoed its challenge.
+- The owner comments again on another element: the receiver gets the `artifact.feedback` event as a POST (`content-type: application/json`, `webhook-id` `msg_…`, `webhook-timestamp`, `webhook-signature` `v1,…`, the subscription id); the signature is checked with node:crypto's own HMAC (not the host's code) and does not verify under another secret. The suite prints the POST's headers and body.
+- The artifact's requests (`/api/open-artifacts.artifact?id=`, what the Ask pane reads) all say `taken`; C's poll from the cursor the subscribe answered gets the same `eventId`. `events/unsubscribe` answers; a second one is `-32023` with `kind: subscription`.
 
 **Cloud host on a LAN, set up in advance** (`host-auto.test.mjs`, Chrome only)
 
@@ -617,6 +641,20 @@ engine's unit tests (`packages/daemon/test/agent-apps-*.test.ts`) run it in proc
 - (a) While the app and its shell run, watch keeps running.
 - (b) The shell is killed outright: watch exits.
 - (c) The app is killed and its shell stays (as a monitor does on Windows): watch exits, and the shell ends after it.
+
+**An agent's page in Orca** (`orca-open.test.mjs`, no browser; skipped on Windows)
+
+- A real daemon (`open-artifacts daemon run` from source, in a temporary `OPEN_ARTIFACTS_HOME` on a free port) with `OPEN_ARTIFACTS_BROWSER=orca`, so the browser step does not open the page, as on a Remote Orca Server with no screen. `OPEN_ARTIFACTS_ORCA` names a stand-in for Orca's command line (a `#!` script) that keeps its arguments, its folder and the `ORCA_*` variables it got, and answers with Orca's `--json` envelopes. The daemon is started with a stale `ORCA_WORKTREE_ID`, `ORCA_CLI_CWD` and `ORCA_PANE_KEY`, and an `ORCA_USER_DATA_PATH`. The agent is the `open-artifacts` command line run in its folder as a Claude Code session (`artifact '{…}' --harness claude-code`); `note` is a static user type, so nothing has to be built.
+- (a) `Artifact {action: "open"}`: `tab list --worktree active --json` lists only another daemon's artifact, so `tab create --url <view_url> --worktree active --json --focus` runs, and the result says `opened_in: "orca"`. Both runs are in the agent's folder, and the only `ORCA_*` variable they got is `ORCA_USER_DATA_PATH`.
+- (b) The same artifact again: its tab is listed, so `tab switch --page <its id> --worktree active --json --focus` runs and no second tab is made.
+- (c) A second daemon with `OPEN_ARTIFACTS_BROWSER=none`: `Artifact open` answers `opened: false` with the link, and the stand-in is never run.
+
+**An idle agent in an Orca terminal, woken by the daemon** (`orca-wake.test.mjs`, no browser; skipped on Windows)
+
+- A real daemon (`open-artifacts daemon run` from source, in a temporary `OPEN_ARTIFACTS_HOME` on a free port), started with a stale `ORCA_PANE_KEY`, `ORCA_WORKTREE_ID` and `ORCA_CLI_CWD` and an `ORCA_USER_DATA_PATH`. `OPEN_ARTIFACTS_ORCA` names a stand-in for Orca's command line (a `#!` script) that keeps its arguments, its folder and the `ORCA_*` variables it got, answers `worktree ps --json` with one agent row for the hook's pane (address `term_e2e`) whose state it reads from a file the test writes, and accepts `terminal send`. The agent is a Cursor session: its hooks are `open-artifacts hook <event> --harness cursor` run in its folder with `ORCA_PANE_KEY` set, and it owns a `note` artifact (a static user type). Requests are sent as the Shell's Ask sends them (`artifacts.ask`).
+- (a) `open-artifacts config set orca.wakeIdleAgents on` (macOS has a screen, so `auto` would not type); `config get` reads `on` back, and `orca.wakeLine` is the default line.
+- (b) After `hook sessionStart`, a request lands in the session's inbox. While the agent is `working`, `worktree ps --json --agent-wait --limit 10000` runs and nothing is typed. Once it is `done` (for 5 s, by `stateStartedAt`), `terminal send --terminal term_e2e --text <the default line> --enter --json` runs once, and the log says `orca wake: typed the wake line for cursor:cursor-e2e`. Every run is in the agent's folder, and the only `ORCA_*` variable it got is `ORCA_USER_DATA_PATH`. Eight seconds later Orca is still read and nothing more is typed.
+- (c) `hook postToolUse` hands the agent the request; the daemon logs that the session took its messages, Orca is not read for the next eight seconds, and there is still one line typed.
 
 **Where the owner's export goes** (`shell-away-export.test.mjs`, Chrome only)
 
@@ -1040,6 +1078,14 @@ suite becomes a source and the first dialog has none.
 - Three daemons on a Node host that holds the synthetic `team-poll`: its publisher's, a member's, and a third whose own type has the same id.
 - The member's Settings → Types (the home page at `/#settings/types`) shows the site's section with the type, its publisher and a link to its page; Install opens the consent dialog on the page's address, nothing is installed before the confirm, and the row then says installed.
 - After the publisher publishes 1.1.0 the member's row offers the update; the third home's row is a clash and installs under another id; the publisher's own home shows the type as published from this computer.
+
+**Cloudflare: feedback as MCP events, the stream and webhook delivery in the site hub** (`cloudflare-mcp-events.test.mjs`, no browser; `wrangler dev` with `OA_MCP_EVENTS=poll,push,webhook`)
+
+- The owner signs in with the owner key and uploads a whiteboard's zip; two MCP connections of theirs (A and B, each its own OAuth grant, a client from `OA_OAUTH_CLIENTS`) speak revision 2026-07-28. `events/list` offers `artifact.feedback` by `poll`, `push` and `webhook`.
+- A reads the board; B never touches it. A opens `events/stream` through the Worker, which hands it to the site hub's Durable Object by its `Mcp-Method` header; both note their cursor with an `events/poll` of no cursor.
+- The owner asks the agent about the board (`artifacts.ask`): the Worker's `outbox` event reaches the hub, and A's stream gets the `artifact.feedback` event (`reason` `request`, the words in `text`) with its subscription id. The suite prints the event.
+- A's poll from its earlier cursor gets the same `eventId` again; B gets nothing; in D1 the wake is delivered, acknowledged and recorded as A's (`events_token`), so no Link can take it. A stream asked with an unknown token is refused with 401 and a `Bearer` challenge.
+- By webhook, on a second board (A's closed stream is noticed by the hub only at its next heartbeat, so the board it read is left out): a third connection C reads it and subscribes a receiver on `127.0.0.1`; the Worker answers after the receiver echoed the `verification` challenge. The owner asks the agent about that board: the hub's alarm POSTs the event to the receiver, signed (checked with node:crypto), with the subscription id. The suite prints the POST. In D1 the wake is acknowledged, recorded as C's and confirmed (`events_pending` cleared, its `mcp_event_deliveries` row gone); C's poll from the subscribe's cursor gets it; after `events/unsubscribe` no subscription is left.
 
 **Cloudflare: an artifact's object goes quiet** (`cloudflare-idle.test.mjs`, no browser; `wrangler dev` with `OA_DEBUG_STATS=1`)
 

@@ -20,7 +20,7 @@
  */
 
 import { Copy, Send, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { MAX_ASK_BYTES, utf8Bytes } from '@openartifactsai/protocol';
 import { Button, IconButton, isComposingKey } from '@openartifactsai/ui';
 import { OwnerBadge } from '../../components/OwnerBadge.tsx';
@@ -28,12 +28,109 @@ import { ago, copyText } from '../../lib/format.ts';
 import { cloudAskLine } from '../../lib/cloud.ts';
 import { t, type MessageKey } from '../../lib/i18n.ts';
 import { ask, showAsk } from '../actions.ts';
+import { openExternal } from '../bridge.ts';
 import { useAgentName, useCloudAgent, useOwner, useOwnerState, useRole } from '../hooks.ts';
-import { takeOverText, withBrief, type Delivery, type HandOverChoices } from '../model.ts';
+import { takeOverText, withBrief, type Delivery, type HandOverChoices, type SentMessage } from '../model.ts';
 import { useBoot, useShell } from '../store.ts';
 import { HandOverPicker, IdleApps, offersHandOver, useHandOverChoices } from './HandOver.tsx';
 
 const DELIVERY: Record<Delivery, MessageKey> = { delivered: 'viaDelivered', drafted: 'viaDrafted', inbox: 'viaInbox', failed: 'viaFailed' };
+
+function deliveryKey(message: SentMessage, cloud: boolean): MessageKey {
+  if (cloud && message.delivery === 'inbox') return 'viaWaitingAgent';
+  if (message.settled === 'done') return 'viaDone';
+  if (message.settled === 'stopped') return 'viaStopped';
+  return DELIVERY[message.delivery];
+}
+
+/** Inline markdown tokens (`code`, **bold**, `[label](https://…)`), rendered as React nodes (never HTML). */
+function renderInline(line: string, artifactId: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let last = 0;
+  let key = 0;
+  for (const match of line.matchAll(pattern)) {
+    const at = match.index ?? 0;
+    if (at > last) nodes.push(line.slice(last, at));
+    if (match[1] !== undefined) {
+      nodes.push(
+        <code key={key++} className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[12px]">
+          {match[1]}
+        </code>,
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(
+        <strong key={key++} className="font-semibold">
+          {match[2]}
+        </strong>,
+      );
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      const label = match[3];
+      const href = match[4];
+      const selfLink = href.includes(`/a/${artifactId}`);
+      nodes.push(
+        selfLink ? (
+          <strong key={key++} className="font-semibold">
+            {label}
+          </strong>
+        ) : (
+          <a
+            key={key++}
+            href={href}
+            className="text-accent underline underline-offset-2 hover:opacity-80"
+            onClick={(event) => {
+              event.preventDefault();
+              openExternal(href);
+            }}
+          >
+            {label}
+          </a>
+        ),
+      );
+    }
+    last = at + match[0].length;
+  }
+  if (last < line.length) nodes.push(line.slice(last));
+  return nodes;
+}
+
+/** Safe, zero-HTML formatting for an agent's Ask-pane reply (paragraphs, bullet lists and inline spans). */
+function AskReplyBody({ text, artifactId }: { text: string; artifactId: string }) {
+  const lines = text.split('\n');
+  const blocks: ReactNode[] = [];
+  let bullets: string[] = [];
+  let key = 0;
+  const flushBullets = (): void => {
+    if (!bullets.length) return;
+    blocks.push(
+      <ul key={key++} className="my-1 list-disc space-y-1 pl-4">
+        {bullets.map((item, idx) => (
+          <li key={idx}>{renderInline(item, artifactId)}</li>
+        ))}
+      </ul>,
+    );
+    bullets = [];
+  };
+  for (const raw of lines) {
+    const bullet = /^\s*[-*]\s+(.+)$/.exec(raw);
+    if (bullet) {
+      bullets.push(bullet[1]!);
+      continue;
+    }
+    flushBullets();
+    if (!raw.trim()) {
+      if (blocks.length) blocks.push(<div key={key++} className="h-1.5" />);
+      continue;
+    }
+    blocks.push(
+      <p key={key++} className="m-0">
+        {renderInline(raw, artifactId)}
+      </p>,
+    );
+  }
+  flushBullets();
+  return <div className="space-y-1 break-words">{blocks}</div>;
+}
 
 /** The pane's heading lines for the owner's state. `handsOver`: nobody owns it, and there is someone to hand it to. */
 function useStateLines(agent: string, handsOver: boolean): { state: string; note: string } {
@@ -52,7 +149,7 @@ function useStateLines(agent: string, handsOver: boolean): { state: string; note
   // The harness's display name when its profile gives one, else its id as it is.
   const harness = owner.harnessTitle ?? owner.harness;
   if (status === 'working') return { state: t('working', { agent }), note: t('ownerNote', { harness }) };
-  if (owner.live) return { state: t('agentIdle', { agent }), note: t('ownerNote', { harness }) };
+  if (owner.live || owner.wakes) return { state: t('agentIdle', { agent }), note: t('ownerNote', { harness }) };
   return { state: t('sessionOffline'), note: t('offlineNote', { agent, harness }) };
 }
 
@@ -123,9 +220,10 @@ export function AskPane() {
   useEffect(() => {
     if (useShell.getState().askByPerson) input.current?.focus();
   }, []);
+  const lastReply = sent.at(-1)?.reply ?? '';
   useEffect(() => {
     log.current?.lastElementChild?.scrollIntoView({ block: 'end' });
-  }, [sent.length]);
+  }, [sent.length, lastReply]);
 
   const submit = async (): Promise<void> => {
     if (!canSend) return;
@@ -165,12 +263,23 @@ export function AskPane() {
         {assignable && choices && !handsOver && !boot.empty ? <TakeOverPrompt choices={choices} /> : null}
         <ol ref={log} className="m-0 flex list-none flex-col gap-2.5 p-0">
           {sent.map((message, index) => (
-            <li key={`${message.at}-${index}`} className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl bg-surface-2 px-3 py-2">
-              {message.text}
-              <span className="mt-0.5 block text-[11px] text-fg-muted">
-                {ago(message.at)} · {t(cloudAgent && message.delivery === 'inbox' ? 'viaWaitingAgent' : DELIVERY[message.delivery])}
-              </span>
-            </li>
+            <Fragment key={message.id ?? `${message.at}-${index}`}>
+              <li className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl bg-surface-2 px-3 py-2 text-[13px]">
+                {message.text}
+                <span className="mt-0.5 block text-[11px] text-fg-muted">
+                  {ago(message.at)} · {t(deliveryKey(message, !!cloudAgent))}
+                </span>
+              </li>
+              {message.reply ? (
+                <li data-testid="ask-reply" className="max-w-[94%] self-start rounded-2xl border border-line bg-surface px-3 py-2.5 text-[13px] leading-relaxed text-fg">
+                  <AskReplyBody text={message.reply} artifactId={boot.id} />
+                  <span className="mt-1.5 block text-[11px] text-fg-muted">
+                    {agent}
+                    {message.repliedAt ? ` · ${ago(message.repliedAt)}` : ''}
+                  </span>
+                </li>
+              ) : null}
+            </Fragment>
           ))}
         </ol>
       </div>

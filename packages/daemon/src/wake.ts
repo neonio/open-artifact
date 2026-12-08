@@ -6,7 +6,8 @@
  *
  * 1. **live**: the owner's adapter is connected and takes `wake.deliver`;
  * 2. **inbox**: queued for the session, taken when it attaches, on its next
- *    tool call, or by a wait (which takes it at once: `via: 'wait'`). A
+ *    tool call, or by a wait (which takes it at once: `via: 'wait'`), or by an
+ *    MCP client's open event stream (at once too: `via: 'events'`). A
  *    session whose harness hands over its inbox only while a turn runs is then
  *    nudged (`nudge`), which starts a turn there.
  *
@@ -71,6 +72,8 @@ export interface WakeResult {
   session?: string;
   /** The id of the request, for one the person asked ({@link WakeRouter.ask}): where it stands is read by it. */
   id?: string;
+  /** For `inbox`: a nudge was triggered to wake the session now (or is already on its way). */
+  nudged?: boolean;
 }
 
 /** What delivers a wake live: the Harness hub. */
@@ -110,8 +113,8 @@ export interface WakeRouterOptions {
   viewUrl: (id: string) => string;
   log: (line: string) => void;
   emit?: (event: LibraryEvent) => void;
-  /** Wakes an idle session after its wake went to the inbox (see `nudge.ts`); not awaited. */
-  nudge?: (target: SessionRef, payload: WakePayload) => void;
+  /** Wakes an idle session after its wake went to the inbox (see `nudge.ts`); returns `false` when it has no nudge. */
+  nudge?: (target: SessionRef, payload: WakePayload) => unknown;
   /** Merge window, ms. Default `$OPEN_ARTIFACTS_WAKE_MERGE_MS`, else the protocol's. */
   mergeMs?: number;
   /** A session's adapter took a message about artifact `artifactId` live (the session that took it). */
@@ -322,21 +325,26 @@ export class WakeRouter {
     const id = payload.artifactId;
     const key = (target && sessionKeyOf(target)) || UNOWNED_KEY;
     const waiting = inbox.count(key) > 0;
-    const { taken } = inbox.append(key, item);
-    log(`wake ${id} -> inbox ${key}${taken ? ' (taken by a wait)' : ''}`);
+    const { taken, by } = inbox.append(key, item);
+    log(`wake ${id} -> inbox ${key}${taken ? (by === 'listener' ? ' (taken by an event stream)' : ' (taken by a wait)') : ''}`);
+    let nudged = false;
     if (!taken && target && this.options.nudge && how.nudge !== false) {
       // A nudge still on its way starts a turn that takes this message too; a second one would only queue an empty turn.
       const last = this.nudged.get(key);
       if (waiting && last !== undefined && Date.now() - last < NUDGE_REPEAT_MS) {
         log(`wake ${id}: ${key} already nudged; joins its inbox`);
+        nudged = true;
       } else {
-        this.nudged.set(key, Date.now());
-        this.options.nudge(target, payload);
+        const sent = this.options.nudge(target, payload);
+        if (sent !== false) {
+          this.nudged.set(key, Date.now());
+          nudged = true;
+        }
       }
     }
-    const via: WakeVia = taken ? 'wait' : 'inbox';
+    const via: WakeVia = by === 'listener' ? 'events' : taken ? 'wait' : 'inbox';
     emit?.({ type: 'wake/state', artifactId: id, via });
-    return { via };
+    return { via, ...(nudged ? { nudged: true } : {}) };
   }
 
   /**

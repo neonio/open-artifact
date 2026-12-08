@@ -553,6 +553,35 @@ socket 带一个小附件（哪个页面、谁的会话、什么角色、在线�
 
 不需要配置：不增加绑定、cron 触发器或迁移。中枢的表在第一次用到时在它自己的存储里建好。
 
+## 把反馈作为 MCP 事件送达
+
+远程 MCP 客户端可以让人发给 Agent 的评论和请求以 `artifact.feedback` 事件推给它（Beta），不用等下一次工具结果
+（[MCP 事件](integrating/mcp-events.zh-CN.md)）。默认关闭，在 `vars` 里打开：
+
+```jsonc
+"vars": {
+  // ...
+  "OA_MCP_EVENTS": "1"          // poll and push; or a list, e.g. "poll,push,webhook"
+}
+```
+
+`webhook` 只有点名才会开：开了以后，站点会往客户端给的 URL POST 事件。`poll`、`push`、`webhook` 以外的词是配置错误，错误里会
+说出是哪个词。
+
+各部分在哪里跑：
+
+- `events/poll` 和 `events/subscribe` 由 Worker 回答，数据来自 D1。
+- `events/stream` 由 Worker（按它的 `Mcp-Method` 请求头）交给站点中枢的 Durable Object；中枢听着 `outbox` 事件，有反馈来时才去
+  取这个连接的反馈，从不靠定时器。中枢被驱逐或重新部署会关掉这些流；客户端带着游标重新打开。
+- webhook 的 POST 由中枢发：新的唤醒或新的订阅会设好它的 alarm，一次 alarm 最多发 10 个 POST，剩下的和下一次重试再设 alarm。
+  每小时的 cron 删掉过期的订阅，并为所有人跑一次投递。投递的状态在 D1 里，中枢被驱逐也不会丢东西。
+
+**安全。** webhook URL 必须是 `https`，主机名是私有、回环或链路本地地址的会被拒绝。Worker 没法解析域名，所以一个解析到私有地址的
+公网域名在这里拦不住（Node 主机会查域名解析出的地址）。能接受这一点再打开 `webhook`。
+
+在这里跑过：`wrangler dev` 下、`OA_MCP_EVENTS=poll,push,webhook` 的 `e2e/cloudflare-mcp-events.test.mjs`（经过中枢的流、一次
+轮询，以及中枢 alarm 发出的一个签名 webhook POST）。没有在部署好的站点上跑过。
+
 ## 限制
 
 | | Cloudflare | Node |

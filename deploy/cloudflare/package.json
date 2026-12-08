@@ -1,6 +1,6 @@
 {
   "name": "open-artifacts-cloudflare-dev",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The wrangler project that bundles packages/host-cloudflare into the Open Artifacts cloud host (and a rooms test Worker) for wrangler dev. Not a workspace of the repository: it has its own node_modules.",

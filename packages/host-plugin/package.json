@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/host-plugin",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "Write plugins for the Open Artifacts cloud host: the plugin API's types, definePlugin, helpers for signatures and JWTs, and a test kit that runs a plugin without a host.",

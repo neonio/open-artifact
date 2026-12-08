@@ -10,6 +10,8 @@ export interface ProcessInfo {
   pid: number;
   ppid: number;
   command: string;
+  /** When it started, ms since the epoch (Windows only; 0 when Windows does not say). */
+  started?: number;
 }
 /**
  * What every desktop test shares: a throwaway profile (its own HOME and Open Artifacts home), a clean environment with
@@ -180,7 +182,7 @@ export function processes({ withEnv = false } = {}): ProcessInfo[] {
 const LIST_PROCESSES = [
   "$ProgressPreference = 'SilentlyContinue'",
   '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
-  'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | ForEach-Object { @{ pid = $_.ProcessId; ppid = $_.ParentProcessId; command = [string]$_.CommandLine } })',
+  'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | ForEach-Object { @{ pid = $_.ProcessId; ppid = $_.ParentProcessId; started = $(if ($_.CreationDate) { [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }); command = [string]$_.CommandLine } })',
 ].join('; ');
 
 function windowsProcesses(): ProcessInfo[] {
@@ -189,7 +191,12 @@ function windowsProcesses(): ProcessInfo[] {
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(LIST_PROCESSES, 'utf16le').toString('base64')],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  return (JSON.parse(text) as ProcessInfo[]).map(({ pid, ppid, command }) => ({ pid: Number(pid), ppid: Number(ppid), command: command ?? '' }));
+  return (JSON.parse(text) as ProcessInfo[]).map(({ pid, ppid, command, started }) => ({
+    pid: Number(pid),
+    ppid: Number(ppid),
+    command: command ?? '',
+    started: Number(started) || 0,
+  }));
 }
 
 /** A command line names a folder: on Windows in any case (`c:\…`, `C:\…`). */
@@ -198,17 +205,20 @@ const names = (command: string, path: string) => (WINDOWS ? command.toLowerCase(
 /** `pid` and every process under it. */
 export function treeOf(pid: number, all = processes()) {
   const out: ProcessInfo[] = [];
-  const walk = (id: number) => {
+  // Windows gives an orphan no new parent and reuses a pid: a process that started before the one its ppid names now is
+  // the child of an earlier process of that number (Windows' own winlogon.exe, a browser started a month ago), not of
+  // this one.
+  const walk = (id: number, started: number | undefined) => {
     for (const p of all) {
-      if (p.ppid === id) {
+      if (p.ppid === id && !(started && p.started && p.started < started)) {
         out.push(p);
-        walk(p.pid);
+        walk(p.pid, p.started);
       }
     }
   };
   const self = all.find((p) => p.pid === pid);
   if (self) out.push(self);
-  walk(pid);
+  walk(pid, self?.started);
   return out;
 }
 

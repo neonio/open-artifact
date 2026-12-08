@@ -71,6 +71,8 @@ import {
 import type { Inbox } from './inbox.ts';
 import { files, readJson, samePath, writeJson } from './paths.ts';
 import { nudgeableSession } from './nudge.ts';
+import { automaticOpening } from './orca-open.ts';
+import { orcaPaneKey, sameOrcaPane } from './orca-cli.ts';
 import { HARNESS_FEATURES, negotiateProtocol } from './harness-features.ts';
 import { harnessProfile, saveAdapterProfile, sessionWorkspaceOf } from './harness-profiles.ts';
 import { EMBED_METHODS, EmbedViews, handleEmbedCall } from './harness-embed.ts';
@@ -165,6 +167,9 @@ export function sessionModelsOf(raw: unknown): SessionModelsResult {
   return { models, default: { model, ...(typeof first!.effort === 'string' && efforts.get(model)!.has(first!.effort) ? { effort: first!.effort } : {}) } };
 }
 
+/** The longest an unattached hook turn stays active if its process dies without running `Stop`, ms. */
+const HOOK_TURN_MAX_MS = 15 * 60_000;
+
 /** How recently a hook or attach must have seen a session for a session-less MCP bridge to fall back to it, ms. */
 const RECENT_SESSION_MS = 2 * 60 * 60_000;
 
@@ -179,10 +184,11 @@ export { defaultProfile, harnessProfile, shippedProfilesDir } from './harness-pr
 
 /**
  * Opens a link in this computer's browser: `open` on macOS, `start` on Windows, `xdg-open` elsewhere. False where
- * there is no screen to open it on (Linux without a display) or `$OPEN_ARTIFACTS_BROWSER` is `none`, `off` or `0`.
+ * there is no screen to open it on (Linux without a display), or `$OPEN_ARTIFACTS_BROWSER` is `none`, `off` or `0`
+ * (nothing opens by itself). `orca` leaves it as it is: only agents' pages skip it then ({@link HarnessHub.show}).
  */
 export function systemBrowse(url: string): boolean {
-  if (/^(none|off|0|false)$/i.test(process.env.OPEN_ARTIFACTS_BROWSER ?? '')) return false;
+  if (automaticOpening(process.env) === 'off') return false;
   if (!/^https?:\/\//.test(url)) return false;
   const platform = process.platform;
   if (!hasScreen(platform, process.env)) return false;
@@ -508,6 +514,16 @@ export interface HarnessHubOptions {
   openInDesktop?: () => boolean;
   /** Starts the app with an `open-artifacts://` link when it is not connected ({@link systemLaunchDesktop}); `null`: never. */
   launchDesktop?: ((url: string) => Promise<boolean>) | null;
+  /**
+   * Shows a page in the Orca workspace that holds the session's folder (`orca-open.ts`), when the browser step did not
+   * open it: on a computer without a screen, such as a Remote Orca Server, or with `$OPEN_ARTIFACTS_BROWSER` `orca`.
+   */
+  openInOrca?: ((workspace: string, url: string) => Promise<boolean>) | null;
+  /**
+   * Whether the Orca of a session's terminal is a server (`orca serve`), seen from a paired desktop: its person is not
+   * at this computer, so the session's pages go to Orca, not to this computer's browser. Unset: never.
+   */
+  orcaServer?: (ref: SessionRef) => Promise<boolean>;
   /** A polling adapter's poll took messages that waited for it in the daemon: the session `key` has them now. */
   pollTook?: (key: string, messages: InboxMessage[]) => void;
   /** A turn of a session ended (it ran, and says it no longer does): what it took of the pages' requests is done. */
@@ -538,6 +554,8 @@ export interface LiveSession {
 interface KnownSession extends SessionRef {
   title?: string;
   seenAt: string;
+  /** The Orca pane the session's agent runs in, as its latest hook said (`ORCA_PANE_KEY`): `orca-wake.ts` types into it. */
+  orca?: { pane: string };
 }
 
 /** Fields a polling adapter sends with `session.*`. */
@@ -571,6 +589,8 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
   private readonly known: Record<string, KnownSession>;
   /** Polling connections by session key. */
   private readonly polls = new Map<string, PollConnection>();
+  /** Active turns of hook-driven sessions (no persistent adapter socket), by session key. */
+  private readonly hookTurns = new Map<string, { at: number; touched: Set<string> }>();
   private readonly sweep: ReturnType<typeof setInterval>;
   /** Embedding: origins, host origins, top-level views (`harness-embed.ts`). */
   readonly embed: EmbedViews;
@@ -587,6 +607,15 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     this.known = readJson<{ sessions?: Record<string, KnownSession> } | null>(files.sessions(), {})?.sessions ?? {};
     this.sweep = setInterval(() => {
       for (const conn of this.polls.values()) if (conn.stale) this.dropConnection(conn);
+      const now = Date.now();
+      let dropped = false;
+      for (const [key, turn] of this.hookTurns) {
+        if (now - turn.at > HOOK_TURN_MAX_MS) {
+          if (turn.touched.size) dropped = true;
+          this.hookTurns.delete(key);
+        }
+      }
+      if (dropped) this.emit('changed');
     }, 5000);
     this.sweep.unref?.();
   }
@@ -690,15 +719,42 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     writeJson(files.sessions(), { sessions: this.known });
   }
 
-  /** Remembers a session in `sessions.json`; returns its key. */
-  remember(ref: SessionRef, extra: { title?: string } = {}): string | null {
+  /**
+   * Remembers a session in `sessions.json`; returns its key. `orca`: the Orca pane its hook said it runs in, or `null`
+   * when its hook said none (it left Orca); left out, the pane known stays. A pane runs one agent at a time: the
+   * session whose hook names it now has it, and any other that had it no longer does (its agent ended there, and a
+   * line typed into the pane would reach this one).
+   */
+  remember(ref: SessionRef, extra: { title?: string; orca?: { pane: string } | null } = {}): string | null {
     const key = sessionKeyOf(ref);
     if (!key) return null;
     const before = this.known[key];
+    const { orca, ...rest } = extra;
     // A call that does not know the folder keeps the one a hook said.
-    this.known[key] = { ...(before ?? {}), ...ref, workspace: ref.workspace || before?.workspace || null, ...extra, seenAt: new Date().toISOString() };
+    const next: KnownSession = { ...(before ?? {}), ...ref, workspace: ref.workspace || before?.workspace || null, ...rest, seenAt: new Date().toISOString() };
+    if (orca) {
+      next.orca = { pane: orca.pane };
+      for (const [other, session] of Object.entries(this.known)) {
+        if (other === key || !session.orca || !sameOrcaPane(session.orca.pane, orca.pane)) continue;
+        const left: KnownSession = { ...session };
+        delete left.orca;
+        this.known[other] = left;
+        this.options.log(`session ${other} is no longer in the Orca pane ${orca.pane}: ${key} runs there now`);
+      }
+    } else if (orca === null) delete next.orca;
+    this.known[key] = next;
     this.persist();
     return key;
+  }
+
+  /**
+   * The Orca pane session `ref`'s agent runs in: the one its latest hook said, or the session id itself for an `orca`
+   * session (its MCP server takes the id from `ORCA_PANE_KEY`). `null` when it is not known to be in Orca.
+   */
+  orcaPaneOf(ref: SessionRef): string | null {
+    if (ref.harness === 'orca') return orcaPaneKey(ref.session);
+    const key = sessionKeyOf(ref);
+    return orcaPaneKey(key ? this.known[key]?.orca?.pane : null);
   }
 
   /**
@@ -784,6 +840,34 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
   }
 
   /**
+   * A hook (`UserPromptSubmit` / `PreInvocation`, or `Stop` continuing with waiting messages) says an unattached
+   * session is running a turn now: subsequent tool calls and inbox wakes in this turn mark their artifacts at work
+   * until `Stop` runs with no waiting messages ({@link hookStopped}).
+   */
+  hookRunning(keys: readonly (string | null | undefined)[]): void {
+    const now = Date.now();
+    for (const key of keys) {
+      if (!key || this.sessions.get(key)?.conn) continue;
+      const existing = this.hookTurns.get(key);
+      if (existing) existing.at = now;
+      else this.hookTurns.set(key, { at: now, touched: new Set() });
+    }
+  }
+
+  /** A `Stop` hook with nothing left to hand over ended the turn of `keys`. */
+  hookStopped(keys: readonly (string | null | undefined)[]): void {
+    let changed = false;
+    for (const key of keys) {
+      if (!key) continue;
+      const turn = this.hookTurns.get(key);
+      if (!turn) continue;
+      if (turn.touched.size) changed = true;
+      this.hookTurns.delete(key);
+    }
+    if (changed) this.emit('changed');
+  }
+
+  /**
    * The session works on artifact `artifactId` in this turn: an artifact tool named or made it, it wrote the
    * artifact's files, it opened it, or a wake for it reached the session. Tool calls and writes count while the session
    * runs; a wake counts at any time, since it starts the turn that answers it. The turn's end forgets them.
@@ -791,16 +875,33 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
   touch(ref: SessionRef | string | null | undefined, artifactId: string, how: 'call' | 'wake' = 'call'): void {
     const key = typeof ref === 'string' ? ref : sessionKeyOf(ref);
     const session = key ? this.sessions.get(key) : undefined;
-    if (!session?.conn || (how === 'call' && session.status !== 'running')) return;
-    if (session.touched?.has(artifactId)) return;
-    (session.touched ??= new Set()).add(artifactId);
-    if (session.status === 'running') this.emit('changed');
+    if (session?.conn) {
+      if (how === 'call' && session.status !== 'running') return;
+      if (session.touched?.has(artifactId)) return;
+      (session.touched ??= new Set()).add(artifactId);
+      if (session.status === 'running') this.emit('changed');
+      return;
+    }
+    const turn = key ? this.hookTurns.get(key) : undefined;
+    if (!turn) return;
+    turn.at = Date.now();
+    if (turn.touched.has(artifactId)) return;
+    turn.touched.add(artifactId);
+    this.emit('changed');
   }
 
   /** The session runs a turn that works on artifact `artifactId` ({@link touch}): its pages show the agent at work. */
   workingOn(ref: SessionRef | null | undefined, artifactId: string): boolean {
-    const session = ref ? this.sessions.get(sessionKeyOf(ref) ?? '') : undefined;
-    return !!session?.conn && session.status === 'running' && !!session.touched?.has(artifactId);
+    const key = ref ? sessionKeyOf(ref) : null;
+    const session = key ? this.sessions.get(key) : undefined;
+    if (session?.conn) return session.status === 'running' && !!session.touched?.has(artifactId);
+    const turn = key ? this.hookTurns.get(key) : undefined;
+    if (!turn) return false;
+    if (Date.now() - turn.at > HOOK_TURN_MAX_MS) {
+      this.hookTurns.delete(key!);
+      return false;
+    }
+    return turn.touched.has(artifactId);
   }
 
   /** On a fresh attach: whether the session ran a turn before and attaches as no longer running (the turn ended meanwhile). */
@@ -979,15 +1080,25 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
 
   /**
    * Shows an artifact for the caller, for the agent: in its app (`host.open`), else in this computer's browser when
-   * the harness's profile says `open: "browser"`. Not for the person's own clicks, whose page is already in front of
+   * the harness's profile says `open: "browser"`, else (no screen here, `$OPEN_ARTIFACTS_BROWSER` `orca`, or the session
+   * is in a terminal of an Orca server) in the Orca workspace that holds the session's folder. Not for the person's own clicks, whose page is already in front of
    * them. `null` when it was shown nowhere.
    */
-  async show(ref: SessionRef | null, params: { url: string; view_url: string; title?: string }): Promise<'app' | 'desktop' | 'browser' | null> {
+  async show(ref: SessionRef | null, params: { url: string; view_url: string; title?: string }): Promise<'app' | 'desktop' | 'browser' | 'orca' | null> {
     if (await this.hostOpen(ref, params)) return 'app';
     if (!this.browserFor(ref)) return null;
+    // A session in a terminal of an Orca server: its person is at the paired desktop, not at this computer's screen
+    // (which a server with a remote desktop session has); its pages go to Orca there.
+    const elsewhere = !!ref && !!this.orcaPaneOf(ref) && !!this.options.orcaServer && (await this.options.orcaServer(ref).catch(() => false));
     // The person's setting: the step that would open the browser goes to the Open Artifacts Desktop app.
-    if (this.options.openInDesktop?.() && (await this.desktopOpen(params))) return 'desktop';
-    if (this.options.browse?.(params.view_url)) return 'browser';
+    if (!elsewhere && this.options.openInDesktop?.() && (await this.desktopOpen(params))) return 'desktop';
+    // `$OPEN_ARTIFACTS_BROWSER` `orca`: agents' pages go to Orca, not the browser (a sign-in link still opens there).
+    if (!elsewhere && automaticOpening(process.env) !== 'orca' && this.options.browse?.(params.view_url)) return 'browser';
+    const orca = this.options.openInOrca;
+    if (ref?.workspace && orca && (await orca(ref.workspace, params.view_url).catch(() => false))) {
+      this.options.log(`open ${params.url}: shown in Orca`);
+      return 'orca';
+    }
     return null;
   }
 

@@ -107,8 +107,10 @@ the Windows source commit and hashes in `release-win32-x64.json`.
 
 ## Windows
 
-The Windows job (`build-windows`, on `windows-latest`, no secrets) builds the runtime, runs the desktop `check`, then
-`npm run package:release` and `npm run test:packaged`. `scripts/package.ts` on Windows packages x64 with the app's
+The Windows job (`build-windows`, on `windows-latest`, no secrets) sets the runner's screen to 1920x1080 (the app's
+1280x820 window does not fit its 1024x768 one, and the desktop tests need the window at its size), builds the runtime,
+runs the desktop `check`, then `npm run package:release` and `npm run test:packaged`. `scripts/package.ts` on Windows
+packages x64 with the app's
 `.ico` (drawn by `scripts/placeholder-icon.ts`) and, with `--release`, `scripts/windows-distribution.ts` makes:
 
 | File | What it is |

@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/motion-editor",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The Motion artifact page: the film player with its timeline, scene and text tweaks, layers, palette and font styles, comments, agent requests and exports.",
@@ -9,15 +9,15 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@openartifactsai/editor-kit": "0.25.1",
-    "@openartifactsai/live-store": "0.25.1",
-    "@openartifactsai/runtime": "0.25.1",
-    "@openartifactsai/ui": "0.25.1",
-    "@openartifactsai/motion-audio": "0.25.1",
-    "@openartifactsai/motion-core": "0.25.1",
-    "@openartifactsai/motion-export": "0.25.1",
-    "@openartifactsai/motion-stage": "0.25.1",
-    "@openartifactsai/wasm-motion": "0.25.1"
+    "@openartifactsai/editor-kit": "0.26.0",
+    "@openartifactsai/live-store": "0.26.0",
+    "@openartifactsai/runtime": "0.26.0",
+    "@openartifactsai/ui": "0.26.0",
+    "@openartifactsai/motion-audio": "0.26.0",
+    "@openartifactsai/motion-core": "0.26.0",
+    "@openartifactsai/motion-export": "0.26.0",
+    "@openartifactsai/motion-stage": "0.26.0",
+    "@openartifactsai/wasm-motion": "0.26.0"
   },
   "license": "Apache-2.0"
 }

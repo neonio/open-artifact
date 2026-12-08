@@ -63,14 +63,26 @@ export function harnessOf(kind, settings = {}) {
 }
 
 /**
+ * Where a `workspace.list` row runs: `local` (this computer), `ssh` (an SSH host), `runtime` (a paired Orca server, or
+ * another host Orca reaches) or `wsl` (inside WSL, by its path). `hostId` is `local`, `ssh:…`, `runtime:…` or null (a
+ * folder on this computer). `null` for no row.
+ */
+export function workspaceHost(row) {
+  if (!row || typeof row !== 'object') return null;
+  const path = typeof row.path === 'string' ? row.path.toLowerCase() : '';
+  if (path.startsWith('\\\\wsl.localhost\\') || path.startsWith('\\\\wsl$\\') || path.startsWith('//wsl.localhost/')) return 'wsl';
+  const host = row.hostId;
+  if (host === null || host === undefined || host === 'local') return 'local';
+  return String(host).startsWith('ssh:') ? 'ssh' : 'runtime';
+}
+
+/**
  * Whether a workspace runs on this computer: its agents reach this computer's daemon. One on an SSH host, a runtime
- * host (WSL, a paired machine) or inside WSL does not (Orca's plugin authoring guide gives this test).
+ * host (a paired Orca server) or inside WSL does not (Orca's plugin authoring guide gives this test).
  */
 export function isLocalWorkspace(row) {
   if (!row || typeof row.path !== 'string' || !row.path) return false;
-  if (row.hostId !== null && row.hostId !== undefined && row.hostId !== 'local') return false;
-  const path = row.path.toLowerCase();
-  return !(path.startsWith('\\\\wsl.localhost\\') || path.startsWith('\\\\wsl$\\') || path.startsWith('//wsl.localhost/'));
+  return workspaceHost(row) === 'local';
 }
 
 /** The session status the daemon knows: `running` while the agent works, `idle` otherwise. */

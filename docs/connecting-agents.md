@@ -559,6 +559,12 @@ that notice. A delisted type is refused (`not_granted` to its publisher, an unkn
 changes or unpublishes a type: the person does that from their computer or the type's page
 ([A type's page on a site](custom-types.md#a-types-page-on-a-site)).
 
+Comments and requests sent to the agent reach a remote MCP client in the next tool call that names the artifact, or in
+`ArtifactComments {action: "wait"}`. When the site's operator sets `OA_MCP_EVENTS` (Beta), a client that speaks MCP
+revision `2026-07-28` with the Events extension can have them pushed as `artifact.feedback` events instead: by
+`events/poll`, an `events/stream`, or, when the site offers `webhook`, signed POSTs to a URL. A connection gets the
+feedback on artifacts it read or wrote, once. [MCP events](integrating/mcp-events.md) has the details.
+
 ## Dashboards and their data
 
 A Data dashboard's live queries run through **connectors**, which exist only on the owner's computer. The site never

@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/data-editor",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
   "description": "The Data artifact editor: dashboards and data pages built from connector queries, uploaded files and calculations, with sources, hand editing, drafts, history, read aloud and exports.",
@@ -9,13 +9,13 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@openartifactsai/data-core": "0.25.1",
-    "@openartifactsai/editor-kit": "0.25.1",
-    "@openartifactsai/export-kit": "0.25.1",
-    "@openartifactsai/live-store": "0.25.1",
-    "@openartifactsai/runtime": "0.25.1",
-    "@openartifactsai/ui": "0.25.1",
-    "@openartifactsai/wasm-export": "0.25.1",
+    "@openartifactsai/data-core": "0.26.0",
+    "@openartifactsai/editor-kit": "0.26.0",
+    "@openartifactsai/export-kit": "0.26.0",
+    "@openartifactsai/live-store": "0.26.0",
+    "@openartifactsai/runtime": "0.26.0",
+    "@openartifactsai/ui": "0.26.0",
+    "@openartifactsai/wasm-export": "0.26.0",
     "d3-array": "3.2.4",
     "d3-axis": "3.0.0",
     "d3-brush": "3.0.0",

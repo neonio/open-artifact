@@ -41,7 +41,7 @@ and how to check it.
 | Level | You write | The person sees | Comments come back |
 | --- | --- | --- | --- |
 | 0. Skill + command line | Copy the skill; the agent runs `open-artifacts …` in a shell | A link to the page in the chat | In the result of the agent's next call, or while it runs `open-artifacts wait` |
-| 1. MCP | An MCP server entry (and hooks, if your app has them) | A link, or your app's browser | In the next tool result; with hooks, at session start, with the next message, at the end of a turn |
+| 1. MCP | An MCP server entry (and hooks, if your app has them) | A link, or your app's browser | In the next tool result; with hooks, at session start, with the next message, at the end of a turn; with MCP events (Beta), as they are sent |
 | 2. The kit | An adapter: sessions, native tools, a `wake` callback | A link | Right away, into the session that owns the artifact |
 | 3. Pages in your UI | An `open` callback and an embedding | The page beside the chat | As above, plus **Ask** starts or opens your sessions |
 | 4. The library | Cards or a list from artifact events | Cards under messages, or your own artifact list | As above |
@@ -100,6 +100,10 @@ message, and at the end of a turn. The hook reads your app's hook input on stdin
 profile's `hookDialect` says which (`claude-code`, `cursor`, `copilot`, `antigravity`, `grok`, or a mapping of your own,
 [profile reference](spec/profile.md)).
 
+Without hooks, an MCP client can have comments pushed to it as they are sent (Beta): run the bridge with `--events`
+and speak MCP revision `2026-07-28` with the Events extension, and they arrive as `artifact.feedback` events
+(`events/poll` or `events/stream`) instead of in tool results. [MCP events](integrating/mcp-events.md) covers it.
+
 Tell the daemon about your harness with a profile. Ship it inside your plugin and have the person (or your installer,
 from the person's own terminal) add it:
 
@@ -111,6 +115,8 @@ open-artifacts harness list
 - **What the person sees:** a link, or your app's built-in browser if the agent opens the `view_url` there. A profile with
   `"open": "browser"` has the daemon open the computer's browser when the agent asks it to show a page (or, when the
   person turned on "Open agents' artifacts in this app", hand it to Open Artifacts Desktop: `opened_in: "desktop"`).
+  Where that browser does not open (no screen, as on a server, or `OPEN_ARTIFACTS_BROWSER=orca`) and Orca's command
+  line is there, the page becomes a tab in the Orca workspace that holds the session's folder: `opened_in: "orca"`.
 - **Check:** `open-artifacts doctor --harness my-agent` reports the profile, and once your app runs, its connection.
 
 ## Level 2: the kit — native tools, sessions, wake
@@ -469,6 +475,7 @@ and the Shell still take the older names, and send them to a peer that speaks on
 | --- | --- |
 | The three tools, action kinds, session permissions, ownership | [integrating/tools.md](integrating/tools.md) |
 | Wake routing, answers, resume, starting a new session, nudges | [integrating/wake.md](integrating/wake.md) |
+| Feedback pushed to an MCP client as events (poll, stream, webhooks on a site) | [integrating/mcp-events.md](integrating/mcp-events.md) |
 | Frames, top-level views, origins, thumbnails, theming | [integrating/embedding.md](integrating/embedding.md) |
 | Types whose pages live on another computer | [integrating/remote-types.md](integrating/remote-types.md) |
 | Which runtime runs, updates, pins | [integrating/runtime.md](integrating/runtime.md) |

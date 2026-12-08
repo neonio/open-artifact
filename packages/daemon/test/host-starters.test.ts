@@ -81,6 +81,26 @@ test('the command line is the env variable\'s, or off, else found on PATH or whe
   assert.equal(hostProgram('paseo', { env: { PATH: '' }, platform: 'linux', home: '/h', exists: none }), null);
 });
 
+test('Orca on Linux: orca-ide first (PATH, then where its packages put it), then orca, never /usr/bin/orca (the screen reader)', () => {
+  const linux = (PATH: string, here: string[], env: NodeJS.ProcessEnv = {}) => hostProgram('orca', { env: { PATH, ...env }, platform: 'linux', home: '/h', exists: (p) => here.includes(p) });
+  const all = ['/shim/orca', '/usr/bin/orca', '/bin/orca', '/h/.local/bin/orca', '/usr/local/bin/orca', '/h/.local/bin/orca-ide', '/usr/bin/orca-ide', '/opt/orca-server/bin/orca-ide', '/srv/bin/orca-ide'];
+  assert.equal(linux('/shim:/srv/bin:/usr/bin:/bin', all), '/srv/bin/orca-ide');
+  assert.equal(linux('/shim:/usr/bin:/bin', all), '/usr/bin/orca-ide', 'the .deb and .rpm');
+  assert.equal(linux('/shim:/bin', all.filter((p) => p !== '/usr/bin/orca-ide')), '/h/.local/bin/orca-ide', 'the AppImage');
+  assert.equal(linux('/shim:/bin', ['/shim/orca', '/opt/orca-server/bin/orca-ide']), '/opt/orca-server/bin/orca-ide', 'the server-only tarball');
+  // No orca-ide: an `orca` on PATH (Orca's terminals have one), then where `orca serve` writes one.
+  assert.equal(linux('/usr/bin:/bin:/shim', ['/usr/bin/orca', '/bin/orca', '/shim/orca', '/h/.local/bin/orca']), '/shim/orca');
+  assert.equal(linux('/usr/bin:/bin', ['/usr/bin/orca', '/bin/orca', '/h/.local/bin/orca', '/usr/local/bin/orca']), '/h/.local/bin/orca');
+  assert.equal(linux('/usr/bin:/bin', ['/usr/bin/orca', '/bin/orca', '/usr/local/bin/orca']), '/usr/local/bin/orca');
+  assert.equal(linux('/usr/bin/:/bin', ['/usr/bin/orca', '/bin/orca']), null, 'GNOME\'s screen reader is never run');
+  // The person's own choice is theirs.
+  assert.equal(linux('/usr/bin', ['/usr/bin/orca'], { OPEN_ARTIFACTS_ORCA: '/usr/bin/orca' }), '/usr/bin/orca');
+  assert.equal(linux('/usr/bin', all, { OPEN_ARTIFACTS_ORCA: 'off' }), null);
+  // Paseo, and Orca elsewhere, as before.
+  assert.equal(hostProgram('paseo', { env: { PATH: '/usr/bin' }, platform: 'linux', home: '/h', exists: (p) => p === '/usr/bin/paseo' }), '/usr/bin/paseo');
+  assert.equal(hostProgram('orca', { env: { PATH: '/usr/bin' }, platform: 'darwin', home: '/h', exists: (p) => p === '/usr/bin/orca' }), '/usr/bin/orca');
+});
+
 test('what the hosts print is read into agents and models: available providers, thinking options and efforts as efforts, the default', () => {
   assert.deepEqual(paseoAgents(PASEO_PROVIDERS), { agents: [{ agent: 'claude', name: 'Claude' }], loading: true });
   assert.deepEqual(paseoModels(PASEO_MODELS), {

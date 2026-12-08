@@ -7,7 +7,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { harnessOf, isLocalWorkspace, toolLine, wakeLine, DEFAULT_WAKE_LINE } from '../src/agents.mjs';
+import { harnessOf, isLocalWorkspace, toolLine, wakeLine, workspaceHost, DEFAULT_WAKE_LINE } from '../src/agents.mjs';
 import { cliCandidates, findCli, openTab, parseEnvelope, runCli, samePage } from '../src/cli.mjs';
 
 describe('the command line', () => {
@@ -90,6 +90,21 @@ describe('agents', () => {
     assert.equal(isLocalWorkspace({ path: '/r', hostId: 'ssh:box' }), false);
     assert.equal(isLocalWorkspace({ path: '\\\\wsl.localhost\\Ubuntu\\r', hostId: 'local' }), false);
     assert.equal(isLocalWorkspace({ path: '\\\\WSL$\\Ubuntu\\r', hostId: 'local' }), false);
+    assert.equal(isLocalWorkspace({ path: '/home/me/r', hostId: 'runtime:srv' }), false);
+    assert.equal(isLocalWorkspace({ path: '', hostId: 'local' }), false);
+  });
+
+  it('says where a workspace runs', () => {
+    assert.equal(workspaceHost({ path: '/r', hostId: 'local' }), 'local');
+    assert.equal(workspaceHost({ path: '/r', hostId: null }), 'local');
+    assert.equal(workspaceHost({ path: '/r' }), 'local');
+    assert.equal(workspaceHost({ path: '/r', hostId: 'ssh:box' }), 'ssh');
+    assert.equal(workspaceHost({ path: '/home/me/r', hostId: 'runtime:srv' }), 'runtime');
+    assert.equal(workspaceHost({ path: '/r', hostId: 'elsewhere:x' }), 'runtime', 'another host Orca reaches is not this computer');
+    assert.equal(workspaceHost({ path: '\\\\wsl.localhost\\Ubuntu\\r', hostId: 'local' }), 'wsl');
+    assert.equal(workspaceHost({ path: '\\\\WSL$\\Ubuntu\\r', hostId: null }), 'wsl');
+    assert.equal(workspaceHost({ path: '//wsl.localhost/Ubuntu/r', hostId: 'local' }), 'wsl');
+    assert.equal(workspaceHost(null), null);
   });
 
   it('the typed lines carry nothing from a page', () => {

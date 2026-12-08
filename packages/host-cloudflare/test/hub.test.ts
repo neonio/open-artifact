@@ -2,14 +2,17 @@
  * The site hub (`hub.ts`): events emitted to it reach every Library stream it serves, a stream that leaves releases its
  * listeners, an idle stream is written a heartbeat, and after a new instance (eviction, redeploy) a reconnecting
  * client is served again. The hub is driven as its object would be (`fetch`), and through {@link HubClient} the way the
- * Worker and the objects call it.
+ * Worker and the objects call it. With webhook delivery on, its one alarm serves both the refresh queue and the
+ * deliveries (a retry's due time is the alarm's next time), and the cron's sweep removes expired subscriptions.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Catalog, HostEvents, type HostConfig } from '@openartifactsai/host';
+import { Catalog, HostEvents, MCP_PATH, McpStore, McpWebhooks, WEBHOOK_LEASE_MS, WEBHOOK_RETRY_MS, WEBHOOK_RUN_RETRY_MS, WEBHOOK_TTL, parseMcpConfig, type HostConfig, type WebhookFetch } from '@openartifactsai/host';
+import { FEEDBACK_EVENT, MCP_EVENTS_EXTENSION, MCP_META, modernRequestHeaders, verifyWebhook, type McpMessage } from '@openartifactsai/protocol';
 import { d1Driver, ensureMigrated } from '../src/d1.ts';
-import { EVENTS_PATH, ForwardingEvents, HUB_CALL_HEADER, HubClient, LINK_EVENTS_PATH, SiteHub } from '../src/hub.ts';
+import { EVENTS_PATH, ForwardingEvents, HUB_CALL_HEADER, HubClient, LINK_EVENTS_PATH, SiteHub, WEBHOOK_USERS_TABLE, type HubStorage } from '../src/hub.ts';
 import { fakeD1 } from './d1-fake.ts';
+import { testStorage } from './sqlite.ts';
 
 const KEYS = ['s'.repeat(40)];
 const config: HostConfig = {
@@ -251,4 +254,284 @@ test('a room that asked about its owner is told when their agent comes or goes, 
   const failing = new SiteHub({ config, catalog: async () => { throw new Error('unused'); }, log: () => undefined, linkFeed: false, notifyRoom: async () => Promise.reject(new Error('gone')) });
   failing.online(ada.id, 'art-a');
   failing.setOnline(ada.id, 'x', true);
+});
+
+/** An MCP connection's token, as OAuth issues it (a grant for this server's `/mcp`). */
+async function mcpToken(catalog: Catalog, userId: string, resource: string) {
+  const issued = await catalog.issueAgentToken({ userId, label: 'mcp', harness: 'mcp', scopes: ['artifacts.read', 'artifacts.write', 'comments'], accessTtlMs: 3600_000 });
+  await new McpStore(catalog).addGrant({ tokenId: issued.token.id, clientId: 'client', userId, resource });
+  return issued;
+}
+
+/** An `events/stream` request of revision 2026-07-28 for `artifact.feedback`, with its headers. */
+function eventStream(token: string, params: Record<string, unknown> = {}): Request {
+  const message = {
+    jsonrpc: '2.0',
+    id: 'sub-1',
+    method: 'events/stream',
+    params: { name: FEEDBACK_EVENT, arguments: {}, ...params, _meta: { [MCP_META.protocolVersion]: '2026-07-28', [MCP_META.clientCapabilities]: { extensions: { [MCP_EVENTS_EXTENSION]: {} } } } },
+  } as McpMessage;
+  return new Request(`http://localhost:8787${MCP_PATH}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...modernRequestHeaders(message) },
+    body: JSON.stringify(message),
+  });
+}
+
+test("an MCP connection's event stream: the hub answers it, and the outbox event it hears takes the connection's feedback", async () => {
+  const { catalog, ada, board } = await site();
+  const mcp = parseMcpConfig({ OA_MCP_EVENTS: 'push' }, config);
+  const hub = new SiteHub({ config, catalog: async () => catalog, log: () => undefined, linkFeed: false, mcp });
+  const issued = await mcpToken(catalog, ada.id, mcp.resource);
+  await new McpStore(catalog).saw(issued.token.id, board.id, {});
+
+  // A refusal is no stream: it goes back as it is (an unknown event type is a JSON-RPC error, HTTP 200).
+  const refused = await hub.fetch(eventStream('nope'));
+  assert.equal(refused.status, 401);
+  const unknown = await hub.fetch(eventStream(issued.accessToken, { name: 'other.event' }));
+  assert.equal(unknown.status, 200);
+  assert.equal(unknown.headers.get('content-type')?.split(';')[0], 'application/json');
+  assert.equal((await unknown.json()).error.code, -32023);
+
+  const response = await hub.fetch(eventStream(issued.accessToken));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
+  assert.equal(hub.stats().streams, 1);
+  assert.equal(hub.stats().listeners.outbox, 1);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  const until = async (match: RegExp): Promise<string> => {
+    const deadline = Date.now() + 3000;
+    while (!match.test(text)) {
+      if (Date.now() > deadline) throw new Error(`Not seen: ${match}. Got: ${text}`);
+      const next = await Promise.race([reader.read(), tick(200).then(() => null)]);
+      if (next && !next.done) text += decoder.decode(next.value);
+    }
+    return text;
+  };
+  await until(/notifications\/events\/active/);
+  const wake = await catalog.appendOutbox({ artifactId: board.id, toUser: ada.id, kind: 'wake', payload: { requests: [{ id: 'r1', text: 'Make it blue' }] } });
+  hub.emit('outbox', { userId: ada.id });
+  await until(/notifications\/events\/event/);
+  assert.match(text, new RegExp(`"eventId":"fb_${wake.id}"`));
+  assert.match(text, /"_meta":\{"io.modelcontextprotocol\/subscriptionId":"sub-1"\}/);
+  assert.match(text, /Make it blue/);
+  // Taken: no Link can take it any more.
+  assert.equal(await catalog.claimOutbox(wake.id, ada.id, 'link'), false);
+
+  await reader.cancel();
+  const deadline = Date.now() + 2000;
+  while (hub.stats().streams !== 0 && Date.now() < deadline) await tick(20);
+  assert.equal(hub.stats().streams, 0);
+  assert.equal(hub.stats().listeners.outbox, 0);
+});
+
+test('without push in OA_MCP_EVENTS the hub serves no MCP stream', async () => {
+  const { catalog, ada } = await site();
+  const hub = new SiteHub({ config, catalog: async () => catalog, log: () => undefined, linkFeed: false, mcp: parseMcpConfig({ OA_MCP_EVENTS: 'poll' }, config) });
+  const issued = await mcpToken(catalog, ada.id, `${config.appOrigin}${MCP_PATH}`);
+  const response = await hub.fetch(eventStream(issued.accessToken));
+  assert.equal(response.status, 404);
+  await response.body?.cancel();
+});
+
+test('with webhook delivery, the one alarm serves the refresh queue and the deliveries; a retry is its next time; the sweep removes expired subscriptions', async () => {
+  const { catalog, ada, board } = await site();
+  const mcp = parseMcpConfig({ OA_MCP_EVENTS: 'poll,push,webhook' }, config);
+  // The hub's clock (the catalog keeps the real one: requests' states are read against it).
+  let clock = Date.now();
+  const sql = testStorage();
+  let alarm: number | null = null;
+  const storage: HubStorage = {
+    sql: sql.sql,
+    getAlarm: async () => alarm,
+    setAlarm: async (at) => {
+      alarm = at;
+    },
+  };
+  const posts: Array<{ headers: Headers; body: string }> = [];
+  const answers: Array<() => Response> = [];
+  const webhookFetch: WebhookFetch = {
+    async fetch(_url, init) {
+      const body = String(init.body);
+      posts.push({ headers: new Headers(init.headers), body });
+      const parsed = JSON.parse(body) as { type?: string; challenge?: string };
+      if (parsed.type === 'verification') return Response.json({ challenge: parsed.challenge });
+      return answers.shift()?.() ?? new Response(null, { status: 204 });
+    },
+  };
+  const refreshed: string[] = [];
+  const hub = new SiteHub({
+    config,
+    catalog: async () => catalog,
+    log: () => undefined,
+    linkFeed: false,
+    mcp,
+    storage,
+    clock: () => clock,
+    webhookFetch,
+    refreshRoom: async (room) => {
+      refreshed.push(room);
+      return { connections: 1 };
+    },
+  });
+  const fire = async (): Promise<number> => {
+    let fired = 0;
+    while (alarm !== null && alarm <= clock) {
+      alarm = null;
+      await hub.alarm();
+      if (++fired > 100) throw new Error('the alarm never settles');
+    }
+    return fired;
+  };
+
+  // The Worker answers events/subscribe (here: the core's McpWebhooks, as its route makes it); its outbox event reaches the hub.
+  const issued = await mcpToken(catalog, ada.id, mcp.resource);
+  await new McpStore(catalog).saw(issued.token.id, board.id, {});
+  const secret = `whsec_${Buffer.alloc(32, 9).toString('base64')}`;
+  const worker = new McpWebhooks({ catalog, config: mcp, signingKeys: KEYS, events: hub.events, deps: webhookFetch, now: () => new Date(clock) });
+  const agent = { kind: 'agent' as const, id: issued.token.id, user: { kind: 'user' as const, id: ada.id, name: 'Ada', siteRole: 'member' as const }, label: 'mcp', scopes: issued.token.scopes };
+  const subscribed = await worker.subscribe(agent, { name: FEEDBACK_EVENT, arguments: {}, url: 'http://127.0.0.1:9/hook', secret, cursor: null });
+  assert.equal(posts.length, 1, 'the handshake');
+  assert.equal(alarm, clock, 'the subscription asked for a run now');
+  assert.equal(await fire(), 1);
+  assert.equal(posts.length, 1, 'nothing waited');
+  assert.equal(alarm, null);
+
+  // A live room's refresh and a comment, both at once: one alarm makes both.
+  hub.live('room-1');
+  assert.equal(await hub.refreshMany(['room-1']), 1);
+  const wake = await catalog.appendOutbox({ artifactId: board.id, toUser: ada.id, kind: 'wake', payload: { requests: [{ id: 'r1', text: 'Make it blue' }] } });
+  answers.push(() => new Response(null, { status: 503 }));
+  hub.emit('outbox', { userId: ada.id });
+  assert.equal(alarm, clock);
+  assert.equal(await fire(), 1);
+  assert.deepEqual(refreshed, ['room-1']);
+  assert.equal(posts.length, 2, 'the first attempt');
+  assert.equal(hub.stats().queuedRefreshes, 0);
+  // The failed POST is retried at the alarm's next time.
+  assert.equal(alarm, clock + WEBHOOK_RETRY_MS[0]!);
+  assert.equal(hub.stats().webhooksDue, clock + WEBHOOK_RETRY_MS[0]!);
+  assert.equal(await fire(), 0, 'not yet');
+  clock += WEBHOOK_RETRY_MS[0]!;
+  assert.equal(await fire(), 1);
+  assert.equal(posts.length, 3);
+  const delivered = posts[2]!;
+  assert.equal(JSON.parse(delivered.body).eventId, `fb_${wake.id}`);
+  assert.equal(delivered.headers.get('x-mcp-subscription-id'), subscribed.id);
+  assert.ok(
+    await verifyWebhook(secret, { id: delivered.headers.get('webhook-id')!, timestamp: delivered.headers.get('webhook-timestamp')!, signature: delivered.headers.get('webhook-signature')! }, delivered.body, {
+      nowSec: Math.floor(clock / 1000),
+    }),
+  );
+  assert.equal((await catalog.requestsOf(board.id)).find((r) => r.id === 'r1')?.state, 'taken');
+  assert.equal(alarm, null, 'nothing left');
+  assert.equal(hub.stats().webhooksDue, null);
+
+  // The cron's sweep (through the hub's call): an expired subscription is removed.
+  clock += WEBHOOK_TTL.defaultMs + 1;
+  const client = new HubClient(() => ({ fetch: (request: Request) => hub.fetch(request) }));
+  assert.equal(await client.sweepWebhooks(), 1);
+  assert.equal(await new McpStore(catalog).webhookSubscription(subscribed.id), undefined);
+  assert.equal(await client.sweepWebhooks(), 0);
+});
+
+test('without webhook in OA_MCP_EVENTS the sweep does nothing and an outbox event sets no alarm', async () => {
+  const { catalog, ada } = await site();
+  let alarm: number | null = null;
+  const hub = new SiteHub({
+    config,
+    catalog: async () => catalog,
+    log: () => undefined,
+    linkFeed: false,
+    mcp: parseMcpConfig({ OA_MCP_EVENTS: '1' }, config),
+    storage: { sql: testStorage().sql, getAlarm: async () => alarm, setAlarm: async (at) => void (alarm = at) },
+  });
+  hub.emit('outbox', { userId: ada.id });
+  await tick();
+  assert.equal(alarm, null);
+  assert.equal(await hub.sweepWebhooks(), 0);
+});
+
+test('webhook delivery in the hub survives an alarm cut short and a failed run: the due time falls back, the wants stay', async () => {
+  const { catalog, ada, board } = await site();
+  const mcp = parseMcpConfig({ OA_MCP_EVENTS: 'poll,push,webhook' }, config);
+  let clock = Date.now();
+  const sql = testStorage();
+  let alarm: number | null = null;
+  const storage: HubStorage = {
+    sql: sql.sql,
+    getAlarm: async () => alarm,
+    setAlarm: async (at) => {
+      alarm = at;
+    },
+  };
+  let hang = true;
+  const posts: string[] = [];
+  const webhookFetch: WebhookFetch = {
+    fetch(_url, init) {
+      const parsed = JSON.parse(String(init.body)) as { type?: string; challenge?: string; eventId?: string };
+      if (parsed.type === 'verification') return Promise.resolve(Response.json({ challenge: parsed.challenge }));
+      posts.push(parsed.eventId ?? '');
+      // The first POST never ends (the object is evicted under it).
+      if (hang) return new Promise<Response>(() => undefined);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    },
+  };
+  const make = () => new SiteHub({ config, catalog: async () => catalog, log: () => undefined, linkFeed: false, mcp, storage, clock: () => clock, webhookFetch });
+  const hub = make();
+  const issued = await mcpToken(catalog, ada.id, mcp.resource);
+  await new McpStore(catalog).saw(issued.token.id, board.id, {});
+  const agent = { kind: 'agent' as const, id: issued.token.id, user: { kind: 'user' as const, id: ada.id, name: 'Ada', siteRole: 'member' as const }, label: 'mcp', scopes: issued.token.scopes };
+  await new McpWebhooks({ catalog, config: mcp, signingKeys: KEYS, events: hub.events, deps: webhookFetch, now: () => new Date(clock) }).subscribe(agent, {
+    name: FEEDBACK_EVENT,
+    arguments: {},
+    url: 'http://127.0.0.1:9/hook',
+    secret: `whsec_${Buffer.alloc(32, 3).toString('base64')}`,
+    cursor: null,
+  });
+  const wake = await catalog.appendOutbox({ artifactId: board.id, toUser: ada.id, kind: 'wake', payload: { requests: [{ id: 'r-cut', text: 'Cut short' }] } });
+  hub.emit('outbox', { userId: ada.id });
+  const wanted = () => sql.sql.exec<{ user: string }>(`SELECT user FROM ${WEBHOOK_USERS_TABLE}`).toArray().map((r) => r.user);
+  assert.equal(alarm, clock);
+  // The alarm starts a run whose POST never answers: the object is evicted then.
+  alarm = null;
+  void hub.alarm();
+  await tick(50);
+  assert.deepEqual(posts, [`fb_${wake.id}`]);
+  assert.equal(hub.stats().webhooksDue, clock + WEBHOOK_LEASE_MS, 'a fallback due time');
+  assert.ok(wanted().includes(ada.id), 'the wants stay until a run ends');
+  // A new instance on the same storage: at the fallback time its alarm runs again, and the attempt's lease has ended.
+  hang = false;
+  const again = make();
+  clock += WEBHOOK_LEASE_MS;
+  await again.alarm();
+  assert.deepEqual(posts, [`fb_${wake.id}`, `fb_${wake.id}`]);
+  assert.equal((await catalog.requestsOf(board.id)).find((r) => r.id === 'r-cut')?.state, 'taken');
+  assert.deepEqual(wanted(), []);
+  assert.equal(again.stats().webhooksDue, null);
+
+  // A run that fails keeps who it was for, and is tried again after WEBHOOK_RUN_RETRY_MS.
+  const real = McpWebhooks.prototype.run;
+  McpWebhooks.prototype.run = async () => {
+    throw new Error('the catalog is away');
+  };
+  try {
+    again.emit('outbox', { userId: ada.id });
+    await tick(10);
+    assert.equal(alarm, clock);
+    // The alarm fires (a fired alarm is no longer set).
+    alarm = null;
+    await again.alarm();
+    assert.deepEqual(wanted(), [ada.id]);
+    assert.equal(again.stats().webhooksDue, clock + WEBHOOK_RUN_RETRY_MS);
+    assert.equal(alarm, clock + WEBHOOK_RUN_RETRY_MS);
+  } finally {
+    McpWebhooks.prototype.run = real;
+  }
+  clock += WEBHOOK_RUN_RETRY_MS;
+  alarm = null;
+  await again.alarm();
+  assert.deepEqual(wanted(), []);
 });

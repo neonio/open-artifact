@@ -600,6 +600,39 @@ room, and it sees only a change of the artifact's sharing or its move to the tra
 Nothing to configure: no binding, cron trigger or migration is added. The hub's tables are created in its own storage
 on first use.
 
+## Feedback as MCP events
+
+Remote MCP clients can get the comments and requests people send to the agent pushed to them as `artifact.feedback`
+events (Beta), instead of in their next tool result ([MCP events](integrating/mcp-events.md)). Off unless you turn it
+on, in `vars`:
+
+```jsonc
+"vars": {
+  // ...
+  "OA_MCP_EVENTS": "1"          // poll and push; or a list, e.g. "poll,push,webhook"
+}
+```
+
+`webhook` is never on unless you name it: with it the site POSTs events to URLs that clients give it. A word other
+than `poll`, `push` and `webhook` is a configuration error naming it.
+
+Where it runs:
+
+- `events/poll` and `events/subscribe` are answered by the Worker, from D1.
+- An `events/stream` is handed by the Worker (by its `Mcp-Method` header) to the site hub's Durable Object, which hears
+  the `outbox` events and takes the connection's feedback when one comes, never on a timer. Eviction or a redeploy
+  closes these streams; clients open them again with their cursor.
+- Webhook POSTs are made by the hub: a new wake or a new subscription sets its alarm, which makes at most 10 POSTs and
+  sets itself again for what is left and for the next retry. The hourly cron removes expired subscriptions and runs
+  delivery for everyone. The deliveries' state is in D1, so an evicted hub loses nothing.
+
+**Security.** Webhook URLs must be `https` and are refused when their host name is a private, loopback or link-local
+address. A Worker cannot resolve names, so a public name that resolves to a private address is not caught here (the
+Node host checks what the name resolves to). Turn `webhook` on only if you accept that.
+
+Run here: `e2e/cloudflare-mcp-events.test.mjs` under `wrangler dev` with `OA_MCP_EVENTS=poll,push,webhook` (a stream
+through the hub, a poll, and a signed webhook POST from the hub's alarm). Not run on a deployed site.
+
 ## Limits
 
 | | Cloudflare | Node |

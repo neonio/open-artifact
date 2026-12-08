@@ -502,6 +502,11 @@ HTTP 的 MCP）。它以批准它的那个人的身份、带着那个人的角�
 的类型）。没有工具能发布、修改或取消发布类型：这些由人在自己的电脑上或类型的页面上做
 （见[网站上类型的页面](custom-types.zh-CN.md#网站上类型的页面)）。
 
+发给 Agent 的评论和请求，会在远程 MCP 客户端下一次点名这个作品的工具调用里送到，或在 `ArtifactComments {action: "wait"}` 里。
+站点运营者设了 `OA_MCP_EVENTS`（Beta）时，用 MCP 修订版 `2026-07-28` 和 Events 扩展通信的客户端，可以改为让它们以
+`artifact.feedback` 事件推过来：通过 `events/poll`、`events/stream`，或者在站点提供 `webhook` 时，签名后 POST 到一个 URL。
+一个连接收到它读过或写过的作品上的反馈，只收一次。详见 [MCP 事件](integrating/mcp-events.zh-CN.md)。
+
 ## 仪表盘和它的数据
 
 数据仪表盘的实时查询通过**连接器**运行，而连接器只在所有者的电脑上。站点从不运行它们。所以，对已发布的仪表盘，所有者的

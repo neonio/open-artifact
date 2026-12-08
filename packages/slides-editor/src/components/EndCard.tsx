@@ -21,7 +21,7 @@ import { slideHistory } from '../services/history.ts';
 import { retryNow } from '../services/sync.ts';
 import { Card, ChromeButton, ChromeDivider, ChromeMenu, ChromeMenuCheckboxItem, ChromeMenuItem, ChromeMenuLabel, ChromeMenuSeparator, MOD, SHIFT, Tip, TipButton, useShellDraw } from '@openartifactsai/editor-kit/react';
 import { session } from '../services/session.ts';
-import { exportFormats, hasSlidesToExport, requestExport, useExportUi } from '../services/shell.ts';
+import { exportFormats, hasSlidesToExport, menuLabel, requestExport, useExportUi } from '../services/shell.ts';
 
 const ICON = { className: 'size-4', strokeWidth: 1.5 } as const;
 
@@ -54,7 +54,7 @@ function DownloadMenu(): ReactNode {
           <ChromeMenuSeparator />
           {item.variants?.map((variant) => (
             <ChromeMenuItem key={variant.id} disabled={item.disabled || variant.disabled} onSelect={() => requestExport(item.format, variant.id)}>
-              {variant.label}
+              {menuLabel(item.format, variant)}
             </ChromeMenuItem>
           ))}
         </Fragment>

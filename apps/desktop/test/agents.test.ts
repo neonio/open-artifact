@@ -8,7 +8,7 @@ import type { TestProfile } from './lib/env.ts';
  * `.app` folders. The sidebar's Agent plugins row opens its page on the home tab (that row in front, not Library or
  * Settings; no such section in Settings), and the Library and Settings rows leave it; the app menu's Agent Plugins… opens
  * it too. Each row's state is a badge (Not installed, Up to date, Update available…), "Installing…" while it works, and
- * how an action went shows under its row. Install and Uninstall (asked first) on Cursor; the folder of the old name
+ * how an action went shows under its row. Install is blue; Update and Migrate are orange, like their badge. Install and Uninstall (asked first) on Cursor; the folder of the old name
  * moved to the new one with Migrate;
  * DeepSeek Harness's Steps; the skill for other agents: every global folder listed (not installed), Install in
  * `~/.agents/skills`, an older copy in `~/.claude/skills` (the dot) brought up to date, two projects at once through
@@ -97,6 +97,15 @@ function on(app: DesktopTestApp) {
     /** A row with what shows under it (how its last action went): the item around it. */
     under: (selector: string) => `.agents-item:has(> ${selector})`,
     /**
+     * Whether the button `selector` finds, enabled, is filled like Update (orange) or like Install (the blue accent):
+     * its fill against a probe beside it filled with each colour, and never with the other.
+     */
+    filled: (selector: string, as: 'update' | 'install') =>
+      waitFor(
+        `(() => { const b = document.querySelector(${js(selector)}); if (!b || b.disabled) return false; const probe = (fill) => { const p = document.createElement('span'); p.style.background = fill; b.after(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }; const own = getComputedStyle(b).backgroundColor, update = probe('var(--agents-update-bg)'), install = probe('var(--oa-page-accent)'); return update !== install && own === ${as === 'update' ? 'update' : 'install'}; })()`,
+        20_000,
+      ),
+    /**
      * Records the badges that say an action is under way, as they show (they may be gone before a poll would see them);
      * `seen()` gives their words.
      */
@@ -179,6 +188,7 @@ describe('Agent plugins', () => {
     assert.equal(await ui.state('antigravity'), 'absent');
     assert.deepEqual(await ui.badge(ui.row('cursor')), { state: 'absent', text: 'Not installed' });
     assert.equal(await ui.run(`document.querySelector('${ui.row('cursor')} [data-testid=agent-primary]')?.dataset.action`), 'install');
+    assert.ok(await ui.filled(`${ui.row('cursor')} [data-testid=agent-primary]`, 'install'), 'Install is not blue');
     assert.equal(await ui.run(`document.querySelector('${ui.row('dsh')} [data-testid=agent-primary]')?.dataset.action`), 'guide');
     // Not found: folded, with a link to each one's setup page.
     assert.equal(await ui.run(`document.querySelectorAll('[data-testid=agent-missing]').length`), 0);
@@ -238,6 +248,7 @@ describe('Agent plugins', () => {
     assert.ok(await ui.waitFor(`!!document.querySelector('[data-testid=agents-dot]')`), 'no dot on Agent plugins');
     assert.equal(await ui.run(`document.querySelector('[data-testid=agents-dot]').getAttribute('aria-label')`), 'Updates available');
     assert.equal(await ui.run(`document.querySelector('${ui.row('cursor')} [data-testid=agent-primary]')?.dataset.action`), 'migrate');
+    assert.ok(await ui.filled(`${ui.row('cursor')} [data-testid=agent-primary]`, 'update'), 'Migrate is not orange like Update');
     assert.equal(await ui.click(`${ui.row('cursor')} [data-testid=agent-primary]`), true);
     await ui.yes();
     assert.ok(await ui.waitFor(`document.querySelector(${js(ui.row('cursor'))})?.dataset.state === 'current'`), await ui.text('[data-testid=agents-result]') ?? '');
@@ -342,7 +353,8 @@ describe('Agent plugins', () => {
     for (const [format, shape] of [
       ['vscode', /"servers"[\s\S]*"type": "stdio"/],
       ['toml', /^\[mcp_servers\.open-artifacts\]\ncommand = "/],
-      ['command', /open-artifacts\.mjs'? mcp$/],
+      // Quoted when the path needs it ('…' on macOS, "…" on Windows, where a short 8.3 name such as RUNNER~1 has a ~).
+      ['command', /open-artifacts\.mjs['"]? mcp$/],
     ] as const) {
       assert.equal(await ui.click(`[data-testid=agents-mcp-format] [data-value=${format}]`), true);
       assert.ok(await ui.waitFor(`${js(shape.source)} && new RegExp(${js(shape.source)}, ${js(shape.flags)}).test(document.querySelector('[data-testid=agents-mcp-text]').textContent)`), `${format}: ${await entry()}`);
@@ -363,6 +375,7 @@ describe('Agent plugins', () => {
     assert.match(present(await ui.text(`${ui.place({ target: 'claude-code' })} [data-testid=agent-skill-state]`)), new RegExp(`0\\.0\\.1 → ${VERSION.replace(/\./g, '\\.')}`));
     assert.deepEqual(await ui.badge(ui.place({ target: 'claude-code' })), { state: 'outdated', text: 'Update available' });
     await ui.idle();
+    assert.ok(await ui.filled(`${ui.place({ target: 'claude-code' })} [data-testid=agent-skill-update]`, 'update'), 'Update is not orange');
     assert.equal(await ui.click(`${ui.place({ target: 'claude-code' })} [data-testid=agent-skill-update]`), true);
     assert.ok(await ui.waitFor(`document.querySelector(${js(ui.place({ target: 'claude-code' }))})?.dataset.state === 'current'`), (await ui.text('[data-testid=agents-result]')) ?? '');
     assert.equal((JSON.parse(readFileSync(join(copy, 'vendor', 'runtime.json'), 'utf8')) as { version: string }).version, VERSION);

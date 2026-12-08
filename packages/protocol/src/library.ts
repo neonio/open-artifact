@@ -179,9 +179,11 @@ export interface ArtifactView {
    * the person to send there, instead of giving it to the agent. `harnessTitle`: the harness's display name from its
    * profile (shipped, the person's, or reported in `hello`), left out when the profile has none. `working`: the
    * session's current turn works on this artifact (it named, made, opened or wrote it, or took a wake for it), so its
-   * pages show the agent at work; a turn about something else leaves it `false`. Left out by older daemons.
+   * pages show the agent at work; a turn about something else leaves it `false`. `wakes`: the daemon can wake this
+   * session when it is idle (its app's nudge is ready, or its Orca pane is known), so the Shell does not call it offline.
+   * Left out by older daemons.
    */
-  owner: (SessionRef & { live: boolean; status: OwnerStatus; wakeMode?: 'draft'; harnessTitle?: string; working?: boolean }) | null;
+  owner: (SessionRef & { live: boolean; status: OwnerStatus; wakeMode?: 'draft'; harnessTitle?: string; working?: boolean; wakes?: boolean }) | null;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -421,7 +423,17 @@ export type LibraryEvent =
    * Where one request or comment thread sent from an artifact's page stands now (`RequestState`): a page follows what
    * it sent by the id its send answered. `wake/state` says the same per artifact, for pages older than this.
    */
-  | { type: 'request/state'; artifactId: string; id: string; kind: 'request' | 'thread'; state: RequestState }
+  | {
+      type: 'request/state';
+      artifactId: string;
+      id: string;
+      kind: 'request' | 'thread';
+      state: RequestState;
+      at?: string;
+      text?: string;
+      reply?: string;
+      repliedAt?: string;
+    }
   /** What the person selected on an artifact's page changed (throttled); read it with the Harness API's `view.context`. */
   | { type: 'view/context'; id: string; at: string }
   /** An upload to the share service is under way or just ended (at most a few a second); the record changes come as `artifacts/changed`. */

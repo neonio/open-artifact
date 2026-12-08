@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { openChangelog } from '../changelog-state.ts';
 import { usePageEnv, useUpdates } from '../env.tsx';
 import { Icon, ICON } from '../look.tsx';
+import { runtimeStanding } from './logic/about.ts';
 import { SettingsButton, SettingsGroup, SettingsNote, SettingsRow } from './primitives.tsx';
 import { errorText, Loading, useRead, useSettings, whenText } from './shared.tsx';
 
@@ -56,29 +57,20 @@ function Offer() {
   );
 }
 
-/** How the runtime stands, in one line, with its tone. */
-function standing(status: RuntimeStatus, t: ReturnType<typeof useSettings>['t']): { tone: 'info' | 'success' | 'warning' | 'danger'; text: string } | null {
-  const policy = status.policy.update;
-  const available = status.check?.available ?? '';
-  if (status.pending) return { tone: 'info', text: t('versionPending', { version: status.pending }) };
-  if (available && policy !== 'off' && policy !== 'bundled') return { tone: 'info', text: t('updateAvailable', { version: available }) };
-  if (policy === 'off') return { tone: 'info', text: t('versionPolicyOff') };
-  if (policy === 'bundled') return { tone: 'info', text: t('versionPolicyBundled') };
-  if (status.check?.error) return { tone: 'danger', text: status.check.error };
-  if (status.check) return { tone: 'success', text: t('versionUpToDate') };
-  return null;
-}
-
 /** The section. */
 export function AboutSection() {
   const { api, t, lang } = useSettings();
   const { changelog } = usePageEnv();
+  const { phase } = useUpdates();
   const read = useRead<RuntimeStatus>('runtime.status');
   // A check answers the status too: shown until the read after it lands.
   const [checked, setChecked] = useState<RuntimeStatus | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => setChecked(null), [read.data]);
+  useEffect(() => {
+    if (phase === 'done') read.again();
+  }, [phase, read.again]);
   const status = checked ?? read.data;
   const policy = status?.policy.update;
   const check = async () => {
@@ -92,7 +84,7 @@ export function AboutSection() {
     }
     setChecking(false);
   };
-  const line = status ? standing(status, t) : null;
+  const line = status ? runtimeStanding(status, t) : null;
   return (
     <div className="oa-set-stack">
       <Offer />
