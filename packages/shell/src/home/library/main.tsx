@@ -18,6 +18,7 @@ import {
   UPDATE_CSS,
   zh,
   type PageEnv,
+  type SharedSettingsSection,
 } from '@openartifactsai/library-page';
 import { withLegacyEnvelope, type HomeToHost } from '@openartifactsai/protocol';
 import { StrictMode, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -32,7 +33,7 @@ import {
   startRuntimeUpdate,
   useRuntimeUpdate,
 } from '../components/RuntimeUpdate.tsx';
-import { appOf, browserAddress, daemonApi, daemonChangelog, daemonSettings, libraryHost, runtimeUpdates, syncFolderHash, syncSettingsHash, type LibraryHostApp } from './page.ts';
+import { appOf, browserAddress, daemonApi, daemonSettings, libraryHost, runtimeUpdates, syncFolderHash, syncSettingsHash, type LibraryHostApp } from './page.ts';
 import { TOKEN_CSS } from './tokens.ts';
 
 const chinese = locale === 'zh-CN';
@@ -143,6 +144,8 @@ function subscribeTheme(listener: () => void): () => void {
 }
 const readTheme = (): 'light' | 'dark' => app?.theme ?? (dark?.matches ? 'dark' : 'light');
 
+const SETTINGS_SECTIONS: readonly SharedSettingsSection[] = Object.freeze(['sharing', 'types', 'about']);
+
 function Page() {
   const theme = useSyncExternalStore(subscribeTheme, readTheme, readTheme);
   const running = useRuntimeUpdate((s) => s.status?.running ?? null);
@@ -152,12 +155,12 @@ function Page() {
     if (lastRunning.current !== null) generation.current += 1;
     lastRunning.current = running;
   }
-  const env = useMemo<PageEnv>(() => ({ t, api, sessions: EMPTY_SESSIONS, updates, changelog: daemonChangelog(), settings }), [generation.current]);
+  const env = useMemo<PageEnv>(() => ({ t, api, sessions: EMPTY_SESSIONS, updates, settings }), [generation.current]);
   document.documentElement.dataset.theme = theme;
   return (
     <EnvProvider env={env}>
       <StoreProvider store={store}>
-        <ArtifactsPage canCreate theme={theme} createSession={false} />
+        <ArtifactsPage canCreate theme={theme} createSession={false} showHeading={false} settingsSections={SETTINGS_SECTIONS} />
       </StoreProvider>
     </EnvProvider>
   );

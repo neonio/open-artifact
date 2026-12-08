@@ -339,9 +339,9 @@ function withParam(url: string, name: string, value: string): string {
 
 function readLayout(storage: PageHost['storage']): Layout {
   try {
-    return storage?.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'grid';
+    return storage?.getItem(LAYOUT_KEY) === 'grid' ? 'grid' : 'list';
   } catch {
-    return 'grid';
+    return 'list';
   }
 }
 

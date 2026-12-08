@@ -6,9 +6,9 @@
  * survives template edits and nothing flashes.
  */
 
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoardBoot, BoardEvent, BoardMode } from '@openartifactsai/dc';
-import { frameDocument } from '../lib/frame.ts';
+import { frameDocument, needsFrameReboot } from '../lib/frame.ts';
 import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
 import { boardApi, registerFrame } from '../services/frames.ts';
@@ -47,6 +47,7 @@ const urls = () => ({ runtime: new URL('support.js', location.href).toString(), 
 export function BoardFrame({ path, mode, width, height, interactive, onNavigate, hideUntilBooted = false, hidden = false, onSwipe, canSwipe }: BoardFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const sent = useRef<string | null>(null);
+  const [bootGeneration, setBootGeneration] = useState(0);
   const liveMode = useRef(mode);
   liveMode.current = mode;
   const navigate = useRef(onNavigate);
@@ -89,9 +90,14 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
           // Catch up with edits made while the frame was loading.
           const latest = useDocument.getState().boards[path]?.source;
           if (latest && latest !== sent.current) {
+            if (sent.current !== null && needsFrameReboot(sent.current, latest)) {
+              setBootGeneration((n) => n + 1);
+              break;
+            }
             sent.current = latest;
             boardApi(path)?.setSource(latest);
           }
+          requestAnimationFrame(() => useView.getState().tick());
           break;
         }
         case 'resized':
@@ -131,11 +137,16 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
       else useView.getState().dropFrame(path);
     };
     // `mode` and props are applied by the effects below; booting again would lose state.
-  }, [path, hasSource]);
+    // `bootGeneration` only bumps when `needsFrameReboot` detects edits outside `<x-dc>`.
+  }, [path, hasSource, bootGeneration]);
 
   // Push source changes into the running board.
   useEffect(() => {
     if (source === null || source === sent.current) return;
+    if (sent.current !== null && needsFrameReboot(sent.current, source)) {
+      setBootGeneration((n) => n + 1);
+      return;
+    }
     const api = boardApi(path);
     if (!api) return; // the 'booted' handler catches up
     sent.current = source;

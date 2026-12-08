@@ -497,6 +497,8 @@ export interface HarnessHubOptions {
   log: (line: string) => void;
   /** `artifact.open`: show an artifact for a caller. */
   openArtifacts: (url: string, caller: SessionRef) => Promise<{ opened: boolean; view_url?: string }>;
+  /** `artifact.assign`: host-authorized assignment of an artifact to one of the adapter's sessions. */
+  assignArtifact?: (params: { id: string; owner: SessionRef; move: boolean }) => Promise<{ artifact: { id: string; url: string; owner: SessionRef | null }; delivered: number }>;
   /** Opens a link in this computer's browser (for harnesses whose profile says `open: "browser"`); `null`: never. */
   browse?: ((url: string) => boolean) | null;
   /**
@@ -907,6 +909,25 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     return null;
   }
 
+  /** Live delivery for an unowned artifact: asks a connected wake-capable adapter to claim and deliver it. */
+  async deliverUnowned(payload: WakePayload): Promise<{ harness: string; workspace: string | null; answer: PendingAnswer | WakeDeliverStatus | null } | null> {
+    let conn: AdapterConnection | null = null;
+    for (const candidate of this.connections) {
+      if (!candidate.authed || !candidate.harness || !candidate.caps.wake) continue;
+      if (!candidate.polling) {
+        conn = candidate;
+        break;
+      }
+      if (!conn) conn = candidate;
+    }
+    if (!conn || !conn.harness) return null;
+    const result = (await conn.call('wake.deliver', wakeForPeer(conn, { session: null, workspace: null, ...payload }))) as unknown;
+    if (!(conn instanceof PollConnection) && result && typeof result === 'object') delete (result as PendingAnswer).pending;
+    const answer = (result as PendingAnswer | WakeDeliverStatus | null | undefined) ?? null;
+    const workspace = [...conn.sessions.values()][0]?.workspace ?? null;
+    return { harness: conn.harness, workspace, answer };
+  }
+
   /** Live delivery: the adapter's answer, or `null` when no adapter can take it. */
   async deliver(ref: SessionRef, payload: WakePayload): Promise<PendingAnswer | WakeDeliverStatus | null> {
     const conn = this.connectionFor(ref);
@@ -1211,6 +1232,24 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
       case 'artifact.open': {
         const params = raw as unknown as AdapterToDaemon['artifact.open']['params'];
         return this.options.openArtifacts(String(params.url), this.callerOf(conn, params));
+      }
+      case 'artifact.assign' as keyof AdapterToDaemon: {
+        if (!this.options.assignArtifact) throw new OpenArtifactsError('method_not_found', `Unknown method ${method}.`);
+        const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : typeof raw.url === 'string' && raw.url.trim() ? raw.url.trim() : '';
+        if (!id) throw new OpenArtifactsError('invalid_argument', 'artifact.assign needs id or url.');
+        const session = typeof raw.session === 'string' && raw.session.trim() ? raw.session.trim() : '';
+        if (!session) throw new OpenArtifactsError('invalid_argument', 'artifact.assign needs session.');
+        const workspace = typeof raw.workspace === 'string' && raw.workspace.trim() ? raw.workspace.trim() : null;
+        const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : undefined;
+        const owner: SessionRef = { harness, session, workspace };
+        const key = this.remember(owner, title ? { title } : {});
+        if (key && !this.sessions.get(key)?.conn) {
+          this.sessions.set(key, { ref: owner, conn, status: 'idle', attachedAt: new Date().toISOString() });
+          conn.sessions.set(key, owner);
+        }
+        const assigned = await this.options.assignArtifact({ id, owner, move: raw.move !== false });
+        this.emit('changed');
+        return assigned;
       }
       case 'inbox.take': {
         const key = sessionKeyOf(this.callerOf(conn, raw));

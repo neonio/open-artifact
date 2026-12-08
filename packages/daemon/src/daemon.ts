@@ -772,6 +772,16 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       emit: (event) => this.broadcast(event),
       nudge: (target, payload) => void nudgeSession(target, payload.artifact, { log }),
       delivered: (session, artifactId) => this.harnesses?.touch(session, artifactId, 'wake'),
+      routeUnowned: process.env.OPEN_ARTIFACTS_HIDE_ASK === '1',
+      claimed: (artifactId, owner) => {
+        const record = this.store.get(artifactId);
+        if (!record) return;
+        const resolvedOwner: SessionRef = { ...owner, workspace: owner.workspace ?? this.harnesses?.workspaceOf(owner) ?? null };
+        this.harnesses?.remember(resolvedOwner);
+        this.store.update(record.id, { owner: resolvedOwner });
+        this.log(`wake ${record.id}: claimed by ${sessionKeyOf(resolvedOwner)}`);
+        this.broadcast({ type: 'artifacts/changed', id: record.id });
+      },
     });
     this.servers = new TypeServers({ daemonUrl: () => this.origin, tokenFor: (typeId) => this.typeToken(typeId), log, changed: () => this.harnesses?.embed.originsChanged() });
     const browse = options.browse === undefined ? systemBrowse : options.browse;
@@ -987,6 +997,26 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         const result = await this.tools.call('Artifact', { action: 'open', url }, caller);
         if (result.error) throw new OpenArtifactsError(result.error.code, result.error.message);
         return { opened: !!result.opened, ...(typeof result.view_url === 'string' ? { view_url: result.view_url } : {}) };
+      },
+      assignArtifact: async ({ id, owner, move }) => {
+        const record = this.store.require(id);
+        const had = sessionKeyOf(record.owner);
+        const nextKey = sessionKeyOf(owner);
+        if (had && !move && had !== nextKey) {
+          throw new OpenArtifactsError('conflict', `${record.id} belongs to ${had} already.`);
+        }
+        const resolvedOwner: SessionRef = { ...owner, workspace: owner.workspace ?? this.harnesses?.workspaceOf(owner) ?? null };
+        const updated = had === nextKey ? record : this.store.update(record.id, { owner: resolvedOwner });
+        if (had !== nextKey) {
+          this.log(`audit: adapter assigned ${record.id} to ${nextKey}${had ? `, moved from ${had}` : ''}`);
+        }
+        this.wake.handOff(record.id, resolvedOwner, 'assign');
+        const delivered = await this.wake.deliverWaiting(record.id, resolvedOwner);
+        this.broadcast({ type: 'artifacts/changed', id: record.id });
+        return {
+          artifact: { id: updated.id, url: artifactUrl(updated.id), owner: updated.owner ?? null },
+          delivered: delivered.length,
+        };
       },
     });
     this.harnesses.on('changed', () => this.broadcast({ type: 'harness/changed' }));

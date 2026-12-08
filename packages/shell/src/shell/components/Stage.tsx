@@ -6,7 +6,7 @@
 import { SHELL_FRAME_NAME, builtinStartOf } from '@openartifactsai/protocol';
 import { Copy, FilePlus, LoaderCircle, MessageSquare, Play, RotateCw, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, cn } from '@openartifactsai/ui';
+import { Button, cn, isComposingKey } from '@openartifactsai/ui';
 import { copyText } from '../../lib/format.ts';
 import { t } from '../../lib/i18n.ts';
 import { attachFrame, embedded, frameLoaded } from '../bridge.ts';
@@ -202,7 +202,7 @@ export function EmptyArtifact() {
       </div>
     );
   }
-  if (hideAsk) {
+  if (hideAsk && !hostSessions) {
     return (
       <div data-testid="empty-artifact" className="max-w-2xl px-8 py-10">
         <h2 className="mb-2 mt-0 text-base font-semibold">{t('emptyTitle')}</h2>
@@ -212,7 +212,11 @@ export function EmptyArtifact() {
       </div>
     );
   }
-  const offered = offersHandOver(choices);
+  const offered = !hideAsk && offersHandOver(choices);
+  const submitBrief = () => {
+    newSession(prompt);
+    setStatus(t('sentToSession'));
+  };
   return (
     <div data-testid="empty-artifact" className="max-w-2xl px-8 py-10">
       <h2 className="mb-2 mt-0 text-base font-semibold">{t('emptyTitle')}</h2>
@@ -226,10 +230,17 @@ export function EmptyArtifact() {
         autoFocus
         value={brief}
         onChange={(event) => setBrief(event.target.value)}
+        onKeyDown={(event) => {
+          if (!hideAsk || !hostSessions || isComposingKey(event.nativeEvent)) return;
+          if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            submitBrief();
+          }
+        }}
         placeholder={t('emptyBriefPlaceholder')}
         className="mb-3 block min-h-20 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2.5 text-sm leading-relaxed text-fg outline-none placeholder:text-fg-muted focus:border-accent"
       />
-      {offered ? (
+      {hideAsk ? null : offered ? (
         <>
           <p className="mb-1.5 mt-0 text-sm font-medium">{t('assignTo')}</p>
           <HandOverPicker choices={choices} testid="empty-hand-over" size="lg" request={() => ({ text: prompt, shown: brief.trim() || t('emptyHandOverShown') })} />
@@ -239,19 +250,11 @@ export function EmptyArtifact() {
           {t(hostSessions ? 'emptyNoSessionsHost' : 'emptyNoSessions')}
         </p>
       ) : null}
-      <IdleApps choices={choices} />
+      {hideAsk ? null : <IdleApps choices={choices} />}
       {hostSessions || startBlankButton ? (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {hostSessions ? (
-            <Button
-              size="lg"
-              variant={offered ? 'secondary' : 'primary'}
-              icon={<Play className="size-3.5" />}
-              onClick={() => {
-                newSession(prompt);
-                setStatus(t('sentToSession'));
-              }}
-            >
+            <Button size="lg" variant={offered ? 'secondary' : 'primary'} icon={<Play className="size-3.5" />} onClick={submitBrief}>
               {t('startSession', { agent })}
             </Button>
           ) : null}
@@ -259,7 +262,7 @@ export function EmptyArtifact() {
         </div>
       ) : null}
       {blank ? <p className="mb-0 mt-2 text-xs text-fg-muted">{t('emptyOrBlank')}</p> : null}
-      <PromptToCopy label={t(cloud ? 'emptyPasteCloud' : 'emptyOrPaste')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />
+      {hideAsk ? null : <PromptToCopy label={t(cloud ? 'emptyPasteCloud' : 'emptyOrPaste')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />}
       {said}
     </div>
   );

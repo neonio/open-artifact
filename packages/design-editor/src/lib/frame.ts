@@ -61,6 +61,24 @@ export function frameDocument(path: string, source: string, urls: FrameUrls, opt
   return html;
 }
 
+/**
+ * Whether updating a running artboard frame from `previous` to `next` requires
+ * rebooting the iframe instead of patching in place with `setSource`.
+ *
+ * Normal `<x-dc>` template/script edits update in place so interactive state
+ * survives without flashing. Reboot only when `<x-dc>` is missing in either
+ * version (plain HTML fallback or recovering to `<x-dc>`) or when `<head>`
+ * markup outside `<x-dc>` changed.
+ */
+export function needsFrameReboot(previous: string, next: string): boolean {
+  if (previous === next) return false;
+  const prevDoc = parseDcDocument(previous);
+  const nextDoc = parseDcDocument(next);
+  if (!prevDoc.template || !nextDoc.template) return true;
+  const headOf = (src: string): string => /<head\b[^>]*>[\s\S]*?<\/head>/i.exec(src)?.[0] ?? '';
+  return headOf(previous) !== headOf(next);
+}
+
 /** Options of {@link newBoardSource}. */
 export interface NewBoardOptions {
   title: string;

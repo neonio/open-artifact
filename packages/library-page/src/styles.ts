@@ -15,6 +15,7 @@ export const PAGE_CSS = `
 .oa-heading h1{margin:0;font-size:28px;font-weight:600;line-height:36px;letter-spacing:-.01em}
 .oa-heading[data-tabs=true]{margin-bottom:12px}
 .oa-tabbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:24px}
+.oa-tabbar[data-no-heading=true]{padding-top:14px}
 .oa-tabs{display:flex;align-items:center;gap:24px;min-width:0}
 .oa-tab{position:relative;padding:5px 0 9px;border:0;background:none;color:var(--oa-page-text-secondary);font:inherit;font-size:15px;line-height:22px;white-space:nowrap;cursor:pointer}
 .oa-tab:hover,.oa-tab[aria-current=page]{color:var(--oa-page-text-primary)}

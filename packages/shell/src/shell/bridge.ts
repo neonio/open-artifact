@@ -59,6 +59,8 @@ import { startViewChannel, viewSend } from './view-channel.ts';
 
 /** The `saved` message the host last got (JSON), so it hears only changes; `null` after a new `host_hello`. */
 let lastSaved: string | null = null;
+/** The `chill_state` message the host last got (JSON), so it hears only changes; `null` after a new `host_hello`. */
+let lastChillState: string | null = null;
 /** The page's frame, while mounted. */
 let frame: HTMLIFrameElement | null = null;
 /** The page's origin: chrome messages go only there. */
@@ -340,6 +342,42 @@ function acceptHost(host: HostInfo): void {
   tellPlace();
   lastSaved = null;
   tellSaved();
+  lastChillState = null;
+  tellChillState();
+}
+
+/** Tells the Chill host this artifact's live owner, title, type, empty and working state when anything changes. */
+function tellChillState(): void {
+  const { host, boot, artifact, report } = useShell.getState();
+  if (!host || !boot || host.via !== 'frame') return;
+  const ownerPayload = artifact
+    ? artifact.owner && {
+        session: artifact.owner.session,
+        harness: artifact.owner.harness,
+        live: artifact.owner.live,
+        status: artifact.owner.status,
+      }
+    : boot.owner && {
+        session: boot.owner.key?.includes(':') ? boot.owner.key.slice(boot.owner.key.indexOf(':') + 1) : null,
+        harness: boot.owner.harness,
+        live: true,
+        status: 'idle' as const,
+      };
+  const payload = {
+    openArtifacts: 'chill_state' as const,
+    artifact: boot.url,
+    id: boot.id,
+    title: report.title || artifact?.title || boot.title,
+    type: boot.type,
+    typeTitle: boot.typeTitle,
+    empty: Boolean(boot.empty),
+    working: Boolean(artifact?.owner?.working),
+    owner: ownerPayload,
+  };
+  const serialized = JSON.stringify(payload);
+  if (serialized === lastChillState) return;
+  lastChillState = serialized;
+  window.parent.postMessage(payload, host.origin);
 }
 
 /** Tells the host the page's save state, when it changed since the host last heard it. */
@@ -582,10 +620,18 @@ export function startBridge(): () => void {
   setSavedFileListener((path) => void toHost({ openArtifacts: 'saved_file', path }));
   // Asks the page what language it is in, for the bar's Translate.
   const stopProbing = startProbing(() => loaded && !!frame?.contentWindow);
-  // The page's save state: the host hears each change (a page that loads again starts with none).
+  // The page's save state and Chill bridge state: the host hears each change.
   lastSaved = null;
+  lastChillState = null;
   const stopSaved = useShell.subscribe((state, previous) => {
     if (state.report.saved !== previous.report.saved || state.report.leaveLosesWork !== previous.report.leaveLosesWork) tellSaved();
+    if (
+      state.artifact !== previous.artifact ||
+      state.boot !== previous.boot ||
+      state.report.title !== previous.report.title
+    ) {
+      tellChillState();
+    }
   });
   return () => {
     stopSaved();

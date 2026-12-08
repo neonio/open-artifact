@@ -861,6 +861,8 @@ export interface ArtifactsPageProps {
    * `['models', 'access', 'usage', 'types', 'about']`). The view is there only with `PageEnv.settings`.
    */
   settingsSections?: readonly SettingsSectionEntry[];
+  /** Show the top "Open Artifacts" title heading row (default `true`). */
+  showHeading?: boolean;
   /**
    * With the host's folders, a folder's pin is a place in the host's sidebar: its menu says Pin to sidebar and Unpin
    * from sidebar instead of Pin and Unpin (default `false`).
@@ -869,7 +871,7 @@ export interface ArtifactsPageProps {
 }
 
 /** The page. */
-export function ArtifactsPage({ canCreate, theme, platform, searchButton = true, createButton = true, createSession = true, tileGroups, headingTools, cardActions, settingsSections, pinToSidebar = false }: ArtifactsPageProps) {
+export function ArtifactsPage({ canCreate, theme, platform, searchButton = true, createButton = true, createSession = true, tileGroups, headingTools, cardActions, settingsSections, showHeading = true, pinToSidebar = false }: ArtifactsPageProps) {
   const { t, api, settings: settingsRoutes } = usePageEnv();
   const canImport = typeof api.importLink === 'function';
   const sessionTitle = useSessionTitle();
@@ -1404,15 +1406,17 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
             )
           ) : (
           <>
-          <div className="oa-heading" data-tabs={settingsRoutes !== undefined}>
-            <div className="oa-title">
-              <h1>{t('title')}</h1>
-              <VersionBadge />
+          {showHeading || settingsRoutes === undefined ? (
+            <div className="oa-heading" data-tabs={settingsRoutes !== undefined}>
+              <div className="oa-title">
+                <h1>{t('title')}</h1>
+                <VersionBadge />
+              </div>
+              {settingsRoutes === undefined && tools}
             </div>
-            {settingsRoutes === undefined && tools}
-          </div>
+          ) : null}
           {settingsRoutes !== undefined && (
-            <div className="oa-tabbar">
+            <div className="oa-tabbar" data-no-heading={!showHeading || undefined}>
               <nav className="oa-tabs" aria-label={t('tab.label')}>
                 <button type="button" className="oa-tab" data-testid="tab-artifacts" aria-current={inSettings ? undefined : 'page'} onClick={() => inSettings && closeSettings()}>
                   {t('tab.artifacts')}

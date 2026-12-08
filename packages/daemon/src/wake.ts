@@ -77,10 +77,17 @@ export interface WakeResult {
 export interface LiveDelivery {
   /** The adapter's answer (a status, or a status and the session that took it), or `null` when no adapter can take it. */
   deliver(ref: SessionRef, payload: WakePayload): Promise<WakeDeliverResult | WakeDeliverStatus | null>;
+  /**
+   * Offers a wake of an unowned artifact to a connected wake-capable host adapter (used in embedded hosts like Chill
+   * so comments on newly created artifacts route immediately instead of waiting in the unowned inbox).
+   */
+  deliverUnowned?(payload: WakePayload): Promise<{ harness: string; workspace: string | null; answer: WakeDeliverResult | WakeDeliverStatus | null } | null>;
 }
 
 /** {@link WakeRouter}'s mark for an answer of `held`: to the inbox, without a nudge. */
 const HELD = Symbol('held');
+/** {@link WakeRouter}'s mark for an explicit refusal (`failed`) from a live host in direct-routing mode. */
+const REJECTED = Symbol('rejected');
 
 const STATUSES = new Set<WakeDeliverStatus>(['delivered', 'resumed', 'queued', 'drafted', 'held', 'failed']);
 
@@ -111,6 +118,10 @@ export interface WakeRouterOptions {
   delivered?: (session: SessionRef, artifactId: string) => void;
   /** The request ledger: told what an adapter took live or drafted (the inbox tells it the rest). */
   requests?: Pick<RequestLedger, 'waiting' | 'taken' | 'drafted' | 'failed'>;
+  /** Route unowned wakes through a connected live host adapter and surface explicit `failed` answers immediately. */
+  routeUnowned?: boolean;
+  /** An unowned artifact was claimed by `owner` during live delivery. */
+  claimed?: (artifactId: string, owner: SessionRef) => void;
 }
 
 /** One queued item. */
@@ -234,18 +245,44 @@ export class WakeRouter {
    */
   async send(target: SessionRef | null, payload: WakePayload): Promise<WakeResult> {
     const live = await this.live(target, payload);
+    if (live === REJECTED) return { via: 'failed' };
     return live === HELD || !live ? this.inboxed(target, { kind: 'wake', ...payload }, payload, { nudge: live !== HELD }) : live;
   }
 
   /**
    * Delivers a message live when `target`'s adapter takes it (any answer but `failed` or `held`); `null` when none did,
-   * {@link HELD} when the adapter left it in the inbox and starts the turn itself.
+   * {@link HELD} when the adapter left it in the inbox and starts the turn itself, {@link REJECTED} when an embedded
+   * direct-routing host explicitly refused delivery.
    */
-  private async live(target: SessionRef | null, payload: WakePayload): Promise<WakeResult | typeof HELD | null> {
+  private async live(target: SessionRef | null, payload: WakePayload): Promise<WakeResult | typeof HELD | typeof REJECTED | null> {
     const { log, emit } = this.options;
     const id = payload.artifactId;
     const live = this.options.live();
-    if (!target || !live) return null;
+    if (!live) return null;
+    if (!target) {
+      if (!this.options.routeUnowned || !live.deliverUnowned) return null;
+      const unowned = await live.deliverUnowned(payload).catch((error: unknown) => {
+        log(`wake.deliver (unowned) for ${id}: ${(error as Error)?.message ?? error}`);
+        return null;
+      });
+      if (!unowned) return null;
+      const answer = deliverAnswer(unowned.answer);
+      const status = answer?.status;
+      if (status === 'held') return HELD;
+      if (status === 'failed') {
+        log(`wake ${id} -> unowned rejected by ${unowned.harness}`);
+        return REJECTED;
+      }
+      if (!status || !answer?.session) return null;
+      const taker: SessionRef = { harness: unowned.harness, session: answer.session, workspace: unowned.workspace };
+      log(`wake ${id} -> claimed by ${sessionKeyOf(taker)} (${status})`);
+      this.options.claimed?.(id, taker);
+      if (status === 'drafted') this.options.requests?.drafted([payload]);
+      else if (!answer.pending) this.options.requests?.taken([payload], sessionKeyOf(taker)!);
+      emit?.({ type: 'wake/state', artifactId: id, via: 'live', status });
+      if (id) this.options.delivered?.(taker, id);
+      return { via: 'live', status, session: answer.session };
+    }
     const answer = deliverAnswer(
       await live.deliver(target, payload).catch((error: unknown) => {
         log(`wake.deliver to ${sessionKeyOf(target)}: ${(error as Error)?.message ?? error}`);
@@ -256,6 +293,10 @@ export class WakeRouter {
     if (status === 'held') {
       log(`wake ${id} -> ${sessionKeyOf(target)} held: its adapter starts the turn`);
       return HELD;
+    }
+    if (status === 'failed' && this.options.routeUnowned) {
+      log(`wake ${id} -> ${sessionKeyOf(target)} rejected by live host`);
+      return REJECTED;
     }
     if (!status || status === 'failed') return null;
     const session = answer.session && answer.session !== target.session ? answer.session : undefined;
@@ -418,7 +459,12 @@ export class WakeRouter {
       try {
         const live = await this.live(owner, payload);
         held = live === HELD;
-        result = live === HELD ? null : live;
+        if (live === REJECTED) {
+          this.options.requests?.failed([payload]);
+          result = { via: 'failed' };
+        } else {
+          result = live === HELD ? null : live;
+        }
       } finally {
         // Not taken live (or the delivery threw): back in the inbox as it was.
         if (!result) result = this.inboxed(owner, message, payload, { nudge: !held });
