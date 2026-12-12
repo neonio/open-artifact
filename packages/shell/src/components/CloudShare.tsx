@@ -198,7 +198,8 @@ export function Circle({ children, dim }: { children: ReactNode; dim?: boolean }
 }
 
 export const ROW = 'flex min-h-12 items-center gap-3 py-1';
-export const PILL = 'border-transparent bg-surface-2 px-3 text-[13px] hover:bg-hover';
+/** A pill's size and text, with `variant="soft"` (its grey fill): Copy link, Sign in, Share and the like. */
+export const PILL = 'px-3 text-[13px]';
 
 /** "Copy link", then "Copied" in green for a moment. */
 export function CopyLinkButton({ which, url, share }: { which: string; url: string; share: Pick<ShareActions, 'copied' | 'copy'> }) {
@@ -206,9 +207,10 @@ export function CopyLinkButton({ which, url, share }: { which: string; url: stri
   return (
     <Button
       size="lg"
-      variant="ghost"
+      variant="soft"
       icon={copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
-      className={cn(PILL, copied && 'text-success')}
+      className={PILL}
+      tone={copied ? 'success' : undefined}
       disabled={!url}
       onClick={() => share.copy(which, url)}
     >
@@ -217,13 +219,16 @@ export function CopyLinkButton({ which, url, share }: { which: string; url: stri
   );
 }
 
-/** A select-looking button that opens a panel menu: its value and a chevron. */
+/**
+ * A select-looking button that opens a panel menu: its value and a chevron. `wide` (a row's title) pulls the button
+ * left by its own padding (`lg`'s `px-3`), so its value starts where the line under it does.
+ */
 export function selectTrigger(label: string, props: Record<string, unknown> = {}, wide = false): ReactElement<Record<string, unknown>> {
   return (
     <Button
       size="lg"
       variant="ghost"
-      className={cn('gap-1.5 px-2.5 font-normal data-[popup-open]:bg-hover', wide && '-ml-2.5 max-w-full font-medium')}
+      className={cn('gap-1.5 font-normal data-[popup-open]:bg-hover', wide && '-ml-3 max-w-full font-medium')}
       {...props}
     >
       <span className="truncate">{label}</span>
@@ -272,7 +277,7 @@ export function LinkRow({ role, view, share, manage = true }: { role: ShareRole;
       {link.on ? (
         <CopyLinkButton which={role} url={link.url ?? ''} share={share} />
       ) : manage ? (
-        <Button size="lg" variant="ghost" className={PILL} onClick={() => void share.send({ links: { [role]: true } })}>
+        <Button size="lg" variant="soft" className={PILL} onClick={() => void share.send({ links: { [role]: true } })}>
           {t('turnOn')}
         </Button>
       ) : null}
@@ -556,7 +561,7 @@ export function CloudAccess({
   return (
     <div className={cn(ROW, 'items-start')} data-share-access={access}>
       <Circle>{ACCESS_ICON[access]}</Circle>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 pt-0.5">
         {canManage ? (
           <PanelMenu
             align="start"

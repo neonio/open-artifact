@@ -49,9 +49,12 @@ export function CardFooter({ card }: { card: ShareSiteView }) {
   const way = (sync: 'snapshot' | 'live' | null, who: string): string => (sync ? t('wsAccountWay', { way: t(sync === 'snapshot' ? 'syncSnapshot' : 'syncLive'), name: who }) : who);
   const signedInAs =
     accounts.length > 1 ? t('wsAccountTwo', { host, list: accounts.map((line) => way(line.sync, line.name)).join(' · ') }) : accounts[0] ? t('wsAccount', { host, name: accounts[0].name }) : '';
+  const security = local && !!card.local?.lan;
+  // Nothing to say: no footer, so its margin adds no space under the card's last row.
+  if (!security && !target && !signedInAs) return null;
   return (
     <footer data-share-block="footer" className="mt-3">
-      {local && card.local?.lan ? (
+      {security ? (
         <p data-share-security="" className="mb-2 mt-0 text-xs text-fg-muted">
           {t('plainHttp')}
         </p>
@@ -61,7 +64,7 @@ export function CardFooter({ card }: { card: ShareSiteView }) {
           <Button
             size="lg"
             variant="ghost"
-            className="text-danger"
+            tone="danger"
             disabled={!!busy}
             data-share-stop={site}
             icon={stopping ? <LoaderCircle className="size-3.5 animate-spin" /> : undefined}

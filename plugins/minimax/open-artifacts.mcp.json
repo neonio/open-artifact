@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "open-artifacts": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["./skills/open-artifacts/scripts/open-artifacts.mjs", "mcp", "--harness", "minimax", "--no-workspace"],
+      "description": "Make, open and change artifacts, and read the comments sent from their pages.",
+      "timeout": 600000
+    }
+  }
+}

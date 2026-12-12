@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/protocol",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The Open Artifacts protocol: typed contracts shared by the daemon, harness adapters, type servers, the Shell and pages.",

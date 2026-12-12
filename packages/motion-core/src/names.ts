@@ -113,6 +113,42 @@ export type AssetMime = (typeof ASSET_MIMES)[number];
 export const isModuleKind = (value: unknown): value is ModuleKind => typeof value === 'string' && (MODULE_KINDS as readonly string[]).includes(value);
 export const isAssetMime = (value: unknown): value is AssetMime => typeof value === 'string' && (ASSET_MIMES as readonly string[]).includes(value);
 
+/**
+ * How a module's name ends when it is a file of its own (the source ZIP's `modules/`), by kind: the export writes only
+ * a module whose name ends so, and an import reads the kind back from the name.
+ */
+export const MODULE_FILE_EXTENSIONS: Readonly<Record<ModuleKind, RegExp>> = {
+  js: /\.js$/i,
+  css: /\.css$/i,
+  html: /\.html?$/i,
+  json: /\.json$/i,
+  text: /\.(?:txt|md|svg)$/i,
+};
+
+/** How an asset's name ends when it is a file of its own (the source ZIP's `assets/`), by media type. */
+export const ASSET_FILE_EXTENSIONS: Readonly<Record<AssetMime, RegExp>> = {
+  'image/png': /\.png$/i,
+  'image/jpeg': /\.jpe?g$/i,
+  'image/gif': /\.gif$/i,
+  'image/webp': /\.webp$/i,
+  'image/svg+xml': /\.svg$/i,
+  'font/woff2': /\.woff2$/i,
+  'font/woff': /\.woff$/i,
+  'font/ttf': /\.ttf$/i,
+  'font/otf': /\.otf$/i,
+  'video/mp4': /\.mp4$/i,
+  'video/webm': /\.webm$/i,
+  'application/pdf': /\.pdf$/i,
+  'audio/mpeg': /\.mp3$/i,
+  'audio/wav': /\.wav$/i,
+};
+
+/** The kind a module file's name ends with ({@link MODULE_FILE_EXTENSIONS}), or `null` when it ends with none. */
+export const moduleKindOfFile = (name: string): ModuleKind | null => MODULE_KINDS.find((kind) => MODULE_FILE_EXTENSIONS[kind].test(name)) ?? null;
+
+/** The media type an asset file's name ends with ({@link ASSET_FILE_EXTENSIONS}), or `null` when it ends with none. */
+export const assetMimeOfFile = (name: string): AssetMime | null => ASSET_MIMES.find((mime) => ASSET_FILE_EXTENSIONS[mime].test(name)) ?? null;
+
 const isReservedName = (name: string): boolean => RESERVED_NAMES.includes(name) || name in Object.prototype;
 
 /** An asset's name: a letter or digit, then up to 63 of A–Z a–z 0–9 _ . - */

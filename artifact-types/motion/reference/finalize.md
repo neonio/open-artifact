@@ -226,3 +226,12 @@ turn. If you mended anything after §4's batch, the close gets one more final li
 again to get my latest changes." Don't discuss artifact types or the making of the film, and don't name the music. If
 calls run out once §4's batch is saved, still close, spending the extra sentence on any harm still unmended. If they run
 out before §4's batch, tell them only that the film is incomplete and that pressing Continue will carry it on.
+
+**The extra sentence.** At most one short sentence more, holding
+what you couldn't do as asked (a font, a length, a refusal) and what you made up that something of theirs would replace
+(a logo, screenshots); when there is also a font note, the made-up part moves to a short sentence of its own, and
+`reference/later.md` has the font sentences. Where the film depends on something you guessed about them, the same
+sentence names the guess and offers the alternative. Ask for a file only if you can upload one. It may say, where it
+bears on the ask, that the film works best with their images, videos, logo, colors, font files or UI code, that their
+clips play with their own sound where it is turned on, and that Export on the page saves a video file (MP4 or GIF; MOV
+for an overlay).

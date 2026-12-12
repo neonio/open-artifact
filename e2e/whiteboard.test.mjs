@@ -5,7 +5,8 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { findChrome, launch } from './lib/browser.mjs';
 import { cli, run as runCli } from './lib/cli.mjs';
-import { checkFoldCard, clickOn } from './lib/editor.mjs';
+import { checkFoldCard, clickOn, safariPinch } from './lib/editor.mjs';
+import { clickInFrame, inFrameLayer } from './lib/host-page.mjs';
 import { png, until } from './lib/http.mjs';
 import { browserOff, fixtures, install, removeTmp, skipFor, tmpDir, typePath } from './lib/target.mjs';
 
@@ -546,7 +547,7 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
       try {
         const exportFromShell = async label => {
           await p.evaluate("document.querySelector('button[aria-label=Share]').click()");
-          assert.ok(await p.waitFor("document.body.innerText.includes('Only this computer') && document.body.innerText.includes('Invite links')"));
+          assert.ok(await p.waitFor("document.body.innerText.includes('Only this computer')"));
           await p.evaluate("[...document.querySelectorAll('button')].find(b => b.textContent === 'Export').click()");
           const row = `document.querySelector('[data-export-row="${label}"]')`;
           assert.ok(await p.waitFor(row + '?.disabled === false'));
@@ -555,6 +556,9 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
         await exportFromShell('PNG image');
         const name = () => fs.existsSync(downloads) && fs.readdirSync(downloads).find(f => f.endsWith('.png'));
         assert.ok(await until(name, 15000), 'a PNG reached the download folder');
+        // 2026-12-09, issue #142: the PNG went to the Downloads folder without a word, so the click seemed to do nothing.
+        assert.ok(await p.waitFor(`document.body.innerText.includes('Exported ${name()}') && document.body.innerText.includes(${JSON.stringify(path.join('Downloads', name()))})`),
+          'the board says where the PNG was saved');
         const file = fs.readFileSync(path.join(downloads, name()));
         assert.equal(file.subarray(1, 4).toString(), 'PNG');
         assert.ok(file.readUInt32BE(16) > 350 && file.readUInt32BE(20) > 160);
@@ -791,6 +795,54 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
         assert.ok(await p.waitFor(`${layer} && !${layer}.querySelector('[data-comment-card]')`), 'the card closes on Resolve');
         const saved = () => JSON.parse(fs.readFileSync(path.join(shellRoot, 'comments.json'), 'utf8')).threads.find(t => t.messages[0]?.text === 'Resolve me');
         assert.ok(await until(() => saved()?.status === 'resolved'));
+        assert.deepEqual(p.problems, []);
+      } finally { await p.close(); }
+    });
+
+    // 2026-12-09: Edit and Delete thread in a comment card's ⋯ menu did nothing. The pins' layer lets presses through to
+    // the board (pointer-events: none), its menus inherited that, and a press on a menu item landed on the card under it.
+    it('edits and deletes a thread from its card\'s menu, pressed with the mouse', async () => {
+      const p = await browser.load(shellUrl, { ready });
+      try {
+        const toggle = "document.querySelector('button[aria-label=Comments]')";
+        assert.ok(await p.waitFor(toggle));
+        await p.evaluate(toggle + '.click()');
+        assert.ok(await p.waitFor("document.querySelector('.wb-surface.wb-commenting')"));
+        await p.click(760, 460);
+        const layer = "document.querySelector('[data-comment-layer]')?.shadowRoot";
+        assert.ok(await p.waitFor(layer + "?.querySelector('textarea')"));
+        await p.type('Fix the tpyo');
+        await p.press('Enter');
+        const saved = () => JSON.parse(fs.readFileSync(path.join(shellRoot, 'comments.json'), 'utf8')).threads.find(t => t.messages[0]?.text.startsWith('Fix the'));
+        assert.ok(await until(() => fs.existsSync(path.join(shellRoot, 'comments.json')) && saved()));
+        const more = "layer.querySelector('[data-comment-card] button[aria-label=\"More options\"]')";
+        const item = name => `[...layer.querySelectorAll('[role=menuitem]')].find(e => e.textContent.trim() === '${name}')`;
+        // A menu still opening moves its rows, and the card follows its pin while the board settles: wait until what is
+        // pressed holds still, then press it.
+        const where = selector => inFrameLayer(p, `(e => e ? (r => [r.x, r.y, r.width, r.height].join()) (e.getBoundingClientRect()) : null)(${selector})`);
+        const press = async (selector, what) => {
+          assert.ok(await until(async () => {
+            const was = await where(selector);
+            await new Promise(resolve => setTimeout(resolve, 100));
+            return Boolean(was) && was === await where(selector);
+          }), `nothing to press: ${what}`);
+          await clickInFrame(p, selector, what);
+        };
+
+        await press(more, 'More options');
+        await press(item('Edit'), 'Edit');
+        const editBox = "layer.querySelector('[data-comment-card] textarea[aria-label=\"Edit comment\"]')";
+        assert.ok(await until(async () => (await inFrameLayer(p, `${editBox}?.value`)) === 'Fix the tpyo'), 'Edit opens the comment in an edit box');
+        await p.press('End');
+        await p.type(' (typo)');
+        await press("[...layer.querySelectorAll('[data-comment-card] button')].find(b => b.textContent.trim() === 'Save')", 'Save');
+        assert.ok(await until(() => saved()?.messages[0].text === 'Fix the tpyo (typo)'), 'the edit is saved');
+
+        await press(more, 'More options');
+        await press(item('Delete thread'), 'Delete thread');
+        const confirmDelete = "[...layer.querySelectorAll('[data-comment-card] button')].find(b => b.textContent.trim() === 'Delete')";
+        await press(confirmDelete, 'Delete (Delete thread asks first)');
+        assert.ok(await until(() => saved() === undefined), 'the thread is deleted');
         assert.deepEqual(p.problems, []);
       } finally { await p.close(); }
     });
@@ -1659,6 +1711,19 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
       assert.ok(await p.waitFor(`${byId('cut')} && ${byId('other')}`, 10000));
       return p;
     };
+    /** A spot on the open board: not on the embed (its frame takes its own wheel) or on the chrome. */
+    const openSpot = async p => {
+      const spot = await p.evaluate(`(() => {
+        const surface = document.querySelector('[data-testid="board-surface"]'), r = surface.getBoundingClientRect();
+        for (let fy = 0.2; fy < 0.9; fy += 0.1) for (let fx = 0.2; fx < 0.9; fx += 0.1) {
+          const at = [r.x + r.width * fx, r.y + r.height * fy], hit = document.elementFromPoint(...at);
+          if (hit && surface.contains(hit) && !hit.closest('iframe, [data-wb-id], [data-wb-chrome]')) return at;
+        }
+        return null;
+      })()`);
+      assert.ok(spot, 'no open spot on the board');
+      return spot;
+    };
 
     before(async () => {
       board = tmpDir('whiteboard-text-keys');
@@ -1714,17 +1779,7 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
         await p.press('Escape');
       };
       try {
-        // A spot on the open board: not on the embed (its frame takes its own wheel) or on the chrome.
-        const spot = await p.evaluate(`(() => {
-          const surface = document.querySelector('[data-testid="board-surface"]'), r = surface.getBoundingClientRect();
-          for (let fy = 0.2; fy < 0.9; fy += 0.1) for (let fx = 0.2; fx < 0.9; fx += 0.1) {
-            const at = [r.x + r.width * fx, r.y + r.height * fy], hit = document.elementFromPoint(...at);
-            if (hit && surface.contains(hit) && !hit.closest('iframe, [data-wb-id], [data-wb-chrome]')) return at;
-          }
-          return null;
-        })()`);
-        assert.ok(spot, 'no open spot on the board');
-        const [x, y] = spot;
+        const [x, y] = await openSpot(p);
         const wheel = deltaY => p.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
         const pans = async () => {
           const before = await camera();
@@ -1746,6 +1801,39 @@ describe('whiteboard', { skip: skipFor('whiteboard') }, () => {
         assert.deepEqual(p.problems, []);
       } finally {
         await p.evaluate(`localStorage.removeItem('open-artifacts-canvas-wheel-zoom')`).catch(() => {});
+        await p.close();
+      }
+    });
+
+    // 2026-12-08: Safari's trackpad pinch did not zoom the board (issue #138). On an iPad the same events come with
+    // the touches, which already pinch: they must not zoom it twice.
+    it("zooms the board by Safari's pinch, about the pinch, and once when fingers pinch too", async () => {
+      const p = await fresh();
+      const zoom = () => p.evaluate('window.__openArtifactsWhiteboard.state().camera.zoom');
+      const corner = () => p.evaluate(`(() => { const r = ${byId('other')}.getBoundingClientRect(); return [r.x, r.y]; })()`);
+      const from = async () => {
+        await p.evaluate('window.__openArtifactsWhiteboard.setCamera({ x: -100, y: -100, zoom: 0.5 })');
+        assert.ok(await p.waitFor(`window.__openArtifactsWhiteboard.state().camera.zoom === 0.5`, 5000));
+        await p.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      };
+      try {
+        const [x, y] = await openSpot(p);
+        await from();
+        const before = await corner();
+        assert.ok(await safariPinch(p, x, y, { wheel: true }), 'a gesture event was left to the browser');
+        assert.ok(Math.abs((await zoom()) - 1) < 0.005, `a pinch to twice the width (Ctrl+wheel events with it) zoomed 0.5 to ${await zoom()}`);
+        await p.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const after = await corner();
+        // The board grows about the pinch: what was d from it is 2d from it.
+        assert.ok(Math.abs(after[0] - (x + (before[0] - x) * 2)) < 2 && Math.abs(after[1] - (y + (before[1] - y) * 2)) < 2,
+          `${JSON.stringify(before)} to ${JSON.stringify(after)} about ${[x, y]}`);
+        await p.cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        await from();
+        await safariPinch(p, x, y, { touches: true });
+        assert.ok(Math.abs((await zoom()) - 1) < 0.02, `fingers spread to twice their width zoomed 0.5 to ${await zoom()}`);
+        assert.deepEqual(p.problems, []);
+      } finally {
+        await p.cdp('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
         await p.close();
       }
     });

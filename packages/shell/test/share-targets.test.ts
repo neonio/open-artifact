@@ -20,7 +20,7 @@ import {
   lingeringLines,
   liveSync,
   manageMode,
-  openCards,
+  sharesNow,
   sharePlaces,
   sharesRouteMissing,
   standingReason,
@@ -309,25 +309,30 @@ describe('a collapsed card’s line', () => {
   });
 });
 
-describe('which cards are open', () => {
-  const sites = (...cards: ShareSiteView[]): Pick<SharesView, 'sites'> => ({ sites: cards });
-  it('first: the shared ones; none shared: the default site’s and this network’s', () => {
-    const view = sites(card(site('local'), { local: network() }), card(site('official', { isDefault: true })), card(site('team')));
-    assert.deepEqual(openCards(null, view), { local: true, official: true });
-    const shared = sites(card(site('local'), { local: network() }), card(site('official', { isDefault: true })), card(site('team'), { target: liveTarget('team') }));
-    assert.deepEqual(openCards(null, shared), { team: true });
+describe('opening a card', () => {
+  const ready = site('official', { caps: snapshotCaps, signedIn: ['snapshot'], state: 'ready' });
+
+  it('signed in and offered: opening goes straight to the confirmation of that way', () => {
+    assert.equal(sharesNow(card(ready, { offers: ['snapshot'] })), 'snapshot');
+    const both = site('team', { caps: bothCaps, signedIn: ['snapshot', 'live'], state: 'ready' });
+    const unshared = card(both, { offers: ['snapshot', 'live'] });
+    assert.equal(sharesNow(unshared, 'live'), 'live');
+    assert.equal(sharesNow(unshared, 'snapshot'), 'snapshot');
   });
 
-  it('this network stays one row when the artifact cannot be shared on it', () => {
-    const view = sites(card(site('local'), { refusal: { code: 'unsupported', message: 'Not for this type.' } }), card(site('official', { isDefault: true })));
-    assert.deepEqual(openCards(null, view), { official: true });
+  it('it signs in first when this computer is not signed in for the way', () => {
+    const out = site('official', { caps: snapshotCaps, signedIn: [], state: 'signed_out' });
+    assert.equal(sharesNow(card(out, { offers: ['snapshot'] })), null);
+    // Signed in for one way only: the other one asks first.
+    const half = site('team', { caps: bothCaps, signedIn: ['snapshot'], state: 'ready' });
+    assert.equal(sharesNow(card(half, { offers: ['snapshot', 'live'] }), 'live'), null);
+    assert.equal(sharesNow(card(half, { offers: ['snapshot', 'live'] }), 'snapshot'), 'snapshot');
   });
 
-  it('later: a card that becomes shared opens; nothing closes by itself', () => {
-    const before = { official: true, local: false };
-    const after = openCards(before, sites(card(site('local'), { local: network({ lan: true }), target: liveTarget('local') }), card(site('official')), card(site('team'), { target: liveTarget('team') })));
-    // The person closed this network's card: it stays closed. The new share opens.
-    assert.deepEqual(after, { official: true, local: false, team: true });
+  it('nothing to confirm on a shared card, this network’s, or a site that offers nothing', () => {
+    assert.equal(sharesNow(card(ready, { target: snapshotTarget('official'), offers: ['snapshot'] })), null);
+    assert.equal(sharesNow(card(site('local'), { local: network(), offers: ['live'] })), null);
+    assert.equal(sharesNow(card(ready, { offers: [] })), null);
   });
 });
 
@@ -378,14 +383,6 @@ describe('an older daemon', () => {
 
 describe('the calm panel', () => {
   const sites = (...cards: ShareSiteView[]): Pick<SharesView, 'sites'> => ({ sites: cards });
-  it('three sites, nothing shared: only the default site and this network are open', () => {
-    const view = sites(card(site('local'), { local: network() }), card(site('official', { isDefault: true })), card(site('team')), card(site('lab')));
-    const open = openCards(null, view);
-    assert.deepEqual(Object.keys(open).sort(), ['local', 'official']);
-    // What the person opens and closes stays so while the panel is open.
-    assert.deepEqual(openCards({ ...open, team: true, official: false }, view), { local: true, official: false, team: true });
-  });
-
   it('an unshared card: no access or link rows, one locked line instead', () => {
     const caps: SiteCaps = { ...snapshotCaps, upcoming: { roles: ['commenter'] }, upgrade: { roles: ['editor'], url: 'https://official.example/plans' } };
     const ready = site('official', { caps, signedIn: ['snapshot'], state: 'ready' });

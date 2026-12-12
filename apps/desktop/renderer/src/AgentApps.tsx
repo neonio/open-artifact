@@ -1,10 +1,12 @@
-import type { AgentAppView, AgentGuideView, AgentResultView, AgentsAnswer, AgentsBusy, AgentsConfirm, AgentsReportView, AgentsRequest, AgentsView, SkillTargetView, SkillView } from '../../src/agent-apps.ts';
+import type { AgentAppView, AgentGuideView, AgentResultView, AgentsAnswer, AgentsBusy, AgentsConfirm, AgentsQueue, AgentsReportView, AgentsRequest, AgentsView, SkillTargetView, SkillView } from '../../src/agent-apps.ts';
 import type { WordsProps } from './types.ts';
 import type { Translate } from './words.ts';
 // Agent plugins (the home tab's page of that name, opened from the sidebar's row, the app menu or the notice of a new
 // version): the agent apps on this computer and the Open Artifacts plugin in each (one main button per app, the rest in
-// its ⋯ menu), the apps not found, the skill for any other agent as a list of places (every global skills folder,
-// installed or not, any other folder with a whole copy, the projects with a copy, Update All), and the MCP server entry.
+// its ⋯ menu; Update all, a plain button with the version it goes to said beside it, is off once every plugin is up to
+// date), the apps not found, the
+// skill for any other agent as a list of places (every global skills folder, installed or not, any other folder with a
+// whole copy, the projects with a copy, Update All), and the MCP server entry.
 // Every app and place says where it is with a badge (not installed, up to date, an update available…), and what is under
 // way on it (Installing…); how an action went is said under the row it was done on. The main process runs everything
 // (`agent-apps.ts`) and decides what is asked first; this page names apps, actions, folders and copies only as the view
@@ -23,6 +25,8 @@ import {
   errorArgs,
   mcpText,
   projectDirOf,
+  rowActions,
+  DANGER_ACTIONS,
   type McpFormat,
 } from '../../src/agent-contract.ts';
 
@@ -88,9 +92,12 @@ const failureSay = (t: Translate, failure: unknown) => {
   return t('agents.failed', { message: own !== key ? own : message });
 };
 
-/** An action's name. */
-const actionWord = (t: Translate, action: string) => {
-  const key = `agents.action.${action}`;
+/** The apps whose prepared plugin is a ZIP the person uploads (Doubao Work), not a folder. */
+const ZIP_APPS: ReadonlySet<string> = new Set(['doubao']);
+
+/** An action's name; Prepare names a ZIP for {@link ZIP_APPS}. */
+const actionWord = (t: Translate, action: string, app?: { id: string }) => {
+  const key = `agents.action.${action === 'prepare' && app && ZIP_APPS.has(app.id) ? 'prepareZip' : action}`;
   const word = t(key);
   return word !== key ? word : action;
 };
@@ -161,14 +168,11 @@ const canUpdate = (skill: SkillView | null) => !!skill && (skill.state === 'outd
 /** The app is shown with the detected ones: found, or with something of its plugin's here. */
 const detected = (app: AgentAppView) => app.app.found || app.plugin.state !== 'absent';
 /** The actions a menu shows in the danger colour (never an app's main button). */
-const DANGER = new Set(['uninstall', 'remove-legacy']);
+const DANGER = DANGER_ACTIONS;
 /** The main buttons that bring an older copy up to date: orange, like the badge that asks for them, not Install's blue. */
 const UPDATES = new Set(['update', 'migrate']);
-/** An app's main button (the first action offered, unless it removes something) and the actions of its ⋯ menu. */
-const split = (app: AgentAppView) => {
-  const [first, ...rest] = app.actions;
-  return first && !DANGER.has(first) ? { primary: first, rest } : { primary: null, rest: app.actions };
-};
+/** An app's main button and the actions of its ⋯ menu (`rowActions`). */
+const split = (app: AgentAppView) => rowActions(app);
 
 function Spinner() {
   return <span className="oa-spinner" aria-hidden="true" />;
@@ -202,7 +206,7 @@ function MenuItem({ testId, label, danger, onSelect }: { testId: string; label: 
 }
 
 /** Copy: says "Copied" for a moment once the text is on the clipboard. `onCopy` answers whether it is. */
-function CopyButton({ t, testId, variant = 'quiet', onCopy }: WordsProps & { testId: string; variant?: 'default' | 'quiet'; onCopy(): Promise<boolean> }) {
+function CopyButton({ t, testId, variant = 'quiet', label, onCopy }: WordsProps & { testId: string; variant?: 'default' | 'quiet'; label?: string; onCopy(): Promise<boolean> }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -212,7 +216,7 @@ function CopyButton({ t, testId, variant = 'quiet', onCopy }: WordsProps & { tes
   return (
     <SettingsButton variant={variant} className="agents-copy" data-testid={testId} data-copied={copied ? 'true' : undefined} onClick={() => void onCopy().then((done) => done && setCopied(true))}>
       {copied && <CheckIcon />}
-      {copied ? t('agents.copied') : t('agents.copy')}
+      {copied ? t('agents.copied') : (label ?? t('agents.copy'))}
     </SettingsButton>
   );
 }
@@ -236,8 +240,16 @@ function Item({ busy, note, children, ...rest }: { busy: boolean; note?: ReactNo
  * How an action went, under the row it was done on: done with what the person still does, or the error with the step
  * that failed. It is brought into view when it appears, and goes when closed or when the next action is done.
  */
-function ResultNote({ t, result, onCopy, onDismiss }: WordsProps & { result: AgentResultView; onCopy(index: number): Promise<boolean>; onDismiss?(): void }) {
+function ResultNote({
+  t,
+  result,
+  onCopy,
+  onDismiss,
+  onSignIn,
+}: WordsProps & { result: AgentResultView; onCopy(index: number): Promise<boolean>; onDismiss?(): void; onSignIn?(): void }) {
   const failed = result.ok ? -1 : result.steps.findIndex((step) => step.code !== 0);
+  // A sign-in the action asks for first (Doubao's): the code its page shows, the page, and what to press after.
+  const signIn = result.error?.code === 'doubao_sign_in' ? errorArgs(ENGLISH.doubao_sign_in!, result.error.message) : null;
   const step = failed >= 0 ? result.steps[failed] : null;
   const doneKey = `agents.done.${result.action}`;
   const done = t(doneKey, { title: result.subject, path: result.subject, version: result.version ?? '' });
@@ -254,6 +266,10 @@ function ResultNote({ t, result, onCopy, onDismiss }: WordsProps & { result: Age
         </span>
         {result.ok ? (
           <SettingsNote tone="success">{done !== doneKey ? done : t('agents.done.other', { title: result.subject })}</SettingsNote>
+        ) : signIn ? (
+          <SettingsNote tone="warning" data-testid="agents-error">
+            {t('agents.signIn.needed', { title: result.subject })}
+          </SettingsNote>
         ) : (
           <SettingsNote tone="danger" data-testid="agents-error">
             {result.error ? t('agents.notDoneWhy', { title: result.subject, error: errorSay(t, result.error) }) : t('agents.notDone', { title: result.subject })}
@@ -265,6 +281,22 @@ function ResultNote({ t, result, onCopy, onDismiss }: WordsProps & { result: Age
           </button>
         )}
       </div>
+      {signIn && (
+        <div className="agents-sign-in" data-testid="agents-sign-in">
+          <span className="oa-set-hint">{t('agents.signIn.code', { code: signIn.code ?? '' })}</span>
+          <code className="oa-set-code" data-testid="agents-sign-in-code">
+            {signIn.code}
+          </code>
+          {onSignIn && (
+            <SettingsButton variant="primary" data-testid="agents-sign-in-open" onClick={onSignIn}>
+              {t('agents.signIn.open')}
+            </SettingsButton>
+          )}
+          <span className="oa-set-hint" data-testid="agents-sign-in-again">
+            {t('agents.signIn.again', { action: actionWord(t, result.action) })}
+          </span>
+        </div>
+      )}
       {result.next.length > 0 && (
         <ul className="agents-next">
           {result.next.map((note, i) => (
@@ -365,7 +397,7 @@ function AppRow({
           onClick={() => onAct(primary)}
         >
           {busy === primary && <Spinner />}
-          {busy === primary ? busyWord(t, primary) : actionWord(t, primary)}
+          {busy === primary ? busyWord(t, primary) : actionWord(t, primary, app)}
         </SettingsButton>
       )}
       {more && (
@@ -488,7 +520,7 @@ function PendingRow({ t, kind, label }: WordsProps & { kind: 'global' | 'project
 }
 
 /** How a queue went (several projects, Update All): how many were done, then each folder with its result. */
-function BatchNote({ t, kind, results, onCopy, onDismiss }: WordsProps & { kind: 'projects' | 'update-all'; results: AgentResultView[]; onCopy(result: AgentResultView, index: number): Promise<boolean>; onDismiss(): void }) {
+function BatchNote({ t, kind, results, onCopy, onDismiss }: WordsProps & { kind: 'projects' | 'update-all' | 'update-apps'; results: AgentResultView[]; onCopy(result: AgentResultView, index: number): Promise<boolean>; onDismiss(): void }) {
   if (results.length === 1) return <ResultNote t={t} result={results[0]} onCopy={(index) => onCopy(results[0], index)} onDismiss={onDismiss} />;
   const done = results.filter((result) => result.ok).length;
   const next = new Map<string, AgentResultView['next'][number]>();
@@ -568,7 +600,19 @@ function ConfirmDialog({ t, confirm, onYes, onClose }: WordsProps & { confirm: A
   );
 }
 
-/** The Steps dialog of an app that installs its plugin itself: numbered steps, Copy and Show in Finder; Prepare. */
+/** The prompt step of an app's guide (`guide-<app>-prompt`): a message for the app's own agent. */
+const isPrompt = (app: AgentAppView, step: { code: string }) => step.code === `guide-${app.id}-prompt`;
+/** The prompt in this app's words (the engine's English when it has none), running the step's command. */
+const promptSay = (t: Translate, app: AgentAppView, step: AgentGuideView['steps'][number]) => {
+  const key = `agents.prompt.${app.id}`;
+  const own = step.args.command ? t(key, { command: step.args.command }) : key;
+  return own !== key ? own : (step.command ?? '');
+};
+
+/**
+ * The Steps dialog of an app that installs its plugin itself: numbered steps, Copy and Show in Finder; Prepare. For an
+ * app given a ZIP (Doubao Work): Download the ZIP (made first when needed) and Copy the prompt, instead of Prepare.
+ */
 function StepsDialog({
   t,
   app,
@@ -577,7 +621,11 @@ function StepsDialog({
   locked,
   busy,
   result,
+  saved,
   onPrepare,
+  onDownload,
+  onShowZip,
+  onCopyPrompt,
   onCopy,
   onReveal,
   onClose,
@@ -587,23 +635,50 @@ function StepsDialog({
   error: string;
   locked: boolean;
   busy: boolean;
-  /** How Prepare went, shown here because the dialog covers the list's result. */
+  /** How Prepare (or Install, Update) went, shown here because the dialog covers the list's result. */
   result: ReactNode;
+  /** Where Download the ZIP saved it last. */
+  saved: string | null;
   onPrepare(): void;
+  onDownload(): void;
+  onShowZip(): void;
+  onCopyPrompt(): Promise<boolean>;
   onCopy(index: number): Promise<boolean>;
   onReveal(index: number): void;
   onClose(): void;
 }) {
   const title = t('agents.steps.title', { title: app.title });
+  const zip = ZIP_APPS.has(app.id) && app.app.found && !!app.prepared?.zip;
+  const prompt = guide?.steps.some((step) => isPrompt(app, step)) ?? false;
   return (
     <Dialog label={title} onClose={onClose} testId="agents-steps" wide>
       <h2>{title}</h2>
-      {app.actions.includes('prepare') && (
+      {zip && (
+        <div className="oa-set-well agents-prepare" data-testid="agents-zip">
+          <span className="oa-set-hint">{t('agents.zip.hint')}</span>
+          <div className="agents-zip-actions">
+            <SettingsButton variant="primary" data-testid="agents-zip-download" disabled={locked} onClick={onDownload}>
+              {busy && <Spinner />}
+              {busy ? busyWord(t, 'prepare') : t('agents.zip.download')}
+            </SettingsButton>
+            {prompt && <CopyButton t={t} testId="agents-prompt-copy" variant="default" label={t('agents.prompt.copy')} onCopy={onCopyPrompt} />}
+          </div>
+          {saved && (
+            <div className="agents-command" data-testid="agents-zip-saved">
+              <span className="oa-set-hint">{t('agents.zip.saved', { path: saved })}</span>
+              <SettingsButton variant="quiet" data-testid="agents-zip-show" onClick={onShowZip}>
+                {t('agents.reveal')}
+              </SettingsButton>
+            </div>
+          )}
+        </div>
+      )}
+      {!zip && app.actions.includes('prepare') && (
         <div className="oa-set-well agents-prepare">
-          <span className="oa-set-hint">{t('agents.prepareHint')}</span>
+          <span className="oa-set-hint">{t(ZIP_APPS.has(app.id) ? 'agents.prepareZipHint' : 'agents.prepareHint')}</span>
           <SettingsButton variant="primary" data-testid="agents-prepare" disabled={locked} onClick={onPrepare}>
             {busy && <Spinner />}
-            {busy ? busyWord(t, 'prepare') : actionWord(t, 'prepare')}
+            {busy ? busyWord(t, 'prepare') : actionWord(t, 'prepare', app)}
           </SettingsButton>
         </div>
       )}
@@ -621,7 +696,14 @@ function StepsDialog({
           {guide.steps.map((step, i) => (
             <li key={i} data-testid="agents-step" data-code={step.code}>
               <span>{agentSay(t, step)}</span>
-              {step.command && (
+              {isPrompt(app, step) ? (
+                <div className="agents-command agents-prompt">
+                  <pre className="oa-set-pre" data-testid="agents-prompt">
+                    {promptSay(t, app, step)}
+                  </pre>
+                  <CopyButton t={t} testId="agents-guide-copy" onCopy={onCopyPrompt} />
+                </div>
+              ) : step.command && (
                 <div className="agents-command">
                   <code className="oa-set-code">{step.command}</code>
                   <CopyButton t={t} testId="agents-guide-copy" onCopy={() => onCopy(i)} />
@@ -968,8 +1050,12 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
   const report = agents?.report ?? null;
   const carried = report?.version ?? '';
   const busy = agents?.busy ?? [];
-  // Each app and each folder runs its own action; a queue (Add Projects, Update All) holds every one of the skill's.
-  const skillLocked = !!agents?.queue;
+  // Each app and each folder runs its own action; a queue (Add Projects, Update All) holds every one of the skill's, and
+  // the apps' Update All holds every app. One queue runs at a time.
+  const appsQueue = agents?.queue?.kind === 'update-apps';
+  const anyQueue = !!agents?.queue;
+  const skillLocked = anyQueue && !appsQueue;
+  const appsBusy = busy.some((one) => one.kind === 'app');
   const skillBusy = busy.some((one) => one.kind !== 'app');
   const apps = useMemo(() => report?.apps ?? [], [report]);
   const found = apps.filter(detected);
@@ -993,8 +1079,8 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
       const answer = await agentsDo(request);
       if (answer.kind === 'confirm') setAsking({ confirm: answer.confirm, row });
       if (answer.kind === 'done' && row === 'mcp') setMoved((was) => ({ ...was, [answer.result.id]: row }));
-      // An action from the Steps dialog (Prepare) changes what its steps say.
-      if (answer.kind === 'done' && stepsRef.current) void loadGuide(stepsRef.current.id);
+      // An action from the Steps dialog (Prepare, Download the ZIP) changes what its steps say.
+      if ((answer.kind === 'done' || answer.kind === 'saved') && stepsRef.current) void loadGuide(stepsRef.current.id);
       return answer;
     } catch (failure) {
       const said = failureSay(t, failure);
@@ -1027,6 +1113,16 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
   const others = placed.filter(({ skill }) => skill.scope === 'global');
   const projects = placed.filter(({ skill }) => skill.scope === 'project');
   const updatableCopies = skills.filter(canUpdate).length;
+  // What the apps' Update All does, and what it leaves to the apps' own buttons (a move to the new name is asked about).
+  const appUpdates = agents?.appUpdates ?? 0;
+  const appOthers = Math.max(0, (agents?.updatable ?? 0) - appUpdates);
+  // Beside the button: how many it updates and to which version, or that there is nothing to update.
+  const appsHint =
+    appUpdates > 0
+      ? t('agents.apps.toUpdate', { count: String(appUpdates), version: carried })
+      : appOthers > 0
+        ? t('agents.apps.othersOnly', { count: String(appOthers) })
+        : t('agents.apps.upToDate', { version: carried });
   const copyStep = (result: AgentResultView, index: number) => copied({ act: 'copy', what: 'step', result: result.id, index }, result.row);
 
   // The folders the skill is going into that have no row yet: a project, or a global folder picked.
@@ -1060,7 +1156,12 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
   const byRow = new Map<string, AgentResultView>();
   for (const result of agents?.results ?? []) if (fresh(result.id) && !inBatch.has(result.id) && !(batch?.results.includes(result.id) && !shownBatch)) byRow.set(rowOf(result), result);
   const dismiss = (id: number) => setDismissed((was) => [...was, id]);
-  const resultNote = (result: AgentResultView) => <ResultNote key={`r${result.id}`} t={t} result={result} onCopy={(index) => copyStep(result, index)} onDismiss={() => dismiss(result.id)} />;
+  /** The sign-in page an app's result asks for, opened by the main process (which checks it is Doubao's). */
+  const signInFor = (result: AgentResultView) =>
+    result.error?.code === 'doubao_sign_in' && result.row.startsWith('app:') ? () => void act({ act: 'link', to: 'sign-in', id: result.row.slice(4) }, result.row) : undefined;
+  const resultNote = (result: AgentResultView) => (
+    <ResultNote key={`r${result.id}`} t={t} result={result} onCopy={(index) => copyStep(result, index)} onDismiss={() => dismiss(result.id)} onSignIn={signInFor(result)} />
+  );
   const errorNote = (row: string | null) =>
     errors[row ?? ''] !== undefined ? <RequestError key={`e${row ?? ''}`} t={t} message={errors[row ?? '']!} onDismiss={() => setError(row, null)} /> : null;
   /** What goes under a row: how its action went, or the refusal of a request asked from it. */
@@ -1073,7 +1174,7 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
    * What goes under a heading: the results of its part of the page whose rows are not there (`section`), the refusals
    * of requests asked from it (`asked`: the rows its buttons ask from start so), and a queue's results (`kind`).
    */
-  const headingNote = (section: AgentResultView['section'] | null, asked: string | null, kind: 'projects' | 'update-all' | null): ReactNode => {
+  const headingNote = (section: AgentResultView['section'] | null, asked: string | null, kind: AgentsQueue['kind'] | null): ReactNode => {
     const parts = [
       ...(section ? [...byRow.entries()].filter(([row, result]) => result.section === section && !rows.has(row)).map(([, result]) => resultNote(result)) : []),
       ...(asked ? Object.keys(errors).filter((row) => row.startsWith(asked)).map((row) => errorNote(row)) : []),
@@ -1093,13 +1194,13 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
     );
   }
 
-  const appsHeading = headingNote('apps', null, null);
+  const appsHeading = headingNote('apps', 'apps:', 'update-apps');
   const globalsHeading = headingNote('globals', 'globals:add', null);
   const projectsHeading = headingNote('projects', 'projects:', 'projects');
   const allHeading = headingNote(null, 'globals:update-all', 'update-all');
-  // Prepare, from the Steps dialog: its result shows there.
+  // Prepare (or Download the ZIP), and Install or Update while the Steps dialog is open: their result shows there.
   const stepsResult = stepsApp ? (byRow.get(`app:${stepsApp.id}`) ?? null) : null;
-  const shownSteps = stepsResult?.action === 'prepare' ? stepsResult : null;
+  const shownSteps = stepsResult && ['prepare', 'install', 'update'].includes(stepsResult.action) ? stepsResult : null;
   const mcpInstalling = !!report?.skillTargets[0] && busyOn(busy, null, report.skillTargets[0].dir) === 'install';
 
   return (
@@ -1139,7 +1240,27 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
 
       {report && (
         <div className="agents-block">
-          <SettingsGroup title={t('agents.detected')} data-testid="agents-detected">
+          <SettingsGroup
+            title={t('agents.detected')}
+            data-testid="agents-detected"
+            action={
+              <div className="agents-group-action">
+                <span className="oa-set-hint" data-testid="agents-apps-hint" data-state={appsQueue ? 'busy' : appUpdates > 0 ? 'outdated' : 'current'}>
+                  {appsQueue && <Spinner />}
+                  {appsQueue && agents.queue ? t('agents.queue.apps', { done: String(Math.min(agents.queue.done + 1, agents.queue.total)), total: String(agents.queue.total) }) : appsHint}
+                </span>
+                <SettingsButton
+                  data-testid="agents-apps-update-all"
+                  title={appUpdates > 0 && !appsQueue ? t('agents.apps.updateAllTitle', { count: String(appUpdates), version: carried }) : appsHint}
+                  disabled={appUpdates === 0 || anyQueue || appsBusy}
+                  onClick={() => void act({ act: 'apps-update-all', generation }, 'apps:update-all')}
+                >
+                  {appsQueue && <Spinner />}
+                  {appsQueue ? busyWord(t, 'update') : t('agents.apps.updateAll')}
+                </SettingsButton>
+              </div>
+            }
+          >
             {found.length === 0 && <SettingsRow hint={t('agents.noneDetected')} />}
             {found.map((app) => {
               const appBusy = busyApp(busy, app.id);
@@ -1150,7 +1271,7 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
                     app={app}
                     carried={carried}
                     busy={appBusy}
-                    locked={!!appBusy}
+                    locked={!!appBusy || appsQueue}
                     onAct={(action) => runApp(app, action)}
                     onMenu={(anchor) => setMenu({ kind: 'app', id: app.id, anchor })}
                   />
@@ -1196,9 +1317,9 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
             title={t('agents.other')}
             data-testid="agents-other"
             action={
-              (agents.queue || updatableCopies > 1) && (
+              ((agents.queue && !appsQueue) || updatableCopies > 1) && (
                 <div className="agents-group-action">
-                  {agents.queue && (
+                  {agents.queue && !appsQueue && (
                     <span className="oa-set-hint" data-testid="agents-queue">
                       <Spinner />
                       {t(agents.queue.kind === 'projects' ? 'agents.queue.projects' : 'agents.queue', {
@@ -1208,7 +1329,7 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
                     </span>
                   )}
                   {updatableCopies > 1 && (
-                    <SettingsButton data-testid="agents-update-all" disabled={skillLocked || skillBusy} onClick={() => void act({ act: 'skill-update-all', generation }, 'globals:update-all')}>
+                    <SettingsButton data-testid="agents-update-all" disabled={anyQueue || skillBusy} onClick={() => void act({ act: 'skill-update-all', generation }, 'globals:update-all')}>
                       {agents.queue?.kind === 'update-all' && <Spinner />}
                       {agents.queue?.kind === 'update-all' ? busyWord(t, 'update') : t('agents.updateAll')}
                     </SettingsButton>
@@ -1279,7 +1400,7 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
               ))}
             <Item busy={false} note={projectsHeading}>
               <SettingsRow className="agents-subhead" label={t('agents.projects')} hint={t('agents.projectHint')}>
-                <SettingsButton data-testid="agents-add-projects" disabled={skillLocked} onClick={() => setProject(true)}>
+                <SettingsButton data-testid="agents-add-projects" disabled={anyQueue} onClick={() => setProject(true)}>
                   {t('agents.addProjects')}
                 </SettingsButton>
               </SettingsRow>
@@ -1402,8 +1523,12 @@ function AgentAppsList({ t, agents, windows, onDialog }: WordsProps & { agents: 
           error={steps.error}
           locked={!!busyApp(busy, stepsApp.id)}
           busy={!!busyApp(busy, stepsApp.id)}
-          result={shownSteps ? <ResultNote t={t} result={shownSteps} onCopy={(index) => copyStep(shownSteps, index)} /> : null}
+          result={shownSteps ? <ResultNote t={t} result={shownSteps} onCopy={(index) => copyStep(shownSteps, index)} onSignIn={signInFor(shownSteps)} /> : null}
+          saved={agents?.zips?.[stepsApp.id] ?? null}
           onPrepare={() => void act({ act: 'run', id: stepsApp.id, action: 'prepare' }, `app:${stepsApp.id}`)}
+          onDownload={() => void act({ act: 'zip', id: stepsApp.id }, `app:${stepsApp.id}`)}
+          onShowZip={() => void act({ act: 'reveal', what: 'zip', id: stepsApp.id })}
+          onCopyPrompt={() => copied({ act: 'copy', what: 'prompt', id: stepsApp.id }, null)}
           onCopy={(index) => copied({ act: 'copy', what: 'guide', id: stepsApp.id, index }, null)}
           onReveal={(index) => void act({ act: 'reveal', what: 'guide', id: stepsApp.id, index })}
           onClose={() => setSteps(null)}

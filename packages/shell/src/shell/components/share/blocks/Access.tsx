@@ -25,7 +25,7 @@ export function NetworkAccess({ view, change }: { view: ShareView; change: Share
   return (
     <div className={cn(ROW, 'items-start')}>
       <Circle>{view.lan ? <Network className="size-4" /> : <Lock className="size-4" />}</Circle>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 pt-0.5">
         <PanelMenu
           align="start"
           trigger={selectTrigger(view.lan ? t('onLan') : t('onlyThisComputer'), { 'aria-label': t('generalAccess') }, true)}
@@ -57,7 +57,7 @@ export function SiteAccess({ current, choices, onPick, signedIn = false }: {
   return (
     <div className={cn(ROW, 'items-start')} data-share-access={current} data-share-signed-in-only={signedIn ? 'true' : undefined}>
       <Circle>{ACCESS_ICON[current]}</Circle>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 pt-0.5">
         {pickable ? (
           <PanelMenu
             align="start"

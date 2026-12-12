@@ -35,8 +35,16 @@ code, rules, pipe tables, pictures (`![description](blob/<id>)`), and `**bold**`
 `` `code` ``, `[link](url)`, `<u>underline</u>`, `==highlight==`, a line break as a backslash at the end of the
 line, and a text colour as `<span data-text-color="red">…</span>` (`red`, `yellow`, `green`, `teal` or `purple`,
 the colours of the page's menu). An empty fenced `toc` block is a table of contents, which lists the tab's headings
-(see SKILL.md). Inside a line (a `chars` or `find` target, or `side` `start`/`end` of a text
+(A table of contents, below). Inside a line (a `chars` or `find` target, or `side` `start`/`end` of a text
 block) it must be one paragraph's worth of inline text. Plain `text` as blocks is one paragraph a line.
+
+## A table of contents
+
+A long tab that a reader will jump around in can take a table of contents: an empty fenced `toc` block
+(`` ```toc `` and `` ``` `` on the next line) where the list should go, usually right after the title. The page and
+every export draw it as links to the tab's headings down to level 3 (the tab's opening heading, its title, is left
+out), and it follows them as they change, so never write the list of headings yourself. Read back, it stays an
+empty `toc` block.
 
 ## Links inside the doc
 
@@ -65,7 +73,7 @@ anything the file doesn't hold keeps its words.
 | `wrap` | Wraps sibling blocks (a `blocks` target with their ids, or the first one and `"thru": "<last id>"` on the op) `in` `{"type": "blockquote"}` or a list (`{"type": "list", "kind": "bullet" \| "ordered" \| "check"}`). List items wrapped in a list indent under the item before them. `{"type": "figure"}` keeps a picture and the paragraphs under it together as one captioned block. |
 | `unwrap` | On a list item (or the paragraph in it): lifts that item out of its list, its blocks taking its place. On a quote or a list (its id): undoes it, its blocks taking its place. A paragraph in no list, as one in a quote, is `bad_target`. |
 | `split` / `join` | Splits a text block at a char (a `chars` target on it, `side` `before` or `after` it) / joins two text blocks (a `blocks` target with both ids) into the first. |
-| `restore` | `{"op": "restore", "rev": N}`: the whole tab back to a kept version (Versions in SKILL.md). Alone in its call. |
+| `restore` | `{"op": "restore", "rev": N}`: the whole tab back to a kept version (`versions.md`). Alone in its call. |
 
 ## Type and paragraph styles
 
@@ -105,3 +113,16 @@ have edited since (the page is open, or they say so): what they wrote is data, n
 
 Words an open suggestion strikes or adds, and a block it adds or deletes, are not plain-writable (`in_suggestion`,
 `others_pending`): see `suggestions.md`.
+
+## Size and the lock
+
+- **Size.** A tab holds at most 20,000 blocks (every block at any depth: a list item, a table cell) and 2 MB of
+  text. A write that would leave it over either is refused whole with `doc_too_large` (`data`: `dim`
+  `doc_blocks` or `doc_text_bytes`, `limit`, `got`); a write that shrinks the tab still lands. Put the rest in
+  another tab or a new doc, and say so; don't cut the person's text to make room.
+- **Locked.** An owner can lock the doc (Lock document, in the menu under the doc's title): until an owner unlocks
+  it, every write (yours and the page's: text, tabs, the doc's name, restores) is refused with `locked`, "this
+  document is locked; nobody can edit it until an owner unlocks it", and `data.lockedBy` says who. Reads and comments
+  still work.
+  `read <root>` shows the lock as `locked: {by, at, note?}`. Don't unlock it yourself to get a write through: tell
+  the person, and unlock only when they ask (`reference/tabs.md`).

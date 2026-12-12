@@ -6,7 +6,7 @@
  *
  *   agents list --json                      AgentsReport
  *   agents install|update|… <app> --json    AgentsActionResult
- *   agents prepare <app> --json             AgentsActionResult (the plugin folder a guide app is given, in the managed folder)
+ *   agents prepare <app> --json             AgentsActionResult (the plugin folder, or ZIP, a guide app is given, in the managed folder)
  *   agents update --all --json              AgentsBatchResult
  *   agents guide <app> --json               AgentGuide
  *   agents skill list --json                AgentSkillsReport
@@ -100,6 +100,11 @@ export interface AgentAppStatus {
    */
   actions: AgentAction[];
   notes: AgentMessage[];
+  /**
+   * The plugin folder (or the ZIP: Doubao Work's) `agents prepare` makes for an app that is given one, and whether it is
+   * there at the version carried here. Absent for an app that is not given one.
+   */
+  prepared?: { path: string; state: 'missing' | 'current' | 'outdated' | 'newer' | 'broken'; version: string | null; zip?: true };
 }
 
 /** A copy of the skill in a skills folder. */
@@ -218,6 +223,13 @@ export const AGENT_CODES = {
   'runtime-incomplete': 'This Open Artifacts has no plugin files to install from ({path}).',
   'detection-unknown': 'Whether {title} has the plugin cannot be read from its files: check in the app.',
   'detection-recorded': 'Shown as Open Artifacts installed it: whether {title} still has the plugin cannot be read from its files.',
+  'detection-other-system': 'Where {title} keeps its files on this system is not known, so it is not looked for here: check in the app whether it has the plugin.',
+  'doubao-upload-pending': 'Version {version} was uploaded to Doubao Work: Doubao Work loads it when the next task starts.',
+  'kimi-install-pending': 'Version {version} is in Kimi Work’s Personal plugins but not installed yet: in Kimi Work, open Plugins, the Personal tab, and install Open Artifacts.',
+  'kimi-update-pending': 'Version {version} is in Kimi Work’s Personal plugins, and Kimi Work still runs {installed}: in Kimi Work, open Plugins, the Personal tab, and click Update on Open Artifacts.',
+  'kimi-installed-elsewhere': 'Kimi Work has Open Artifacts installed from {path}, not from its Personal plugins: uninstall it in Kimi Work (Plugins, the Installed tab) before Open Artifacts can register its own.',
+  'minimax-link-skipped': 'MiniMax Code skips links in its plugins folder, so it does not load {path}: put a copy of the folder there instead.',
+  'minimax-name-taken': '{path} holds Open Artifacts too, and MiniMax Code loads only one plugin of a name: remove that folder.',
   // ---- next steps
   'claude-reload': 'In Claude Code, run /reload-plugins or start a new session.',
   'codex-restart': 'Restart Codex.',
@@ -230,6 +242,11 @@ export const AGENT_CODES = {
   'hermes-restart': 'Restart Hermes Agent (hermes gateway restart for the gateway), or start a new session.',
   'hermes-grant-model': 'To let pages ask for a model by name, run hermes plugins enable open-artifacts in a terminal and grant llm.model_override.',
   'devin-new-session': 'Start a new Devin session.',
+  'workbuddy-new-task': 'Start a new task in WorkBuddy to load the plugin.',
+  'doubao-new-task': 'Start a new 本地电脑 (Local computer) task in Doubao Work: it loads the plugin when a task starts.',
+  'kimi-install-in-app': 'In Kimi Work, open Plugins, the Personal tab, and install Open Artifacts (+): chats use it without a restart.',
+  'kimi-update-in-app': 'In Kimi Work, open Plugins, the Personal tab, and click Update on Open Artifacts.',
+  'minimax-new-session': 'Start a new session in MiniMax Code: it picks up the change to its plugins folder by itself, with no restart.',
   'pi-reload': 'In Pi, run /reload or start a new session.',
   'omp-new-session': 'Start a new OMP session.',
   'dsh-restart': 'If DeepSeek Harness is open, quit it and open it again.',
@@ -239,6 +256,7 @@ export const AGENT_CODES = {
   'daemon-restarted': 'The Open Artifacts daemon was restarted; connected apps reconnect.',
   'install-global-first': 'The project copy runs the global copy at {path}.',
   'prepared-follow-guide': 'The plugin folder is ready at {path}: follow the steps ({command}).',
+  'prepared-zip-follow-guide': 'The plugin ZIP is ready at {path}: follow the steps ({command}).',
   // ---- guide steps
   'guide-use-install': 'Or let Open Artifacts do it: {command}',
   'guide-run': 'Run: {command}',
@@ -252,6 +270,7 @@ export const AGENT_CODES = {
   'guide-dev-link': 'This is a development link to {path}: build and update it there.',
   'guide-restart-app': 'Restart {title}.',
   'guide-prepare': 'Prepare the plugin folder: {command}',
+  'guide-prepare-zip': 'Make the plugin ZIP: {command}',
   'guide-devin-login': 'If Devin asks you to sign in, run: {command}',
   'guide-devin-trust': 'Devin lists what the plugin adds and asks you to trust it: confirm.',
   'guide-orca-add-plugin': 'In Orca, open Settings, then Plugins, add {source} and approve it.',
@@ -262,8 +281,22 @@ export const AGENT_CODES = {
   'guide-zcode-add-marketplace': 'In ZCode, open Plugin Marketplace and add the folder {path} as a marketplace.',
   'guide-zcode-install': 'Install Open Artifacts from the marketplace listing.',
   'guide-zcode-grant': 'When ZCode asks to authorize sessions.write, allow it (declining keeps everything else working).',
+  'guide-workbuddy-add-marketplace': 'In WorkBuddy, add the folder {path} as a plugin marketplace.',
+  'guide-workbuddy-install': 'Install Open Artifacts from it, then start a new task.',
+  'guide-workbuddy-cli': 'Or run the command line inside WorkBuddy in a terminal:',
+  'guide-doubao-prompt': 'Or paste this into a 本地电脑 (Local computer) task in Doubao Work, and its agent installs or updates the plugin itself:',
+  'guide-doubao-upload': 'In Doubao Work, open 插件 · 技能 (Plugins · Skills) in the sidebar, the 插件 tab, then + 添加 (Add) at the top right → 上传插件 (Upload plugin), and choose {path}.',
+  'guide-doubao-update': 'To update it, upload {path} the same way: 插件 · 技能 (Plugins · Skills), the 插件 tab, + 添加 (Add) → 上传插件 (Upload plugin).',
+  'guide-doubao-use': 'Use it in a 本地电脑 (Local computer) task and name it, as in 「用 Open Artifacts 做一份幻灯片」 (make a deck with Open Artifacts), or pick Open Artifacts under 技能 (Skills) or after typing /: asked for a deck without its name, Doubao Work uses its own skills.',
+  'guide-doubao-runtime': 'The first use downloads the Open Artifacts runtime (about 26 MB), unless this computer has one already (Open Artifacts Desktop or another plugin brought it).',
+  'guide-doubao-comments': 'Comments sent from a page are read when you say 「看评论」 (read the comments) in that task: Open Artifacts cannot wake Doubao Work for them.',
+  'guide-doubao-remove': 'To remove it: in 插件 · 技能 (Plugins · Skills), the 插件 tab, open 管理 (Manage) and remove Open Artifacts.',
+  'guide-kimi-register': 'Register the folder {path} in Kimi Work’s Personal plugins with the command line inside Kimi Work, in a terminal:',
+  'guide-kimi-install': 'In Kimi Work, open Plugins, the Personal tab, and install Open Artifacts (+); when a newer version is registered, click Update there. While a chat runs, Kimi Work defers it: try again when the chat finishes.',
+  'guide-kimi-remove': 'To remove it: in Kimi Work’s Plugins, the Personal tab, uninstall Open Artifacts, then Delete it to take it off the list (its folder stays).',
   // ---- step labels
   'step-assemble': 'Assemble the plugin folder.',
+  'step-zip': 'Zip the plugin.',
   'step-swap': 'Put the new plugin folder in place.',
   'step-marketplace-file': 'Write the marketplace file.',
   'step-marketplace-add': 'Register the marketplace with the app.',
@@ -272,6 +305,7 @@ export const AGENT_CODES = {
   'step-plugin-update': 'Update the plugin with the app.',
   'step-plugin-uninstall': 'Uninstall the plugin with the app.',
   'step-legacy-uninstall': 'Uninstall the old name with the app.',
+  'step-app-open': 'Open the app in the background.',
   'step-legacy-marketplace-remove': 'Remove the old marketplace from the app.',
   'step-remove-folder': 'Remove the plugin folder.',
   'step-remove-legacy-folder': 'Remove the old plugin folder.',
@@ -289,6 +323,16 @@ export const AGENT_CODES = {
   'step-daemon-stop': 'Stop the Open Artifacts daemon.',
   'step-daemon-ensure': 'Start the Open Artifacts daemon again.',
   'step-verify': 'Check the app again.',
+  'step-dbx-auth': 'Check the sign-in to the Doubao open platform.',
+  'step-dbx-login-complete': 'Finish the sign-in to the Doubao open platform.',
+  'step-dbx-login-begin': 'Start a sign-in to the Doubao open platform.',
+  'step-dbx-list': 'Look for Open Artifacts among your personal plugins in Doubao.',
+  'step-dbx-pull': 'Download the plugin from Doubao.',
+  'step-doubao-check': 'Check the plugin against Doubao’s rules.',
+  'step-dbx-files': 'Put the plugin this Open Artifacts carries in place.',
+  'step-dbx-upload': 'Upload the plugin to Doubao.',
+  'step-dbx-status': 'Check the upload with Doubao’s command line.',
+  'step-kimi-register': 'Register the plugin folder in Kimi Work’s Personal plugins.',
   // ---- errors
   unknown_app: 'No app is called {app}.',
   not_available: '{action} is not offered for {title} now ({state}).',
@@ -305,12 +349,26 @@ export const AGENT_CODES = {
   invalid_argument: 'The arguments are not right: {message}.',
   sign_in_first: 'Sign in to {title} first ({command}), then run again.',
   app_not_running: '{title} is not running: open it, then run again.',
+  app_signed_out: '{title} is signed out: open it and sign in, then run again.',
   dsh_desktop_profile: 'Only {title}’s own command line changes its desktop profile, and it was not found.',
   needs_approval: '{title} asks you to approve what the plugin may do ({access}): run again with --approve {fingerprint}.',
+  doubao_sign_in: 'Sign in to the Doubao open platform: open {url}, check that it shows {code} and approve, then run this again within 10 minutes.',
+  doubao_refused: 'Doubao did not take the plugin: {detail}',
+  kimi_refused: 'Kimi Work did not register the plugin: {detail}',
+  kimi_installed_elsewhere: 'Kimi Work has Open Artifacts installed from {path}: uninstall it in Kimi Work (Plugins, the Installed tab), then run again.',
 } as const;
 
 /** A code the engine says. */
 export type AgentCode = keyof typeof AGENT_CODES;
+
+/**
+ * The message the step `guide-doubao-prompt` gives to paste into a 本地电脑 (Local computer) task of Doubao Work, in
+ * English (its `command`): `{command}` is this runtime's own command line (`node "<runtime>/scripts/open-artifacts.mjs"
+ * agents install doubao`), which Doubao's agent runs with Doubao's Node.js. Desktop builds it in its own words from the
+ * step's `args.command`.
+ */
+export const DOUBAO_PROMPT =
+  'Please install or update the Open Artifacts plugin of Doubao Work on this computer. Run this command in the terminal here; it is meant to run inside this task:\n\n{command}\n\nIf it says to sign in to the Doubao open platform, send me the link and the code it prints, and wait until I tell you I have approved; then run the same command again. If it says install is not offered because the plugin is current, it is up to date already: just tell me so. When it says Done, tell me to start a new 本地电脑 (Local computer) task: Doubao Work loads the plugin when a task starts.';
 
 /** The English sentence for a message. */
 export function agentText(message: AgentMessage): string {

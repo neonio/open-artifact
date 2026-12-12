@@ -59,6 +59,7 @@ export function mcpActionsOf(type: TypeName): McpTypeAction[] {
  */
 export function readMcpTypes(typesDir: string, options: { pages?: boolean } = {}): McpTypeService {
   const types = new Map<string, { info: McpTypeInfo; skill: string | null }>();
+  const dirs = new Map<string, string>();
   const folders = existsSync(typesDir) ? readdirSync(typesDir, { withFileTypes: true }).filter((d) => d.isDirectory()) : [];
   for (const folder of folders) {
     const dir = join(typesDir, folder.name);
@@ -71,6 +72,7 @@ export function readMcpTypes(typesDir: string, options: { pages?: boolean } = {}
     if (!isRecord(manifest)) continue;
     const id = typeof manifest.slug === 'string' ? manifest.slug : folder.name;
     const oa = isRecord(manifest.openArtifacts) ? manifest.openArtifacts : {};
+    dirs.set(id, dir);
     if (id === 'page' && options.pages && oa.style === 'page') {
       types.set(id, { skill: readSkill(dir, manifest), info: pageTypeInfo(manifest) });
       continue;
@@ -106,7 +108,32 @@ export function readMcpTypes(typesDir: string, options: { pages?: boolean } = {}
     list: () => list,
     get: (id) => types.get(id)?.info ?? null,
     skill: (id) => types.get(id)?.skill ?? null,
+    references: (id) => (types.has(id) ? referenceFiles(dirs.get(id)!) : []),
+    reference: (id, path) => (types.has(id) && referenceFiles(dirs.get(id)!).includes(path) ? readReference(dirs.get(id)!, path) : null),
   };
+}
+
+/** The text files of a type's `reference/` folder, as `reference/<name>`, sorted. */
+export function referenceFiles(dir: string): string[] {
+  try {
+    return readdirSync(join(dir, 'reference'), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && REFERENCE_TEXT.test(entry.name))
+      .map((entry) => `reference/${entry.name}`)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** The reference files a host serves to agents: text an agent reads. */
+const REFERENCE_TEXT = /^[^.].*\.(md|json|txt)$/i;
+
+function readReference(dir: string, path: string): string | null {
+  try {
+    return readFileSync(join(dir, path), 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 function readSkill(dir: string, manifest: Record<string, unknown>): string | null {

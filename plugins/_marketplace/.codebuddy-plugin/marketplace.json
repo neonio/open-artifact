@@ -1,0 +1,16 @@
+{
+  "name": "open-artifacts",
+  "owner": {
+    "name": "Jim Liu 宝玉"
+  },
+  "metadata": {
+    "description": "Open Artifacts: decks, design canvases, whiteboards, spreadsheets, dashboards, docs, animated films and free pages you comment on, with comments sent back to the agent."
+  },
+  "plugins": [
+    {
+      "name": "open-artifacts",
+      "source": "./workbuddy",
+      "description": "Decks, design canvases, whiteboards, spreadsheets, dashboards, docs, animated films and free pages you view, edit and comment on in one local page, with comments sent back to the agent."
+    }
+  ]
+}

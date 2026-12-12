@@ -1,6 +1,7 @@
 /**
- * Stand-ins for the command lines of Claude Code, Codex, GitHub Copilot CLI, Grok Build, Hermes Agent, Pi, OMP, Devin,
- * Orca and DeepSeek Harness, as far as their plugin commands go, and for `node` rendering a skill and `ps`: each writes
+ * Stand-ins for the command lines of Claude Code, Codex, GitHub Copilot CLI, Grok Build, WorkBuddy, Hermes Agent, Pi,
+ * OMP, Devin, Orca, DeepSeek Harness, Doubao's Dev CLI (`dbx`, also through `npx`) and Kimi Work (`kimi-daimon`), as far
+ * as their plugin commands go, and for `node` rendering a skill (and saying its version) and `ps`: each writes
  * its registry the way the real one does (the shapes and the exit codes measured on macOS where the app was there,
  * `packages/daemon/test/fixtures/agent-apps/`), under the home folder it is given, and nothing else.
  *
@@ -18,25 +19,47 @@
  *            marketplace remove exits 1 when the registered folder is gone
  *   grok     install of an installed name exits 1; update exits 0 and changes nothing; uninstall keeps the name in
  *            config.toml's enabled list
+ *   workbuddy  (the command line inside WorkBuddy) runs only with CODEBUDDY_FORCE_LITE_WB_BUNDLE=1 and
+ *            CODEBUDDY_CONFIG_DIR, and writes Claude Code's files there; marketplace add repoints a name already added
+ *            from another folder; install, update and uninstall exit 0 when run again (update installs the folder's
+ *            version); marketplace remove of a name not there exits 0 and prints "✘ Failed …"; signed out (a
+ *            `fake-signed-out` file in that folder) every plugin command prints WorkBuddy's sentence and exits 1 (the
+ *            real exit code is not measured)
  *   hermes   plugins enable|disable of a name with no folder in plugins/ exits 1; enable of one already on exits 0;
  *            config set writes plugins.entries (config.yaml, plus a JSON copy of the entries beside it)
  *   node     <launcher> skill install --command X --dir D: writes D/X/SKILL.md (generated-by: the version in the
- *            launcher's ../../vendor/runtime.json); a launcher that is not there exits 1
+ *            launcher's ../../vendor/runtime.json); a launcher that is not there exits 1; --version prints v22.18.0
  *   pi       install <source> replaces the settings.json entry of the same package; remove of one not listed exits 1
  *   omp      plugin install <name>@<version>; plugin uninstall of one not installed exits 1 (from its source, not run)
  *   devin    signed out (no ~/.config/devin/fake-signed-in) every plugins command exits 1 with Devin's sentence;
  *            signed in, what it installed is in fake-plugins.json (where the real one keeps it is not known)
- *   orca     not running (no orca-runtime.json) exits 1 with runtime_unavailable; an install exits 3 with
- *            approval_required and the fingerprint until run again with --approve <it> (then kept for updates)
+ *   orca     not running (no orca-runtime.json) a plugin command exits 1 with runtime_unavailable; status --json says
+ *            whether it runs; open --json writes orca-runtime.json (with fake-open-fails there, it exits 1 with
+ *            runtime_open_timeout); an install exits 3 with approval_required and the fingerprint until run again
+ *            with --approve <it> (then kept for updates)
  *   dsh      plugin --profile <p> add|remove <package>: the profile's package.json and node_modules; the desktop
  *            profile must exist; remove of a missing package exits 1
  *   dsh-cli  npm's dsh (`@deepseek-ai/dsh`) on PATH: as dsh, but it refuses the desktop profile, and without a pnpm on
  *            PATH it exits 127 and says so
+ *   dbx      Doubao's Dev CLI (1.0.1), its state in ~/.fake-dbx/state.json: auth status prints 已登录 or 尚未登录 (exit 0
+ *            both); auth login --begin prints the page, the code it shows and the command with a new device code;
+ *            --complete <it> signs in once the person approved it ({@link approveDbxSignIn}), else exits 1; list, pull,
+ *            upload and status as measured (signed out: exit 1); upload gives a new plugin an id and version 1.0.0,
+ *            and an existing one its next version; with ~/.fake-dbx/refuse, upload prints Doubao's refusal and exits 1
+ *   npx      `npx -y @doubao-dev/cli@1 <args>`: dbx with those args (anything else exits 1)
+ *   kimi-daimon  Kimi Work's command line (Kimi.app 3.2.31): runs only with a Node.js named (DAIMON_BUNDLE_NODE_BIN or
+ *            --node; else exits 127 with the launcher's sentence); `kimi-plugin register-personal <folder> --share-dir
+ *            <share> --json` writes <share>/daimon/plugin-market/personal/<name>.json (`sourcePath` the folder's real
+ *            path; again from another folder, it is replaced) and prints `{"ok": true, …}`; a folder without
+ *            kimi.plugin.json or its version, or a name installed with no registration (`kimi-plugin install`), prints
+ *            `{"ok": false, "error"}` (Kimi's Chinese sentence) and exits 1. Installing and updating are the person's
+ *            clicks in the app ({@link clickKimiInstall})
  *   ps       the lines of ~/.fake-ps
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, delimiter, join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, join, relative, resolve, sep } from 'node:path';
 
 const readJson = (file, fallback) => {
   try {
@@ -130,6 +153,69 @@ function claude(args, home, env) {
     if (s.enabledPlugins) delete s.enabledPlugins[a];
     writeJsonFile(settings, s);
     return ok();
+  }
+  return fail('unknown plugin command');
+}
+
+/**
+ * WorkBuddy's command line (CodeBuddy Code's, inside the app). Without CODEBUDDY_FORCE_LITE_WB_BUNDLE=1 the real one
+ * fails, and without CODEBUDDY_CONFIG_DIR it would use CodeBuddy Code's `~/.codebuddy`: the fake refuses both.
+ */
+function workbuddy(args, home, env) {
+  if (env.CODEBUDDY_FORCE_LITE_WB_BUNDLE !== '1') return fail('fake workbuddy: CODEBUDDY_FORCE_LITE_WB_BUNDLE=1 is not set, so the launcher fails');
+  const dir = env.CODEBUDDY_CONFIG_DIR;
+  if (!dir) return fail('fake workbuddy: CODEBUDDY_CONFIG_DIR is not set (the real one would use ~/.codebuddy, CodeBuddy Code’s folder)');
+  if (args[0] !== 'plugin') return fail('unknown command');
+  if (existsSync(join(dir, 'fake-signed-out'))) return fail('Authentication required. Please use /login command to sign in to your account');
+  const known = join(dir, 'plugins', 'known_marketplaces.json');
+  const installed = join(dir, 'plugins', 'installed_plugins.json');
+  const settings = join(dir, 'settings.json');
+  // It reads `.codebuddy-plugin/marketplace.json` first, then Claude Code's.
+  const catalog = (path) => marketOf(path, join('.codebuddy-plugin', 'marketplace.json')) ?? marketOf(path, join('.claude-plugin', 'marketplace.json'));
+  const [, sub, a, b] = args;
+  if (sub === 'marketplace' && a === 'add') {
+    const path = resolve(b);
+    const market = catalog(path);
+    if (!market) return fail(`✘ Failed to add marketplace: no marketplace in ${path}`);
+    const k = readJson(known, {});
+    k[market.name] = { manifestName: market.name, type: 'directory', source: { source: 'directory', path }, installLocation: path, description: market.metadata?.description ?? '', lastUpdated: now(), autoUpdate: false };
+    writeJsonFile(known, k);
+    return ok(`✔ Successfully added marketplace: ${market.name}`);
+  }
+  if (sub === 'marketplace' && a === 'remove') {
+    const k = readJson(known, {});
+    if (!k[b]) return ok(`✘ Failed to remove marketplace: Marketplace ${b} not found`);
+    delete k[b];
+    writeJsonFile(known, k);
+    return ok(`✔ Successfully removed marketplace: ${b}`);
+  }
+  if (sub === 'install' || sub === 'update') {
+    const [name, marketName] = split(a);
+    const path = readJson(known, {})[marketName]?.source?.path;
+    const market = path ? catalog(path) : null;
+    const from = market ? pluginSource(path, market, name) : null;
+    if (!from || !existsSync(from)) return fail(`✘ Failed to ${sub} plugin ${a}: not found in any marketplace`);
+    const reg = readJson(installed, { version: 2, plugins: {} });
+    if (sub === 'update' && !reg.plugins[a]) return fail(`✘ Failed to update plugin ${a}: not installed`);
+    const version = versionOf(from, join('.codebuddy-plugin', 'plugin.json')) ?? '0.0.0';
+    const installPath = join(dir, 'plugins', 'cache', marketName, name, version);
+    rmSync(installPath, { recursive: true, force: true });
+    cpSync(from, installPath, { recursive: true });
+    reg.plugins[a] = [{ scope: 'user', installPath, version, installedAt: reg.plugins[a]?.[0]?.installedAt ?? now(), lastUpdated: now() }];
+    writeJsonFile(installed, reg);
+    const s = readJson(settings, {});
+    s.enabledPlugins = { ...(s.enabledPlugins ?? {}), [a]: true };
+    writeJsonFile(settings, s);
+    return ok(`✔ Successfully ${sub === 'install' ? 'installed' : 'updated'} plugin: ${a}\nRun /reload-plugins to apply now, or start a new session`);
+  }
+  if (sub === 'uninstall') {
+    const reg = readJson(installed, { version: 2, plugins: {} });
+    delete reg.plugins[a];
+    writeJsonFile(installed, reg);
+    const s = readJson(settings, {});
+    if (s.enabledPlugins) delete s.enabledPlugins[a];
+    writeJsonFile(settings, s);
+    return ok(`✔ Successfully uninstalled plugin: ${a}`);
   }
   return fail('unknown plugin command');
 }
@@ -328,6 +414,7 @@ function hermes(args, home, env) {
 
 /** `node <launcher> skill install --command X --dir D --harness H`: the skill the launcher's runtime renders. */
 function node(args) {
+  if (args[0] === '--version') return ok('v22.18.0');
   const [script, group, sub, ...rest] = args;
   if (!script || !existsSync(script)) return fail(`Error: Cannot find module '${script}'`);
   if (group !== 'skill' || sub !== 'install') return fail('unknown command');
@@ -422,11 +509,27 @@ function devin(args, home) {
   return fail('unknown plugins command');
 }
 
-/** Orca: only while it runs (`orca-runtime.json`); a plugin that runs code needs `--approve <fingerprint>` once. */
+/**
+ * Orca: plugin commands only while it runs (`orca-runtime.json`); a plugin that runs code needs `--approve
+ * <fingerprint>` once. `status --json` says whether it runs, as the real one does either way; `open --json` starts it
+ * (writes `orca-runtime.json`), unless a `fake-open-fails` file is in its folder: then it times out as the real one does.
+ */
 function orca(args, home) {
   const dir = join(home, 'Library', 'Application Support', 'orca');
   const lockFile = join(dir, 'plugins', 'plugins.lock.json');
+  const runtime = join(dir, 'orca-runtime.json');
   const answer = (code, error) => ({ code, stdout: JSON.stringify({ id: 'local', ok: false, error, _meta: { runtimeId: null } }, null, 2), stderr: '' });
+  const status = () => {
+    const running = existsSync(runtime);
+    const result = { target: { kind: 'local' }, app: { running, pid: running ? 1 : null }, runtime: { state: running ? 'ready' : 'not_running', reachable: running, runtimeId: running ? 'runtime-1' : null }, graph: { state: running ? 'ready' : 'not_running' } };
+    return ok(JSON.stringify({ id: 'local-status', ok: true, result, _meta: { runtimeId: running ? 'runtime-1' : 'none' } }, null, 2));
+  };
+  if (args[0] === 'status') return status();
+  if (args[0] === 'open') {
+    if (existsSync(join(dir, 'fake-open-fails'))) return answer(1, { code: 'runtime_open_timeout', message: 'Timed out waiting for an Orca desktop window. The runtime may still be running headlessly.' });
+    writeJsonFile(runtime, { pid: 1 });
+    return status();
+  }
   if (args[0] !== 'plugin') return fail('unknown command');
   if (!existsSync(join(dir, 'orca-runtime.json'))) return answer(1, { code: 'runtime_unavailable', message: `Could not read Orca runtime metadata at ${join(dir, 'orca-runtime.json')}.` });
   const [, sub, target] = args;
@@ -505,7 +608,226 @@ function ps(_args, home) {
   return ok(existsSync(join(home, '.fake-ps')) ? readFileSync(join(home, '.fake-ps'), 'utf8').trim() : '');
 }
 
-const APPS = { claude, codex, copilot, grok, hermes, node, pi, omp, devin, orca, dsh, 'dsh-cli': dshCli, ps };
+// ---- Doubao's Dev CLI
+
+const dbxStateFile = (home) => join(home, '.fake-dbx', 'state.json');
+const dbxState = (home) => ({ signedIn: false, device: null, resources: {}, nextId: 490867206402, ...readJson(dbxStateFile(home), {}) });
+const saveDbx = (home, state) => writeJsonFile(dbxStateFile(home), state);
+const SIGNED_OUT_LIST = '尚未登录，请运行 dbx auth login 完成登录。';
+/** What `upload` leaves out, and `pull` writes besides the plugin's files. */
+const BINDING = new Set(['project.json', '.dbx', '.gitignore']);
+
+/** The files under `dir` (`/`-separated), base64, but what binds it to Doubao. */
+function filesOf(dir) {
+  const files = {};
+  const walk = (folder) => {
+    for (const name of readdirSync(folder)) {
+      const path = join(folder, name);
+      const rel = relative(dir, path).split(sep).join('/');
+      if (BINDING.has(rel.split('/')[0])) continue;
+      if (statSync(path).isDirectory()) walk(path);
+      else files[rel] = readFileSync(path).toString('base64');
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+/** The person approved the sign-in begun last (on Doubao's page). */
+export function approveDbxSignIn(home) {
+  const state = dbxState(home);
+  if (!state.device) throw new Error('no sign-in was begun');
+  state.device.approved = true;
+  saveDbx(home, state);
+  return state.device;
+}
+
+/** Signs the fake dbx in (or out). */
+export function setDbxSignedIn(home, signedIn = true) {
+  saveDbx(home, { ...dbxState(home), signedIn });
+}
+
+/** A personal plugin already in the person's Doubao account: its display name and its `plugin.json` (`name`, `version`). */
+export function addDbxPlugin(home, { displayName = 'Open Artifacts', name = 'open-artifacts', version = '1.0.2', pluginVersion = '0.24.0' } = {}) {
+  const state = dbxState(home);
+  const id = String(state.nextId++);
+  state.resources[id] = { display_name: displayName, version, files: { 'plugin.json': Buffer.from(JSON.stringify({ name, version: pluginVersion })).toString('base64'), 'skills/old/SKILL.md': Buffer.from('old').toString('base64') } };
+  saveDbx(home, state);
+  return id;
+}
+
+/** What the fake dbx holds (`signedIn`, `device`, `resources`). */
+export const readDbxState = (home) => dbxState(home);
+
+function dbx(args, home) {
+  const state = dbxState(home);
+  const flag = (name) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined);
+  const [group, sub] = args;
+  if (group === 'auth' && sub === 'status') return ok(state.signedIn ? '已登录\n用户：fake' : '尚未登录，请运行 dbx auth login');
+  if (group === 'auth' && sub === 'login' && args.includes('--begin')) {
+    const user = `${randomBytes(2).toString('hex').toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
+    state.device = { code: randomBytes(32).toString('hex'), user, approved: false };
+    saveDbx(home, state);
+    return ok(['请在浏览器中完成授权（600 秒内）', `授权地址：https://open.doubao.com/apps-plugin/oauth/device?user_code=${user}`, `用户验证码：${user}`, '完成授权后运行：', `  dbx auth login --complete ${state.device.code}`].join('\n'));
+  }
+  if (group === 'auth' && sub === 'login' && args.includes('--complete')) {
+    if (!state.device || flag('complete') !== state.device.code) return fail('设备码无效或已过期，请重新运行 dbx auth login --begin');
+    if (!state.device.approved) return fail('授权尚未完成');
+    saveDbx(home, { ...state, signedIn: true, device: null });
+    return ok('登录成功');
+  }
+  if (!state.signedIn) return fail(SIGNED_OUT_LIST);
+  if (group === 'list') {
+    const items = Object.entries(state.resources).map(([id, r]) => ({ id, display_name: r.display_name, type: 'plugin', source: 'personal' }));
+    return ok(JSON.stringify({ items }));
+  }
+  const cwd = flag('cwd');
+  if (group === 'pull') {
+    const id = flag('id');
+    const resource = state.resources[id];
+    if (!resource || !cwd) return fail(`资源 ${id} 不存在`);
+    for (const [rel, data] of Object.entries(resource.files)) {
+      const file = join(cwd, ...rel.split('/'));
+      mkdirSync(resolve(file, '..'), { recursive: true });
+      writeFileSync(file, Buffer.from(data, 'base64'));
+    }
+    writeJsonFile(join(cwd, 'project.json'), { publicationType: 'PERSONAL', resourceType: 'plugin', resourceId: id });
+    writeJsonFile(join(cwd, '.dbx', 'state.json'), { resourceId: id, baseVersion: resource.version });
+    writeFileSync(join(cwd, '.gitignore'), '.dbx/\n');
+    return ok(`已拉取资源 ${id}，版本 ${resource.version}。`);
+  }
+  if (group === 'upload') {
+    const project = readJson(join(cwd ?? '', 'project.json'), null);
+    if (!project || project.publicationType !== 'PERSONAL' || project.resourceType !== 'plugin') return fail('project.json 无效');
+    if (existsSync(join(home, '.fake-dbx', 'refuse'))) return { code: 1, stdout: '保存个人插件', stderr: '个人插件包未通过平台检查，未保存新版本。\n- skills/open-artifacts/SKILL.md: description 过长' };
+    const files = filesOf(cwd);
+    const manifest = JSON.parse(Buffer.from(files['plugin.json'] ?? '', 'base64').toString('utf8') || 'null');
+    if (!manifest?.name) return fail('plugin.json 缺少 name');
+    let id = project.resourceId;
+    let version = '1.0.0';
+    if (id && state.resources[id]) {
+      const [major, minor, patch] = state.resources[id].version.split('.').map(Number);
+      version = `${major}.${minor}.${patch + 1}`;
+    } else {
+      id = String(state.nextId++);
+    }
+    state.resources[id] = { display_name: manifest.name === 'open-artifacts' ? 'Open Artifacts' : manifest.name, version, files };
+    saveDbx(home, state);
+    writeJsonFile(join(cwd, 'project.json'), { ...project, resourceId: id });
+    writeJsonFile(join(cwd, '.dbx', 'state.json'), { resourceId: id, baseVersion: version });
+    return ok(`保存个人插件\n已保存个人插件 ${manifest.name}，资源 ID：${id}，版本：${version}`);
+  }
+  if (group === 'status') {
+    const project = readJson(join(cwd ?? '', 'project.json'), {});
+    const bound = readJson(join(cwd ?? '', '.dbx', 'state.json'), null);
+    const resource = state.resources[project.resourceId];
+    return ok(JSON.stringify({ bound: !!(bound && resource), resourceType: 'plugin', resourceId: project.resourceId ?? null, baseVersion: bound?.baseVersion ?? null, remoteVersion: resource?.version ?? null, localDirty: false }));
+  }
+  return fail(`unknown command ${args.join(' ')}`);
+}
+
+/** npx running Doubao's Dev CLI. */
+function npx(args, home, env) {
+  if (args[0] !== '-y' || args[1] !== '@doubao-dev/cli@1') return fail(`npx: not a fake for ${args.join(' ')}`);
+  return dbx(args.slice(2), home, env);
+}
+
+// ---- Kimi Work
+
+const kimiMarket = (share, id) => join(share, 'daimon', 'plugin-market', 'personal', `${id}.json`);
+const kimiInstalledFile = (share) => join(share, 'daimon', 'runtime', 'kimi-code', 'home', 'plugins', 'installed.json');
+const realOf = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/**
+ * What the person's click on + (Install) or Update in Kimi Work's Plugins → Personal does: the registered folder of
+ * `id` copied whole into Kimi's plugins and listed in its `installed.json` (the version it then runs). Returns the copy.
+ */
+export function clickKimiInstall(share, id = 'open-artifacts') {
+  const entry = readJson(kimiMarket(share, id), null);
+  if (!entry?.sourcePath) throw new Error(`${id} is not registered in ${share}`);
+  const root = join(share, 'daimon', 'runtime', 'kimi-code', 'home', 'plugins', 'managed', id);
+  rmSync(root, { recursive: true, force: true });
+  cpSync(entry.sourcePath, root, { recursive: true });
+  const installed = readJson(kimiInstalledFile(share), { version: 1, plugins: [] });
+  const had = installed.plugins.find((plugin) => plugin.id === id);
+  const at = now();
+  installed.plugins = [
+    ...installed.plugins.filter((plugin) => plugin.id !== id),
+    { id, root, source: 'local-path', origin: 'custom', enabled: true, installedAt: had?.installedAt ?? at, updatedAt: at, originalSource: entry.sourcePath },
+  ];
+  writeJsonFile(kimiInstalledFile(share), installed);
+  return root;
+}
+
+/** `kimi-plugin install <folder>`: installed with no registration, as plugin-builder or a GitHub link leaves it. */
+export function installKimiDirectly(share, folder, id = 'open-artifacts') {
+  const root = join(share, 'daimon', 'runtime', 'kimi-code', 'home', 'plugins', 'managed', id);
+  rmSync(root, { recursive: true, force: true });
+  cpSync(folder, root, { recursive: true });
+  const installed = readJson(kimiInstalledFile(share), { version: 1, plugins: [] });
+  installed.plugins = [...installed.plugins.filter((plugin) => plugin.id !== id), { id, root, source: 'local-path', origin: 'custom', enabled: true, installedAt: now(), updatedAt: now(), originalSource: realOf(folder) }];
+  writeJsonFile(kimiInstalledFile(share), installed);
+  return root;
+}
+
+function kimiDaimon(args, home, env) {
+  let rest = args;
+  let node = env.DAIMON_BUNDLE_NODE_BIN || env.DAIMON_NODE_BIN || '';
+  if (rest[0] === '--node' || rest[0] === '--node-bin') {
+    node = rest[1] ?? '';
+    rest = rest.slice(2);
+  }
+  if (!node) return fail('Daimon bundle requires Node v24.15.0. Pass --node <path> or set DAIMON_BUNDLE_NODE_BIN.', 127);
+  const flag = (name) => (rest.includes(`--${name}`) ? rest[rest.indexOf(`--${name}`) + 1] : undefined);
+  const [group, sub, source] = rest;
+  const share = flag('share-dir');
+  if (group !== 'kimi-plugin' || sub !== 'register-personal' || !source || !share || !rest.includes('--json')) return fail(`fake kimi-daimon: not a fake for ${rest.join(' ')}`, 64);
+  const refuse = (error) => ({ code: 1, stdout: JSON.stringify({ ok: false, error }, null, 2), stderr: `${now()} ERROR standalone-runtime ${error}` });
+  const manifest = readJson(join(source, 'kimi.plugin.json'), null);
+  if (!manifest) return refuse('manifest 校验未通过：No manifest at kimi.plugin.json or .kimi-plugin[本地路径]。');
+  if (!manifest.version) return refuse('manifest 缺少 version。市场依赖版本号检测更新');
+  const id = manifest.name;
+  const installed = readJson(kimiInstalledFile(share), { version: 1, plugins: [] }).plugins.find((plugin) => plugin.id === id);
+  const had = readJson(kimiMarket(share, id), null);
+  if (installed && !had) return refuse(`插件「${id}」已通过其他来源安装。为避免覆盖，请先卸载已有同名插件后重试。`);
+  const path = realOf(source);
+  const itf = manifest.interface ?? {};
+  const at = now();
+  writeJsonFile(kimiMarket(share, id), {
+    schemaVersion: 1,
+    id,
+    market: 'personal',
+    sourcePath: path,
+    approvedWorkspaceRoot: path,
+    displayName: itf.displayName ?? id,
+    pluginVersion: manifest.version,
+    description: manifest.description ?? '',
+    developerName: itf.developerName ?? '',
+    defaultLocale: itf.defaultLocale ?? 'en-US',
+    skillNames: [id],
+    mcpServerNames: Object.keys(manifest.mcpServers ?? {}),
+    agentNames: [],
+    hookEvents: [...new Set((manifest.hooks ?? []).map((hook) => hook.event))].sort(),
+    commandNames: [],
+    sessionStartSkill: null,
+    hasSystemPrompt: false,
+    registeredBy: 'cli',
+    registeredAt: had?.registeredAt ?? at,
+    updatedAt: at,
+  });
+  const runs = installed ? versionOf(installed.root, 'kimi.plugin.json') : null;
+  const status = !installed ? 'not_installed' : runs === manifest.version ? 'installed' : 'updatable';
+  const actions = status === 'not_installed' ? ['installPlugin', 'purgePlugin'] : status === 'updatable' ? ['updatePlugin', 'uninstallPlugin'] : ['uninstallPlugin'];
+  return ok(JSON.stringify({ ok: true, link: `kimi-work://plugin?id=${id}`, id, market: 'personal', displayName: itf.displayName ?? id, sourceVersion: manifest.version, status, health: 'ok', actions }, null, 2));
+}
+
+const APPS = { claude, codex, copilot, grok, workbuddy, hermes, node, pi, omp, devin, orca, dsh, 'dsh-cli': dshCli, dbx, npx, ps, 'kimi-daimon': kimiDaimon };
 
 /** Runs app `app`'s fake command line with `args` against the home folder `home`. */
 export function fakeAgentApp({ app, args, home, env = {} }) {

@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${MINIMAX_PLUGIN_ROOT}/skills/open-artifacts/scripts/open-artifacts.mjs\" hook SessionStart --harness minimax",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${MINIMAX_PLUGIN_ROOT}/skills/open-artifacts/scripts/open-artifacts.mjs\" hook UserPromptSubmit --harness minimax",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${MINIMAX_PLUGIN_ROOT}/skills/open-artifacts/scripts/open-artifacts.mjs\" hook Stop --harness minimax",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

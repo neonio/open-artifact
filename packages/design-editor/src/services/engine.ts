@@ -39,6 +39,11 @@ import { cameraDriver, viewportSize } from './viewport.ts';
 import { rememberPictureSize } from './picture-sizes.ts';
 import { elementGroupsOf, selectedBoardsOf, selectedNotesOf, selectionFrom } from '../lib/selection.ts';
 
+/** Wheel zoom per delta unit (px): one wheel event zooms by exp(-deltaY × this), as the whiteboard and slides do. */
+export const WHEEL_ZOOM_SPEED = 0.01;
+/** The largest zoom one wheel event applies (zooming out, its inverse): a mouse notch is one step. */
+export const WHEEL_ZOOM_MAX = 1.25;
+
 /** `?open_artifacts_engine=off`: the DOM canvas, for comparing in benchmarks and as a way out. */
 export const engineEnabled = (() => {
   try {
@@ -221,9 +226,9 @@ export async function startEngine(canvas: HTMLCanvasElement, surface: HTMLElemen
     // Every frame: layers in the DOM follow the camera in the frame it is drawn.
     cameraEventMs: 0,
     settleMs: 150,
-    zoomSpeed: 0.0025,
-    // The DOM canvas zoomed by exp(-deltaY × 0.0025) per event, unlimited.
-    wheelZoomMax: Infinity,
+    // A trackpad pinch (Ctrl+wheel) follows the fingers; a mouse notch zooms one step.
+    zoomSpeed: WHEEL_ZOOM_SPEED,
+    wheelZoomMax: WHEEL_ZOOM_MAX,
     // "Scroll to zoom": a plain wheel zooms too.
     wheelZoom: wheelZooms(),
     hitTolerance: 6,

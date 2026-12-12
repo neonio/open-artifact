@@ -1,0 +1,40 @@
+{
+  "name": "open-artifacts",
+  "version": "0.26.3",
+  "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as local files that open in one page where you view, edit and comment. /open-artifacts <type> <what to make>. Comments you send from the page come back to Kimi.",
+  "keywords": ["artifacts", "slides", "design", "whiteboard", "page", "sheets", "spreadsheet", "data", "dashboard", "docs", "document", "motion", "animation", "video", "mcp"],
+  "author": { "name": "Open Artifacts" },
+  "homepage": "https://github.com/openartifactsai/open-artifacts",
+  "license": "Apache-2.0",
+  "interface": {
+    "displayName": "Open Artifacts",
+    "shortDescription": "Slide decks, designs, whiteboards, dashboards, docs and animations as live pages you edit and comment on.",
+    "longDescription": "Kimi makes slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, short animated films, design systems and free HTML pages on your computer. Each one is a folder of files that opens as a live page, where you view, edit, comment and export; the comments you send from the page come back to Kimi, which carries on from them.",
+    "developerName": "Open Artifacts",
+    "websiteURL": "https://github.com/openartifactsai/open-artifacts",
+    "category": "PRODUCTIVITY",
+    "hostKind": "local",
+    "platforms": ["macos", "windows", "linux"],
+    "defaultLocale": "en-US",
+    "locales": "./locales/",
+    "tryPrompts": [
+      "Make a 6-slide deck with Open Artifacts that explains how our product works",
+      "Use Open Artifacts to sketch three landing page options for a coffee shop",
+      "Turn this CSV into an Open Artifacts dashboard"
+    ],
+    "mcpOverrides": {
+      "open-artifacts": { "displayName": "Open Artifacts", "description": "Make, open and change artifacts, and read the comments sent from their pages." }
+    },
+    "skillOverrides": {
+      "open-artifacts": { "displayName": "Open Artifacts", "description": "Make a slide deck, design, whiteboard, dashboard, doc or animation as a live page: /open-artifacts <type> <what to make>." }
+    }
+  },
+  "mcpServers": {
+    "open-artifacts": { "command": "node", "args": ["./scripts/open-artifacts.mjs", "mcp", "--harness", "kimi"] }
+  },
+  "hooks": [
+    { "event": "SessionStart", "command": "node scripts/open-artifacts.mjs hook SessionStart --harness kimi", "timeout": 30 },
+    { "event": "UserPromptSubmit", "command": "node scripts/open-artifacts.mjs hook UserPromptSubmit --harness kimi", "timeout": 30 },
+    { "event": "Stop", "command": "node scripts/open-artifacts.mjs hook Stop --harness kimi", "timeout": 30 }
+  ]
+}

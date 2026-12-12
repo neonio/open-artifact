@@ -87,7 +87,10 @@ export type WebShareErrorCode =
   | 'invalid_manifest'
   /** 422: the artifact's type cannot be shared yet; `error.types` lists the ones that can. */
   | 'unsupported_type'
-  /** 409: this runtime is newer than every deployed viewer; `error.viewers` lists them. Try later. */
+  /**
+   * 409: no deployed viewer can show this runtime (the service lists none, or this runtime changed what a viewer must
+   * read since its newest one); `error.viewers` lists them. Try later.
+   */
   | 'viewer_too_new'
   /** 413: a share, a file or the file count is over a limit; `error.limit` and `error.value` say which. */
   | 'too_large'
@@ -506,12 +509,14 @@ export function compareRuntimeVersions(a: string, b: string): number {
 }
 
 /**
- * The viewer a revision made by `runtime` is shown with: the lowest of `viewers` that is at least `runtime`, or `null`
- * when every one is older (the service then answers `viewer_too_new`).
+ * The viewer a revision made by `runtime` is shown with: the lowest of `viewers` that is at least `runtime`; when every
+ * one is older (a release the service has no viewer of yet), the newest of them, as a release keeps what an earlier
+ * viewer reads. `null` only when the service lists none. The service has the last word: it answers `viewer_too_new`
+ * for a runtime it knows its viewers cannot show.
  */
 export function webShareViewerFor(runtime: string, viewers: readonly string[]): string | null {
-  const fit = viewers.filter((v) => compareRuntimeVersions(v, runtime) >= 0).sort(compareRuntimeVersions);
-  return fit[0] ?? null;
+  const sorted = [...viewers].sort(compareRuntimeVersions);
+  return sorted.find((v) => compareRuntimeVersions(v, runtime) >= 0) ?? sorted[sorted.length - 1] ?? null;
 }
 
 // ---- what the daemon keeps --------------------------------------------------------------------------------------------

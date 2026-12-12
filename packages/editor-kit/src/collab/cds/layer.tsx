@@ -170,8 +170,10 @@ export function CommentsLayer({ className, style, inline = false, onEscape, chil
           <BaseTooltip.Provider>{children}</BaseTooltip.Provider>
         </InLayerContext.Provider>
       </CdsRootContext.Provider>
-      {/* Menus and tooltips: over everything the layer draws (the All comments panel is z-index 40). */}
-      <div ref={setPortal} data-layer-portal="" style={{ position: 'relative', zIndex: 60 }} />
+      {/* Menus and tooltips: over everything the layer draws (the All comments panel is z-index 40). Pressable even in a
+          layer laid over the page with pointer-events: none (pins, popovers), which the shadow root's content inherits:
+          a menu item would let the press through to the card under it. The portal itself has no height. */}
+      <div ref={setPortal} data-layer-portal="" style={{ position: 'relative', zIndex: 60, pointerEvents: 'auto' }} />
     </div>
   );
 

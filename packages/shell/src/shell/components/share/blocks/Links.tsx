@@ -59,7 +59,7 @@ export function LinkRow({ role, view, change, copy }: { role: ShareRole; view: S
       {link.on ? (
         <CopyButton which={role} url={url} {...(copy ? { onCopy: () => copy(role, url) } : {})} />
       ) : (
-        <Button size="lg" variant="ghost" className={PILL} onClick={() => void change({ links: { [role]: true } })}>
+        <Button size="lg" variant="soft" className={PILL} onClick={() => void change({ links: { [role]: true } })}>
           {t('turnOn')}
         </Button>
       )}

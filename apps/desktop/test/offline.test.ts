@@ -226,7 +226,7 @@ describe('offline: each type works with no network', () => {
       const downloads = join(profile.home, 'Downloads');
       const files = () => (existsSync(downloads) ? readdirSync(downloads) : []);
       const before = files();
-      const row = 'PowerPoint · PowerPoint, current fonts';
+      const row = 'PowerPoint · Current fonts';
       await view.clickOn(buttonNamed('Artifact options'));
       await view.clickOn(buttonNamed('Export'));
       await view.clickOn(`document.querySelector('[data-export-row="${row}"]:not([disabled])')`, { timeoutMs: 15_000 });

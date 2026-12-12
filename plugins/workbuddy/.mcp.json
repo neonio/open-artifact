@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "open-artifacts": {
+      "command": "node",
+      "args": ["${CODEBUDDY_PLUGIN_ROOT}/scripts/open-artifacts.mjs", "mcp", "--harness", "workbuddy"],
+      "env": { "OPEN_ARTIFACTS_PLUGIN_REMOTE": "${user_config.remote}" }
+    }
+  }
+}

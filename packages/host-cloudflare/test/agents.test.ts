@@ -34,7 +34,13 @@ function buildTable(): TypeEntry[] {
     } catch {
       skill = null;
     }
-    entries.push({ id, title: TYPES[id].title, manifest, skill });
+    // Its reference files, as `referencesOf` of the build reads them.
+    const references: Record<string, string> = {};
+    const reference = join(typesDir, folder.name, 'reference');
+    for (const entry of existsSync(reference) ? readdirSync(reference, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name)) : []) {
+      if (entry.isFile() && /^[^.].*\.(md|json|txt)$/i.test(entry.name)) references[`reference/${entry.name}`] = readFileSync(join(reference, entry.name), 'utf8');
+    }
+    entries.push({ id, title: TYPES[id].title, manifest, skill, references });
   }
   return entries;
 }
@@ -47,7 +53,15 @@ test('the MCP type list from the build table is what the Node host reads from ar
   for (const info of node.list()) {
     assert.equal(worker.skill(info.id), node.skill(info.id), info.id);
     assert.deepEqual(worker.get(info.id), node.get(info.id), info.id);
+    // The reference files an agent reads one at a time (`read {type_url, path}`): the same names and text.
+    assert.deepEqual(worker.references!(info.id), node.references!(info.id), info.id);
+    for (const path of node.references!(info.id)) assert.equal(worker.reference!(info.id, path), node.reference!(info.id, path), `${info.id} ${path}`);
+    assert.equal(worker.reference!(info.id, 'reference/no-such-file.md'), null);
+    assert.equal(node.reference!(info.id, 'reference/no-such-file.md'), null);
   }
+  assert.ok(node.references!('whiteboard').includes('reference/elements.md'));
+  assert.match(node.reference!('whiteboard', 'reference/elements.md')!, /^# Every element/);
+  assert.equal(node.reference!('whiteboard', 'reference/../SKILL.md'), null);
   assert.equal(worker.get('nope'), null);
 });
 

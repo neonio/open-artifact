@@ -1,8 +1,8 @@
 /**
  * Importing an artifact from its link: which pasted or dropped text is such a link (the link of an artifact shared to
- * the web, from its page's Make a copy or the page's own address, or the link of a design canvas shared on claude.ai),
- * and what the page says when a copy fails, by the daemon's error code. No DOM or React here, so the tests run it in
- * Node.
+ * the web, from its page's Make a copy or the page's own address, or the link of an artifact shared on claude.ai: a
+ * design canvas, a slide deck, a design system or a page is copied), and what the page says when a copy fails, by the
+ * daemon's error code. No DOM or React here, so the tests run it in Node.
  */
 import { importLinkKind } from '@openartifactsai/protocol';
 import type { Key, Translate } from './i18n.ts';
@@ -13,8 +13,8 @@ const MAX_LINK = 2048;
 
 /**
  * The link in pasted or dropped text, trimmed, when the daemon copies from such a link (`importLinkKind`): an artifact's
- * shared to the web, or a claude.ai artifact's (only a design canvas is copied; the daemon says so for another kind).
- * Null otherwise.
+ * shared to the web, or a claude.ai artifact's (a design canvas, a slide deck, a design system or a page is copied; the
+ * daemon refuses another kind, `unsupported`). Null otherwise.
  */
 export function sharedLinkIn(text: string | null | undefined): string | null {
   const link = typeof text === 'string' ? text.trim() : '';
@@ -68,7 +68,11 @@ const FAILURES: Record<string, Key> = {
   type_missing: 'importLink.typeMissing',
 };
 
-/** The words for a code that means something else for a claude.ai link: its sharing, and the kinds a copy takes. */
+/**
+ * The words for a code that means something else for a claude.ai link: its sharing, and the kinds a copy takes. The
+ * daemon's refusal of another kind says which it is only in its message, which the page's hosts pass on unlocalized,
+ * so `importLink.unsupported` says how to bring over each kind that stays on claude.ai.
+ */
 const CLAUDE_FAILURES: Record<string, Key> = {
   not_found: 'importLink.claudeNotFound',
   unsupported: 'importLink.unsupported',

@@ -23,8 +23,11 @@
  *     artifact-types/<id>/                         the built-in types, each scripts/cli.mjs running type-server/
  *                                                  (scripts/vendor-types.mjs)
  *     agent-plugins/<name>/                        the agent apps' plugins without the skill (their wrappers), which the
- *                                                  `agents` command assembles with this folder into a whole plugin, and
- *     agent-plugins/marketplace/                   the marketplace files (scripts/plugin-wrappers.mjs)
+ *                                                  `agents` command assembles with this folder into a whole plugin
+ *                                                  (agent-plugins/doubao/ and minimax/ are whole: they carry a light
+ *                                                  skill of their own; the build fails when minimax/ is not a plugin
+ *                                                  MiniMax Code loads, packages/daemon/src/minimax-package.ts),
+ *     agent-plugins/marketplace/                   and the marketplace files (scripts/plugin-wrappers.mjs)
  *
  * Run `node scripts/build.mjs` first (the Shell, frame-host and the type server come from it); missing or incomplete
  * build outputs fail the build so skills and plugins never ship with missing editors.
@@ -36,6 +39,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { localSkill } from '../packages/harness-kit/src/skill.ts';
+import { miniMaxPluginProblems } from '../packages/daemon/src/minimax-package.ts';
 import { renderSkill, renderedSkillFile } from '../packages/protocol/src/skill.ts';
 import { PROTOCOL_MAX, PROTOCOL_MIN } from '../packages/protocol/src/harness.ts';
 import { writeLegacyBundle } from './legacy-runtime.mjs';
@@ -119,6 +123,9 @@ function main() {
   vendorTypes({ repo, vendor, types: TYPES, warn, log });
   // The plugins' own files, the same as dist/plugins/ has them, for the `agents` command to assemble plugins from.
   writeAgentPlugins({ repo, vendor });
+  // The plugin `agents install minimax` copies as it is: MiniMax Code loads it only within its limits.
+  const problems = miniMaxPluginProblems(join(vendor, 'agent-plugins', 'minimax'));
+  if (problems.length) throw new Error(`open-artifacts skill build: vendor/agent-plugins/minimax is not a plugin MiniMax Code loads:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   log('vendor/agent-plugins/');
   assertSkillVendorComplete(skill, { repo, types: TYPES, label: 'open-artifacts skill build' });
   log('vendor/');

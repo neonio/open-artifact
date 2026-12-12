@@ -7,7 +7,7 @@
 
 import { Check, Link } from 'lucide-react';
 import { type ReactNode } from 'react';
-import { Button, SwitchInput, cn } from '@openartifactsai/ui';
+import { Button, SwitchInput } from '@openartifactsai/ui';
 import { PILL } from '../../../components/CloudShare.tsx';
 import { t } from '../../../lib/i18n.ts';
 import type { Said } from '../../../lib/publish.ts';
@@ -51,9 +51,10 @@ export function CopyButton({ which, url, onCopy }: { which: string; url: string;
   return (
     <Button
       size="lg"
-      variant="ghost"
+      variant="soft"
       icon={copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
-      className={cn(PILL, copied && 'text-success')}
+      className={PILL}
+      tone={copied ? 'success' : undefined}
       disabled={!url}
       onClick={() => (onCopy ? onCopy() : void copyShareLink(which, url))}
     >

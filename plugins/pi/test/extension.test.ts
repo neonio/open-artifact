@@ -150,18 +150,25 @@ describe('pi-open-artifacts', () => {
   });
 
   it('waits for a slow call with no deadline of its own, and stops waiting on Esc', async () => {
-    let finish!: (result: ToolCallResult) => void;
+    let finish: ((result: ToolCallResult) => void) | undefined;
     const { pi } = await started({ onToolCall: () => new Promise<ToolCallResult>((done) => (finish = done)) });
+    // The call reaches the daemon (a slow computer takes more than a few milliseconds to send it).
+    const reached = async (): Promise<(result: ToolCallResult) => void> => {
+      while (!finish) await new Promise((done) => setTimeout(done, 10));
+      return finish;
+    };
     const abort = new AbortController();
     const call = callTool(pi, 'Artifact', { action: 'export' }, abort.signal);
-    await new Promise((done) => setTimeout(done, 50));
+    const first = await reached();
     abort.abort();
     await assert.rejects(call, /Cancelled/);
-    finish({ ok: true });
+    first({ ok: true });
 
+    finish = undefined;
     const slow = callTool(pi, 'Artifact', { action: 'export' });
+    const second = await reached();
     await new Promise((done) => setTimeout(done, 50));
-    finish({ ok: true });
+    second({ ok: true });
     assert.deepEqual((await slow).details, { ok: true });
   });
 

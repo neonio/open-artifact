@@ -18,7 +18,8 @@ import type { TestProfile } from './lib/env.ts';
  * this app with a plugin to move says so once in the notice, whose button opens the page (in Chinese); the sidebar's
  * Agent plugins has a dot.
  *
- * While one row installs, the others can be clicked, and each result shows under its own row. With fake command lines
+ * While one row installs, the others can be clicked, and each result shows under its own row. Update all (plain, off while
+ * every plugin is up to date, the version it goes to said beside it) brings two older plugins up to date together. With fake command lines
  * (`e2e/lib/fake-agent-bin.mjs`), Pi installs with one click, and on macOS Orca's request for approval is a question
  * whose Approve runs it again with the fingerprint.
  *
@@ -513,6 +514,43 @@ describe('Agent plugins', () => {
     // Both results stay, each under its own row; no request was refused.
     assert.ok(await ui.waitFor(`!!document.querySelector(${js(`${ui.under(ui.row('antigravity'))} [data-testid=agents-result][data-ok=true]`)}) && !!document.querySelector(${js(`${ui.under(folder)} [data-testid=agents-result][data-ok=true]`)})`), 'a result is missing');
     assert.equal(await ui.run<boolean>(`!!document.querySelector('[data-testid=agents-request-error]')`), false);
+  });
+
+  it('Update all is off while every plugin is up to date, with the version beside it; older plugins are brought up to date together', T, async () => {
+    const button = '[data-testid=agents-apps-update-all]';
+    const hint = '[data-testid=agents-apps-hint]';
+    const disabled = () => ui.run<boolean>(`document.querySelector(${js(button)}).disabled`);
+    await ui.idle();
+    assert.equal(await ui.state('cursor'), 'current');
+    assert.equal(await ui.state('antigravity'), 'current');
+    // Everything is up to date: the button is there, plain, and off; the version is said beside it, not on it.
+    assert.equal(await ui.text(button), 'Update all');
+    assert.equal(await disabled(), true);
+    assert.equal(await ui.run(`document.querySelector(${js(button)}).dataset.variant`), 'default');
+    assert.equal(await ui.text(hint), `All up to date, ${VERSION}`);
+    // Two older plugins: the manifest and the runtime of the skill in each say 0.0.1.
+    const folders = [join(profile.home, '.cursor', 'plugins', 'local', 'open-artifacts'), join(profile.home, '.gemini', 'config', 'plugins', 'open-artifacts')];
+    const manifests = [join(folders[0], '.cursor-plugin', 'plugin.json'), join(folders[1], 'plugin.json')];
+    const runtimes = folders.map((folder) => join(folder, 'skills', 'open-artifacts', 'vendor', 'runtime.json'));
+    const versionOf = (file: string) => (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
+    for (const file of [...manifests, ...runtimes]) writeFileSync(file, js({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), version: '0.0.1' }));
+    assert.equal(await ui.click('[data-testid=agents-redetect]'), true);
+    assert.ok(await ui.waitFor(`document.querySelector(${js(ui.row('cursor'))})?.dataset.state === 'outdated' && document.querySelector(${js(ui.row('antigravity'))})?.dataset.state === 'outdated'`));
+    await ui.idle();
+    assert.equal(await disabled(), false);
+    assert.equal(await ui.text(button), 'Update all');
+    assert.equal(await ui.run(`document.querySelector(${js(button)}).dataset.variant`), 'default', 'Update all is not a main button');
+    assert.equal(await ui.text(hint), `2 to update → ${VERSION}`);
+    assert.equal(await ui.run(`document.querySelector(${js(button)}).title`), `Update 2 plugins to ${VERSION}`);
+    assert.equal(await ui.click(button), true);
+    assert.ok(await ui.waitFor(`document.querySelector(${js(ui.row('cursor'))})?.dataset.state === 'current' && document.querySelector(${js(ui.row('antigravity'))})?.dataset.state === 'current'`), (await ui.text('[data-testid=agents-list]')) ?? '');
+    assert.deepEqual([...manifests, ...runtimes].map(versionOf), [VERSION, VERSION, VERSION, VERSION]);
+    // How it went, together, under the group; the button is off again.
+    assert.ok(await ui.waitFor(`!!document.querySelector('[data-testid=agents-batch][data-ok=true]')`), 'no result for the queue');
+    assert.equal(await ui.text('[data-testid=agents-batch] .agents-result-head .oa-set-note'), 'Updated 2 of 2 plugins.');
+    assert.equal(await ui.run<number>(`document.querySelectorAll('[data-testid=agents-batch-item][data-ok=true]').length`), 2);
+    assert.ok(await ui.waitFor(`document.querySelector(${js(button)}).disabled`));
+    assert.equal(await ui.text(hint), `All up to date, ${VERSION}`);
   });
 });
 

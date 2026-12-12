@@ -5,7 +5,7 @@
  *
  * Checked in order:
  * 1. Direct fields on the hook's stdin JSON (`last_assistant_message`, `lastAssistantMessage`, `assistant_message`,
- *    `assistantMessage`, `response`).
+ *    `assistantMessage`, `response`, and Kimi Work's `response_text`).
  * 2. The tail of `transcriptPath` / `transcript_path` (JSONL), bounded to the latest turn so an interrupted or empty
  *    turn never echoes an earlier turn's answer:
  *    - Antigravity (`source: "MODEL"`, `type: "PLANNER_RESPONSE"`, `content`);
@@ -32,6 +32,7 @@ const DIRECT_REPLY_FIELDS = [
   'assistant_message',
   'assistantMessage',
   'response',
+  'response_text',
 ] as const;
 
 /** Cleans and clamps a reply string to {@link HOOK_REPLY_MAX_BYTES} UTF-8 bytes; `null` when empty. */

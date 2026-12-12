@@ -88,3 +88,16 @@ export function sessionKey(
   if (ref.workspace) return `${ref.harness ?? 'unknown'}:ws:${hashWorkspace(ref.workspace)}`;
   return null;
 }
+
+/**
+ * A path the agent gave for a type's reference file (`Artifact {action: "read", type_url, path}`), as
+ * `reference/<...>` with forward slashes; null for anything else (another folder of the type, a path that climbs out,
+ * an absolute path). A type's instructions name these files for the work each is for.
+ */
+export function typeReferencePath(path: unknown): string | null {
+  if (typeof path !== 'string') return null;
+  const parts = path.trim().replace(/\\/g, '/').replace(/^\.\//, '').split('/');
+  if (parts.length < 2 || parts[0] !== 'reference') return null;
+  if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))) return null;
+  return parts.join('/');
+}

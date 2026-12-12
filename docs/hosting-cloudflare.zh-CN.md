@@ -503,14 +503,22 @@ await (await fetch('/api/open-artifacts.admin.link-tokens.revoke', { method: 'PO
 
 登录方式和 Node 版一样（[hosting-server.zh-CN.md](hosting-server.zh-CN.md#登录方式)），回调地址在应用源上：OIDC 服务填
 `https://open-artifacts.<your-subdomain>.workers.dev/auth/oidc:<id>/callback`，GitHub 填 `.../auth/github/callback`。`OA_AUTH` 里有客户端密钥，用
-`wrangler secret put OA_AUTH` 设置。
+`wrangler secret put OA_AUTH` 设置。在这里跑过：`wrangler dev` 下对 127.0.0.1 上的签发方完成一次 OIDC 登录
+（`e2e/cloudflare-sign-in.test.mjs`）。在一个 Cloudflare 账号上跑过（2026-12-08）：对一个测试签发方完成 OIDC 登录；
+Google 登录的第一步（读取 Google 的 discovery 文档）；GitHub 换 token 的请求（用的是编造的客户端，GitHub 拒绝了）。没有用
+真实的 Google 或 GitHub 应用跑过。签发方本身是同一账号 `workers.dev` 上的 Worker 时，站点连不上它（Cloudflare 回
+404），除非站点的 `compatibility_flags` 加上 `global_fetch_strictly_public`。
 
 **Cloudflare Access** 也可以负责登录：在 `OA_AUTH` 里写
 `{"kind":"cloudflare-access","teamDomain":"https://<team>.cloudflareaccess.com","aud":"<application AUD tag>"}`。站点在
 每个请求上检查 `Cf-Access-Jwt-Assertion`（签名、签发者、受众、过期时间）。程序用自己的令牌调用的路径必须**绕过** Access：
 `/api/open-artifacts.link.*`、`/mcp`、`/.well-known/oauth-*`、`/oauth/token`、`/oauth/register`、`/oauth/revoke`；内容
 主机名不需要 Access 应用。完整的表格和两种布局见 `deploy/cloudflare/README.md`（“Cloudflare Access” 一节，英文）。
-**没有运行过**，在这里和 2026-11-22 都没有：只跑过令牌校验的单元测试。
+站点拒绝的断言不会让任何人登录，原因写进 Worker 的日志（Workers Logs、`wrangler tail`）：
+`cloudflare access: assertion refused (…)`，同一类原因在 Worker 的每个 isolate 里 10 分钟内只写一行；`keys: …` 表示 Worker 拿不到团队的密钥。
+**没有对真实的 Access 应用运行过**，在这里和 2026-11-22 都没有：跑过令牌校验的单元测试，以及 `wrangler dev` 下一个被拒的
+断言和它的日志行（`e2e/cloudflare-sign-in.test.mjs`）；在一个 Cloudflare 账号上（2026-12-08）用一个不存在的团队域名跑过：
+取密钥的请求回 404，拒绝原因出现在 `wrangler tail` 里。
 
 ## 费用
 

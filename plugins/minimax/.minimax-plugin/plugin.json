@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "name": "open-artifacts",
+  "displayName": "Open Artifacts",
+  "version": "0.26.3",
+  "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as local files that open in one page where you view, edit and comment. /open-artifacts <type> <what to make>. Comments you send from the page come back to MiniMax. The first use downloads the Open Artifacts runtime when this computer has none.",
+  "author": "Open Artifacts",
+  "icon": "assets/icon.png",
+  "category": "Productivity",
+  "exampleQueries": [
+    "Make a 6-slide deck with Open Artifacts that explains how our product works",
+    "Use Open Artifacts to sketch three landing page options for a coffee shop",
+    "Turn this CSV into an Open Artifacts dashboard"
+  ],
+  "apps": [],
+  "mcpServers": ["open-artifacts.mcp.json"],
+  "skills": ["skills/open-artifacts/SKILL.md"],
+  "hooks": ["hooks/hooks.json"]
+}

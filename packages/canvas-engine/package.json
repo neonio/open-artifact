@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/canvas-engine",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "A generic WebGL2 canvas engine (crates/open-artifacts-canvas via @openartifactsai/wasm-canvas): TS owns the document, the engine mirrors it, draws every frame and handles pointer, wheel and camera.",
@@ -10,7 +10,7 @@
     "./camera": "./src/camera.ts"
   },
   "dependencies": {
-    "@openartifactsai/wasm-canvas": "0.26.0"
+    "@openartifactsai/wasm-canvas": "0.26.3"
   },
   "license": "Apache-2.0"
 }

@@ -117,6 +117,8 @@ export interface TypeEntry {
   /** The manifest's own fields and skill text (remote MCP, CF3). */
   manifest?: Record<string, unknown>;
   skill?: string | null;
+  /** Its reference files, `reference/<name>` → text (remote MCP's `read {type_url, path}`). */
+  references?: Record<string, string>;
 }
 
 /** What the build puts in the bundle. */

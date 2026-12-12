@@ -1,8 +1,8 @@
 /**
  * A local copy of an artifact from a link (`open-artifacts import <link>`, the `artifacts.import` route's `{ url }`,
  * `Artifact {action: "import"}`): the copy link of an artifact shared to the web (`share-copy.ts`), or the link of a
- * design canvas shared on claude.ai (`claude-artifact.ts`). Either way the result is an artifact archive in memory,
- * which the caller imports as it imports any archive.
+ * design canvas, a slide deck, a design system or a page shared on claude.ai (`claude-artifact.ts`). Either way the
+ * result is an artifact archive in memory, which the caller imports as it imports any archive.
  */
 
 import { importLinkKind, OpenArtifactsError } from '@openartifactsai/protocol';
@@ -11,7 +11,7 @@ import { fetchSharedCopy, plain } from './share-copy.ts';
 
 /** What to give instead of a link that is neither. */
 export const IMPORT_LINK_FIX =
-  'Give the copy link of an artifact shared to the web (https://<host>/a/<id>/copy, or its share page https://<host>/a/<id>), or the link of a design canvas shared on claude.ai (https://claude.ai/artifact/<id>).';
+  'Give the copy link of an artifact shared to the web (https://<host>/a/<id>/copy, or its share page https://<host>/a/<id>), or the link of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>).';
 
 /** A link's copy, downloaded and checked, ready to be imported. */
 export interface LinkedCopy {

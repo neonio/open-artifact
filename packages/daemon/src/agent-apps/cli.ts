@@ -10,17 +10,20 @@
  *   agents skill install (--global [--dir <dir>] | --project <dir> [--subdir <dir>] [--link <dir>]... [--light]) [--restart-daemon] [--json]
  *   agents skill update | remove <path> [--restart-daemon] [--json]
  *
- * `prepare` assembles the plugin folder the steps by hand give an app (Hermes, Devin, ZCode). `--approve` passes on the
- * fingerprint an app asks the person to approve (Orca prints it; `needs_approval` says it).
+ * `prepare` assembles the plugin folder the steps by hand give an app (Hermes, Devin, ZCode), or writes the ZIP one is
+ * given to upload (Doubao Work). `--approve` passes on the fingerprint an app asks the person to approve (Orca prints
+ * it; `needs_approval` says it).
  * `skill install --project` writes a whole copy under `--subdir` (`.agents/skills`), or with `--light` only a SKILL.md
  * that runs the global copy (`--full`, the default, is still taken); each `--link` folder of the project gets a link to
  * it, so other agents read the same copy.
  * `list`, `guide` and `skill list` only read; everything else is the person's to do and is refused inside an agent
- * session (`agent-plugin`, `agent-skill`). `--json` prints the `contract.ts` shapes; an action that did not work exits 1.
+ * session (`agent-plugin`, `agent-skill`), but for one case: inside Doubao Work's session, `install doubao` and `update
+ * doubao` (the prompt the guide gives asks Doubao's agent to run it). `--json` prints the `contract.ts` shapes; an action
+ * that did not work exits 1.
  */
 
 import { OpenArtifactsError } from '@openartifactsai/protocol';
-import type { PersonAct } from '../agent-session.ts';
+import type { PersonAct, PluginAct } from '../agent-session.ts';
 import { agentText, type AgentAction, type AgentAppStatus, type AgentGuide, type AgentSkillsReport, type AgentsActionResult, type AgentsBatchResult, type AgentsReport } from './contract.ts';
 import { defaultContext, type AgentsContext } from './context.ts';
 import { guideFor, listAgents, runAgentAction, updateAllAgents } from './engine.ts';
@@ -30,8 +33,11 @@ import { installSkill, removeSkill, skillsReport, updateSkill, type SkillPlace }
 export interface AgentsCommandIo {
   args: string[];
   out: (value: unknown) => void;
-  /** Ends the command when `act` is the person's and this runs inside an agent session. */
-  personOnly: (act: PersonAct, command: string) => void;
+  /**
+   * Ends the command when `act` is the person's and this runs inside an agent session; `plugin`, the app's plugin a
+   * plain install or update changes (the one exception: Doubao Work's agent and its own plugin).
+   */
+  personOnly: (act: PersonAct, command: string, plugin?: PluginAct) => void;
   /** The engine's view of this computer (tests give their own). */
   context?: () => AgentsContext;
 }
@@ -102,7 +108,9 @@ export async function agentsCommand(sub: string | undefined, io: AgentsCommandIo
       const approve = valueOf(args, 'approve');
       const id = args[0];
       if (!id) throw new OpenArtifactsError('invalid_argument', `agents ${action} <app>`, { fix: AGENTS_USAGE });
-      io.personOnly('agent-plugin', tail([`open-artifacts agents ${action} ${id}`, flags.replace ? '--replace' : '', flags.restartDaemon ? '--restart-daemon' : '', approve ? `--approve ${approve}` : '']));
+      // A plain install or update names the plugin it changes (Doubao Work's agent may do its own); with a flag, none.
+      const plain = !flags.replace && !flags.restartDaemon && !approve && (action === 'install' || action === 'update');
+      io.personOnly('agent-plugin', tail([`open-artifacts agents ${action} ${id}`, flags.replace ? '--replace' : '', flags.restartDaemon ? '--restart-daemon' : '', approve ? `--approve ${approve}` : '']), plain ? { app: id, action } : undefined);
       const result = await runAgentAction(ctx(), id, action, { ...flags, ...(approve ? { approve } : {}) });
       out(json ? result : resultText(result));
       return result.ok ? 0 : 1;
@@ -170,7 +178,10 @@ function appText(app: AgentAppStatus): string[] {
   const { plugin } = app;
   const version = plugin.version ? ` ${plugin.version}` : '';
   const source = plugin.source ? ` (${plugin.source})` : '';
-  const where = app.app.found ? `found by ${app.app.by}${app.app.cli ? `: ${app.app.cli}` : app.app.bundle ? `: ${app.app.bundle}` : ''}` : 'not found';
+  // What it was found by, at that path: an app found by its `.app` may also have a command line it is driven by (Doubao
+  // Work's dbx), which is not where it was found.
+  const at = app.app.by === 'bundle' ? (app.app.bundle ?? app.app.cli) : (app.app.cli ?? app.app.bundle);
+  const where = app.app.found ? `found by ${app.app.by}${at ? `: ${at}` : ''}` : 'not found';
   const lines = [`${app.title} [${app.id}]  ${plugin.state}${version}${source}  ${where}`];
   if (plugin.path) lines.push(`  plugin: ${plugin.path}`);
   if (plugin.legacy) lines.push(`  old name: open-artifact ${plugin.legacy.version ?? '?'} at ${plugin.legacy.path ?? '?'}`);
@@ -215,7 +226,13 @@ function skillsText(report: Pick<AgentSkillsReport, 'skills' | 'skillTargets' | 
 }
 
 function guideText(guide: AgentGuide): string {
-  return guide.steps.map((step, i) => `${i + 1}. ${agentText(step)}`).join('\n');
+  // A step whose text to copy is not in its sentence (a prompt to paste) gets it after, indented.
+  const shown = (step: AgentGuide['steps'][number]): string => {
+    const sentence = agentText(step);
+    if (!step.command || sentence.includes(step.command)) return sentence;
+    return `${sentence}\n\n${step.command.replace(/^/gm, '   ')}\n`;
+  };
+  return guide.steps.map((step, i) => `${i + 1}. ${shown(step)}`).join('\n');
 }
 
 function resultText(result: AgentsActionResult): string {

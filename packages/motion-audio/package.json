@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/motion-audio",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The Motion type's sound: the score synthesizer and mixer (WebAudio), narration playback with ducking, loudness normalization, scheduling and offline rendering for export, and the score as a MIDI file.",
@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@openartifactsai/motion-core": "0.26.0"
+    "@openartifactsai/motion-core": "0.26.3"
   },
   "license": "Apache-2.0"
 }

@@ -8,6 +8,8 @@
 //  (a) Share on the folder's page: the site's card, Share, the confirmation (the two ways to choose from, its
 //      subfolder going with it), the card following the upload as the daemon's events say, then the card shared, with
 //      the folder's `/f/` link, which the service serves. The folder's card on the library says Shared.
+//  (a2) An artifact shared with the folder only (no page of its own, its own link answers 404): its view and the
+//      library's Delete warning give its address inside the folder, which the service serves.
 //  (b) Moving an artifact into the shared folder asks: "Move and share" sends it with the move; "Move only" files it
 //      and the folder's page says one artifact is not sent yet, with Send now, which sends it.
 //  (c) Left out of the share from the artifact's menu: its mark says so, and the sharing dialog puts it back.
@@ -258,6 +260,34 @@ describe('sharing library folders from the library page', { skip: skip() }, () =
       assert.deepEqual(home.problems, []);
     } finally {
       await home.close();
+    }
+  });
+
+  it('(a2) shared with the folder only: its view and the library’s Delete warning give its address inside the folder', T, async () => {
+    const share = ctx.daemon.store.require(ctx.light.id).share;
+    assert.equal(share.visibility, 'folder', 'uploaded with the folder: no page of its own');
+    const inside = `${ctx.service.origin}/f/${serviceFolder('Harbour guide').id}/${share.id}`;
+    assert.equal((await fetch(share.url)).status, 404, 'its own link answers 404');
+    assert.equal((await fetch(inside)).status, 200, 'its address inside the folder opens');
+    assert.equal((await call('artifact', undefined, { id: ctx.light.id })).webShare?.url, inside);
+    // Delete in its menu (on its folder's page) warns that the share keeps working, at that address; Cancel deletes
+    // nothing.
+    const page = await loadFolder(ctx.guide.id);
+    try {
+      await page.colorScheme('light');
+      await moreOf(page, card(ctx.light.id));
+      await clickOn(page, '.oa-menu [data-danger=true]');
+      assert.ok(await page.waitFor(`!!${q('.oa-dialog [data-webshare]')}`, 5000), await body(page));
+      const warning = await text(page, '.oa-dialog [data-webshare]');
+      assert.ok(warning.includes(inside), warning);
+      assert.ok(!warning.includes(share.url), warning);
+      await dialogShot(page, '.oa-dialog', 'folder-delete-inside-link.png');
+      await clickOn(page, '.oa-dialog .oa-dialog-actions button:not([data-danger])');
+      assert.ok(await page.waitFor(`!${q('.oa-dialog')}`, 5000));
+      assert.equal(ctx.daemon.store.get(ctx.light.id)?.id, ctx.light.id, 'not deleted');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
     }
   });
 

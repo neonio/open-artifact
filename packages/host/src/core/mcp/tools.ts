@@ -48,6 +48,7 @@ import {
   THIRD_PARTY_NOTICE,
   TOOL_DEFINITIONS,
   typeIdOf,
+  typeReferencePath,
   TYPE_ID,
   typeUrl,
   type ArtifactArgs,
@@ -697,6 +698,9 @@ export class HostTools {
       '',
       "# Running the type's commands here",
       "The instructions below were written for the type's own script, which you cannot run here.",
+      this.#s.types.references?.(type.id).length
+        ? `- The instructions below are the part every artifact needs. A reference/<file> they name is read with Artifact {action: "read", type_url: "${typeUrl(type.id)}", path: "reference/<file>"}: read one when you reach the work it is for.`
+        : null,
       "- The type's actions, run with Artifact call:",
       ...actions.map((a) => `  - ${a.name}: ${a.title} — Artifact {action: "call", url, name: "${a.name}"${argsShape(a.schema)}}`),
       "- Do not run the script's open, serve, share or wait commands: the server serves the page. The person shares it from the page's Share panel.",
@@ -939,7 +943,7 @@ export class HostTools {
 
   async #read(args: ArtifactArgs): Promise<ToolCallResult> {
     if (!args.url) {
-      if (args.type_url) return this.#readType(args.type_url);
+      if (args.type_url) return args.path === undefined ? this.#readType(args.type_url) : this.#readTypeFile(args.type_url, args.path);
       throw invalid('read needs url (an artifact) or type_url (a type).');
     }
     const { artifact, role } = await this.#reach(args.url, 'viewer', 'artifacts.read', 'read it');
@@ -996,6 +1000,27 @@ export class HostTools {
       instructions: published ? await this.#publishedInstructions(published) : (this.#s.types.skill(type.id) ?? `(The type ${type.id} has no instructions: ${type.description})`),
       actions: this.#actions(type),
       next: `Create one with Artifact {action: "publish", type_url: "${typeUrl(type.id)}", title}; its result repeats these instructions for the new artifact.`,
+    };
+  }
+
+  /** One file of an installed type's `reference/` folder (`read {type_url, path}`), as the daemon reads it. */
+  #readTypeFile(url: string, path: unknown): ToolCallResult {
+    const typeId = typeIdOf(url);
+    if (!typeId) throw invalid('type_url: open-artifacts://type/<id>.');
+    const type = this.#s.types.get(typeId);
+    if (!type) throw httpError('type_missing', `No type ${typeId} is installed on this server.`, { fix: 'Artifact {action: "quickstart", intent} lists the installed types.' });
+    const rel = typeReferencePath(path);
+    if (!rel) throw invalid(`read with type_url takes a path under the type's reference folder (reference/<file>), not ${JSON.stringify(path)}.`, "Give the path as the type's instructions name it, such as reference/format.md.");
+    const text = this.#s.types.reference?.(type.id, rel) ?? null;
+    if (text === null) {
+      const names = this.#s.types.references?.(type.id) ?? [];
+      throw httpError('not_found', `The type ${type.id} has no ${rel}.`, { fix: names.length ? `Its reference files: ${names.join(', ')}.` : 'It has no reference files here.' });
+    }
+    return {
+      type_url: typeUrl(type.id),
+      path: rel,
+      bytes: new TextEncoder().encode(text).byteLength,
+      content: text.length > MAX_READ ? `${text.slice(0, MAX_READ)}\n...(cut at ${MAX_READ} characters)` : text,
     };
   }
 

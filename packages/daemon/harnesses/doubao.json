@@ -1,0 +1,16 @@
+{
+  "name": "doubao",
+  "title": "Doubao Work",
+  "agentName": "Doubao",
+  "level": "L1",
+  "entry": "cli",
+  "plugin": "open-artifacts",
+  "sessionEnv": "MCP_VM_CONVERSATION_ID",
+  "markers": ["DOUBAO_OFFICE_AGENT_NAME"],
+  "wake": ["inbox"],
+  "wakesIdle": false,
+  "open": "browser",
+  "caps": { "tools": "cli", "commands": { "names": ["open-artifacts"] }, "wake": {} },
+  "policy": { "artifacts": "workspace" },
+  "rules": "Nothing the person sends from a page can start a turn in Doubao Work: it waits until they come back to this task. So every reply that gives the person a view_url ends with this line, in their language: 「在页面上评论或提要求、点发送后，回到这个任务说“看评论”，我就去读。」 (After you comment or ask on the page and send it, come back to this task and say 「看评论」, and I will read it.) When they say it, read what was sent with the comments command (`comments '{\"action\":\"read\",\"url\":\"…\"}'`) and handle every message it returns; what waits also comes back with your next Open Artifacts command. Do not start a background `wait`: Doubao Work cannot tell you when it ends."
+}

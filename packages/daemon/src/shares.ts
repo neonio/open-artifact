@@ -248,6 +248,17 @@ export class Shares {
     return !!record.share?.live_url && !!record.remote && this.snapshotSite(record) === this.liveSite(record);
   }
 
+  /**
+   * Where a reader opens the artifact's snapshot, or `null` when it has none: its own link, or, with no page of its own
+   * (`visibility: 'folder'`, its own link answers 404), its address inside the first shared folder here that takes it
+   * (`null` when none does). Read it before the record is removed: the folders are found through the store.
+   */
+  snapshotLink(record: ArtifactRecord): string | null {
+    if (!record.share) return null;
+    if (record.share.visibility !== 'folder') return record.share.url;
+    return this.o.memberOf?.(record.id, this.sites.siteIdOfEndpoint(record.share.endpoint))[0]?.url ?? null;
+  }
+
   /** What lists show of the artifact's shares (`ArtifactView.shares`), in the sites' order. No network, no type server. */
   summaries(record: ArtifactRecord): ShareTargetSummary[] {
     const out: ShareTargetSummary[] = [];
@@ -257,12 +268,10 @@ export class Shares {
     if (record.share && !this.converted(record)) {
       const working = this.o.webShare.status(record.id).progress;
       const site = this.sites.siteIdOfEndpoint(record.share.endpoint);
-      const inside = record.share.visibility === 'folder' ? (this.o.memberOf?.(record.id, site)[0]?.url ?? null) : null;
       out.push({
         site,
         sync: 'snapshot',
-        // No page of its own: its address inside the first shared folder that takes it (its own link answers 404).
-        url: record.share.visibility === 'folder' ? inside : record.share.url,
+        url: this.snapshotLink(record),
         access: 'link',
         role: 'viewer',
         state: working && working.phase === 'failed' ? 'failed' : working && working.phase !== 'done' ? 'working' : 'on',
@@ -1170,7 +1179,10 @@ export class Shares {
         const listed = await this.o.webShare.list({ all: true, endpoint: only.url });
         for (const share of listed.shares) {
           if (share.artifact || share.status !== 'live') continue;
-          shares.push({ artifact: null, title: share.title, type: share.type, target: { site: only.id, sync: 'snapshot', url: share.url, access: 'link', role: 'viewer', state: 'on' } });
+          // With no page of its own, its own link answers 404; its folders are not known here (it is not on this computer).
+          const folderOnly = share.visibility === 'folder';
+          const target = { site: only.id, sync: 'snapshot' as const, url: folderOnly ? null : share.url, access: 'link' as const, role: 'viewer' as const, state: 'on' as const };
+          shares.push({ artifact: null, title: share.title, type: share.type, target: folderOnly ? { ...target, visibility: 'folder' } : target });
         }
       } catch (error) {
         this.o.log(`shares: could not list the shares on ${only.id}: ${message(error)}`);

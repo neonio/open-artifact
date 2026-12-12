@@ -152,6 +152,8 @@ export async function makeMcpHost(
       list: () => TYPES,
       get: (id) => TYPES.find((t) => t.id === id) ?? null,
       skill: (id) => `# ${id}\nWrite index.html.`,
+      references: (id) => (id === 'whiteboard' ? ['reference/elements.md'] : []),
+      reference: (id, path) => (id === 'whiteboard' && path === 'reference/elements.md' ? '# Every element\n' : null),
     },
     async create({ id, type, title }) {
       await mkdir(rootOf(id), { recursive: true });

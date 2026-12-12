@@ -139,7 +139,8 @@ export interface ArtifactArgs {
   library_folder?: string;
   /**
    * import: the copy link of an artifact shared to the web (`https://<host>/a/<id>/copy`), or its share page
-   * (`https://<host>/a/<id>`); or the link of a design canvas shared on claude.ai (`https://claude.ai/artifact/<id>`).
+   * (`https://<host>/a/<id>`); or the link of a design canvas, a slide deck, a design system or a page shared on
+   * claude.ai (`https://claude.ai/artifact/<id>`).
    */
   source?: string;
   url?: string;
@@ -407,7 +408,7 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
     },
     source: {
       type: 'string',
-      description: 'import: the copy link of an artifact shared to the web (https://<host>/a/<id>/copy), or its share page link (https://<host>/a/<id>); or the link of a design canvas shared on claude.ai (https://claude.ai/artifact/<id>).',
+      description: 'import: the copy link of an artifact shared to the web (https://<host>/a/<id>/copy), or its share page link (https://<host>/a/<id>); or the link of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>).',
     },
     url: { type: 'string', description: 'An artifact: open-artifacts://artifact/<id>, as publish returned it.' },
     files: {
@@ -434,7 +435,7 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
       description: "publish without url: after_first_write (the default) opens the page in your app once your first write lands; now opens it at once; never leaves it closed. import: now (the default) opens the copy once it is made; never leaves it closed. Where your app cannot show pages by itself the result says so: open view_url in your app's built-in browser, if you have one.",
     },
     related: { type: 'boolean', description: 'quickstart: list existing artifacts the recommended type can build on, such as design systems (default true).' },
-    path: { type: 'string', description: 'read: one file or folder under the root (omitted: the record and the file list).' },
+    path: { type: 'string', description: "read: one file or folder under the root (omitted: the record and the file list). With type_url: one of the type's reference files (reference/<file>)." },
     paths: { type: 'array', items: { type: 'string' }, description: 'read: several files under the root at once.' },
     name: { type: 'string', description: "call: the action's name (check, upload, ...; read with url lists them)." },
     args: { type: 'object', additionalProperties: true, description: "call: the action's arguments. upload: {file: absolute path, name?, group?}." },
@@ -516,11 +517,11 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     '- quickstart {intent, type?}: call first for a new artifact; recommends a type (or takes the one given) and returns the call that creates it, the steps for this app and similar artifacts that already exist.',
     '- list {scope: "mine" | "all" | "types", type?, query?}: find existing artifacts, or the installed types.',
     "- publish {type_url, title, folder?, open?}: create an artifact; the result carries its root folder and the type's instructions. publish {url, files, if_match?, check?}: write files when you have no file tools of your own. A page artifact also takes capabilities (on create or write): the runtime capabilities its page may use.",
-    "- read {url, path? | paths?, limit?, cursor?}: the artifact's record, files and actions, or some of its files with their sha256 (file listings page with limit and cursor). read {type_url}: a type's instructions, before creating.",
+    "- read {url, path? | paths?, limit?, cursor?}: the artifact's record, files and actions, or some of its files with their sha256 (file listings page with limit and cursor). read {type_url}: a type's instructions, before creating; with path (reference/<file>), one of the reference files those instructions name.",
     '- open {url, panel?}: show it to the person in the computer\'s browser (or the app, when it shows pages), once its content is written. When your app has a built-in browser, open view_url there instead. panel "share" or "export" opens its Share panel or Export tab for them.',
     "- call {url, name, args?}: run one of the type's actions (check, upload, ...). A long one answers {task, pending: true}; its result comes later as a message.",
     '- adopt {url | folder}: take over an artifact, or add an existing folder. Only when the person asks.',
-    '- import {source}: make a local copy of an artifact shared to the web, from its copy link (https://…/a/<id>/copy) or its page link, or of a design canvas shared on claude.ai (https://claude.ai/artifact/<id>), as a design.',
+    '- import {source}: make a local copy of an artifact shared to the web, from its copy link (https://…/a/<id>/copy) or its page link, or of a design canvas, a slide deck, a design system or a page shared on claude.ai (https://claude.ai/artifact/<id>), as an artifact of that type (design, slides, design-system or page).',
     "- share {url}: whether it is shared on the local network, and its links. Only the person changes that, in the page's Share panel.",
     '- delete {url}: forget an artifact; its folder stays. Only when the person asks.',
   ].join('\n'),

@@ -1,5 +1,5 @@
 name: open-artifacts
-version: 0.26.0
+version: 0.26.3
 description: "Open Artifacts for Hermes Agent: the native tools Artifact, ArtifactData and ArtifactComments over `open-artifacts harness --stdio --harness hermes`, comments from an artifact's page into the Hermes session that owns it, and pages' model requests answered with Hermes's own model."
 author: Open Artifacts contributors
 kind: standalone

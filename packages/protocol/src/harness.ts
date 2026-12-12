@@ -314,7 +314,7 @@ export interface HookDialect {
 }
 
 /** The hook formats the daemon knows by name. */
-export type HookDialectName = 'claude-code' | 'cursor' | 'copilot' | 'antigravity' | 'grok';
+export type HookDialectName = 'claude-code' | 'cursor' | 'copilot' | 'antigravity' | 'grok' | 'kimi';
 
 /**
  * How the daemon finds the folder a session works in when neither the call nor a hook said it (a profile's
@@ -971,8 +971,12 @@ export interface HarnessProfile {
   agentName: string;
   /** Integration level: L1 MCP only, L2 MCP + hooks, L3 a full adapter. */
   level: 'L1' | 'L2' | 'L3';
-  /** How the harness reaches the daemon. */
-  entry: 'harness-api' | 'mcp' | 'mod';
+  /**
+   * How the harness reaches the daemon: its adapter over the Harness API, an MCP server, a mod of the app, or the
+   * command line its agent runs (`cli`: a skill whose launcher runs `open-artifacts`, as in an app whose plugins can
+   * carry only skills).
+   */
+  entry: 'harness-api' | 'mcp' | 'mod' | 'cli';
   /** Package name of the harness plugin, when there is one. */
   plugin?: string;
   /** How to start the MCP bridge, for MCP-entry harnesses. */

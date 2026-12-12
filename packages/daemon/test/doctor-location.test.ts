@@ -118,7 +118,7 @@ test('home chosen for an app that keeps its agent to the working folder: a warni
   assert.equal(where.status, 'warn');
   assert.match(where.fix!, /--force/);
   // Not measured, or nothing stops the write: no warning.
-  for (const harness of ['dsh', 'zcode', 'pi', 'mcp']) assert.equal(one(await doctor({ workspace: top, harness }), 'artifacts-location').status, 'ok', harness);
+  for (const harness of ['dsh', 'zcode', 'doubao', 'pi', 'mcp']) assert.equal(one(await doctor({ workspace: top, harness }), 'artifacts-location').status, 'ok', harness);
 
   // The person's entry for one project is named as such.
   userSettings({ projects: { [top]: { artifactsLocation: 'home' } } });

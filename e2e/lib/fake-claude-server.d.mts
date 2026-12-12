@@ -5,12 +5,17 @@ export interface FakeClaudeArtifactOptions {
   id?: string;
   /** The live version (`/_f/<ver>/`); default: a new one. */
   version?: string;
-  /** Files of the version, by path (`project/canvas.json`, …). */
+  /** Files of the version, by path (`project/canvas.json`, `project/deck.json`, …). */
   files?: Record<string, string | Buffer>;
   /** Uploads at `/_blob/<id>`: their bytes and media type. */
   blobs?: Record<string, { bytes: string | Buffer; type: string }>;
   /** `false`: no Claude editor files (`index.html`, `SKILL.md`, `artifact-type/app.js`) beside the project. */
   editor?: boolean;
+  /**
+   * A page of one file: `_files.json` refuses (403, claude.ai's "Unavailable" page) and `/_f/<ver>/` serves this
+   * document (`text/html`); `files` and `editor` are not used.
+   */
+  document?: string | Buffer;
   /** The content origin answers this status for everything instead (an artifact not shared publicly: 403). */
   current?: number;
 }

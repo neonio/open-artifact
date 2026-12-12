@@ -72,6 +72,7 @@ import type { Inbox } from './inbox.ts';
 import { files, readJson, samePath, writeJson } from './paths.ts';
 import { nudgeableSession } from './nudge.ts';
 import { automaticOpening } from './orca-open.ts';
+import { ownerGoneMs } from './ownership.ts';
 import { orcaPaneKey, sameOrcaPane } from './orca-cli.ts';
 import { HARNESS_FEATURES, negotiateProtocol } from './harness-features.ts';
 import { harnessProfile, saveAdapterProfile, sessionWorkspaceOf } from './harness-profiles.ts';
@@ -176,6 +177,16 @@ const RECENT_SESSION_MS = 2 * 60 * 60_000;
 function recentSessionMaxAgeMs(): number {
   const fromEnv = Number(process.env.OPEN_ARTIFACTS_RECENT_SESSION_MS);
   return Number.isFinite(fromEnv) && process.env.OPEN_ARTIFACTS_RECENT_SESSION_MS ? fromEnv : RECENT_SESSION_MS;
+}
+
+/**
+ * Whether a session of `harness` that no adapter attaches is there when its hooks saw it lately: its app runs Open
+ * Artifacts hooks (the profile names a hook dialect), and nothing else says whether the app still runs (no `nudge`,
+ * whose readiness says that: the daemon's `wakes`).
+ */
+function hookPresence(harness: string): boolean {
+  const profile = harnessProfile(harness);
+  return !!profile.hookDialect && !profile.nudge;
 }
 
 // ---- profiles ----------------------------------------------------------------------------------------------------
@@ -592,6 +603,8 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
   /** Active turns of hook-driven sessions (no persistent adapter socket), by session key. */
   private readonly hookTurns = new Map<string, { at: number; touched: Set<string> }>();
   private readonly sweep: ReturnType<typeof setInterval>;
+  /** When the sweep last ran: a session its hooks saw goes offline between two sweeps once. */
+  private sweptAt = Date.now();
   /** Embedding: origins, host origins, top-level views (`harness-embed.ts`). */
   readonly embed: EmbedViews;
   /** `view.context` and its events (`harness-view.ts`). */
@@ -611,10 +624,18 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
       let dropped = false;
       for (const [key, turn] of this.hookTurns) {
         if (now - turn.at > HOOK_TURN_MAX_MS) {
-          if (turn.touched.size) dropped = true;
+          dropped = true;
           this.hookTurns.delete(key);
         }
       }
+      // A session its hooks saw lately counts as there until `ownerGoneMs` has passed: when it has, it is offline.
+      const gone = ownerGoneMs();
+      for (const [key, known] of Object.entries(this.known)) {
+        if (dropped) break;
+        const until = Date.parse(known.seenAt) + gone;
+        if (until > this.sweptAt && until <= now && !this.sessions.has(key) && hookPresence(known.harness)) dropped = true;
+      }
+      this.sweptAt = now;
       if (dropped) this.emit('changed');
     }, 5000);
     this.sweep.unref?.();
@@ -723,12 +744,14 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
    * Remembers a session in `sessions.json`; returns its key. `orca`: the Orca pane its hook said it runs in, or `null`
    * when its hook said none (it left Orca); left out, the pane known stays. A pane runs one agent at a time: the
    * session whose hook names it now has it, and any other that had it no longer does (its agent ended there, and a
-   * line typed into the pane would reach this one).
+   * line typed into the pane would reach this one). A session that this brings back as there ({@link hookStatus}) is a
+   * change.
    */
   remember(ref: SessionRef, extra: { title?: string; orca?: { pane: string } | null } = {}): string | null {
     const key = sessionKeyOf(ref);
     if (!key) return null;
     const before = this.known[key];
+    const was = this.hookStatus(key, ref.harness);
     const { orca, ...rest } = extra;
     // A call that does not know the folder keeps the one a hook said.
     const next: KnownSession = { ...(before ?? {}), ...ref, workspace: ref.workspace || before?.workspace || null, ...rest, seenAt: new Date().toISOString() };
@@ -744,6 +767,7 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     } else if (orca === null) delete next.orca;
     this.known[key] = next;
     this.persist();
+    if (this.hookStatus(key, ref.harness) !== was) this.emit('changed');
     return key;
   }
 
@@ -846,23 +870,26 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
    */
   hookRunning(keys: readonly (string | null | undefined)[]): void {
     const now = Date.now();
+    let started = false;
     for (const key of keys) {
       if (!key || this.sessions.get(key)?.conn) continue;
       const existing = this.hookTurns.get(key);
-      if (existing) existing.at = now;
-      else this.hookTurns.set(key, { at: now, touched: new Set() });
+      if (existing && now - existing.at <= HOOK_TURN_MAX_MS) existing.at = now;
+      else {
+        this.hookTurns.set(key, { at: now, touched: new Set() });
+        started = true;
+      }
     }
+    // The session runs now ({@link statusOf}).
+    if (started) this.emit('changed');
   }
 
   /** A `Stop` hook with nothing left to hand over ended the turn of `keys`. */
   hookStopped(keys: readonly (string | null | undefined)[]): void {
     let changed = false;
     for (const key of keys) {
-      if (!key) continue;
-      const turn = this.hookTurns.get(key);
-      if (!turn) continue;
-      if (turn.touched.size) changed = true;
-      this.hookTurns.delete(key);
+      if (!key || !this.hookTurns.delete(key)) continue;
+      changed = true;
     }
     if (changed) this.emit('changed');
   }
@@ -920,16 +947,39 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     return status === 'running' && before?.status === 'running' && before.touched ? { touched: before.touched } : {};
   }
 
-  /** Live state of a session. */
+  /**
+   * Live state of a session: what its adapter says while one attaches it, else what its hooks say
+   * ({@link hookStatus}), else offline.
+   */
   statusOf(ref: SessionRef | null | undefined): { live: boolean; status: OwnerStatus; wakeMode?: 'draft'; harnessTitle?: string } {
-    const session = ref ? this.sessions.get(sessionKeyOf(ref) ?? '') : undefined;
+    const key = ref ? sessionKeyOf(ref) : null;
+    const session = key ? this.sessions.get(key) : undefined;
     // A harness that drafts what it is sent: the Shell's Send button says so up front.
     const draft = ref && this.wakeModeOf(ref.harness) === 'draft' ? { wakeMode: 'draft' as const } : {};
     // The name the Shell shows a person; none when the profile gives no title of its own.
     const harnessTitle = ref ? this.titleOf(ref.harness) : undefined;
     const named = { ...draft, ...(harnessTitle ? { harnessTitle } : {}) };
-    if (!session?.conn) return { live: false, status: 'offline', ...named };
-    return { live: true, status: session.status === 'running' ? 'running' : 'idle', ...named };
+    if (session?.conn) return { live: true, status: session.status === 'running' ? 'running' : 'idle', ...named };
+    const hooked = key && ref ? this.hookStatus(key, ref.harness) : null;
+    if (hooked) return { live: true, status: hooked, ...named };
+    return { live: false, status: 'offline', ...named };
+  }
+
+  /**
+   * What its app's hooks say of a session no adapter attaches now: `running` while a turn they started runs
+   * ({@link hookRunning}, at most {@link HOOK_TURN_MAX_MS}); `idle` when a hook saw it within `ownerGoneMs` (the time
+   * after which another session may take its artifacts over) and its harness's sessions are there by their hooks
+   * ({@link hookPresence}), unless an adapter attached it in this daemon's life (it went away with its app); else
+   * `null`. Hooks run only when a turn starts or ends, so nothing tells when such an app is closed.
+   */
+  private hookStatus(key: string, harness: string, now = Date.now()): 'running' | 'idle' | null {
+    const session = this.sessions.get(key);
+    if (session?.conn) return null;
+    const turn = this.hookTurns.get(key);
+    if (turn && now - turn.at <= HOOK_TURN_MAX_MS) return 'running';
+    if (session || !hookPresence(harness)) return null;
+    const seen = Date.parse(this.known[key]?.seenAt ?? '');
+    return Number.isFinite(seen) && now - seen < ownerGoneMs() ? 'idle' : null;
   }
 
   /** A harness's display name from its profile, or `undefined` when the profile gives none (its title is its id). */

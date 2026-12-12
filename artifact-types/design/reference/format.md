@@ -94,6 +94,10 @@ Rules beyond SKILL.md's "Rules that bite":
   height: the root's parent has no set height, so it collapses. `repeat(N, minmax(0, 1fr))` keeps N
   columns at every width, so a PAGE's card grids use `repeat(auto-fit, minmax(min(<min>px, 100%), 1fr))`
   with `<min>` at most one column's width at `w`.
+- A PAGE's phone version, its own artboard beside the PAGE, is a
+  phone screen, not a PAGE: 390×844 and `$preview` the same, no `expand`, the same fluid root (no fixed height), the
+  rest of the page scrolling inside the frame. Full screen, Fit then shows a phone at its own size that scrolls like
+  one, and the canvas shows its first screen. Never its full height at 390: Fit shrinks that to a sliver.
 - LAYOUT GUIDES: an artboard entry may carry `"guides"`, up to 6, drawn
   by the canvas OVER the artboard, never in Play, exports or markup:
   `{"kind":"columns","count":12,"gutter":24,"margin":80}` (align
@@ -246,6 +250,11 @@ Rules beyond SKILL.md's "Rules that bite":
   is the placeholder box shown until the child renders, so match the
   child's root size; works inside `<sc-for>`; never self-close and
   never use capitalized tags (`<Card/>`).
+- **A child DC on the canvas** (its entry in `boards` of `project/canvas.json`):
+  EVERY `.dc.html` outside `project/ds/` shows, listed or not, `<dc-import>`ed ones too: list each (`w`,`h` =
+  its `$preview`); give it its importer's `<head>` lines to render alone; its `<helmet>` (rerun in importers):
+  only font `<link>`, upload `@font-face`, `body{margin:0}`; `font-family`, color on its root. An entry needs its
+  file: write it.
 - **Design system components**: `<x-import component-from-global-scope="Acme.Button"
   variant="primary">Save</x-import>` renders a React component from a global, an installed
   design system's bundle (`design-systems.md`). Content between the tags is its `children`.

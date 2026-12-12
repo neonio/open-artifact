@@ -251,6 +251,7 @@ export function pageTypeInfo(manifest: Record<string, unknown>): McpTypeInfo {
  */
 export function mcpTypesOf(entries: readonly TypeEntry[], frames?: FrameBuild | null): McpTypeService {
   const types = new Map<string, { info: McpTypeInfo; skill: string | null }>();
+  const references = new Map<string, Record<string, string>>();
   for (const frame of frames?.types ?? []) {
     if (frame.id === PAGE_TYPE && frame.page) types.set(PAGE_TYPE, { skill: frame.skill, info: pageTypeInfo(frame.manifest) });
   }
@@ -259,6 +260,7 @@ export function mcpTypesOf(entries: readonly TypeEntry[], frames?: FrameBuild | 
     if (!isTypeName(id)) continue;
     const manifest = isRecord(entry.manifest) ? entry.manifest : {};
     const oa = isRecord(manifest.openArtifacts) ? manifest.openArtifacts : {};
+    references.set(id, entry.references ?? {});
     types.set(id, {
       skill: entry.skill ?? null,
       info: {
@@ -282,6 +284,8 @@ export function mcpTypesOf(entries: readonly TypeEntry[], frames?: FrameBuild | 
     list: () => list,
     get: (id) => types.get(id)?.info ?? null,
     skill: (id) => types.get(id)?.skill ?? null,
+    references: (id) => Object.keys(references.get(id) ?? {}).sort(),
+    reference: (id, path) => (Object.hasOwn(references.get(id) ?? {}, path) ? references.get(id)![path]! : null),
   };
 }
 

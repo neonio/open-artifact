@@ -112,25 +112,29 @@ daemon 写文件时先用随机名、独占创建（`wx`）写临时文件，所
   `artifact-type/`），也不能借它写入或读取（页面的发布、数据库、上传和评论）：最近一层已存在的父目录的真实路径
   必须在文件夹里面。保留的名字（`index.html`、`SKILL.md`、`artifact-type/`、`comments.json`、`db/`、`history/`、
   `*.lock`、`_blobs/`）比较时不分大小写，超过 255 字节的名字会被拒绝。类型包安装出来都是普通文件，模式 `0644`。
-  作品压缩包保留文件的模式（最多 `0755`，从不带 setuid）：没有任何东西会运行作品的文件。
+  作品压缩包保留文件的模式（最多 `0755`，从不带 setuid）：没有任何东西会运行作品的文件。Motion 影片的源码 ZIP
+  （`open-artifacts import <file.zip>`、`artifacts.import`）遵守作品压缩包的限制，里面的任何东西都不会运行，由它做成的
+  压缩包同样经过导入时的检查。
 - **下载。** `types install <url>` 只接受 `https://`（纯 `http://` 只限回环地址），不发送 cookie 或凭据，拒绝带用户名
   或密码的地址，最多跟随五次重定向且只能是同一种协议，读取时到大小上限就停，超时也停。字节的 sha256 和来源记在
   `<home>/types.json` 里；主页安装的就是它预览过的那份字节。从复制链接做副本（`Artifact import`、
   `open-artifacts import <复制链接>`）接受同样的协议，不跟随任何重定向，除了请求本身什么都不发（没有令牌、没有
   cookie），只从分享服务指定的内容源读取文件，每个文件的大小和 sha256 都和分享的清单核对，文件没有全部到齐就什么都不写；
-  之后副本还要经过导入作品压缩包时的同样检查。复制 claude.ai 上分享的设计画布（同样两个入口，用它的链接）时，不带
+  之后副本还要经过导入作品压缩包时的同样检查。复制 claude.ai 上分享的设计画布、幻灯片、设计系统或网页（同样两个入口，用它的链接）时，不带
   cookie 读取页面 `https://claude.ai/artifact/<id>`（链接本身就是内容源时不读）；页面 `<html>` 上写的内容源
   （`data-frame-uuid`、`data-frame-uchost`）必须正好是 `https://<那个 uuid>.frame.claudeusercontent.com` 才用，别的一律
   拒绝，也不从那里读任何东西。在这个源上只跟随一次重定向，即 `/_f/current/` 到同一个源上的 `/_f/<ver>/`；版本的
-  `_files.json`、它的 `project/` 文件以及这些文件引用的上传素材（`/_blob/<id>`）都只从这个源读取，一次六个；清单给了
-  大小和 sha256 的，每个文件都核对。只用 `https`（纯 `http` 只限回环地址，供测试用），不带令牌也不带 cookie，遵守和
+  `_files.json`、它的 `project/` 文件（网页则是清单里列出的文件）以及这些文件引用的上传素材（`/_blob/<id>`，或 JSON 里的
+  `"blob"` 字段）都只从这个源读取，一次六个；清单给了大小和 sha256 的，每个文件都核对。`_files.json` 被拒绝时，就读取
+  `/_f/<ver>/` 本身，而且只接受 HTML 页面，作为网页唯一的文档；从这份文档里只去掉 claude.ai 的运行时那一段，别的不动。
+  为了说明 Claude 文档、表格、白板或数据看板为什么被拒绝，它会读取那个作品的 `SKILL.md`，别的不读。只用 `https`（纯 `http` 只限回环地址，供测试用），不带令牌也不带 cookie，遵守和
   复制链接一样的大小与时间限制（`too_large`、`timeout`）；claude.ai 要求做浏览器验证时不去过验证，直接失败
   （`download_failed`）；任何一步失败都什么都不写，之后同样经过导入作品压缩包时的检查。
 - **谁能请求。** `types.preview`、`types.sites`、`types.install`、`types.update`、`types.uninstall` 和
   `artifacts.import` 从任何页面的源（作品的、类型服务的、别的网站的）发来，或者是跨站请求，不管带不带令牌都拒绝；
   安装、更新和卸载在 Agent 会话里也会被拒绝。`types.sites`（给主页用的、已连接网站上的类型）只是读取，回答里总是带着
-  `third_party_notice`。Agent 可以从复制链接或 claude.ai 链接做副本（`Artifact import`，需要 `create`）：它只读取分享
-  或 claude.ai 上公开分享的画布，不分享任何东西，daemon 日志里会有一行 `audit:`，写明链接和是谁要求的。
+  `third_party_notice`。Agent 可以从复制链接或 claude.ai 链接做副本（`Artifact import`，需要 `create`）：它只读取分享，
+  或 claude.ai 上公开分享的画布、幻灯片、设计系统或网页，不分享任何东西，daemon 日志里会有一行 `audit:`，写明链接和是谁要求的。
 - **文字。** 安装的类型的 `SKILL.md`、标题和描述交给 Agent 时带着 `source: "installed"` 和固定的
   `third_party_notice`：它们是发布者写的，不能扩大任务。还没信任的项目里的类型有自己的一句说明，点明是项目文件夹。
   这类类型的页面可能写过的东西交给 Agent 时也带一句页面内容的 `third_party_notice`：`Artifact` 读 `path` 或 `paths`

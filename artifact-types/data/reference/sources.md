@@ -2,7 +2,7 @@
 
 ## What can be live
 
-What one query can't do, several datasets can, joined in a `dash.calc`. Before one call uses another's answer, read `reference/dependent-calls.md`. An answer too big for the connector or the page is refused or cut short, so aggregate at the connector. Your own arithmetic can go in the query or a calc. A sender, date, label or status is data. Two things can't be live: your own reading of text, such as sorting, scoring or summing it up, and answers from a tool that only your session has. Only the owner's own page runs live queries, unless the owner shares a connector's access (Sharing in the guide), so if people the dashboard is shared with need its numbers, say so and let the person choose. If what you hand over isn't live, tell the person and why, since nothing else will.
+What one query can't do, several datasets can, joined in a `dash.calc`. Before one call uses another's answer, read `reference/dependent-calls.md`. An answer too big for the connector or the page is refused or cut short, so aggregate at the connector. Your own arithmetic can go in the query or a calc. A sender, date, label or status is data. Two things can't be live: your own reading of text, such as sorting, scoring or summing it up, and answers from a tool that only your session has. Only the owner's own page runs live queries, unless the owner shares a connector's access (`reference/sharing.md`), so if people the dashboard is shared with need its numbers, say so and let the person choose. If what you hand over isn't live, tell the person and why, since nothing else will.
 
 ## Connectors
 
@@ -28,7 +28,7 @@ A tool can vouch for its own answer with an entry `{type: "certified", by?, at?,
 
 ## Published copies
 
-On a cloud host the page reads, in place of a live call, the answer the owner's linked computer saved for exactly that call (`data/live/answers/<id>`, status in `data/live`); see Sharing in the guide for when it refreshes. A dataset with `"snapshot": false` (beside `source`, `false` only) is never saved there. An answer over 256 KB fails that query by name and keeps its last rows, so a query meant for a published dashboard asks only for what the page shows. A loader's own `call(...)` is not replayed there: put such a call in a dataset of its own if published readers need it. A connector's shared access stays on the owner's computer and doesn't reach a published copy.
+On a cloud host the page reads, in place of a live call, the answer the owner's linked computer saved for exactly that call (`data/live/answers/<id>`, status in `data/live`); see `reference/sharing.md` for when it refreshes. A dataset with `"snapshot": false` (beside `source`, `false` only) is never saved there. An answer over 256 KB fails that query by name and keeps its last rows, so a query meant for a published dashboard asks only for what the page shows. A loader's own `call(...)` is not replayed there: put such a call in a dataset of its own if published readers need it. A connector's shared access stays on the owner's computer and doesn't reach a published copy.
 
 ## How fresh
 

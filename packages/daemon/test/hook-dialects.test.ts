@@ -69,6 +69,7 @@ const INSTALLED: Record<string, string[]> = {
   codex: ['SessionStart', 'UserPromptSubmit', 'Stop'],
   zcode: ['SessionStart', 'UserPromptSubmit', 'Stop'],
   devin: ['SessionStart', 'UserPromptSubmit', 'Stop'],
+  minimax: ['SessionStart', 'UserPromptSubmit', 'Stop'],
   cursor: ['sessionStart', 'postToolUse', 'stop'],
   copilot: ['sessionStart', 'userPromptTransformed', 'postToolUse', 'agentStop'],
   antigravity: ['SessionStart', 'PreInvocation', 'Stop'],
@@ -94,9 +95,12 @@ test('each shipped profile names its hook dialect', () => {
   assert.equal(profile('copilot').hookDialect, 'copilot');
   assert.equal(profile('antigravity').hookDialect, 'antigravity');
   assert.equal(profile('grok').hookDialect, 'grok');
+  assert.equal(profile('kimi').hookDialect, 'kimi');
+  assert.equal(profile('minimax').hookDialect, 'claude-code', 'MiniMax Code reads Claude Code’s hook answers');
   // No hooks: the format the command line always had.
   assert.equal(profile('dsh').hookDialect, undefined);
   assert.equal(profile('chatgpt').hookDialect, undefined);
+  assert.equal(profile('doubao').hookDialect, undefined, 'Doubao Work takes no hooks from a personal plugin');
 });
 
 test('every shipped harness prints exactly what it printed before, for every event its plugin installs', () => {
@@ -167,6 +171,26 @@ test('grok: PostToolUse carries the messages, Stop blocks, SessionStart and the 
   assert.equal(grok.leaves('Stop', { sessionId: 's', reason: 'shutdown' }), true);
   assert.equal(grok.session({ hook_event_name: 'Stop', sessionId: 'g-1', cwd: '/w', workspaceRoot: '/w' }), 'g-1');
   assert.equal(grok.workspace({ sessionId: 'g-1', cwd: '/w' }), '/w');
+});
+
+test('kimi: Claude Code\'s events and context; Stop denies with the reason; a Stop already gone on once only registers', () => {
+  const kimi = HOOK_DIALECTS.kimi;
+  assert.equal(hookDialectOf(profile('kimi')), kimi);
+  for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop']) assert.equal(kimi.event(event), event);
+  assert.deepEqual(kimi.answer('SessionStart', 'T', {}), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'T' } });
+  assert.deepEqual(kimi.answer('UserPromptSubmit', 'T', {}), { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'T' } });
+  assert.deepEqual(kimi.answer('Stop', 'T', {}), { hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny', permissionDecisionReason: 'T' } });
+  // Kimi ignores what a Stop answers once the turn went on for one: the messages wait for the next prompt.
+  assert.equal(kimi.leaves('Stop', { session_id: 's', stop_hook_active: false }), false);
+  assert.equal(kimi.leaves('Stop', { session_id: 's' }), false);
+  assert.equal(kimi.leaves('Stop', { session_id: 's', stop_hook_active: true }), true);
+  assert.equal(kimi.leaves('Stop', { session_id: 's', stop_hook_active: 'true' }), false, 'only the boolean');
+  assert.equal(kimi.leaves('SessionStart', { session_id: 's', stop_hook_active: true }), false);
+  assert.equal(kimi.leaves('UserPromptSubmit', { session_id: 's' }), false);
+  // Its input: snake_case, the session's folder as `cwd`.
+  const input = { hook_event_name: 'Stop', session_id: 'k-1', cwd: '/work', client_type: 'desktop', response_text: 'done' };
+  assert.equal(kimi.session(input), 'k-1');
+  assert.equal(kimi.workspace(input), '/work');
 });
 
 test('a mapping of the harness\'s own: events, answer fields, wraps, and where the session and workspace are', () => {

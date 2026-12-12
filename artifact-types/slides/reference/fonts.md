@@ -105,6 +105,20 @@ with a deliberate direction. Do not choose a typeface only because it is first i
 
 ## A design system's look
 
+Creating's step 1 in `SKILL.md` sends you here once `open-artifacts list` has run, or with a system the
+person named. Some found and the round already over → no new question: the system or look they chose
+("my design system" naming none, with one system listed: that one, and say which before you start), else
+your own look; name the systems found when you hand over. Some found, nothing asked yet and someone to
+answer → name them, ask whether to use one, and wait (a thin brief: this question joins the round
+`reference/questions.md` describes, so read that first). No one to ask, or no system found → your own
+look.
+
+Using one, read its `project/README.md`, all of it, and its `project/tokens.json` in ONE message; the
+next paragraph says which other token files to read and how to bring in its fonts. Use its files as its
+README says. Questions the README sets the person about this work: nothing asked yet for this request
+(the choice of system counts) → ask them now, before you build, and say the design system asks them;
+already asked → none, build from what the person said, and list the unsettled ones when you hand over.
+
 With a design system, its own files decide colors, type and fonts, and you read them before any slide.
 Read `project/README.md`, the whole file, together with `project/tokens.json` in a single message (a
 file that comes back not found is not there); the paths the README names are under `project/`. Then read

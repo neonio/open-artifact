@@ -156,3 +156,18 @@ the brand's REAL sources (codebase, attached files, decks, guidelines).
   left-border accent, filler stats, overused fonts (Inter, Roboto…).
   No filler content; a targeted change stays targeted; never recreate a
   company's proprietary UI for someone who doesn't work there.
+
+## The clean-up
+
+Read this before a clean-up: the page's **Finish setting up** on a system whose index has `"editing": "off"`, or the
+same asked for in words. One source, No stale `manifest.json` and Move aside, above, are its rules; Revising is
+`SKILL.md`'s Revising a system.
+
+`"editing": "off"` in the index turns off editing on the page; the page offers a clean-up ("Finish setting up").
+Asked for one in words, not by its button, first ask if they want its files reorganized into this format. Then do so
+by Revising. Files the format has no place for (kits, some foundations pages) stay put. Keep authors' words; add
+nothing in their voice. Pictures, fonts and scripts stay files, moved where `reference/format.md` puts them, paths
+repaired: upload none, inline none, whatever else these pages say. Remove files only by Move aside,
+above. Remove `editing` in the LAST write, once files follow `reference/format.md`. Other changes are just made, both
+kept. `"editing": "code"`: synced from code (page read-only). Asked to change it, change it in the code and re-sync
+(`reference/from-code.md`, end).

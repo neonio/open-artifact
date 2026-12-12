@@ -562,28 +562,16 @@ export function cardSummary(card: ShareSiteView, type?: string): Said {
   return { key: 'shareCardNotShared' };
 }
 
-// ---- which cards are open -------------------------------------------------------------------------------------------
+// ---- opening a card -------------------------------------------------------------------------------------------------
 
 /**
- * Which cards are open, by site. The first time the panel has the view: the cards with a share; with none anywhere,
- * the default site's and this network's (where the panel always had its network sharing), unless the artifact cannot
- * be shared on the network (that card stays one row that says why). After that a card that becomes shared opens, and
- * nothing closes by itself: what the person opened or closed stays so.
+ * The way a card not shared yet shares right now: this computer is signed in there and the site offers it. Opening such
+ * a card goes straight to its confirmation, with no Share… to click first. `null`: it needs signing in, is shared
+ * already, is this network's, or cannot be shared.
  */
-export function openCards(previous: Readonly<Record<string, boolean>> | null, view: Pick<SharesView, 'sites'>): Record<string, boolean> {
-  if (previous) {
-    const next = { ...previous };
-    for (const card of view.sites) if (card.target && next[card.site.id] === undefined) next[card.site.id] = true;
-    return next;
-  }
-  const open: Record<string, boolean> = {};
-  const shared = view.sites.filter((card) => card.target);
-  if (shared.length) {
-    for (const card of shared) open[card.site.id] = true;
-    return open;
-  }
-  for (const card of view.sites) if (card.site.isDefault || (isLocal(card) && !card.refusal)) open[card.site.id] = true;
-  return open;
+export function sharesNow(card: ShareSiteView, picked?: SyncMode | null): SyncMode | null {
+  const blocks = blocksOf(card, picked);
+  return blocks.start ? blocks.sync : null;
 }
 
 // ---- shares on turned-off sites ---------------------------------------------------------------------------------------

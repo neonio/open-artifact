@@ -10,7 +10,7 @@ import { crashes, findChrome, launch } from './lib/browser.mjs';
 import { cli } from './lib/cli.mjs';
 import { browserOff, install, removeTmp, skipFor, tmpDir, typePath } from './lib/target.mjs';
 import { until } from './lib/http.mjs';
-import { checkFoldCard } from './lib/editor.mjs';
+import { checkFoldCard, safariPinch } from './lib/editor.mjs';
 
 const rail = '[data-open-artifacts-thumbs] [data-slide-index]';
 const fileNames = ['cover', 'plan', 'end'];
@@ -1735,6 +1735,46 @@ describe('slides', { skip: skipFor('slides') }, () => {
         assert.deepEqual(tab.problems, []);
       } finally {
         await tab.evaluate(`localStorage.removeItem('open-artifacts-canvas-wheel-zoom')`).catch(() => {});
+        await tab.close();
+      }
+    });
+
+    // 2026-12-08 (issue #138): on an iPad Safari's pinch events zoomed the Canvas view along with the touches, which
+    // already pinch: fingers spread to twice their width zoomed it more than three times.
+    it("zooms the Canvas view once for a pinch: Safari's pinch, and fingers with it on an iPad", async () => {
+      const tab = await openDeck();
+      try {
+        await tab.click(...(await middle(tab, `document.querySelector('[aria-label="View"]')`)));
+        assert.ok(await tab.waitFor(menuItem('Canvas')));
+        await tab.evaluate(`${menuItem('Canvas')}.click()`);
+        const board = `document.querySelector('[data-open-artifacts-canvas-engine]')`;
+        assert.ok(await tab.waitFor(`${board} && window.__openArtifactsCanvasEngine?.().tiles > 0`, 10000), 'the Canvas view did not come up');
+        for (let i = 0; i < 15 && await tab.evaluate(`Boolean(document.querySelector('[data-base-ui-inert], [role="menu"]'))`); i++) await pause(200);
+        await pause(300);
+        const zoom = () => tab.evaluate('window.__openArtifactsCanvasEngine().camera.zoom');
+        const spot = await tab.evaluate(`(() => {
+          for (const [fx, fy] of [[0.5, 0.9], [0.15, 0.85], [0.85, 0.85], [0.5, 0.15], [0.1, 0.5], [0.9, 0.5]]) {
+            const x = Math.round(innerWidth * fx), y = Math.round(innerHeight * fy);
+            if (document.elementFromPoint(x, y)?.tagName === 'CANVAS') return [x, y];
+          }
+          return null;
+        })()`);
+        assert.ok(spot, 'no spot on the Canvas view');
+        const [x, y] = spot;
+        const ratio = async (pinch) => {
+          const before = await zoom();
+          await pinch();
+          await pause(300);
+          return (await zoom()) / before;
+        };
+        const safari = await ratio(async () => assert.ok(await safariPinch(tab, x, y, { to: 0.5, wheel: true }), 'a gesture event was left to the browser'));
+        assert.ok(Math.abs(safari - 0.5) < 0.01, `Safari's pinch to half the width (Ctrl+wheel events with it) zoomed by ${safari}`);
+        await tab.cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        const ipad = await ratio(() => safariPinch(tab, x, y, { touches: true }));
+        assert.ok(Math.abs(ipad - 2) < 0.05, `fingers spread to twice their width zoomed by ${ipad}`);
+        assert.deepEqual(tab.problems, []);
+      } finally {
+        await tab.cdp('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
         await tab.close();
       }
     });

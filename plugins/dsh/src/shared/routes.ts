@@ -46,9 +46,10 @@ export const PATHS = Object.freeze({
    */
   settings: `${ROUTE_BASE}.settings`,
   /**
-   * POST with `{ url }`: a copy of an artifact shared to the web or of a design canvas shared on claude.ai, from its
-   * link, made where the daemon puts new ones (`artifacts.import`); the copy in the page shape, with the daemon's
-   * `notes` when it left something out ({@link ImportedArtifact}). A failure has the daemon's `code`.
+   * POST with `{ url }`: a copy of an artifact shared to the web or of a design canvas, a slide deck, a design system or
+   * a page shared on claude.ai, from its link, made where the daemon puts new ones (`artifacts.import`); the copy in the
+   * page shape, with the daemon's `notes` when it left something out ({@link ImportedArtifact}). A failure has the
+   * daemon's `code`.
    */
   importLink: `${ROUTE_BASE}.import-link`,
   /** GET: the library's folders and the limits (`FolderList`, `@openartifactsai/library-page/library`). */

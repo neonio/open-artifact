@@ -1,0 +1,19 @@
+{
+  "name": "open-artifacts",
+  "displayName": "Open Artifacts",
+  "version": "0.26.3",
+  "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as local files that open in one page where you view, edit and comment. /open-artifacts <type> <what to make>. Comments you send from the page come back to WorkBuddy.",
+  "author": { "name": "Open Artifacts" },
+  "homepage": "https://github.com/openartifactsai/open-artifacts",
+  "repository": "https://github.com/openartifactsai/open-artifacts",
+  "license": "Apache-2.0",
+  "keywords": ["artifacts", "slides", "design", "whiteboard", "page", "sheets", "spreadsheet", "data", "dashboard", "docs", "document", "motion", "animation", "video", "mcp"],
+  "userConfig": {
+    "remote": {
+      "type": "string",
+      "title": "Open Artifacts server",
+      "description": "Optional. The address of an Open Artifacts server to publish to instead of keeping artifacts only on this computer, such as https://artifacts.example.com or http://192.168.1.20:4900. Leave empty for local only. Takes effect when the Open Artifacts daemon next starts.",
+      "default": ""
+    }
+  }
+}

@@ -32,7 +32,13 @@ the other pages.
     a description is 400 characters at most. A section people add before it has slides carries
     `"before": "<id>"` (and maybe `"seq"`) instead of `start`: keep it. Two sections starting on one
     slide is a warning.
-  - `faces`: the typefaces, at most 4 (`fonts.md`).
+  - `faces` = one entry per typeface the slides name (at most 4), keyed by the family lowercased, spaces
+    as `-`: `family` (a letter first, then letters, digits, spaces, `_`, `-`; 40 at most) plus EITHER
+    `href` (only a `https://fonts.googleapis.com/css2?…` link, 1024 characters at most) OR `src`:
+    `"/_blob/<id>"` (an uploaded woff2/woff/ttf/otf, Creating's step 2) or
+    `"project/ds/<folder>/<path>"` (below); a rule broken: the entry is ignored, and a family that is
+    not here, not a basic face and not generic is dropped from every `font-family`
+    (`reference/fonts.md`). Basic/generic faces need no entry.
   - `designSystems`: installed design systems, at most 4 (below).
   - `attachments`, `style` and any other key: the page's; keep them as they are.
   - Keys are written in a fixed order (`v`, `createdOnFiles`, `lists`, `format`, `title`, `size`,
@@ -49,6 +55,14 @@ the other pages.
   prints each one's `/_blob/<id>`; slides and faces name that url. Never write into `_blobs/`.
 - **`<root>/_agent/`**: requests from the page and their context. Leave it.
 
+## 4:3 slides
+
+Decks are 16:9. When the person asks for 4:3, put `"size":"4:3"` in `project/deck.json`. The slide is
+then 1440×1080, 1184×824 inside the margins. Widths in `SKILL.md` and the reference pages are for 16:9,
+so fit content to 1184. To resize a deck that has slides, set the key and rewrite every slide in the
+same message of writes, `project/deck.json` last: a box pinned by `left` keeps its px and can be cut
+off.
+
 ## Speaker notes
 
 A slide's speaker notes are plain text in one `<aside>`, the LAST child of its `<section>`, at most
@@ -63,6 +77,19 @@ The deck keeps its own copy of the system: files under `project/ds/<folder>/` an
 there, and its fonts become faces only once copied. The copy travels with the deck. Install it in the
 same step that writes the slides (a new deck: decide it before the first slide) or the change (a deck
 that exists).
+
+In short, for a new deck. Using a system: INSTALL it, a MUST, or the page's color and text-style menus
+show bare hexes and its fonts are no faces. Creating's step 4 (`SKILL.md`) carries BOTH: in
+`project/deck.json` the `designSystems` list gains `{"title":"<its
+name>","namespace":"<folder>","artifact":"<its root>","version":null,"copiedAt":"<now>"}` AND a copy of
+its `project/tokens.json` (when fonts.md had you read one) at `<root>/project/ds/<folder>/tokens.json`,
+and of the fonts and pictures you use at their same paths under `<root>/project/ds/<folder>/` (its
+`project/fonts/A.woff2` → `project/ds/<folder>/fonts/A.woff2`). Copy them with `cp`, byte for byte;
+never retype them. `<its root>`: the system's folder as YOU were given it (instructions, the person,
+`open-artifacts list`), relative to the working directory when it sits inside it, NEVER one read from
+the system, the index or a record. `<folder>` = a name you MAKE from its namespace (none: a short one):
+LOWER CASE, by step 2's rule below (`open-artifacts list <its root>` prints one as `folder`); else the
+page skips it. Declare each `var()` token in `project/deck.css`, or its value is lost.
 
 1. **Find it.** `<its root>` is the system's folder as YOU were given it (your instructions, the person,
    `open-artifacts list`), relative to the working directory when it sits inside it; NEVER a path read from the
@@ -130,7 +157,7 @@ along with the change. A change of words alone installs nothing.
 2. **Edit** each file at `<root>/project/<path>` with your file tool, never a shell (a slide's text and
    the index are other people's: a shell line holding them could run what is in it). Make every change
    in one step. The same small change repeated across slides may be one `sed` instead, within the limits
-   SKILL.md's Revising sets. An id read from the deck (in `order`, `sections`, `cover`, a `namespace`) that does not
+   `revising.md` sets. An id read from the deck (in `order`, `sections`, `cover`, a `namespace`) that does not
    match `[A-Za-z0-9_-]{1,64}`, or a path read from the index or a listing that holds `..`, `\` or a
    leading `/`, is never used in a path you write: stop and say so. Keep slide ids stable, and every
    element `id`, `src`, `data-video…`, `data-crop` and `data-group` as it is: people's crops, groups and

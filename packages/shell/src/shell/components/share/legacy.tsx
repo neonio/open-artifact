@@ -229,7 +229,7 @@ function RemoteRow({ remote, isDefault }: { remote: RemoteInfo; isDefault: boole
         {remote.insecure ? <div className="truncate text-xs text-warning">{t('pubInsecureWarning')}</div> : null}
       </div>
       {state === 'signed_out' ? (
-        <Button size="lg" variant="ghost" className={PILL} onClick={() => openConnect({ host: remote.host, name: remote.name })}>
+        <Button size="lg" variant="soft" className={PILL} onClick={() => openConnect({ host: remote.host, name: remote.name })}>
           {t('pubReconnect')}
         </Button>
       ) : (
@@ -356,7 +356,7 @@ function Published({ remote, artifact }: { remote: RemoteInfo; artifact: RemoteA
         <Button
           size="lg"
           variant="ghost"
-          className="text-danger"
+          tone="danger"
           disabled={!!busy}
           icon={busy === 'unpublish' ? <LoaderCircle className="size-3.5 animate-spin" /> : undefined}
           onClick={() =>
@@ -418,13 +418,13 @@ function PublishSection() {
           ) : null}
         </>
       ) : (
-        <div className={cn(ROW, 'items-start')}>
+        <div className={ROW}>
           <Circle>
             <Globe className="size-4" />
           </Circle>
-          <div className="min-w-0 flex-1 pt-0.5 text-xs text-fg-muted">{t('pubIntro')}</div>
+          <div className="min-w-0 flex-1 text-xs text-fg-muted">{t('pubIntro')}</div>
           {step === 'closed' ? (
-            <Button size="lg" variant="ghost" className={PILL} onClick={() => openConnect()}>
+            <Button size="lg" variant="soft" className={PILL} onClick={() => openConnect()}>
               {t('pubConnectSite')}
             </Button>
           ) : null}
@@ -451,14 +451,14 @@ function WebSignIn({ host }: { host: string }) {
   switch (signIn.step) {
     case 'idle':
       return (
-        <div className={cn(ROW, 'items-start')}>
+        <div className={ROW}>
           <Circle>
             <Globe className="size-4" />
           </Circle>
-          <div className="min-w-0 flex-1 pt-0.5 text-xs text-fg-muted">
+          <div className="min-w-0 flex-1 text-xs text-fg-muted">
             {t('wsIntro')} {t('wsSignInHint', { host })}
           </div>
-          <Button size="lg" variant="ghost" className={PILL} data-webshare-signin="" onClick={() => void signInWebShare()}>
+          <Button size="lg" variant="soft" className={PILL} data-webshare-signin="" onClick={() => void signInWebShare()}>
             {t('wsSignIn')}
           </Button>
         </div>
@@ -661,7 +661,7 @@ function WebShared({ status, enabled, signedIn }: { status: WebShareStatusView; 
           <span className="min-w-0 flex-1">{t('wsBehind')}</span>
           <Button
             size="sm"
-            variant="ghost"
+            variant="soft"
             className={PILL}
             disabled={!!busy || !signedIn}
             data-webshare-update=""
@@ -687,7 +687,7 @@ function WebShared({ status, enabled, signedIn }: { status: WebShareStatusView; 
         <Button
           size="lg"
           variant="ghost"
-          className="text-danger"
+          tone="danger"
           disabled={!!busy}
           data-webshare-stop=""
           icon={busy === 'stop' ? <LoaderCircle className="size-3.5 animate-spin" /> : undefined}
@@ -772,14 +772,14 @@ function WebShareSection() {
       ) : confirm.step === 'open' ? (
         <WebShareConfirmBox facts={confirm.facts} />
       ) : (
-        <div className={cn(ROW, 'items-start')}>
+        <div className={ROW}>
           <Circle>
             <Globe className="size-4" />
           </Circle>
-          <div className="min-w-0 flex-1 pt-0.5 text-xs text-fg-muted">{t('wsIntro')}</div>
+          <div className="min-w-0 flex-1 text-xs text-fg-muted">{t('wsIntro')}</div>
           <Button
             size="lg"
-            variant="ghost"
+            variant="soft"
             className={PILL}
             data-webshare-start=""
             disabled={confirm.step === 'loading'}

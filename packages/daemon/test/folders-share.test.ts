@@ -9,7 +9,9 @@
  * - moves into and out of a shared folder (previews, `confirm`, `publish`), deleting a shared folder refused, the
  *   trash and restoring;
  * - the agent's rules: sharing and `follow: auto` refused, moves never previewed and never sent;
- * - `ShareTarget.folders`, and `Artifact list` naming each artifact's folder.
+ * - `ShareTarget.folders`, and `Artifact list` naming each artifact's folder;
+ * - an artifact with no page of its own: its view, the delete answers, the log and `share list` give its address inside
+ *   the folder, never its own link (which answers 404).
  */
 
 import { tempDir, TEST_HOME, until } from './helpers.ts';
@@ -24,6 +26,7 @@ import {
   LIBRARY_ROUTES as R,
   SHARES_ROUTES,
   SITES_ROUTES,
+  type ArtifactView,
   type DaemonState,
   type FolderMovePreview,
   type FolderShareFacts,
@@ -413,6 +416,55 @@ test('an artifact of a shared folder: a link of its own given and taken, stopped
   assert.ok((await get(f.id)).shares!.team!.excluded?.includes(other));
   await share({ id: f.id, site: 'team', update: true });
   assert.equal(daemon.store.require(other).share ?? null, null, 'not uploaded again');
+  await call(R.foldersShareStop, { id: f.id, site: 'team' });
+});
+
+test('an artifact with no page of its own: its view, the delete answers, the log and share list never give its own link', async () => {
+  const f = (await create({ name: 'Inside only' })).folder;
+  const m = artifact('Inside', { folderId: f.id });
+  const n = artifact('Inside too', { folderId: f.id });
+  const shared = await share({ id: f.id, site: 'team' });
+  assert.equal(shared.code, undefined, JSON.stringify(shared));
+  const folderShare = shared.folder.shares!.team!;
+  const s = daemon.store.require(m).share!;
+  const inside = (id: string): RegExp => new RegExp(`^${team.origin}/f/${folderShare.id}/${id}$`);
+  assert.equal(s.visibility, 'folder');
+  assert.equal(await team.page(s.id), 404, 'its own link answers 404');
+
+  // The library's view: webShare and the site's summary name its address inside the folder.
+  let view = await call<ArtifactView>(R.artifact, undefined, { id: m });
+  assert.match(view.webShare?.url ?? '', inside(s.id));
+  assert.match(view.shares?.find((t) => t.site === 'team')?.url ?? '', inside(s.id));
+  // The log names it by its id: its own link answers 404.
+  assert.match(log(), new RegExp(`share: shared ${m} as ${s.id}, in shared folders only`));
+  assert.doesNotMatch(log(), new RegExp(`share: shared ${m} at `));
+  // `share list` at the service prints no link for it.
+  const listed = await cli(['share', 'list', '--endpoint', team.origin]);
+  assert.equal(listed.code, 0, listed.stderr);
+  const line = listed.stdout.split('\n').find((l) => l.endsWith(`\t${m}`));
+  assert.ok(line?.startsWith('(in shared folders only)\t'), listed.stdout);
+  assert.ok(!listed.stdout.includes(s.url), listed.stdout);
+
+  // With a link of its own, its own link.
+  assert.equal((await call(SHARES_ROUTES.settings, { id: m, site: 'team', visibility: 'link' })).code, undefined);
+  view = await call<ArtifactView>(R.artifact, undefined, { id: m });
+  assert.equal(view.webShare?.url, s.url);
+  assert.equal((await call(SHARES_ROUTES.settings, { id: m, site: 'team', visibility: 'folder' })).code, undefined);
+
+  // Deleted here: the answer and the log give the address inside the folder, which keeps working.
+  const deleted = await call<{ webShare?: { url: string } }>(R.delete, { id: m });
+  assert.match(deleted.webShare?.url ?? '', inside(s.id));
+  assert.equal((await fetch(deleted.webShare!.url)).status, 200);
+  assert.ok(log().includes(`share: ${m} was deleted here; its share ${deleted.webShare!.url} stays live`), 'the log gives the address inside the folder');
+  daemon.store.restore(m);
+  // An agent's delete: its note and web_share too.
+  const t = daemon.store.require(n).share!;
+  const byAgent = await api<{ result?: { web_share?: string; note?: string }; error?: unknown } & { web_share?: string; note?: string }>(state, 'tools.call', { name: 'Artifact', arguments: { action: 'delete', url: `open-artifacts://artifact/${n}` } });
+  assert.equal(byAgent.error, undefined, JSON.stringify(byAgent));
+  const told = byAgent.result ?? byAgent;
+  assert.match(String(told.web_share), inside(t.id));
+  assert.ok(String(told.note).includes(`still shared to the web at ${told.web_share}:`), told.note);
+  daemon.store.restore(n);
   await call(R.foldersShareStop, { id: f.id, site: 'team' });
 });
 

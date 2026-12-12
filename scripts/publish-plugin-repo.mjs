@@ -12,9 +12,11 @@
  *   devin        openartifactsai/open-artifacts-devin        devin plugins install openartifactsai/open-artifacts-devin
  *   zcode        openartifactsai/open-artifacts-zcode        git clone …, added in ZCode as a plugin marketplace
  *   hermes       openartifactsai/open-artifacts-hermes       git clone … ~/.hermes/plugins/open-artifacts
+ *   workbuddy    openartifactsai/open-artifacts-workbuddy    added in WorkBuddy as a plugin marketplace (owner/repo)
  *
- * The repository's root is the plugin folder, the skill and its vendored daemon included. For an app that installs
- * from a marketplace (Claude Code, Codex, Copilot CLI) the root is also a marketplace of that one plugin: the
+ * The repository's root is the plugin folder, the skill and its vendored daemon included (in `skills/open-artifacts/`;
+ * WorkBuddy's at the root, as `scripts/plugin-wrappers.mjs` `SKILL_AT` says). For an app that installs
+ * from a marketplace (Claude Code, Codex, Copilot CLI, WorkBuddy) the root is also a marketplace of that one plugin: the
  * catalog from `plugins/_marketplace/` is written with the plugin's source set to the root (`./`). Relative links of
  * the READMEs are rewritten to this repository on GitHub. Each release commits the build and tags it `v<version>`.
  *
@@ -23,8 +25,8 @@
  *   node scripts/publish-plugin-repo.mjs --all [--version x.y.z] [--build] [--dry-run] [--skip-unauthenticated]
  *                                              [--branch main] [--from <plugins dir>] [--remote-base <url>]
  *
- * The version (`--version`, a leading `v` allowed; default the built daemon's) must be the one in the plugin's
- * `skills/open-artifacts/vendor/runtime.json` and, when its manifest is JSON, in the manifest: a tag that names another
+ * The version (`--version`, a leading `v` allowed; default the built daemon's) must be the one in the plugin's skill's
+ * `vendor/runtime.json` and, when its manifest is JSON, in the manifest: a tag that names another
  * version would install a plugin that says it is something else. Every file of the repository but `.git` is replaced.
  * A tag that is already there is left as it is. `--all` goes on after a repository fails and exits 1 at the end.
  *
@@ -39,13 +41,16 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skillPathOf } from './plugin-wrappers.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRepoBlob = 'https://github.com/openartifactsai/open-artifacts/blob/main';
-const RUNTIME = 'skills/open-artifacts/vendor/runtime.json';
-const ENTRY = 'skills/open-artifacts/scripts/open-artifacts.mjs';
+/** The skill's runtime file and launcher in app `app`'s plugin (`skills/open-artifacts/…`, or WorkBuddy's at the root). */
+const skillFile = (app, file) => posix.normalize(posix.join(skillPathOf(app), file));
+const RUNTIME = 'vendor/runtime.json';
+const ENTRY = 'scripts/open-artifacts.mjs';
 
 /**
  * Per app: its repository, the prefix of its environment variables, its manifest (the version is checked when it is
@@ -80,6 +85,13 @@ export const PLUGIN_REPOS = {
   // ZCode's folder is a marketplace of itself already (plugins/zcode/marketplace.json, source ".").
   zcode: { repo: 'openartifactsai/open-artifacts-zcode', env: 'ZCODE_PLUGIN', manifest: '.zcode-plugin/plugin.json', files: ['.mcp.json', 'marketplace.json', 'extension/index.mjs'] },
   hermes: { repo: 'openartifactsai/open-artifacts-hermes', env: 'HERMES_PLUGIN', manifest: 'plugin.yaml', files: ['__init__.py', 'bridge.py'] },
+  workbuddy: {
+    repo: 'openartifactsai/open-artifacts-workbuddy',
+    env: 'WORKBUDDY_PLUGIN',
+    manifest: '.codebuddy-plugin/plugin.json',
+    files: ['.mcp.json', 'hooks/hooks.json'],
+    marketplace: '.codebuddy-plugin/marketplace.json',
+  },
 };
 
 /** A marketplace catalog of one plugin in a subfolder, as one whose plugin is the folder the catalog is in. */
@@ -148,13 +160,14 @@ function main(args) {
           ? `https://x-access-token:${token}@github.com/${targetRepo}.git`
           : `https://github.com/${targetRepo}.git`);
 
-    for (const file of [manifest, ...files, ENTRY, RUNTIME]) {
+    const runtime = skillFile(app, RUNTIME);
+    for (const file of [manifest, ...files, skillFile(app, ENTRY), runtime]) {
       if (!existsSync(join(pluginDir, file))) throw new Error(`missing plugin file: ${join(pluginDir, file)}`);
     }
-    const built = JSON.parse(readFileSync(join(pluginDir, RUNTIME), 'utf8')).version;
+    const built = JSON.parse(readFileSync(join(pluginDir, runtime), 'utf8')).version;
     const version = (arg('version') || built || '').replace(/^v/, '');
     if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`not a version: ${version || '(none)'}`);
-    if (built !== version) throw new Error(`${app}'s ${RUNTIME} says ${built}, the release is ${version}: rebuild the plugins first`);
+    if (built !== version) throw new Error(`${app}'s ${runtime} says ${built}, the release is ${version}: rebuild the plugins first`);
     if (manifest.endsWith('.json')) {
       const declared = JSON.parse(readFileSync(join(pluginDir, manifest), 'utf8')).version;
       if (declared !== version) throw new Error(`${app}'s ${manifest} says ${declared}, the release is ${version}: raise the version there first`);

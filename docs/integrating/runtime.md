@@ -189,8 +189,9 @@ Open Artifacts runtime this computer runs.`) when the daemon does not list the f
 ### How an update is checked
 
 - The source is `@openartifactsai/cli` on the npm registry: `$OPEN_ARTIFACTS_REGISTRY`, else `settings.json`
-  `runtime.registry`, else the usual npm configuration, else `registry.npmjs.org`. Plain `http` only for a loopback
-  registry.
+  `runtime.registry`, else the usual npm configuration (`$npm_config_registry`, the user `.npmrc`, then the global
+  npmrc `$NPM_CONFIG_GLOBALCONFIG` names, where an app that runs npm for its agent may set a mirror), else
+  `registry.npmjs.org`. Plain `http` only for a loopback registry.
 - The check sends no credentials, no cookies and nothing about the person or their artifacts. It picks the newest
   version that is not a pre-release, not deprecated, within the pin, runs on this Node, and speaks the Harness API of
   every adapter seen lately.
@@ -199,6 +200,29 @@ Open Artifacts runtime this computer runs.`) when the daemon does not list the f
 - A tarball may be 256 MiB, unpacked 1 GiB. Three shared runtimes are kept.
 - The daemon switches to the new runtime once it is idle (no open page, no tool call or long action running), or at the
   next start. Updates are logged to `<home>/logs/daemon.log`.
+
+## A launcher that downloads its runtime
+
+A plugin that cannot carry the runtime (Doubao Work's: its plugins hold only skills, at most 16 MB; MiniMax Code's: it
+loads no plugin of more than 1024 files or with names beyond plain ASCII) carries a launcher instead,
+`scripts/open-artifacts.mjs` in its skill: `packages/daemon/src/light-launcher.ts` bundled with the plugin's own
+settings (`plugins/doubao/src/`, `plugins/minimax/src/`), which MiniMax Code's MCP server and hooks run too. On each call it runs the highest runtime
+here, registered or shared, whose version is at least the plugin's (its SKILL.md was rendered by that version) and
+whose Harness API versions meet its own, within the pin. When there is none, it downloads exactly the plugin's version,
+never the latest, with the same code as an update (`packages/daemon/src/runtime-download.ts`: the npm configuration,
+the sha512 check, the tarball reader, a staging folder renamed into `<home>/runtime/<version>/`). It asks the npm
+configuration's registry first and `registry.npmjs.org` when that one lacks the version; `$OPEN_ARTIFACTS_REGISTRY` or
+`runtime.registry` names the only one.
+
+That download is allowed inside an agent's session, unlike `runtime update`: it is the runtime the person chose by
+installing the plugin, fetched late. It never changes the pin or the policy. It does not happen when the machine
+switches updates off, or when the pin keeps out the plugin's version and every newer one; the command then says how to
+install a runtime by hand. `node "<skill>/scripts/open-artifacts.mjs" runtime-path` prints the choice as JSON without
+downloading or starting anything.
+
+A `hook` never downloads: an app gives a hook seconds (MiniMax Code stops one after 10), so with no runtime here the
+launcher exits 0 at once, saying nothing. The session is registered by its next hook, once something else (the MCP
+server's first start, which has 10 minutes in MiniMax Code) has downloaded the runtime.
 
 ## Commands
 

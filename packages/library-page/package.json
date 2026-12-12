@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/library-page",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The Open Artifacts library page, for an agent app to mount as its own: the artifact list, the type tiles, search and filters, the menus and dialogs, the update panel and release notes, on neutral --oa-page-* tokens. The host hands it its routes, how it opens and starts sessions, and how it takes thumbnails.",
@@ -12,7 +12,7 @@
     "./words": "./src/i18n.ts"
   },
   "dependencies": {
-    "@openartifactsai/protocol": "0.26.0",
+    "@openartifactsai/protocol": "0.26.3",
     "zustand": "5.0.10"
   },
   "peerDependencies": {

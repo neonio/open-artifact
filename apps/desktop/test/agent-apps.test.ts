@@ -4,18 +4,21 @@ import type { CliOptions, CliResult } from '../src/service.ts';
  * sent it, one action per app or folder at a time (others side by side), every request checked against the last list, the questions asked before an action
  * (and the flags their yes adds), an action that comes back `needs_replace` or `daemon_in_use` asked about and run
  * again, results kept per app, the notice's count, the test-mode environment; the skill's places and copies, several
- * projects and Update All as a queue (a failure does not stop it; a copy the daemon runs from is asked about once); a
+ * projects and Update All (of the skill's copies, and of the apps' plugins) as a queue (a failure does not stop it; a copy the
+ * daemon runs from, or a plugin that replaces another install, is asked about once); a
  * project's skills folder and the folders linked to it, checked; the row each result is said under; the MCP entry in
- * each format.
+ * each format; Doubao Work's ZIP downloaded (made first when needed) into the downloads folder and shown, its prompt
+ * copied in this app's words, and the sign-in page its install asks for opened only when it is Doubao's.
  * Then the words: every code of the engine's has this app's words in both languages, with the same arguments.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { describe, it } from 'node:test';
-import { AGENT_CODES, errorArgs, mcpText, projectDirOf } from '../src/agent-contract.ts';
-import { AgentApps, agentsEnv, noticeDue, reportOf, skillUpdates, updatable, type AgentsAnswer, type AgentsReportView } from '../src/agent-apps.ts';
-import { APP_WORDS } from '../renderer/src/words.ts';
+import { AGENT_CODES, DOUBAO_PROMPT, errorArgs, mcpText, projectDirOf, rowActions } from '../src/agent-contract.ts';
+import { AgentApps, agentsEnv, appUpdates, noticeDue, reportOf, signInOf, skillUpdates, updatable, type AgentAppsOptions, type AgentsAnswer, type AgentsReportView } from '../src/agent-apps.ts';
+import { APP_WORDS, wordsFor } from '../renderer/src/words.ts';
 import { APP } from './lib/env.ts';
 
 const HOME = '/test-home';
@@ -68,7 +71,7 @@ const LIST = {
 const ok = (value: unknown): CliResult => ({ code: 0, stdout: JSON.stringify(value), stderr: '' });
 
 /** An AgentApps over a fake command line: `answer(args)` answers each run but the list's. */
-function fake(answer: (args: string[]) => CliResult | Promise<CliResult> = () => ok({ ok: true, steps: [] }), list: unknown = LIST) {
+function fake(answer: (args: string[]) => CliResult | Promise<CliResult> = () => ok({ ok: true, steps: [] }), list: unknown = LIST, options: Partial<AgentAppsOptions> = {}) {
   const calls: CliOptions[] = [];
   const shown: { reveal: string[]; copy: string[]; links: string[]; picks: string[] } = { reveal: [], copy: [], links: [], picks: [] };
   let folder: string | null = '/projects/ferry';
@@ -89,6 +92,7 @@ function fake(answer: (args: string[]) => CliResult | Promise<CliResult> = () =>
     copy: (text) => !!shown.copy.push(text),
     openExternal: (url) => !!shown.links.push(url),
     now: () => now,
+    ...options,
   });
   return {
     agents,
@@ -595,6 +599,153 @@ describe('Agent plugins, as the main process keeps them', () => {
     await assert.rejects(current.agents.do({ act: 'skill-update-all', generation: 1 }), { code: 'agents_not-offered' });
   });
 
+  it("Update All of the apps updates every older plugin in turn (not a move to the new name, a guide app or a current one); the others stay clickable, the skill's queue waits", async () => {
+    const list = {
+      ...LIST,
+      apps: [
+        app('cursor', 'Cursor', 'outdated', ['update', 'uninstall']),
+        app('antigravity', 'Antigravity', 'outdated', ['update', 'uninstall']),
+        app('dsh', 'DeepSeek Harness', 'outdated', ['guide', 'prepare']),
+        app('codex', 'Codex', 'legacy', ['migrate', 'remove-legacy']),
+        app('pi', 'Pi', 'broken', ['repair', 'uninstall']),
+        app('grok', 'Grok', 'current', ['uninstall']),
+      ],
+    };
+    const waiting: (() => void)[] = [];
+    let atAntigravity: unknown = null;
+    let agents: AgentApps;
+    const gate = fake(
+      async (args) => {
+        if (args[2] === 'antigravity') atAntigravity = { queue: agents.view().queue, busy: agents.view().busy };
+        if (args[2] === 'cursor') await new Promise<void>((resolve) => waiting.push(resolve));
+        return ok({ ok: true, steps: [], app: { ...app(args[2], args[2], 'current', ['uninstall']), plugin: { state: 'current', version: '0.25.0', path: null, source: 'managed' } } });
+      },
+      list,
+    );
+    agents = gate.agents;
+    const tick = () => new Promise((r) => setImmediate(r));
+    await agents.open();
+    // Cursor and Antigravity; Codex is to be moved (asked on its own row), Grok is current, DeepSeek Harness is the person's.
+    // Pi has to be repaired, which is not an update.
+    assert.equal(agents.view().appUpdates, 2);
+    assert.equal(agents.view().updatable, 3);
+    await assert.rejects(agents.do({ act: 'apps-update-all', generation: 0 }), { code: 'agents_stale' });
+    const queue = agents.do({ act: 'apps-update-all', generation: agents.view().generation });
+    await tick();
+    assert.deepEqual(agents.view().queue, { kind: 'update-apps', done: 0, total: 2 });
+    assert.deepEqual(agents.view().busy, [{ kind: 'app', id: 'cursor', action: 'update' }]);
+    // The apps in the queue are held, whichever the queue is at; another app and a copy of the skill still run; a second queue waits.
+    await assert.rejects(agents.do({ act: 'run', id: 'cursor', action: 'update' }), { code: 'agents_busy' });
+    await assert.rejects(agents.do({ act: 'run', id: 'antigravity', action: 'update' }), { code: 'agents_busy' });
+    await assert.rejects(agents.do({ act: 'apps-update-all', generation: agents.view().generation }), { code: 'agents_busy' });
+    await assert.rejects(agents.do({ act: 'skill-update-all', generation: agents.view().generation }), { code: 'agents_busy' });
+    await assert.rejects(agents.do({ act: 'skill-project', subdir: '.agents/skills' }), { code: 'agents_busy' });
+    assert.equal(resultOf(await agents.do({ act: 'run', id: 'pi', action: 'repair' })).ok, true);
+    assert.equal(resultOf(await agents.do({ act: 'skill', index: 1, generation: agents.view().generation, action: 'update' })).ok, true);
+    while (waiting.length) waiting.shift()!();
+    const results = batchOf(await queue);
+    assert.deepEqual(
+      results.map((r) => [r.subject, r.action, r.ok, r.version]),
+      [
+        ['Cursor', 'update', true, '0.25.0'],
+        ['Antigravity', 'update', true, '0.25.0'],
+      ],
+    );
+    assert.deepEqual(agents.view().batch, { kind: 'update-apps', results: results.map((r) => r.id) });
+    assert.equal(agents.view().queue, null);
+    assert.deepEqual(agents.view().busy, []);
+    assert.deepEqual(gate.actions().filter((line) => !line.includes(' pi ') && !line.includes('skill')), ['agents update cursor --json', 'agents update antigravity --json']);
+    // While Antigravity runs, the queue is at its second, and the page is told which app is under way.
+    assert.deepEqual(atAntigravity, { queue: { kind: 'update-apps', done: 1, total: 2 }, busy: [{ kind: 'app', id: 'antigravity', action: 'update' }] });
+    // Nothing older (or only moves to the new name): nothing to run, and the button has nothing to do.
+    const current = fake(() => ok({ ok: true, steps: [] }), { ...LIST, apps: [app('codex', 'Codex', 'legacy', ['migrate', 'remove-legacy']), app('grok', 'Grok', 'current', ['uninstall'])] });
+    await current.agents.open();
+    assert.equal(current.agents.view().appUpdates, 0);
+    assert.equal(current.agents.view().updatable, 1);
+    await assert.rejects(current.agents.do({ act: 'apps-update-all', generation: current.agents.view().generation }), { code: 'agents_not-offered' });
+    assert.deepEqual(current.actions(), []);
+    assert.equal(appUpdates(null), 0);
+  });
+
+  it('Update All of the apps: a plugin that asks to replace or to restart is asked about once and run again; one that asks for approval is left to its own row; a failure does not stop the rest', async () => {
+    const replace = AGENT_CODES.needs_replace.replace('{path}', '/opt/other');
+    const approve = AGENT_CODES.needs_approval.replace('{title}', 'Orca').replace('{access}', 'workspace:read').replace('{fingerprint}', 'ap1-3f9a');
+    const failed = (code: string, message: string): CliResult => ({ code: 1, stdout: JSON.stringify({ ok: false, error: { code, message } }), stderr: '' });
+    const list = {
+      ...LIST,
+      apps: [
+        app('antigravity', 'Antigravity', 'outdated', ['update', 'uninstall']),
+        app('cursor', 'Cursor', 'outdated', ['update', 'uninstall']),
+        app('orca', 'Orca', 'outdated', ['update', 'uninstall']),
+        app('claude-code', 'Claude Code', 'outdated', ['update', 'uninstall']),
+      ],
+    };
+    const { agents, actions } = fake((args) => {
+      if (args[2] === 'cursor' && !args.includes('--replace')) return failed('needs_replace', replace);
+      if (args[2] === 'orca') return failed('needs_approval', approve);
+      if (args[2] === 'claude-code') return failed('plugin_failed', 'It did not work.');
+      return ok({ ok: true, steps: [] });
+    }, list);
+    await agents.open();
+    const asked = confirmOf(await agents.do({ act: 'apps-update-all', generation: agents.view().generation }));
+    assert.equal(asked.retry, true);
+    assert.deepEqual(asked.subject, { kind: 'apps', count: 1, action: 'update' });
+    assert.deepEqual(asked.reasons, [{ code: 'replace', args: { title: 'Cursor', path: '/opt/other' } }]);
+    // What is done is kept already: Antigravity, and the two that were not (Orca's is its own to approve).
+    assert.deepEqual(
+      agents.view().results.map((r) => [r.subject, r.ok, r.error?.code ?? null]),
+      [
+        ['Antigravity', true, null],
+        ['Orca', false, 'needs_approval'],
+        ['Claude Code', false, 'plugin_failed'],
+      ],
+    );
+    assert.equal(agents.view().batch?.results.length, 3);
+    // Nothing was replaced before the yes.
+    assert.deepEqual(actions().filter((line) => line.includes('--replace')), []);
+    const results = batchOf(await agents.do({ act: 'confirm', ticket: asked.ticket }));
+    assert.deepEqual(
+      results.map((r) => [r.subject, r.ok]),
+      [
+        ['Antigravity', true],
+        ['Orca', false],
+        ['Claude Code', false],
+        ['Cursor', true],
+      ],
+    );
+    assert.deepEqual(actions(), [
+      'agents update antigravity --json',
+      'agents update cursor --json',
+      'agents update orca --json',
+      'agents update claude-code --json',
+      'agents update cursor --replace --json',
+    ]);
+    assert.equal(actions().some((line) => line.includes('--approve')), false);
+    // A no leaves Cursor as it is: the question goes away with its ticket.
+    await assert.rejects(agents.do({ act: 'confirm', ticket: asked.ticket }), { code: 'agents_no-ticket' });
+  });
+
+  it("Update All of the skill's copies waits for the apps' queue too, and the other way round", async () => {
+    const list = { ...LIST, apps: [app('cursor', 'Cursor', 'outdated', ['update']), app('antigravity', 'Antigravity', 'outdated', ['update'])] };
+    const waiting: (() => void)[] = [];
+    const { agents } = fake(async (args) => {
+      if (args[1] === 'skill') await new Promise<void>((resolve) => waiting.push(resolve));
+      return ok({ ok: true, steps: [] });
+    }, list);
+    const tick = () => new Promise((r) => setImmediate(r));
+    await agents.open();
+    const skills = agents.do({ act: 'skill-update-all', generation: agents.view().generation });
+    await tick();
+    assert.equal(agents.view().queue?.kind, 'update-all');
+    await assert.rejects(agents.do({ act: 'apps-update-all', generation: agents.view().generation }), { code: 'agents_busy' });
+    while (agents.view().queue) {
+      while (waiting.length) waiting.shift()!();
+      await tick();
+    }
+    await skills;
+    assert.equal(batchOf(await agents.do({ act: 'apps-update-all', generation: agents.view().generation })).length, 2);
+  });
+
   it('closing the app stops a queue after the run under way', async () => {
     let agents: AgentApps;
     const ran: string[] = [];
@@ -686,6 +837,179 @@ describe('Agent plugins, as the main process keeps them', () => {
     assert.deepEqual(errorArgs(AGENT_CODES.needs_replace, `${AGENT_CODES.needs_replace.replace('{path}', '/a b/c.d')} Fix: something`), { path: '/a b/c.d' });
     assert.equal(errorArgs(AGENT_CODES.needs_replace, 'Something else'), null);
     assert.deepEqual(errorArgs('No {thing} here.', 'No [x](y) here.'), { thing: '[x](y)' });
+    // A sentence that ends with an argument gives it the rest.
+    assert.deepEqual(errorArgs(AGENT_CODES.doubao_refused, 'Doubao did not take the plugin: 保存个人插件 个人插件包未通过平台检查。 - a: b.'), { detail: '保存个人插件 个人插件包未通过平台检查。 - a: b.' });
+  });
+});
+
+describe('Agent plugins: Doubao Work’s ZIP, prompt and sign-in', () => {
+  const ZIP_NAME = 'open-artifacts-doubao.zip';
+  const PAGE = 'https://open.doubao.com/apps-plugin/oauth/device?user_code=ABCD-EFGH';
+  const signInMessage = (url: string, code = 'ABCD-EFGH') => AGENT_CODES.doubao_sign_in.replace('{url}', url).replace('{code}', code);
+  const PROMPT_COMMAND = 'node "/runtime/scripts/open-artifacts.mjs" agents install doubao';
+  const GUIDE = {
+    steps: [
+      { code: 'guide-use-install', args: { command: 'open-artifacts agents install doubao' }, command: 'open-artifacts agents install doubao' },
+      { code: 'guide-doubao-prompt', args: { command: PROMPT_COMMAND }, command: DOUBAO_PROMPT.replace('{command}', PROMPT_COMMAND) },
+      { code: 'guide-doubao-use', args: {} },
+    ],
+  };
+  /** A world with Doubao Work found, its ZIP at `<market>/doubao/` (`state`), and a downloads folder of its own. */
+  function doubaoWorld(state: 'missing' | 'current' | 'outdated', options: { prepare?: 'ok' | 'fails'; prompt?: AgentAppsOptions['prompt'] } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'oa-desktop-doubao-'));
+    const market = join(root, 'agent-plugins', 'doubao');
+    const zip = join(market, ZIP_NAME);
+    const downloads = join(root, 'Downloads');
+    mkdirSync(market, { recursive: true });
+    if (state !== 'missing') writeFileSync(zip, `zip ${state === 'current' ? '0.26.0' : '0.25.0'}`);
+    const doubao: ReturnType<typeof app> & { prepared: { path: string; state: string; version: string | null; zip: boolean } } = {
+      ...app('doubao', 'Doubao Work', 'absent', state === 'current' ? ['install', 'guide'] : ['install', 'guide', 'prepare'], [], { method: 'cli' }),
+      prepared: { path: zip, state, version: state === 'missing' ? null : state === 'current' ? '0.26.0' : '0.25.0', zip: true },
+    };
+    const list = { ...LIST, version: '0.26.0', apps: [doubao, app('cursor', 'Cursor', 'absent', ['install'])] };
+    const world = fake(
+      (args) => {
+        if (args[1] === 'guide') return ok(GUIDE);
+        if (args[1] === 'prepare') {
+          if (options.prepare === 'fails') return { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'step_failed', message: 'A step failed: Zip the plugin. (x).' }, steps: [{ label: 'step-zip', command: null, code: null, tail: 'x' }] }), stderr: '' };
+          writeFileSync(zip, 'zip 0.26.0');
+          doubao.actions = ['install', 'guide'];
+          doubao.prepared = { path: zip, state: 'current', version: '0.26.0', zip: true };
+          return ok({ ok: true, steps: [{ label: 'step-zip', command: null, code: 0, tail: '' }], next: [], app: doubao });
+        }
+        if (args[1] === 'install') return { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'doubao_sign_in', message: signInMessage(PAGE) }, steps: [], app: doubao }), stderr: '' };
+        return ok({ ok: true, steps: [] });
+      },
+      list,
+      { downloads: () => downloads, ...(options.prompt ? { prompt: options.prompt } : {}) },
+    );
+    return { ...world, root, zip, downloads, done: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it('the row: Install or Update is the main button; Steps only while there is something to do, not once it is up to date', () => {
+    const row = (state: string, actions: string[]) => rowActions({ actions, plugin: { state } });
+    // Doubao Work with dbx: one click installs or updates; Steps and the ZIP are in the menu.
+    assert.deepEqual(row('absent', ['install', 'guide', 'prepare']), { primary: 'install', rest: ['guide', 'prepare'] });
+    assert.deepEqual(row('outdated', ['update', 'guide', 'prepare']), { primary: 'update', rest: ['guide', 'prepare'] });
+    // Up to date (an upload Doubao has not taken in yet too): no main button, as for an app whose other action is Uninstall.
+    assert.deepEqual(row('current', ['guide', 'prepare']), { primary: null, rest: ['guide', 'prepare'] });
+    assert.deepEqual(row('current', ['guide', 'prepare', 'install']), { primary: null, rest: ['guide', 'prepare', 'install'] });
+    assert.deepEqual(row('newer', ['guide']), { primary: null, rest: ['guide'] });
+    assert.deepEqual(row('current', ['uninstall', 'guide']), { primary: null, rest: ['uninstall', 'guide'] });
+    // With no dbx, or for an app installed only by hand, Steps is the way: the main button.
+    assert.deepEqual(row('absent', ['guide', 'prepare']), { primary: 'guide', rest: ['prepare'] });
+    assert.deepEqual(row('dev', ['guide']), { primary: 'guide', rest: [] });
+    assert.deepEqual(row('outdated', ['guide', 'prepare']), { primary: 'guide', rest: ['prepare'] });
+  });
+
+  it('Download the ZIP makes it first when it is not there, saves it into the downloads folder by its version, and shows it', async () => {
+    const w = doubaoWorld('missing');
+    try {
+      const view = await w.agents.open();
+      assert.deepEqual(view.report?.apps[0]?.prepared, { path: w.zip, state: 'missing', version: null, zip: true });
+      const answer = await w.agents.do({ act: 'zip', id: 'doubao' });
+      assert.equal(answer.kind, 'saved', JSON.stringify(answer));
+      if (answer.kind !== 'saved') return;
+      const saved = join(w.downloads, 'open-artifacts-doubao-0.26.0.zip');
+      assert.equal(answer.path, saved);
+      assert.equal(answer.result?.action, 'prepare');
+      assert.equal(readFileSync(saved, 'utf8'), 'zip 0.26.0');
+      assert.deepEqual(w.actions(), ['agents prepare doubao --json']);
+      assert.deepEqual(w.shown.reveal, [saved]);
+      assert.deepEqual(w.agents.view().zips, { doubao: saved });
+      // "Saved to …" is the answer: the prepare's own note is not left on the row or in the steps.
+      assert.deepEqual(w.agents.view().results.filter((r) => r.subject === 'doubao' || r.action === 'prepare'), []);
+      // Again: the ZIP is there at this version, so it is only copied, over the one of that name.
+      writeFileSync(saved, 'older');
+      assert.equal((await w.agents.do({ act: 'zip', id: 'doubao' })).kind, 'saved');
+      assert.equal(readFileSync(saved, 'utf8'), 'zip 0.26.0');
+      assert.deepEqual(w.actions(), ['agents prepare doubao --json']);
+      await w.agents.do({ act: 'reveal', what: 'zip', id: 'doubao' });
+      assert.deepEqual(w.shown.reveal, [saved, saved, saved]);
+      // An app given no ZIP has none to download, nor to show.
+      await assert.rejects(w.agents.do({ act: 'zip', id: 'cursor' }), { code: 'agents_not-offered' });
+      await assert.rejects(w.agents.do({ act: 'reveal', what: 'zip', id: 'cursor' }), { code: 'agents_no-path' });
+    } finally {
+      w.done();
+    }
+  });
+
+  it('Download the ZIP: an older one is made again first; a failed prepare saves nothing', async () => {
+    const older = doubaoWorld('outdated');
+    try {
+      await older.agents.open();
+      assert.equal((await older.agents.do({ act: 'zip', id: 'doubao' })).kind, 'saved');
+      assert.deepEqual(older.actions(), ['agents prepare doubao --json']);
+      assert.equal(readFileSync(join(older.downloads, 'open-artifacts-doubao-0.26.0.zip'), 'utf8'), 'zip 0.26.0');
+    } finally {
+      older.done();
+    }
+    const failing = doubaoWorld('missing', { prepare: 'fails' });
+    try {
+      await failing.agents.open();
+      const answer = await failing.agents.do({ act: 'zip', id: 'doubao' });
+      assert.equal(resultOf(answer).ok, false);
+      assert.deepEqual(failing.shown.reveal, []);
+      assert.deepEqual(failing.agents.view().zips, {});
+    } finally {
+      failing.done();
+    }
+  });
+
+  it('Copy the prompt copies the guide’s prompt in this app’s words, running the command it names', async () => {
+    for (const locale of ['zh', 'en'] as const) {
+      const t = wordsFor(locale);
+      const w = doubaoWorld('current', {
+        prompt: (id, command) => {
+          const key = `agents.prompt.${id}`;
+          const text = t(key, { command });
+          return text !== key ? text : null;
+        },
+      });
+      try {
+        await w.agents.open();
+        assert.equal((await w.agents.do({ act: 'copy', what: 'prompt', id: 'doubao' })).kind, 'ok');
+        assert.deepEqual(w.actions(), ['agents guide doubao --json'], 'the guide is read for it');
+        const [copied] = w.shown.copy;
+        assert.ok(copied?.includes(`\n\n${PROMPT_COMMAND}\n\n`), copied);
+        if (locale === 'zh') assert.match(copied!, /^请在这台电脑上安装或升级豆包工作的 Open Artifacts 插件。/);
+        else assert.equal(copied, DOUBAO_PROMPT.replace('{command}', PROMPT_COMMAND));
+      } finally {
+        w.done();
+      }
+    }
+    // With no words of this app's, the guide's English.
+    const plain = doubaoWorld('current');
+    try {
+      await plain.agents.open();
+      await plain.agents.do({ act: 'copy', what: 'prompt', id: 'doubao' });
+      assert.deepEqual(plain.shown.copy, [DOUBAO_PROMPT.replace('{command}', PROMPT_COMMAND)]);
+      await assert.rejects(plain.agents.do({ act: 'copy', what: 'prompt', id: 'cursor' }), { code: 'agents_no-path' });
+    } finally {
+      plain.done();
+    }
+    // This app's English is the engine's.
+    assert.equal((APP_WORDS.en as Record<string, string>)['agents.prompt.doubao'], DOUBAO_PROMPT);
+  });
+
+  it('the sign-in page an install asks for is opened from its result, and only when it is Doubao’s', async () => {
+    const w = doubaoWorld('current');
+    try {
+      await w.agents.open();
+      await assert.rejects(w.agents.do({ act: 'link', to: 'sign-in', id: 'doubao' }), { code: 'agents_no-path' }, 'no sign-in asked for yet');
+      const result = resultOf(await w.agents.do({ act: 'run', id: 'doubao', action: 'install' }));
+      assert.equal(result.error?.code, 'doubao_sign_in');
+      await w.agents.do({ act: 'link', to: 'sign-in', id: 'doubao' });
+      assert.deepEqual(w.shown.links, [PAGE]);
+    } finally {
+      w.done();
+    }
+    assert.deepEqual(signInOf(signInMessage(PAGE)), { url: PAGE, code: 'ABCD-EFGH' });
+    for (const url of ['http://open.doubao.com/device', 'https://open.doubao.com.example.net/device', 'https://example.com/?x=open.doubao.com', 'https://user@open.doubao.com/', 'https://open.doubao.com:8443/', 'javascript:alert(1)']) {
+      assert.equal(signInOf(signInMessage(url)), null, url);
+    }
+    assert.equal(signInOf(signInMessage(PAGE, 'not a code')), null);
+    assert.equal(signInOf('Something else'), null);
   });
 });
 
@@ -717,7 +1041,9 @@ describe('Agent plugins: the words', () => {
     keys.add('agents.confirm.replaceCopy');
     keys.add('agents.code.replaces-other-source.copy');
     for (const code of ['unknown', 'not-offered', 'stale', 'busy', 'no-path', 'no-ticket']) keys.add(`agents.error.agents_${code}`);
-    for (const kind of ['projects', 'update-all']) keys.add(`agents.batch.${kind}`);
+    for (const kind of ['projects', 'update-all', 'update-apps']) keys.add(`agents.batch.${kind}`);
+    for (const key of ['updateAll', 'updateAllTitle', 'toUpdate', 'upToDate', 'othersOnly']) keys.add(`agents.apps.${key}`);
+    keys.add('agents.queue.apps');
     for (const state of ['absent', 'current', 'outdated', 'legacy', 'newer', 'broken', 'dev']) keys.add(`agents.badge.${state}`);
     for (const action of ['install', 'update', 'uninstall', 'migrate', 'repair', 'remove-legacy', 'prepare', 'other']) keys.add(`agents.busy.${action}`);
     for (const format of ['json', 'vscode', 'toml', 'command']) {

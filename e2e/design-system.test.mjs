@@ -147,6 +147,9 @@ editorSuite({
         const editorControls = await page.evaluateAll("document.querySelector('.ds-pages') ? document.querySelectorAll('header [data-comments-button], header button[aria-label=Share], [data-export-row], [data-comment-badge]').length : null");
         assert.deepEqual(editorControls.filter(value => value !== null), [0], 'the framed editor has no duplicate controls or new-thread badges in browse mode');
         await clickOn(page, buttonNamed('Share'));
+        // The cards start closed: this network's is opened by its row.
+        assert.ok(await page.waitFor("document.querySelector('[data-share-card-toggle=local]')"));
+        await clickOn(page, "document.querySelector('[data-share-card-toggle=local]')");
         assert.ok(await page.waitFor("document.querySelector('[aria-label=\"General access\"]')"));
         await clickOn(page, buttonNamed('Export'));
         const downloadDir = tmpDir('ds-frame-zip');

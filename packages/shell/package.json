@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/shell",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The daemon's pages: the Shell that frames an artifact page under the shared top bar, and the home page with the artifact library and types.",
@@ -12,11 +12,11 @@
     "dev:home": "vite -c vite.home.config.ts"
   },
   "dependencies": {
-    "@openartifactsai/library-page": "0.26.0",
-    "@openartifactsai/model-gateway": "0.26.0",
-    "@openartifactsai/protocol": "0.26.0",
-    "@openartifactsai/runtime": "0.26.0",
-    "@openartifactsai/ui": "0.26.0"
+    "@openartifactsai/library-page": "0.26.3",
+    "@openartifactsai/model-gateway": "0.26.3",
+    "@openartifactsai/protocol": "0.26.3",
+    "@openartifactsai/runtime": "0.26.3",
+    "@openartifactsai/ui": "0.26.3"
   },
   "license": "Apache-2.0"
 }

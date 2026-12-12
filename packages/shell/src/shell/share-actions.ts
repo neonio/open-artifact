@@ -12,7 +12,7 @@ import { applyCloudChange, isCloud } from '../lib/cloud.ts';
 import { copyText } from '../lib/format.ts';
 import { t, type MessageKey } from '../lib/i18n.ts';
 import { checkHostAddress, connectFailure, publishFailure, unpublishFailure, type Failure, type Said } from '../lib/publish.ts';
-import { convertStopped, failureAction, openCards, sharesRouteMissing, siteName, WARNING_WORDS, type FailureAction } from '../lib/share-targets.ts';
+import { convertStopped, failureAction, sharesNow, sharesRouteMissing, siteName, WARNING_WORDS, type FailureAction } from '../lib/share-targets.ts';
 import { webShareFailureText, type WebShareFailure } from '../lib/web-share.ts';
 import { copyShareLink, refreshArtifact, refreshDataPublish, refreshRemotes, refreshShare, refreshWebShare } from './actions.ts';
 import { openExternal } from './bridge.ts';
@@ -100,11 +100,11 @@ function setNotices(site: string, warnings: readonly string[] | undefined): void
   useShell.getState().patchSharing({ notices });
 }
 
-/** Takes a new view: the cards, which cards are open, and this network's state for the rest of the Shell. */
+/** Takes a new view: the cards, and this network's state for the rest of the Shell. */
 function take(view: SharesView): void {
   const state = useShell.getState();
   if (state.boot && view.id !== state.boot.id) return;
-  state.patchSharing({ view, missing: false, open: openCards(state.sharing.open, view) });
+  state.patchSharing({ view, missing: false });
   // The Export tab, the title menu's Copy link and the copy buttons read this network's state from `share.view`.
   const local = view.sites.find((card) => card.site.id === LOCAL_SITE);
   if (local?.local) state.patchShare({ view: local.local, unsupported: false });
@@ -181,12 +181,38 @@ async function run(site: string, what: string, call: (id: string) => Promise<Sha
 /** Opens or closes a card. */
 export function setCardOpen(site: string, open: boolean): void {
   const state = useShell.getState().sharing;
-  useShell.getState().patchSharing({ open: { ...(state.open ?? {}), [site]: open } });
+  useShell.getState().patchSharing({ open: { ...state.open, [site]: open } });
 }
 
-/** Picks the way a card not shared yet will share. */
+/**
+ * Opens a card. One not shared yet that can be shared right now (signed in, the site offers the way) goes straight to
+ * its confirmation, so the first step is the one that shares.
+ */
+export function openCard(site: string): void {
+  setCardOpen(site, true);
+  confirmFirstShare(site);
+}
+
+/** A card's row was clicked: opens it ({@link openCard}), or closes it and the confirmation it had open. */
+export function toggleCard(site: string): void {
+  const { open, confirm } = useShell.getState().sharing;
+  if (!open[site]) return openCard(site);
+  setCardOpen(site, false);
+  if (confirm?.site === site) closeShareConfirm();
+}
+
+/** The confirmation of a first share on `site`, when its card is not shared and can be shared now. */
+function confirmFirstShare(site: string): void {
+  const card = cardOf(site);
+  const sync = card ? sharesNow(card, useShell.getState().sharing.picked[site]) : null;
+  if (sync) void openShareConfirm(site, sync);
+}
+
+/** Picks the way a card not shared yet will share; the confirmation open for the other way goes, the new way's comes. */
 export function pickSync(site: string, sync: SyncMode): void {
-  useShell.getState().patchSharing({ picked: { ...useShell.getState().sharing.picked, [site]: sync } });
+  const { picked, confirm } = useShell.getState().sharing;
+  useShell.getState().patchSharing({ picked: { ...picked, [site]: sync }, ...(confirm?.site === site ? { confirm: null } : {}) });
+  if (useShell.getState().sharing.open[site]) confirmFirstShare(site);
 }
 
 /** The panel closed: a failed sign-in, the confirmation, a finished add and the errors are not shown again. */
@@ -194,7 +220,7 @@ export function sharingPanelClosed(): void {
   const { sharing } = useShell.getState();
   const signIns = Object.fromEntries(Object.entries(sharing.signIns).filter(([, flow]) => flow.step !== 'failed'));
   const add = sharing.add.step === 'code' || sharing.add.step === 'starting' ? sharing.add : { step: 'closed' as const };
-  useShell.getState().patchSharing({ confirm: null, errors: {}, actions: {}, notices: {}, signIns, add, open: null, picked: {} });
+  useShell.getState().patchSharing({ confirm: null, errors: {}, actions: {}, notices: {}, signIns, add, open: {}, picked: {} });
   sitesReadFresh = false;
 }
 
@@ -230,7 +256,7 @@ export async function openShareConfirm(site: string, sync: SyncMode): Promise<vo
   try {
     const facts = await api.shareFacts(idOf(), site, sync);
     const confirm = useShell.getState().sharing.confirm;
-    if (confirm?.step === 'loading' && confirm.site === site) useShell.getState().patchSharing({ confirm: { step: 'open', site, facts } });
+    if (confirm?.step === 'loading' && confirm.site === site && confirm.sync === sync) useShell.getState().patchSharing({ confirm: { step: 'open', site, facts } });
   } catch (error) {
     useShell.getState().patchSharing({ confirm: null });
     fail(site, error, 'start');
@@ -389,6 +415,9 @@ export async function signInSite(site: string, sync?: SyncMode): Promise<void> {
   }
   setSignIn(site, null);
   await refreshShares();
+  // Signed in from an open card that was not shared yet: on to its confirmation.
+  const { open, confirm } = useShell.getState().sharing;
+  if (open[site] && confirm?.site !== site) confirmFirstShare(site);
 }
 
 /** A sign-in that failed, in plain words. */
@@ -483,5 +512,5 @@ export async function addSite(name: string): Promise<void> {
   }
   useShell.getState().patchSharing({ add: { step: 'done', site: start.site, name: probe.name } });
   await refreshShares();
-  setCardOpen(start.site, true);
+  openCard(start.site);
 }

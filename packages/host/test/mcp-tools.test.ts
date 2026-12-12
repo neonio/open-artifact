@@ -44,6 +44,16 @@ describe('MCP tools', () => {
     assert.equal(created.view_url, `https://app.example/a/${idOf(created.url)}`);
     assert.match(String(created.instructions), /Write index\.html/);
     assert.match(String(created.instructions), /no folder on your computer/);
+    // The type's reference files are read one at a time, through the tool: there is no type folder here either.
+    assert.match(String(created.instructions), /A reference\/<file> they name is read with Artifact \{action: "read", type_url: "open-artifacts:\/\/type\/whiteboard", path: "reference\/<file>"\}/);
+    const reference = await host.tool(adaToken, 'Artifact', { action: 'read', type_url: 'open-artifacts://type/whiteboard', path: 'reference/elements.md' });
+    assert.deepEqual(reference, { type_url: 'open-artifacts://type/whiteboard', path: 'reference/elements.md', bytes: 16, content: '# Every element\n' });
+    const none = JSON.stringify(await host.tool(adaToken, 'Artifact', { action: 'read', type_url: 'open-artifacts://type/whiteboard', path: 'reference/nope.md' }));
+    assert.match(none, /not_found/);
+    assert.match(none, /reference\/elements\.md/, 'names the files it has');
+    const outside = JSON.stringify(await host.tool(adaToken, 'Artifact', { action: 'read', type_url: 'open-artifacts://type/whiteboard', path: 'SKILL.md' }));
+    assert.match(outside, /invalid_argument/);
+    assert.equal(/Write index/.test(outside), false);
     const row = await host.catalog.getArtifact(idOf(created.url));
     assert.equal(row?.ownerUser, ada.id);
     assert.equal(row?.title, 'Plan');

@@ -4,17 +4,27 @@ import { Tooltip } from './tooltip.tsx';
 import { withRepeatGuard } from './keys.ts';
 import { ariaPressed } from './pressed.ts';
 
-/** Visual weight of a button. */
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+/** Visual weight of a button. `soft`: a light grey fill and no border, a pill beside a row. */
+export type ButtonVariant = 'primary' | 'secondary' | 'soft' | 'ghost' | 'danger';
 /** Height of a button: `sm` 24px, `md` 28px, `lg` 32px. */
 export type ButtonSize = 'sm' | 'md' | 'lg';
+/**
+ * The label's colour on a `secondary`, `soft` or `ghost` button: an action that removes or stops something (`danger`),
+ * or one that just worked (`success`). A colour class in `className` does not do it: the variant's own colour wins.
+ */
+export type ButtonTone = 'danger' | 'success';
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary: 'bg-accent text-accent-fg hover:brightness-110 active:brightness-95',
-  secondary: 'bg-surface text-fg border border-line hover:bg-hover',
-  ghost: 'bg-transparent text-fg hover:bg-hover',
+  secondary: 'bg-surface border border-line hover:bg-hover',
+  soft: 'bg-surface-2 hover:bg-hover',
+  ghost: 'bg-transparent hover:bg-hover',
   danger: 'bg-danger text-white hover:brightness-110',
 };
+
+/** The label's colour on the variants that leave it to the tone. */
+const TONES: Record<ButtonTone | 'none', string> = { none: 'text-fg', danger: 'text-danger', success: 'text-success' };
+const TONED: ReadonlySet<ButtonVariant> = new Set(['secondary', 'soft', 'ghost']);
 
 const SIZES: Record<ButtonSize, string> = {
   sm: 'h-6 px-2 text-xs gap-1',
@@ -26,13 +36,15 @@ const SIZES: Record<ButtonSize, string> = {
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  /** The label's colour on a `secondary`, `soft` or `ghost` button; the page's text colour when absent. */
+  tone?: ButtonTone | undefined;
   /** Icon shown before the label. */
   icon?: ReactNode;
 }
 
 /** A text button. A held Enter presses it once. */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', size = 'md', icon, className, children, type = 'button', onKeyDown, ...rest },
+  { variant = 'secondary', size = 'md', tone, icon, className, children, type = 'button', onKeyDown, ...rest },
   ref,
 ) {
   return (
@@ -44,6 +56,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
         'disabled:pointer-events-none disabled:opacity-45',
         VARIANTS[variant],
+        TONED.has(variant) && TONES[tone ?? 'none'],
         SIZES[size],
         className,
       )}

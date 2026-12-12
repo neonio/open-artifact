@@ -45,6 +45,10 @@ export interface McpTypeService {
   get(id: string): McpTypeInfo | null;
   /** The type's instructions (its SKILL.md without front matter), or null. */
   skill(id: string): string | null;
+  /** The type's reference files as `reference/<name>`, sorted (what its instructions name for one kind of work). */
+  references?(id: string): string[];
+  /** One reference file's text (`path`: `reference/<name>`), or null when the type has none by that name. */
+  reference?(id: string, path: string): string | null;
 }
 
 export interface McpServices {

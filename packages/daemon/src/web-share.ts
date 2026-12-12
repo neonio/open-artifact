@@ -533,8 +533,9 @@ export class WebShareHub {
     if (!meta.types.includes(record.type)) {
       return new OpenArtifactsError('unsupported_type', `The share service cannot show ${record.type} artifacts yet.`, { status: 422, current: { types: meta.types } satisfies WebShareErrorDetail });
     }
+    // A release newer than every viewer is shown with the newest one; only a service with no viewer at all is refused here.
     if (!webShareViewerFor(this.o.version, meta.viewers)) {
-      return new OpenArtifactsError('viewer_too_new', `This Open Artifacts (${this.o.version}) is newer than every viewer of the share service. Try again later.`, {
+      return new OpenArtifactsError('viewer_too_new', `The share service has no viewer for this Open Artifacts (${this.o.version}) yet. Try again later.`, {
         status: 409,
         current: { viewers: meta.viewers } satisfies WebShareErrorDetail,
       });
@@ -764,7 +765,9 @@ export class WebShareHub {
 
   /**
    * Reads the share from the service again. One stopped elsewhere, removed by the service or gone is no longer kept
-   * here (`ended` says which); the answer's `remote` is the service's view of it. Works with sharing turned off too.
+   * here (`ended` says which); so is one the service took down and restored `pending` since (its files were gone):
+   * `removed`, shared again at its link. The answer's `remote` is the service's view of it. Works with sharing turned
+   * off too.
    */
   async refresh(rawId: unknown): Promise<WebShareStatusView> {
     const record = this.record(rawId);
@@ -792,21 +795,24 @@ export class WebShareHub {
     } catch (error) {
       if ((error as OpenArtifactsError).code !== 'not_found') throw error;
     }
-    if (!remote || remote.status === 'revoked' || remote.status === 'removed') {
+    // A committed share is `pending` again only once the service took it down and restored it after its files were gone,
+    // nobody here asking meanwhile: taken down, and restored (shared again, it goes live at its link).
+    const restoredBare = remote?.status === 'pending';
+    if (!remote || remote.status === 'revoked' || remote.status === 'removed' || restoredBare) {
       this.disarm(record.id);
       const ended: EndedShare = {
-        status: remote?.status === 'removed' ? 'removed' : remote?.status === 'revoked' ? 'revoked' : 'gone',
+        status: remote?.status === 'removed' || restoredBare ? 'removed' : remote?.status === 'revoked' ? 'revoked' : 'gone',
         url: share.url,
         ...(remote?.removed_reason ? { reason: remote.removed_reason } : {}),
         at: new Date().toISOString(),
         endpoint: share.endpoint,
         share: share.id,
-        // What is needed to take it back if the service restores it live.
-        ...(remote?.status === 'removed' ? { was: share } : {}),
+        // What is needed to take it back if the service restores it live (or another computer shares it again).
+        ...(remote?.status === 'removed' || restoredBare ? { was: share } : {}),
       };
       this.setEnded(record.id, ended);
       this.save(record.id, null);
-      this.o.log(`share: ${record.id} is no longer shared at ${share.endpoint} (${remote?.status ?? 'gone'})`);
+      this.o.log(`share: ${record.id} is no longer shared at ${share.endpoint} (${restoredBare ? 'removed, and restored without its files: shared again, it goes live at its link' : (remote?.status ?? 'gone')})`);
       const left = this.o.shareEnded?.(record.id, share, ended.status);
       if (ended.status === 'removed' && left?.length) this.setEnded(record.id, { ...ended, folders: left });
     } else {
@@ -967,7 +973,7 @@ export class WebShareHub {
           if (share && liveUrl) kept.live_url = liveUrl;
           this.save(id, kept);
           this.setEnded(id, null);
-          this.o.log(`share: ${share ? 'updated' : restored ? 'shared again (restored)' : 'shared'} ${id} at ${live.url} (${todo.length} file(s) sent, ${progress.files_kept} kept)`);
+          this.o.log(`share: ${share ? 'updated' : restored ? 'shared again (restored)' : 'shared'} ${id} ${whereShared(kept)} (${todo.length} file(s) sent, ${progress.files_kept} kept)`);
           return false;
         } catch (error) {
           const missing = webShareDetail(error).missing;
@@ -1098,7 +1104,7 @@ export class WebShareHub {
     const share: ArtifactWebShare = { ...(reconcile(was, remote) ?? was), url: remote.url, endpoint: ended.endpoint };
     this.save(id, share);
     this.setEnded(id, null);
-    this.o.log(`share: ${id} is shared again at ${share.url}: the share service restored it`);
+    this.o.log(`share: ${id} is shared again ${whereShared(share)}: the share service restored it`);
     if (share.auto) this.arm(id, false);
     if (ended.folders?.length) this.o.shareBack?.(id, share, ended.folders);
     return share;
@@ -1379,6 +1385,14 @@ export class WebShareHub {
 /** The refusal of a share action on an artifact that is not shared. */
 function notShared(id: string): OpenArtifactsError {
   return new OpenArtifactsError('not_found', `${id} is not shared to the web.`, { status: 404, fix: `Share it: open-artifacts share ${id}.` });
+}
+
+/**
+ * Where a share is, for the log: at its own link; one with no page of its own (`visibility: 'folder'`) by its id, as
+ * its own link answers 404 and it is opened inside its shared folders.
+ */
+function whereShared(share: Pick<ArtifactWebShare, 'id' | 'url' | 'visibility'>): string {
+  return share.visibility === 'folder' ? `as ${share.id}, in shared folders only (no page of its own)` : `at ${share.url}`;
 }
 
 /** What {@link WebShareStatusView.ended} shows of a kept ending. */

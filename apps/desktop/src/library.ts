@@ -151,13 +151,13 @@ export function patchArg(value: unknown) {
 
 /**
  * A link the page sent to import from, trimmed: the link of an artifact shared to the web, or of an artifact shared on
- * claude.ai (`importLinkKind`; the daemon copies only a design canvas from there). Anything else is a throw
- * (`invalid_argument`).
+ * claude.ai (`importLinkKind`; the daemon copies a design canvas, a slide deck, a design system or a page from there).
+ * Anything else is a throw (`invalid_argument`).
  */
 export function linkArg(value: unknown) {
   const link = typeof value === 'string' ? value.trim() : '';
   if (!link || link.length > LINK_MAX || importLinkKind(link) === null) {
-    throw new LibraryError('This is not the link of an artifact shared to the web, or of a design canvas on claude.ai.', { code: 'invalid_argument' });
+    throw new LibraryError('This is not the link of an artifact shared to the web, or of a design canvas, slide deck, design system or page on claude.ai.', { code: 'invalid_argument' });
   }
   return link;
 }
@@ -496,8 +496,8 @@ export function libraryClient({ state, fetchImpl = fetch }: { state: () => { url
       return made;
     },
     /**
-     * "Import from link": a copy of an artifact shared to the web, or of a design canvas shared on claude.ai, from its
-     * link (checked by `linkArg` first), made where the daemon puts new ones (`artifacts.import` with its `url`); with
+     * "Import from link": a copy of an artifact shared to the web, or of a design canvas, a slide deck, a design system
+     * or a page shared on claude.ai, from its link (checked by `linkArg` first), made where the daemon puts new ones (`artifacts.import` with its `url`); with
      * the daemon's `notes` when the copy left something out. A failure carries the daemon's code.
      */
     async importLink(url: string) {

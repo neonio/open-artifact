@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "open-artifacts",
+      "root": "<HOME>/Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home/plugins/managed/open-artifacts",
+      "source": "local-path",
+      "origin": "custom",
+      "enabled": false,
+      "installedAt": "2026-12-08T10:01:00.000Z",
+      "updatedAt": "2026-12-08T10:01:00.000Z",
+      "originalSource": "<MARKET>/kimi"
+    }
+  ]
+}

@@ -19,6 +19,56 @@ export function wheelZoomFactor(deltaY: number): number {
 const WHEEL_STREAM_GAP_MS = 150;
 /** Pointers silent this long no longer count toward a pinch, ms. */
 const POINTER_STALE_TIMEOUT_MS = 1500;
+/** Wheel events this soon after a Safari pinch event belong to the pinch and do nothing, ms. */
+const SAFARI_GESTURE_WHEEL_SUPPRESSION_MS = 1000;
+/** A touch silent this long is taken for one whose release never came: it no longer holds Safari's pinch, ms. */
+const LOST_TOUCH_MS = 10_000;
+
+/** Safari's pinch events, which carry the pinch's scale (not in the DOM typings). */
+type SafariGestureEvent = Event & { scale?: number; clientX?: number; clientY?: number };
+
+/**
+ * Safari's trackpad pinch (`gesturestart`, `gesturechange`, `gestureend`): the
+ * zoom follows the pinch's scale from where the pinch began. On iPad the same
+ * events come with a two-finger touch, which the touch pinch already follows:
+ * while fingers are down a change zooms nothing, it only moves the starting
+ * zoom along so that the pinch carries on from where the fingers left it.
+ */
+export function createSafariPinch(): {
+  start(time: number, zoom: number): void;
+  /** The zoom a change asks for (before the zoom range), or null when it asks for none. */
+  change(time: number, scale: number, zoom: number, touching: boolean): number | null;
+  end(): void;
+  /** Whether a wheel event at `time` comes during the pinch, which it is part of. */
+  holdsWheel(time: number): boolean;
+} {
+  let active = false;
+  let last = 0;
+  let from = 1;
+  return {
+    start(time, zoom) {
+      active = true;
+      last = time;
+      from = zoom;
+    },
+    change(time, scale, zoom, touching) {
+      if (!active || !Number.isFinite(scale) || scale <= 0) return null;
+      last = time;
+      if (touching) {
+        from = zoom / scale;
+        return null;
+      }
+      const next = from * scale;
+      return next === zoom ? null : next;
+    },
+    end() {
+      active = false;
+    },
+    holdsWheel(time) {
+      return active && time - last <= SAFARI_GESTURE_WHEEL_SUPPRESSION_MS;
+    },
+  };
+}
 
 /**
  * Decides what each wheel event of a stream does. The first event of a
@@ -209,7 +259,13 @@ export function attachViewportGestures(options: ViewportGestureOptions): () => v
     return { x: clientX - bounds.left, y: clientY - bounds.top };
   };
 
+  const safari = createSafariPinch();
+
   const onWheel = (event: WheelEvent): void => {
+    if (safari.holdsWheel(event.timeStamp)) {
+      event.preventDefault();
+      return;
+    }
     const decision = wheel.decide(event.timeStamp, event.ctrlKey || event.metaKey, event.deltaX !== 0 || event.deltaY !== 0, () => scrollsNatively(event.target, element), wheelZooms());
     if (decision === 'native') return;
     event.preventDefault();
@@ -279,24 +335,48 @@ export function attachViewportGestures(options: ViewportGestureOptions): () => v
     touches.delete(event.pointerId);
     if (touches.size < 2) endPinch();
   };
-  // Safari's proprietary pinch events; the wheel path handles other browsers.
-  const preventGesture = (event: Event): void => event.preventDefault();
+  // Safari's pinch events: a trackpad pinch in Safari comes only as these (other
+  // browsers send Ctrl+wheel, above); on iPad they come along with the touch pinch.
+  const touching = (now: number): boolean => pinch !== null || [...touches.values()].some((touch) => now - touch.at <= LOST_TOUCH_MS);
+  const onGestureStart = (event: Event): void => {
+    event.preventDefault();
+    safari.start(event.timeStamp, useCamera.getState().camera.zoom);
+    // A pinch is a zoom: the wheel stream after it decides anew.
+    wheel.decide(event.timeStamp, true, true, () => false);
+  };
+  const onGestureChange = (event: Event): void => {
+    event.preventDefault();
+    const { scale = 0, clientX = 0, clientY = 0 } = event as SafariGestureEvent;
+    const state = useCamera.getState();
+    const next = safari.change(event.timeStamp, scale, state.camera.zoom, touching(event.timeStamp));
+    if (next === null) return;
+    const { min, max } = zoomRange();
+    const zoom = Math.min(max, Math.max(min, next));
+    if (zoom === state.camera.zoom) return;
+    setCamera(zoomAround(state.camera, zoom, local(clientX, clientY)));
+  };
+  const onGestureEnd = (event: Event): void => {
+    event.preventDefault();
+    safari.end();
+  };
 
   element.addEventListener('wheel', onWheel, { passive: false });
   element.addEventListener('pointerdown', onPointerDown, { capture: true });
   window.addEventListener('pointermove', onPointerMove, { capture: true });
   window.addEventListener('pointerup', onPointerEnd, { capture: true });
   window.addEventListener('pointercancel', onPointerEnd, { capture: true });
-  element.addEventListener('gesturestart', preventGesture);
-  element.addEventListener('gesturechange', preventGesture);
+  element.addEventListener('gesturestart', onGestureStart, { passive: false });
+  element.addEventListener('gesturechange', onGestureChange, { passive: false });
+  element.addEventListener('gestureend', onGestureEnd, { passive: false });
   return () => {
     element.removeEventListener('wheel', onWheel);
     element.removeEventListener('pointerdown', onPointerDown, { capture: true });
     window.removeEventListener('pointermove', onPointerMove, { capture: true });
     window.removeEventListener('pointerup', onPointerEnd, { capture: true });
     window.removeEventListener('pointercancel', onPointerEnd, { capture: true });
-    element.removeEventListener('gesturestart', preventGesture);
-    element.removeEventListener('gesturechange', preventGesture);
+    element.removeEventListener('gesturestart', onGestureStart);
+    element.removeEventListener('gesturechange', onGestureChange);
+    element.removeEventListener('gestureend', onGestureEnd);
   };
 }
 

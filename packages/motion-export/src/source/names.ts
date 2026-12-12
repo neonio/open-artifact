@@ -1,30 +1,5 @@
-import { FILM_NAME_PATTERN } from '@openartifactsai/motion-core';
+import { ASSET_FILE_EXTENSIONS, FILM_NAME_PATTERN, MODULE_FILE_EXTENSIONS } from '@openartifactsai/motion-core';
 import type { AssetMime, FontLicence, ModuleKind } from '@openartifactsai/motion-core';
-
-const MODULE_EXTENSIONS: Readonly<Record<ModuleKind, RegExp>> = {
-  js: /\.js$/i,
-  css: /\.css$/i,
-  html: /\.html?$/i,
-  json: /\.json$/i,
-  text: /\.(?:txt|md|svg)$/i,
-};
-
-const ASSET_EXTENSIONS: Readonly<Record<AssetMime, RegExp>> = {
-  'image/png': /\.png$/i,
-  'image/jpeg': /\.jpe?g$/i,
-  'image/gif': /\.gif$/i,
-  'image/webp': /\.webp$/i,
-  'image/svg+xml': /\.svg$/i,
-  'font/woff2': /\.woff2$/i,
-  'font/woff': /\.woff$/i,
-  'font/ttf': /\.ttf$/i,
-  'font/otf': /\.otf$/i,
-  'video/mp4': /\.mp4$/i,
-  'video/webm': /\.webm$/i,
-  'application/pdf': /\.pdf$/i,
-  'audio/mpeg': /\.mp3$/i,
-  'audio/wav': /\.wav$/i,
-};
 
 /** Names some computers cannot save a file under. */
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
@@ -44,11 +19,11 @@ export class FolderNames {
   }
 
   module(name: string, kind: ModuleKind): boolean {
-    return this.accept(name, MODULE_EXTENSIONS[kind]);
+    return this.accept(name, MODULE_FILE_EXTENSIONS[kind]);
   }
 
   asset(name: string, mime: AssetMime): boolean {
-    return this.accept(name, ASSET_EXTENSIONS[mime]);
+    return this.accept(name, ASSET_FILE_EXTENSIONS[mime]);
   }
 }
 

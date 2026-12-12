@@ -79,6 +79,8 @@ test('extractHookReply: Antigravity transcript.jsonl picks the final response of
 
 test('extractHookReply: direct fields, Claude Code / Cursor JSONL, and Codex rollout JSONL', () => {
   assert.equal(extractHookReply({ last_assistant_message: '  Updated the title slide.  ' }), 'Updated the title slide.');
+  // Kimi Work's Stop says the turn's reply as `response_text` (its `transcript_path` is not one read here).
+  assert.equal(extractHookReply({ hook_event_name: 'Stop', session_id: 'k-1', response_text: 'Changed the chart colors.', transcript_path: join(tempDir('oa-kimi-'), 'none.jsonl') }), 'Changed the chart colors.');
 
   const dir = tempDir('oa-other-transcripts-');
   const claudeFile = join(dir, 'claude.jsonl');

@@ -1,6 +1,6 @@
 {
   "name": "dsh-open-artifacts",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "description": "Open Artifacts in DeepSeek Harness: the Artifact, ArtifactData and ArtifactComments tools, comments on artifact pages waking the session that owns them, the Open Artifacts page in the sidebar listing the open-artifacts library, artifacts the agent opens shown in the session's Browser, and /open-artifacts <type> to make a new one.",
   "private": true,
   "type": "module",
@@ -50,9 +50,9 @@
   },
   "license": "Apache-2.0",
   "devDependencies": {
-    "@openartifactsai/harness-kit": "0.26.0",
-    "@openartifactsai/library-page": "0.26.0",
-    "@openartifactsai/protocol": "0.26.0",
-    "@openartifactsai/ui": "0.26.0"
+    "@openartifactsai/harness-kit": "0.26.3",
+    "@openartifactsai/library-page": "0.26.3",
+    "@openartifactsai/protocol": "0.26.3",
+    "@openartifactsai/ui": "0.26.3"
   }
 }

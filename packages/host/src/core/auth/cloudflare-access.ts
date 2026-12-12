@@ -54,7 +54,18 @@ function groupsOf(value: unknown): string[] | undefined {
 }
 
 /**
- * The Access provider. `fetcher` fetches the team's keys (tests stub it); `log` hears why an assertion was refused.
+ * How long one kind of refusal stays out of the host's log once written there, ms. Access sends its assertion with
+ * every request, so a key fetch that keeps failing would otherwise write a line per request.
+ */
+export const ACCESS_REFUSAL_LOG_MS = 600_000;
+
+/** A value from the token's header, as a log line shows it (quoted, short: anyone can send the header). */
+const shown = (value: unknown): string => JSON.stringify(String(value).slice(0, 64));
+
+/**
+ * The Access provider. `fetcher` fetches the team's keys (tests stub it); `log` hears why `verify` refused an
+ * assertion. A request's refused assertion (`fromRequest`) goes to the host's log, one line per kind of refusal every
+ * {@link ACCESS_REFUSAL_LOG_MS} from each process (each isolate, on Workers): a person who passed Access but is not signed in shows up there with the reason.
  */
 export function cloudflareAccessProvider(config: CloudflareAccessConfig, fetcher: typeof fetch, log?: (line: string) => void): IdentityProvider & {
   verify(token: string, nowMs: number): Promise<ExternalIdentity | null>;
@@ -85,24 +96,28 @@ export function cloudflareAccessProvider(config: CloudflareAccessConfig, fetcher
     return kid !== undefined ? fitting.filter((key) => key.kid === kid) : fitting;
   };
 
-  const refuse = (why: string): null => {
-    log?.(`cloudflare access: assertion refused (${why})`);
-    return null;
-  };
+  const line = (why: string): string => `cloudflare access: assertion refused (${why})`;
+  /** When each kind of refusal last went to the host's log. */
+  const logged = new Map<string, number>();
 
-  async function verify(token: string, nowMs: number): Promise<ExternalIdentity | null> {
+  /** Verifies `token`; a refusal tells `report` why, and its kind (a fixed word: the reason without what the token said). */
+  async function check(token: string, nowMs: number, report: (why: string, kind: string) => void): Promise<ExternalIdentity | null> {
+    const refuse = (why: string, kind: string = why): null => {
+      report(why, kind);
+      return null;
+    };
     const jwt = decodeJwt(token.trim());
     if (!jwt) return refuse('not a JWT');
     const alg = jwt.header.alg;
-    if (alg !== 'RS256' && alg !== 'ES256') return refuse(`alg ${alg}`);
+    if (alg !== 'RS256' && alg !== 'ES256') return refuse(`alg ${shown(alg)}`, 'alg');
     let candidates: PublicJwk[];
     try {
       candidates = pick(await jwks(nowMs, false), alg, jwt.header.kid);
       if (candidates.length === 0) candidates = pick(await jwks(nowMs, true), alg, jwt.header.kid);
     } catch (error) {
-      return refuse(`keys: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(`keys: ${error instanceof Error ? error.message : String(error)}`, 'keys');
     }
-    if (candidates.length === 0) return refuse(`no key ${jwt.header.kid ?? '(no kid)'}`);
+    if (candidates.length === 0) return refuse(`no key ${jwt.header.kid === undefined ? '(no kid)' : shown(jwt.header.kid)}`, 'no key');
     let verified = false;
     for (const key of candidates) if ((verified = await verifyJws(jwt, key))) break;
     if (!verified) return refuse('bad signature');
@@ -121,13 +136,23 @@ export function cloudflareAccessProvider(config: CloudflareAccessConfig, fetcher
     return { provider: CLOUDFLARE_ACCESS_PROVIDER, subject: c.sub, email, emailVerified: true, ...(name ? { name } : {}), ...(groups ? { groups } : {}) };
   }
 
+  function verify(token: string, nowMs: number): Promise<ExternalIdentity | null> {
+    return check(token, nowMs, (why) => log?.(line(why)));
+  }
+
   return {
     id: CLOUDFLARE_ACCESS_PROVIDER,
     name: 'Cloudflare Access',
     async fromRequest(request, ctx) {
       const token = request.headers.get(ACCESS_JWT_HEADER);
       if (!token) return null;
-      return verify(token, ctx.now().getTime());
+      const nowMs = ctx.now().getTime();
+      return check(token, nowMs, (why, kind) => {
+        const last = logged.get(kind);
+        if (last !== undefined && nowMs - last < ACCESS_REFUSAL_LOG_MS) return;
+        logged.set(kind, nowMs);
+        ctx.log(line(why));
+      });
     },
     verify,
   };

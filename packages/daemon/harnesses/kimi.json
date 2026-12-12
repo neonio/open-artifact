@@ -1,0 +1,34 @@
+{
+  "name": "kimi",
+  "title": "Kimi Work",
+  "agentName": "Kimi",
+  "level": "L2",
+  "entry": "mcp",
+  "plugin": "open-artifacts",
+  "mcp": {
+    "command": "node",
+    "args": [
+      "./scripts/open-artifacts.mjs",
+      "mcp",
+      "--harness",
+      "kimi"
+    ]
+  },
+  "sessionEnv": "KIMI_CODE_SESSION_ID",
+  "wake": [
+    "inbox"
+  ],
+  "wakesIdle": false,
+  "hookDialect": "kimi",
+  "caps": {
+    "tools": "mcp",
+    "commands": {
+      "names": [
+        "open-artifacts"
+      ]
+    }
+  },
+  "policy": {
+    "artifacts": "workspace"
+  }
+}

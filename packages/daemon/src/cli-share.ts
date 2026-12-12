@@ -239,7 +239,8 @@ export async function shareCommand(target: string | undefined, io: ShareCommandI
     const { endpoint: at, shares } = await io.call<{ endpoint: string; shares: WebShareListed[] }>(WEB_SHARE_ROUTES.list, undefined, { all: all ? '1' : undefined, endpoint });
     if (json) return out({ endpoint: at, shares });
     if (!shares.length) return out(`No shares at ${at}.`);
-    return out(shares.map((s) => `${s.url}\t${s.status}\t${s.title}\t${s.artifact ?? '(not on this computer)'}`).join('\n'));
+    // One with no page of its own: its own link answers 404, so it is not printed.
+    return out(shares.map((s) => `${s.visibility === 'folder' ? '(in shared folders only)' : s.url}\t${s.status}\t${s.title}\t${s.artifact ?? '(not on this computer)'}`).join('\n'));
   }
   const usageLine = 'share <artifact id | url> [--update | --stop | --refresh | --status] [--auto on|off] [--copy | --no-copy] [--yes] [--json] | share list [--all]';
   if (!target || target.startsWith('--')) throw usage(usageLine);
@@ -532,7 +533,8 @@ async function siteShareCommand(target: string | undefined, rawSite: string | un
     const { shares } = await io.call<{ shares: ShareListed[] }>(SHARES_ROUTES.list, undefined, { site });
     if (json) return out({ shares });
     if (!shares.length) return out(site ? `Nothing shared on ${site}.` : 'Nothing shared.');
-    return out(shares.map((s) => `${s.target.site}\t${s.target.sync}\t${s.target.url ?? '(links off)'}\t${s.title}\t${s.artifact ?? '(not on this computer)'}`).join('\n'));
+    const where = (t: ShareListed['target']): string => t.url ?? (t.visibility === 'folder' ? '(in shared folders only)' : '(links off)');
+    return out(shares.map((s) => `${s.target.site}\t${s.target.sync}\t${where(s.target)}\t${s.title}\t${s.artifact ?? '(not on this computer)'}`).join('\n'));
   }
   const usageLine =
     'share <artifact id | url> --site <site> [--sync snapshot|live] [--access link|restricted|public] [--role viewer|commenter|editor] [--no-copy] [--auto on|off] [--with-type] [--data] [--yes] | --update | --status | --refresh | --stop [--keep-in-folders] | --own-link on|off | --auto on|off | --copy | --no-copy [--site <site>] | share list --site <site>';

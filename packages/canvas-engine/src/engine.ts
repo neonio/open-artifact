@@ -111,6 +111,14 @@ function sourceSize(s: TextureSource): [number, number] {
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+/** Wheel events this soon after a Safari pinch event belong to the pinch and do nothing, ms. */
+const SAFARI_GESTURE_WHEEL_SUPPRESSION_MS = 1000;
+/** A touch silent this long is taken for one whose release never came: it no longer holds Safari's pinch, ms. */
+const LOST_TOUCH_MS = 10_000;
+
+/** Safari's pinch events, which carry the pinch's scale (not in the DOM typings). */
+type SafariGestureEvent = Event & { scale?: number; clientX?: number; clientY?: number };
+
 export class CanvasEngine {
   readonly canvas: HTMLCanvasElement | null;
   #core: CanvasCore;
@@ -128,6 +136,10 @@ export class CanvasEngine {
   #lost = false;
   /** The DOM event being handled, handed to `dblclick`/`contextmenu` listeners. */
   #domEvent: MouseEvent | undefined;
+  /** Touch pointers down, by id: when each last moved (ms). */
+  #touches = new Map<number, number>();
+  /** Safari's pinch under way: when its last event came (ms) and the zoom it scales from. */
+  #pinch = { active: false, at: 0, from: 1 };
 
   private constructor(core: CanvasCore, memory: WebAssembly.Memory, canvas: HTMLCanvasElement | null, size: [number, number], dpr: number) {
     this.#core = core;
@@ -590,21 +602,25 @@ export class CanvasEngine {
    */
   readonly input = {
     pointerDown: (p: PointerInput): boolean => {
+      if (p.type === 'touch') this.#touchDown(p.id ?? 1, now(), false);
       const r = this.#core.pointer_down(p.id ?? 1, p.x, p.y, p.button ?? 0, modsOf(flags(p)), POINTER_TYPES[p.type ?? 'mouse']);
       this.#touch();
       return r;
     },
     pointerMove: (p: PointerInput): boolean => {
+      if (this.#touches.has(p.id ?? 1)) this.#touches.set(p.id ?? 1, now());
       const r = this.#core.pointer_move(p.id ?? 1, p.x, p.y, p.buttons ?? 0, modsOf(flags(p)));
       this.#touch();
       return r;
     },
     pointerUp: (p: PointerInput): boolean => {
+      this.#touches.delete(p.id ?? 1);
       const r = this.#core.pointer_up(p.id ?? 1, p.x, p.y, p.button ?? 0, modsOf(flags(p)));
       this.#touch();
       return r;
     },
     pointerCancel: (id = 1): void => {
+      this.#touches.delete(id);
       this.#core.pointer_cancel(id);
       this.#touch();
     },
@@ -612,12 +628,21 @@ export class CanvasEngine {
       this.#core.pointer_leave();
       this.#touch();
     },
-    /** Wheel deltas in pixels. */
+    /** Wheel deltas in pixels. Nothing happens during a Safari pinch (see `gesture`), which the wheel events are part of. */
     wheel: (p: Point & { dx: number; dy: number; ctrl?: boolean; shift?: boolean; meta?: boolean; alt?: boolean }): boolean => {
+      if (this.#pinchHoldsWheel(now())) return true;
       const r = this.#core.wheel(p.x, p.y, p.dx, p.dy, modsOf(flags(p)));
       this.#touch();
       return r;
     },
+    /**
+     * Safari's pinch (`gesturestart`, `gesturechange`, `gestureend`) at a screen point: the zoom
+     * follows `scale` from where the pinch began. On iPad the same events come with a two-finger
+     * touch, which the engine (or its host) already follows as a pinch: while touch pointers are
+     * down a change zooms nothing, it only moves the starting zoom along.
+     */
+    gesture: (p: Partial<Point> & { phase: 'start' | 'change' | 'end'; scale?: number }): boolean =>
+      this.#gesture(p.phase, p.x ?? 0, p.y ?? 0, p.scale ?? 1, now()),
     /** A double click at a screen point: emits `dblclick` with the item under it. */
     dblclick: (p: PointerInput): void => {
       this.#core.pointer_event(0, p.x, p.y, modsOf(flags(p)));
@@ -636,6 +661,49 @@ export class CanvasEngine {
       return r;
     },
   };
+
+  /** A touch pointer goes down. The first finger of a new touch (`primary`) means any earlier ones are gone. */
+  #touchDown(id: number, time: number, primary: boolean): void {
+    if (primary) this.#touches.clear();
+    this.#touches.set(id, time);
+  }
+
+  /** Whether a finger is on the screen: then Safari's pinch events are the touch pinch's too. */
+  #touching(time: number): boolean {
+    for (const [id, at] of this.#touches) if (time - at > LOST_TOUCH_MS) this.#touches.delete(id);
+    return this.#touches.size > 0;
+  }
+
+  #pinchHoldsWheel(time: number): boolean {
+    return this.#pinch.active && time - this.#pinch.at <= SAFARI_GESTURE_WHEEL_SUPPRESSION_MS;
+  }
+
+  #gesture(phase: 'start' | 'change' | 'end', x: number, y: number, scale: number, time: number): boolean {
+    const pinch = this.#pinch;
+    if (phase === 'start') {
+      pinch.active = true;
+      pinch.at = time;
+      pinch.from = this.camera.zoom;
+      return true;
+    }
+    if (phase === 'end') {
+      pinch.active = false;
+      return true;
+    }
+    if (!pinch.active || !Number.isFinite(scale) || scale <= 0) return false;
+    pinch.at = time;
+    const zoom = this.camera.zoom;
+    if (this.#touching(time)) {
+      pinch.from = zoom / scale;
+      return true;
+    }
+    const next = pinch.from * scale;
+    if (next !== zoom) {
+      this.#core.zoom_at(next / zoom, x, y);
+      this.#touch();
+    }
+    return true;
+  }
 
   #canvasPoint(e: { clientX: number; clientY: number }, refresh = false): Point {
     if (refresh || !this.#rect) this.#rect = this.canvas!.getBoundingClientRect();
@@ -689,6 +757,7 @@ export class CanvasEngine {
       'wheel',
       (e: WheelEvent) => {
         e.preventDefault();
+        if (this.#pinchHoldsWheel(e.timeStamp)) return;
         const p = this.#canvasPoint(e, true);
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.#size[1] : 1;
         this.#core.wheel(p.x, p.y, e.deltaX * unit, e.deltaY * unit, modsOf(e));
@@ -696,20 +765,31 @@ export class CanvasEngine {
       },
       { passive: false },
     );
-    // Safari trackpad pinch.
-    let gestureScale = 1;
-    add(canvas, 'gesturestart', (e: Event) => {
+    // Fingers on the screen, wherever they went down: a host may take the touches before they reach the canvas
+    // (and pinch itself), and Safari's pinch events are the same pinch's while fingers are down.
+    add(window, 'pointerdown', (e: PointerEvent) => {
+      if (e.pointerType === 'touch') this.#touchDown(e.pointerId, e.timeStamp, e.isPrimary);
+    }, { capture: true });
+    add(window, 'pointermove', (e: PointerEvent) => {
+      if (this.#touches.has(e.pointerId)) this.#touches.set(e.pointerId, e.timeStamp);
+    }, { capture: true });
+    const touchUp = (e: PointerEvent) => this.#touches.delete(e.pointerId);
+    add(window, 'pointerup', touchUp, { capture: true });
+    add(window, 'pointercancel', touchUp, { capture: true });
+    // Safari's pinch: a trackpad pinch in Safari comes only as these (other browsers send Ctrl+wheel).
+    add(canvas, 'gesturestart', (e: SafariGestureEvent) => {
       e.preventDefault();
-      gestureScale = 1;
-    });
-    add(canvas, 'gesturechange', (e: Event & { scale?: number; clientX?: number; clientY?: number }) => {
+      this.#gesture('start', 0, 0, 1, e.timeStamp);
+    }, { passive: false });
+    add(canvas, 'gesturechange', (e: SafariGestureEvent) => {
       e.preventDefault();
-      const scale = e.scale ?? 1;
       const p = this.#canvasPoint({ clientX: e.clientX ?? 0, clientY: e.clientY ?? 0 });
-      this.#core.zoom_at(scale / gestureScale, p.x, p.y);
-      gestureScale = scale;
-      this.#touch();
-    });
+      this.#gesture('change', p.x, p.y, e.scale ?? 0, e.timeStamp);
+    }, { passive: false });
+    add(canvas, 'gestureend', (e: SafariGestureEvent) => {
+      e.preventDefault();
+      this.#gesture('end', 0, 0, 1, e.timeStamp);
+    }, { passive: false });
     const pointerEvent = (kind: number) => (e: MouseEvent) => {
       const p = this.#canvasPoint(e, true);
       this.#domEvent = e;

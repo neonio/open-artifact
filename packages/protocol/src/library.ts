@@ -175,7 +175,9 @@ export interface ArtifactView {
   /** The page without the Shell. */
   page_url: string;
   /**
-   * The owner session and its live state. `wakeMode: 'draft'`: its harness puts what is sent into the conversation for
+   * The owner session and its live state. `live`: an adapter attaches the session, or, with none, its app's hooks say
+   * it runs a turn now or saw it lately (an app with hooks and no nudge; `status` then says `running` or `idle`).
+   * `wakeMode: 'draft'`: its harness puts what is sent into the conversation for
    * the person to send there, instead of giving it to the agent. `harnessTitle`: the harness's display name from its
    * profile (shipped, the person's, or reported in `hello`), left out when the profile has none. `working`: the
    * session's current turn works on this artifact (it named, made, opened or wrote it, or took a wake for it), so its
@@ -215,7 +217,9 @@ export interface ArtifactView {
   remote?: ArtifactRemoteView | null;
   /**
    * Set by the daemon: the artifact is shared to the web (the share service: anyone with `url` can see it, read-only),
-   * or `null`. Its upload and automatic updates are `webshare.status`'s. A cloud host leaves it out.
+   * or `null`. A snapshot with no page of its own (in shared folders only) has its address inside the first shared
+   * folder that takes it as `url`, as its own link answers 404. Its upload and automatic updates are
+   * `webshare.status`'s. A cloud host leaves it out.
    */
   webShare?: Pick<ArtifactWebShare, 'url' | 'endpoint' | 'updated_at' | 'auto' | 'allow_copy'> | null;
   /**
@@ -872,9 +876,11 @@ export const LIBRARY_ROUTES = {
   typesRestart: 'types.restart',
   /**
    * `POST` a zip (`Content-Type: application/zip`, `?folder=` optional): an artifact archive made into a local artifact,
-   * opened only by a type of the uid its `.artifact.json` names (`type_missing` otherwise). Or JSON `{ url, folder? }`:
-   * a local copy of an artifact shared to the web, from its copy link (`parseWebShareCopyLink`), or of a design canvas
-   * shared on claude.ai, from its link (`https://claude.ai/artifact/<id>`), downloaded, checked and added the same way.
+   * opened only by a type of the uid its `.artifact.json` names (`type_missing` otherwise), or a Motion film's source
+   * ZIP made into a `motion` artifact (the answer's `notes` name the files of it a film does not keep). Or JSON
+   * `{ url, folder? }`: a local copy of an artifact shared to the web, from its copy link (`parseWebShareCopyLink`), or
+   * of a design canvas, a slide deck, a design system or a page shared on claude.ai, from its link
+   * (`https://claude.ai/artifact/<id>`), downloaded, checked and added the same way.
    * From the CLI or the home page, never from a page.
    */
   import: 'artifacts.import',

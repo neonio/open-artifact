@@ -93,6 +93,9 @@ describe('the Share panel of an artifact in shared folders', { skip: skip() }, (
     await page.colorScheme('light');
     await page.evaluate(`document.querySelector(${J(SHARE_BUTTON)}).click()`);
     assert.ok(await page.waitFor(`!!${q('[data-share-targets] [data-share-card="official"]')}`, 15000), await body(page));
+    // Every card starts closed: the site's card is opened by its row, as a person does.
+    if ((await page.evaluate(`${q(inCard('official'))}.dataset.open`)) !== 'true') await click(page, '[data-share-card-toggle="official"]');
+    assert.ok(await page.waitFor(`${q(inCard('official'))}.dataset.open === 'true'`, 4000), await body(page));
     return page;
   };
   const body = page => page.evaluate('document.body.innerText');

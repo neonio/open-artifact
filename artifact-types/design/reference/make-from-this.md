@@ -1,7 +1,9 @@
 # Making something from this canvas
 
 Read this FIRST when asked for a deck, an animation, a document, a page in another tool, or another width of a
-page made from artboards on this canvas.
+page made from artboards on this canvas. Read it too before you answer a person who asks how to get the
+design into Canva or Figma, for the whole design as files, or for a page at another screen width or a screenshot of
+it (What the person exports, at the end).
 
 ## A deck, an animation or a doc made from artboards
 
@@ -24,7 +26,7 @@ ground, 120 px under the last artboard there. Never right of the rightmost artbo
 artboard goes. It covers nothing: no artboard, name strip, title or note. On a canvas with pages give it that
 artboard's `page`. One card for each artifact; none for an artifact that already has one, none for one that has
 nothing to do with this canvas. No link to give: no card; say in your reply where the new artifact is. Change only
-the index (Revising: read it again right before you write it, change only your key). This is part of delivering
+the index (`revising.md`: read it again right before you write it, change only your key). This is part of delivering
 what was asked, so do it without being asked.
 
 ## Another design tool
@@ -47,3 +49,25 @@ add an artboard that imports it, such as `project/Home-phone.dc.html` with a fix
 `<dc-import name="Home" hint-size="390px,1600px"></dc-import>`, its `$preview` and `boards` entry 390 wide and as
 tall as the page runs at that width (taller beats clipped). Place it beside the original on the same row. Edits
 to `Home.dc.html` show in both. Never copy the page's markup into a second file: the two drift apart.
+
+## What the person exports
+
+The person saves these from the page; you point them there.
+
+Asked to send it to apps like Canva: there is no Send to here; point the person to **Share → Export** in the global frame shell to
+save a file they can import there. Give an app's import tool no other link, never the editor's local address.
+Asked to bring it into Figma: in the shell's **Share → Export** tab, choose **HTML** and its Figma option for the selected
+artboard or all artboards on the page. The person opens that file in Chrome and captures it with Figma's Chrome
+extension (Capture page, or Select element for one artboard). The canvas and the Standalone web page draw artboards
+in frames and come into Figma empty.
+Asked for the whole design as files to open elsewhere: **Share → Export → HTML → Entire project (.zip)** saves the
+project's files (`canvas.json` included, hidden dot-files never), its uploads under `assets/`, the runtime each folder
+needs, an index and a README. A large project comes as several zips (`<name>-1-of-3.zip`, …) to unpack into one folder;
+past 1 GB in all, files are left out, and the README of the last zip lists every file left out and why. The person
+unzips and follows the README. A one-file HTML export inlines the stylesheets an artboard `@import`s and the files
+their `url()`s name; an import it can't embed is named in a notice. A PNG, JPEG or PDF of a PAGE whose frame runs far
+below its content says how much blank space the file ends with: shorten the frame (`h`) when asked to fix that.
+Asked to see a page at another screen width, or for a full-page screenshot of it at one: the person opens the
+artboard full window (the toolbar's Play button, then the artboard) in Fill, picks the width beside Fill/Fit (the
+window's, or Phone 390, Tablet 768, 1024, 1280, 1440, 1920), and chooses **Share → Export → PNG** in the shell. The preview-width option at 1× or 2× saves the
+whole page at that width, as tall as its content. Point them there; you take no screenshot.

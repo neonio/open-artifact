@@ -14,7 +14,7 @@ Open Artifacts 在 Orca 里接起来：agent 做的幻灯片、设计稿、白�
 
 ## 安装
 
-`open-artifacts agents list` 会显示 Orca 里有没有这个插件、是哪个版本（Desktop：侧边栏的 **Agent 插件**）。插件是从 Orca 的 `~/Library/Application Support/orca/plugins/plugins.lock.json` 读的，所以只在 macOS 上有效。`open-artifacts agents install orca`（Desktop：**安装**）在 Orca 运行时调用应用里自带的命令行 `Orca.app/Contents/Resources/bin/orca plugin install openartifactsai/open-artifacts-orca@v<版本>`，固定装这个 Open Artifacts 版本对应的发布（Orca 没开时会停下，提示你打开 Orca）。第一次安装会在写入任何东西之前停下，列出插件要的权限（见下表）和一个 fingerprint：用 `open-artifacts agents install orca --approve <fingerprint>` 批准（Desktop 会问你）。Open Artifacts 更新后，`agents update orca`（Desktop：**升级**）用同样的方式装上新的发布，没有新增权限时沿用你的批准；`agents uninstall orca` 运行 `orca plugin uninstall`。别的仓库装的同名插件，只有加 `--replace` 才会被替换，而且要等新的装好之后才删。`open-artifacts agents guide orca` 会打印下面的步骤。
+`open-artifacts agents list` 会显示 Orca 里有没有这个插件、是哪个版本（Desktop：侧边栏的 **Agent 插件**）。插件是从 Orca 的 `~/Library/Application Support/orca/plugins/plugins.lock.json` 读的，所以只在 macOS 上有效。`open-artifacts agents install orca`（Desktop：**安装**）调用应用里自带的命令行 `Orca.app/Contents/Resources/bin/orca plugin install openartifactsai/open-artifacts-orca@v<版本>`，固定装这个 Open Artifacts 版本对应的发布。这个命令行只是把请求交给正在运行的 Orca，所以 Orca 没开时会先在后台把它打开（你正在用的应用仍在前面）；打不开时才会停下，提示你打开 Orca。第一次安装会在写入任何东西之前停下，列出插件要的权限（见下表）和一个 fingerprint：用 `open-artifacts agents install orca --approve <fingerprint>` 批准（Desktop 会问你）。Open Artifacts 更新后，`agents update orca`（Desktop：**升级**）用同样的方式装上新的发布，没有新增权限时沿用你的批准；`agents uninstall orca` 运行 `orca plugin uninstall`。别的仓库装的同名插件，只有加 `--replace` 才会被替换，而且要等新的装好之后才删。`open-artifacts agents guide orca` 会打印下面的步骤。
 
 在 Orca 里打开 设置 → 插件，添加 `openartifactsai/open-artifacts-orca` 并批准；或者运行
 `orca plugin install openartifactsai/open-artifacts-orca`，再带上它打印的 `--approve <fingerprint>` 运行一次。它是**完全访问插件**（`trusted-worker`）：它的 worker 在独立的
@@ -43,7 +43,8 @@ Node.js 进程里以你的用户权限运行，这样才能连上本机的 Open 
 - **agent 空闲时的评论。** 你从页面发出的评论先放进会话的收件箱，agent 自己的 hook 会在它下一轮把评论交给它。
   如果这个 agent 处于**已完成**状态（没在工作、没在提问、没在等权限），插件会往它的终端输入一行固定的话并回车，
   让这一轮马上开始。输入的是 **Wake line** 设置里的那一行，绝不是页面上的文字；agent 在工作、提问或等待时一律不输入。
-  Claude Code 交给它自己的插件处理：那边的 monitor 已经会开始这一轮。
+  Claude Code 交给它自己的插件处理：会话用过 `/open-artifacts` 技能后，那边的 monitor 会开始这一轮；没用过的 Claude Code
+  会话在下一轮拿到评论。
 - **侧边栏面板。** 当前工作区的 artifact（切到别的工作区时跟着换），按更新时间排列，有消息在等的会标出来。可以在 Orca 或系统浏览器里打开，
   也可以让它空闲的 agent 去读消息。daemon 没在运行时，面板可以启动它。工作区在另一台电脑上时，面板改为说明这一点（见
   [远程 Orca 服务器、SSH 和 WSL](#远程-orca-服务器ssh-和-wsl)）。

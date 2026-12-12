@@ -20,6 +20,7 @@ import {
   checkDue,
   chooseVersion,
   effectivePolicy,
+  fetchPackument,
   readTarball,
   registryUrl,
   runtimeStatus,
@@ -180,6 +181,26 @@ test('updates are refused when off for the computer, before any request', async 
   writeFileSync(POLICY, JSON.stringify({ runtimeUpdate: 'off' }));
   await assert.rejects(updateRuntime({ own: ownRuntime() }), /switched off for this computer/);
   assert.equal(reg.requests.length, 0);
+});
+
+test('package metadata sent gzip-encoded (as registry.npmmirror.com does) is read whole', async () => {
+  const { createServer } = await import('node:http');
+  const { gzipSync } = await import('node:zlib');
+  const packument = JSON.stringify({ name: '@openartifactsai/cli', 'dist-tags': { latest: '9.9.9' }, versions: { '9.9.9': { name: '@openartifactsai/cli', version: '9.9.9', description: 'x'.repeat(20_000) } } });
+  const body = gzipSync(packument);
+  const server = createServer((_req, res) => {
+    // content-length is the encoded size, smaller than what fetch hands back once decoded.
+    res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': String(body.length) });
+    res.end(body);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const { port } = server.address() as { port: number };
+    const read = await fetchPackument(`http://127.0.0.1:${port}/`);
+    assert.equal(read['dist-tags']?.latest, '9.9.9');
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
 });
 
 test('the registry: OPEN_ARTIFACTS_REGISTRY, settings, npm config; https only off loopback', async () => {

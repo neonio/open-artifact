@@ -192,6 +192,25 @@ test('share --status finds a share the service restored live with its files: sha
   assert.equal([...fake.shares.values()].filter((s) => s.title === 'Restored live').length, 1, 'no second share');
 });
 
+test('share --status finds a share the service took down and restored without its files, unasked: sharing again keeps the link', async () => {
+  const deck = artifact('Restored bare');
+  assert.equal((await cli(['share', deck.id, '--yes'])).code, 0);
+  const share = daemon.store.require(deck.id).share!;
+  // Nothing here asks between the takedown and the restore.
+  assert.ok(fake.takeDown(share.id, 'Reported for a test.'));
+  assert.ok(fake.restore(share.id));
+  const told = await cli(['share', deck.id, '--status']);
+  assert.equal(told.code, 0, told.stderr);
+  assert.match(told.stdout, new RegExp(`^${deck.id} is not shared to the web\\.$`, 'm'));
+  assert.match(told.stdout, /was taken down by the share service\./);
+  assert.match(told.stdout, new RegExp(`The share service has restored it: share it again \\(open-artifacts share ${deck.id}\\) to make the same link live\\.`));
+  const again = await cli(['share', deck.id, '--yes']);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(daemon.store.require(deck.id).share?.url, share.url);
+  assert.equal(fake.shares.get(share.id)?.status, 'live');
+  assert.equal([...fake.shares.values()].filter((s) => s.title === 'Restored bare').length, 1, 'no second share');
+});
+
 test('inside an agent session signing in, sharing, updating, auto, copy and stop are refused; the daemon refuses them too', async () => {
   const deck = artifact('Agent tried');
   const commands = [

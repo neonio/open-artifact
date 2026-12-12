@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/wasm-sheets",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The Sheets workbook engine compiled from crates/open-artifacts-sheets to WebAssembly (generated/, built by scripts/build-wasm.mjs). The module is a file of its own: pages fetch it in their worker, Node reads it from disk.",

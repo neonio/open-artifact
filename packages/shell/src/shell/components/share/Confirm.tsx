@@ -62,7 +62,12 @@ export function ShareConfirmBox({ facts, title, site, terms, privacy, onShare, o
   const headingId = useId();
   const share = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const frame = requestAnimationFrame(() => share.current?.focus());
+    // Focus goes to Share when the control that opened this is gone (Share…). Opening a card brings this box up with
+    // focus still on the card's row: it stays there, so a second Enter on the row does not share.
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body) share.current?.focus();
+    });
     return () => cancelAnimationFrame(frame);
   }, []);
   const snapshot = facts.sync === 'snapshot' ? (facts.snapshot ?? null) : null;

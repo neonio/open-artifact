@@ -3,7 +3,7 @@
  * `open-artifacts`: the Open Artifacts command line.
  *
  *   open-artifacts daemon run [--port <n>] | ensure | status | stop | restart
- *   open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events]   stdio MCP server, bridged to the daemon (--session-env: the variable holding the session id; --channel: push comment notices, claude/channel; --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events)
+ *   open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events] [--no-workspace]   stdio MCP server, bridged to the daemon (--session-env: the variable holding the session id; --channel: push comment notices, claude/channel; --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events; --no-workspace: its folder is no workspace, the session's is)
  *   open-artifacts types [list] [--workspace <dir>]
  *   open-artifacts types new <id> [--scope user|project] [--template page|data] [--name <name>] | check <id|dir> [--for-share]
  *   open-artifacts types from <page artifact | saved page folder|.html> --id <id> [--scope user|project] | enable|disable <id> | trust|untrust [<dir>]
@@ -39,7 +39,7 @@ import { resolve as resolvePath, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { endProcess } from '@openartifactsai/server-sdk/child';
 import { LIBRARY_ROUTES, MCP_PROTOCOL_VERSIONS, currentArtifactsUrl, modernRequestHeaders, readSse, requestEra, withLegacyHeaderNames, type McpMessage, type ConfigScope, type ConfigSetRequest, type ConfigSetResponse, type DaemonState, type SessionRef, type ToolCallResult, type TypesFromResponse, type TypesNewResponse, type TypePackagePreview, type TypesSettingResponse, type TypesPublishResponse, type TypesUnpublishResponse } from '@openartifactsai/protocol';
-import { agentSessionOf, dataChoice, dataLeftOut, DATA_QUESTION, personOnlyRefusal, saidYes, type PersonAct } from '../agent-session.ts';
+import { agentSessionOf, dataChoice, dataLeftOut, DATA_QUESTION, personOnlyRefusal, saidYes, type PersonAct, type PluginAct } from '../agent-session.ts';
 import { api, ensureDaemon, readDaemon, restartDaemon } from '../client.ts';
 import { harnessProfile, shippedProfilesDir } from '../harness.ts';
 import { addUserProfile, listProfiles, removeProfile } from '../harness-profiles.ts';
@@ -70,9 +70,12 @@ import pkg from '../../package.json' with { type: 'json' };
 const argv = process.argv.slice(2);
 
 const USAGE = `open-artifacts daemon run [--port <n>] | ensure | status | stop | restart
-open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events]   stdio MCP server, bridged to the daemon
+open-artifacts mcp [--harness <name>] [--session-env <VAR>] [--channel] [--events] [--no-workspace]   stdio MCP server, bridged to the daemon
                                                      (--session-env: the variable that holds the session id; --channel: push comment notices, claude/channel;
-                                                     --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events)
+                                                     --events: MCP 2026-07-28 and its Events extension, feedback as artifact.feedback events;
+                                                     --no-workspace: the folder it runs in is no workspace; calls go to the session the app's
+                                                     hooks registered, in that session's folder: for an app that starts one server for all its
+                                                     sessions in the home folder, such as MiniMax Code)
 open-artifacts types [list] [--workspace <dir>]   the types here (JSON): scope, source (builtin | local | installed), version, uid…
 open-artifacts types new <id> [--scope user|project] [--template page|data] [--name <name>]
                                                      make a starter type (default: in the user root, the page template)
@@ -90,9 +93,11 @@ open-artifacts types update <id> [--yes] | uninstall <id>   fetch an installed t
 open-artifacts types publish <id> [--remote <site>] [--visibility private|site|link] | unpublish <id> [--remote <site>]
                                                      list a type of yours in a site's catalog, or take it off
 open-artifacts import <artifact.zip | link> [--folder <dir>]   an artifact's archive (its Download zip) as an
-                                                     artifact here, its type (the same uid) here too; or a copy of an
-                                                     artifact shared to the web, from its copy link
-                                                     (https://…/a/<id>/copy) or its page link; or a design canvas
+                                                     artifact here, its type (the same uid) here too; or a Motion
+                                                     film's source ZIP (Motion's Export, or claude.ai's) as a
+                                                     motion artifact; or a copy of an artifact shared to the web,
+                                                     from its copy link (https://…/a/<id>/copy) or its page link;
+                                                     or a design canvas, a slide deck, a design system or a page
                                                      shared on claude.ai (https://claude.ai/artifact/<id>)
 open-artifacts artifact '<json args>'                 the Artifact tool; also: open-artifacts data '<json>', open-artifacts comments '<json>'
                                                      the JSON from a file (--file <path>) or stdin (-) instead, where the
@@ -136,14 +141,17 @@ open-artifacts agents list [--json]                  the agent apps here and the
                                                      what can be done; the copies of the skill; node
 open-artifacts agents install | update | uninstall | migrate | repair | remove-legacy <app> [--replace] [--restart-daemon] [--approve <fingerprint>] [--json]
                                                      change an app's plugin with its own command line (or by copying its
-                                                     folder); --replace: one from elsewhere is replaced; --restart-daemon:
-                                                     the daemon runs from a folder this changes; --approve: what the app
+                                                     folder; doubao: uploaded with Doubao's dbx, install also updates);
+                                                     --replace: one from elsewhere is replaced; --restart-daemon: the
+                                                     daemon runs from a folder this changes; --approve: what the app
                                                      asked you to approve (Orca prints the fingerprint)
 open-artifacts agents prepare <app> [--restart-daemon] [--json]
                                                      make the plugin folder that hermes, devin or zcode is given to
-                                                     install by hand (see agents guide <app>)
+                                                     install by hand, or the ZIP doubao is given to upload (see agents
+                                                     guide <app>)
 open-artifacts agents update --all [--restart-daemon] [--json]   update every outdated plugin
-open-artifacts agents guide <app> [--json]            the steps to do it by hand (for zcode, the only way)
+open-artifacts agents guide <app> [--json]            the steps to do it by hand (for zcode, the only way; for doubao,
+                                                     also a prompt for Doubao Work's agent)
 open-artifacts agents skill list [--json]             the copies of the skill, the folders it can go to, an MCP server entry
 open-artifacts agents skill install (--global [--dir <dir>] | --project <dir> [--subdir <dir>] [--link <dir>]... [--light]) [--json]
                                                      a whole copy, global or in a project; --light: in a project only a
@@ -237,18 +245,22 @@ function sessionFromEnv(harness: string): string | undefined {
   return process.env.OPEN_ARTIFACTS_SESSION ?? (variable ? process.env[variable] : undefined);
 }
 
-/** Who this command runs for: `--session`, `OPEN_ARTIFACTS_SESSION`, or the harness's own variable. */
+/**
+ * Who this command runs for: `--session`, `OPEN_ARTIFACTS_SESSION`, or the harness's own variable; its workspace is
+ * `--workspace`, else this process's folder unless that is a plugin's own ({@link ownWorkspace}).
+ */
 function caller(): SessionRef {
   const harness = flag('harness') ?? process.env.OPEN_ARTIFACTS_HARNESS ?? 'cli';
   const session = flag('session') ?? sessionFromEnv(harness) ?? null;
-  return { harness, session, workspace: flag('workspace') ?? process.cwd() };
+  return { harness, session, workspace: flag('workspace') ?? ownWorkspace() };
 }
 
-/** This process's ancestors' pids (a hook's parent may be a shell the harness started). */
 /**
  * This process's folder as the caller's workspace, unless it is a plugin's own folder: agent apps (Codex, Antigravity)
- * start a plugin's MCP server and hooks there, and what is made must not land in the plugin. The skill's launcher
- * names its plugin (`OPEN_ARTIFACTS_PLUGIN_DIR`); the apps name theirs too.
+ * start a plugin's MCP server and hooks there, an agent may run the command line from a skill's folder (Doubao Work's
+ * plugin is only a skill), and what is made must not land in the plugin. The skill's launcher names its plugin
+ * (`OPEN_ARTIFACTS_PLUGIN_DIR`; Doubao's launcher, its skill folder; MiniMax's, the plugin's root); the apps name theirs
+ * too.
  */
 function ownWorkspace(): string | null {
   const real = (dir: string): string => {
@@ -260,7 +272,7 @@ function ownWorkspace(): string | null {
   };
   const cwd = real(process.cwd());
   const env = process.env;
-  const plugins = [env.OPEN_ARTIFACTS_PLUGIN_DIR, env.PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT, env.CURSOR_PLUGIN_ROOT, env.DEVIN_PLUGIN_ROOT, env.GROK_PLUGIN_ROOT].filter((dir): dir is string => !!dir);
+  const plugins = [env.OPEN_ARTIFACTS_PLUGIN_DIR, env.PLUGIN_ROOT, env.CLAUDE_PLUGIN_ROOT, env.CODEBUDDY_PLUGIN_ROOT, env.CURSOR_PLUGIN_ROOT, env.DEVIN_PLUGIN_ROOT, env.GROK_PLUGIN_ROOT, env.KIMI_PLUGIN_ROOT, env.MINIMAX_PLUGIN_ROOT].filter((dir): dir is string => !!dir);
   return plugins.some((dir) => {
     const root = real(dir);
     return cwd === root || cwd.startsWith(root + sep);
@@ -269,13 +281,19 @@ function ownWorkspace(): string | null {
     : process.cwd();
 }
 
+/**
+ * This process's ancestors' pids (a hook's parent may be a shell the harness started). On Windows only the parent:
+ * there is no `ps` there but Git Bash's, which knows no `-o` and counts its own pids. What `ps` prints on stderr is
+ * not the hook's to show.
+ */
 function ancestors(start = process.ppid, depth = 4): number[] {
   const pids: number[] = [];
   let pid = start;
   for (let i = 0; i < depth && pid > 1; i++) {
     pids.push(pid);
+    if (process.platform === 'win32') break;
     try {
-      pid = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }).trim());
+      pid = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
     } catch {
       break;
     }
@@ -341,13 +359,16 @@ function watchWakes(options: {
   daemon: () => Promise<DaemonState>;
   notify: (artifact: { url: string; title: string }) => void;
   depth?: number;
+  /** The caller's workspace (default: this process's folder, {@link ownWorkspace}); `null` for none. */
+  workspace?: string | null;
 }): void {
   const pids = ancestors(process.ppid, options.depth ?? 2);
-  let mine: SessionRef | null = options.session ? { harness: options.harness, session: options.session, workspace: ownWorkspace() } : null;
+  const workspace = options.workspace !== undefined ? options.workspace : ownWorkspace();
+  let mine: SessionRef | null = options.session ? { harness: options.harness, session: options.session, workspace } : null;
   const pending = new Map<string, ReturnType<typeof setTimeout>>();
   const resolveMine = async (state: DaemonState): Promise<SessionRef | null> => {
     if (mine) return mine;
-    const body = await api<{ session?: SessionRef | null }>(state, 'session.resolve', { pids, harness: options.harness, workspace: ownWorkspace() }).catch(() => ({
+    const body = await api<{ session?: SessionRef | null }>(state, 'session.resolve', { pids, harness: options.harness, workspace }).catch(() => ({
       session: null,
     }));
     if (body.session?.session) mine = body.session;
@@ -438,6 +459,11 @@ async function watch(): Promise<void> {
  * client that speaks both revisions keeps to `initialize`); an `events/stream` is relayed as notifications on stdout,
  * until the client cancels it (`notifications/cancelled`) or closes stdin; a stream the daemon ends (it restarted or
  * went idle) is opened again, once a daemon runs, with the last cursor seen and the same request id.
+ *
+ * `--no-workspace` (or `OPEN_ARTIFACTS_NO_WORKSPACE=1`): the bridge names no workspace, so each call goes to the session
+ * its app's hooks registered (by process ancestry, else the one of this harness seen last) and to that session's
+ * folder. For an app that starts one bridge for all its sessions in a folder that is none of theirs (MiniMax Code: the
+ * home folder): named as the workspace, that folder would match no session, and artifacts would land in it.
  */
 async function mcpBridge(): Promise<void> {
   const harness = flag('harness', process.env.OPEN_ARTIFACTS_HARNESS ?? 'mcp');
@@ -445,8 +471,10 @@ async function mcpBridge(): Promise<void> {
   if (argv.includes('--channel')) argv.splice(argv.indexOf('--channel'), 1);
   const events = argv.includes('--events') || process.env.OPEN_ARTIFACTS_EVENTS === '1';
   if (argv.includes('--events')) argv.splice(argv.indexOf('--events'), 1);
+  const noWorkspace = argv.includes('--no-workspace') || process.env.OPEN_ARTIFACTS_NO_WORKSPACE === '1';
+  if (argv.includes('--no-workspace')) argv.splice(argv.indexOf('--no-workspace'), 1);
   const session = sessionFromEnv(harness);
-  const workspace = ownWorkspace();
+  const workspace = noWorkspace ? null : ownWorkspace();
   const ppids = ancestors(process.ppid, 4).join(',');
   let state: DaemonState = await ensureDaemon();
   // The client shows MCP Apps (it said so in initialize): the daemon then offers ShowArtifact and its view.
@@ -496,6 +524,7 @@ async function mcpBridge(): Promise<void> {
       watchWakes({
         harness,
         session,
+        workspace,
         daemon: async () => (state = (await readDaemon()) ?? (await ensureDaemon())),
         notify: ({ url, title }) =>
           write(
@@ -690,8 +719,9 @@ async function hook(event: string | undefined): Promise<void> {
   // The harness's hook format (its profile's `hookDialect`, see hook-dialects.ts): event names, input and answer.
   const dialect = hookDialectOf(harnessProfile(harness));
   const session = dialect.session(input) ?? sessionFromEnv(harness) ?? null;
-  // Devin's hook input names no folder: it sets DEVIN_PROJECT_DIR to the project's root instead.
-  const workspace = dialect.workspace(input) ?? (process.env.DEVIN_PROJECT_DIR || null) ?? ownWorkspace();
+  // Devin's hook input names no folder: it sets DEVIN_PROJECT_DIR to the project's root instead. WorkBuddy's
+  // SessionStart has no `cwd` either: CODEBUDDY_PROJECT_DIR is the conversation's folder.
+  const workspace = dialect.workspace(input) ?? (process.env.DEVIN_PROJECT_DIR || process.env.CODEBUDDY_PROJECT_DIR || null) ?? ownWorkspace();
   const canonical = dialect.event(event);
   const running = await readDaemon();
   if (!running && canonical !== 'SessionStart') return;
@@ -836,10 +866,11 @@ function whoHeaders(): Record<string, string> {
 
 /**
  * Ends the command when `act` is the person's to do and it runs inside an agent session they did not allow it in
- * (`agent-session.ts`); `command` is what to give the person to run themselves.
+ * (`agent-session.ts`); `command` is what to give the person to run themselves, `plugin` the agent app's plugin an
+ * `agents` command changes (Doubao Work's own agent may install or update Doubao Work's).
  */
-function personOnly(act: PersonAct, command: string, remote?: string | null): void {
-  const refusal = personOnlyRefusal(act, AGENT, { remote: remote ?? null, settings: loadSettings(), command });
+function personOnly(act: PersonAct, command: string, remote?: string | null, plugin?: PluginAct | null): void {
+  const refusal = personOnlyRefusal(act, AGENT, { remote: remote ?? null, settings: loadSettings(), command, plugin: plugin ?? null });
   if (refusal) die(refusal);
 }
 
@@ -867,8 +898,9 @@ async function daemonUpload<T>(name: string, bytes: Uint8Array, query: Record<st
 }
 
 /**
- * `open-artifacts import <zip | link> [--folder <dir>]`: an artifact's archive, or a copy of an artifact shared to the
- * web or of a design canvas shared on claude.ai (the daemon downloads it), made into an artifact of this computer.
+ * `open-artifacts import <zip | link> [--folder <dir>]`: an artifact's archive or a Motion film's source ZIP, or a copy
+ * of an artifact shared to the web or of a design canvas, a slide deck, a design system or a page shared on claude.ai
+ * (the daemon downloads it), made into an artifact of this computer.
  */
 async function importCommand(file: string | undefined): Promise<void> {
   const folder = flag('folder');
@@ -1388,7 +1420,7 @@ async function main(): Promise<void> {
         die(`${message ?? String(error)}${fix ? `\n  ${fix}` : ''}`);
       });
     case 'agents':
-      return agentsCommand(sub, { args: argv, out, personOnly: (act, command) => personOnly(act, command) }).then(
+      return agentsCommand(sub, { args: argv, out, personOnly: (act, command, plugin) => personOnly(act, command, null, plugin) }).then(
         (code) => void (process.exitCode = code || process.exitCode),
         (error: unknown) => {
           if (error instanceof CommandEnded) throw error;

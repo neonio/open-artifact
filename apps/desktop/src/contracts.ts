@@ -253,8 +253,8 @@ export interface DesktopBridge {
     remove(id: string): Promise<Reply<DeleteAnswer>>;
     restore(trash: string): Promise<Reply<PageArtifact>>;
     /**
-     * A copy of an artifact shared to the web or of a design canvas shared on claude.ai, from its link, with the
-     * daemon's `notes` when it left something out; a failure carries the daemon's code.
+     * A copy of an artifact shared to the web or of a design canvas, a slide deck, a design system or a page shared on
+     * claude.ai, from its link, with the daemon's `notes` when it left something out; a failure carries the daemon's code.
      */
     importLink(url: string): Promise<Reply<ImportedArtifact>>;
     /** A new artifact of `type`, filed in the library folder `folderId` when given (the folder the page shows). */

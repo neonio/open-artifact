@@ -712,6 +712,62 @@ test('a share restored live by the service: sharing it again (not read since) ta
   assert.ok(r.logs.some((l) => l.includes(`shared again (restored) ${id}`)));
 });
 
+test('a share taken down and restored without its files before anything here asked: read again it is taken down and restored, and shared again it goes live at its link', async () => {
+  const r = await rig();
+  await signIn(r);
+  const id = artifact({ 'a.json': '1', 'b.json': '2' });
+  await r.hub.share(id, { allow_copy: true });
+  await r.hub.settings(id, { auto: true });
+  const first = store.require(id).share!;
+  // Taken down and restored `pending` at the service, this computer told of neither: it still keeps the share.
+  assert.ok(r.fake.takeDown(first.id, 'Reported.'));
+  assert.ok(r.fake.restore(first.id));
+  assert.equal(r.hub.status(id).share?.id, first.id);
+  assert.equal((await fetch(first.url)).status, 404, 'not live: its files are gone');
+  // Read again: not shared any more, taken down, and restored by the service.
+  const checked = await r.hub.refresh(id);
+  assert.equal(checked.share, null);
+  assert.equal(checked.ended?.status, 'removed');
+  assert.equal(checked.ended?.url, first.url);
+  assert.equal(checked.remote?.status, 'pending');
+  assert.equal(checked.remote?.id, first.id);
+  assert.equal(checked.auto.on, false, 'nothing to update until it is shared again');
+  assert.equal(Object.hasOwn(checked.ended!, 'was'), false, 'the kept share stays out of the status');
+  assert.ok((readJsonFile(files.shareEnded()) as Record<string, Record<string, unknown>>)[id]?.was, 'kept, to take it back');
+  assert.ok(r.logs.some((l) => l.includes(`${id} is no longer shared at ${r.fake.origin} (removed, and restored without its files`)));
+  // Read again later: the same.
+  const later = await r.hub.refresh(id);
+  assert.equal(later.ended?.status, 'removed');
+  assert.equal(later.remote?.status, 'pending');
+  // Shared again: its files go to that share, and the same link is live again.
+  const uploads = r.fake.uploads.length;
+  const shared = await r.hub.share(id);
+  assert.equal(shared.share?.id, first.id, 'the same share');
+  assert.equal(shared.share?.url, first.url, 'the same link');
+  assert.equal(shared.ended, null);
+  assert.equal(r.fake.shares.size, 1, 'no second share');
+  assert.equal(r.fake.shares.get(first.id)?.status, 'live');
+  assert.equal(r.fake.uploads.length, uploads + 2, 'its files went up again (the service deleted them)');
+  assert.equal((await fetch(first.url)).status, 200);
+  assert.ok(r.logs.some((l) => l.includes(`shared again (restored) ${id}`)));
+
+  // Taken back after a restore with its files, then taken down and restored without them, unasked again: the same.
+  assert.ok(r.fake.takeDown(first.id, 'Reported again.'));
+  await r.hub.refresh(id);
+  assert.ok(r.fake.restore(first.id, { kept: true }));
+  assert.equal((await r.hub.refresh(id)).share?.id, first.id, 'taken back');
+  assert.ok(r.fake.takeDown(first.id, 'Reported a third time.'));
+  assert.ok(r.fake.restore(first.id));
+  const bare = await r.hub.refresh(id);
+  assert.equal(bare.share, null);
+  assert.equal(bare.ended?.status, 'removed');
+  assert.equal(bare.remote?.status, 'pending');
+  const again = await r.hub.share(id);
+  assert.equal(again.share?.id, first.id);
+  assert.equal(r.fake.shares.size, 1, 'no second share');
+  assert.equal(r.fake.shares.get(first.id)?.status, 'live');
+});
+
 test('a share restored live on another revision than the one made here (or from an ending kept before the share was) is taken back as behind', async () => {
   const r = await rig();
   await signIn(r);
@@ -748,15 +804,28 @@ test('a share restored live on another revision than the one made here (or from 
   assert.equal(old.ended, null);
 });
 
-test("the service's refusals come through with their code and fields: viewer_too_new, unsupported_type, quota_exceeded, too_large", async () => {
-  const old = await rig({ viewers: ['0.1.0', '0.2.0'] });
+test('a release newer than every viewer of the service still shares, shown with the newest viewer', async () => {
+  const old = await rig({ viewers: ['0.2.0', '0.1.0'] });
   await signIn(old);
   const id = artifact({ 'a.json': '1' });
   const facts = await old.hub.facts(id);
+  assert.equal(facts.can_share, true, JSON.stringify(facts.refusal));
+  assert.equal(facts.refusal, undefined);
+  assert.equal(facts.viewer, '0.2.0');
+  const view = await old.hub.share(id);
+  assert.equal(old.fake.shares.get(view.share!.id)?.live?.viewer, '0.2.0');
+});
+
+test("the service's refusals come through with their code and fields: viewer_too_new, unsupported_type, quota_exceeded, too_large", async () => {
+  const none = await rig({ viewers: [] });
+  await signIn(none);
+  const id = artifact({ 'a.json': '1' });
+  const facts = await none.hub.facts(id);
   assert.equal(facts.can_share, false);
   assert.equal(facts.refusal?.code, 'viewer_too_new');
-  assert.deepEqual(facts.refusal?.viewers, ['0.1.0', '0.2.0']);
-  await assert.rejects(old.hub.share(id), (error: { code?: string; current?: { viewers?: string[] } }) => error.code === 'viewer_too_new' && error.current?.viewers?.length === 2);
+  assert.deepEqual(facts.refusal?.viewers, []);
+  assert.equal(facts.viewer, null);
+  await assert.rejects(none.hub.share(id), (error: { code?: string; current?: { viewers?: string[] } }) => error.code === 'viewer_too_new' && error.current?.viewers?.length === 0);
 
   const typed = await rig({ types: ['docs'] });
   await signIn(typed);

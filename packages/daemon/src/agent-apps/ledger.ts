@@ -3,7 +3,7 @@
  * copy in a project folder is found only here) and whoever reads it later knows when and how.
  *
  *   { "version": 1,
- *     "apps":   { "<app>": { "version", "method", "path", "at" } },
+ *     "apps":   { "<app>": { "version", "method", "path", "at", "resource"? } },
  *     "skills": [ { "path", "form", "scope", "version", "at", "cli"?, "project"?, "links"? } ] }
  *
  * Read by the list (a missing or broken file is an empty one); written only by an action. Actions may run side by side
@@ -18,12 +18,16 @@ import type { AgentMethod, SkillInstall } from './contract.ts';
 import type { AgentsContext } from './context.ts';
 import { readJsonFile, record, text } from './files.ts';
 
-/** One app's record. */
+/**
+ * One app's record. `resource`: an app that keeps the plugin on its own servers (Doubao Work's personal plugin, uploaded
+ * with Doubao's command line): its id there and the version the app gave that upload (Doubao's own, `1.0.3`).
+ */
 export interface LedgerApp {
   version: string;
   method: AgentMethod;
   path: string;
   at: string;
+  resource?: { id: string; version: string };
 }
 
 /**
@@ -56,7 +60,15 @@ export function readLedger(ctx: AgentsContext): Ledger {
     const app = record(entry);
     const path = text(app?.path);
     if (!app || !path) continue;
-    apps[id] = { version: text(app.version) ?? '', method: (text(app.method) ?? 'cli') as AgentMethod, path, at: text(app.at) ?? '' };
+    const resource = record(app.resource);
+    const resourceId = text(resource?.id);
+    apps[id] = {
+      version: text(app.version) ?? '',
+      method: (text(app.method) ?? 'cli') as AgentMethod,
+      path,
+      at: text(app.at) ?? '',
+      ...(resourceId ? { resource: { id: resourceId, version: text(resource?.version) ?? '' } } : {}),
+    };
   }
   const skills: LedgerSkill[] = [];
   for (const entry of Array.isArray(value?.skills) ? value.skills : []) {

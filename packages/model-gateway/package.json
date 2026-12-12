@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/model-gateway",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The platform-neutral model gateway behind a page's sample capability: one-round providers for OpenAI-, Anthropic- and Gemini-compatible endpoints, the tool round loop, page tools emulated in text for sources without native tool calls, the platform framing, error mapping, tier resolution, limits and the answer cache. Runs unchanged in Node and in a browser.",
@@ -9,7 +9,7 @@
     "./testing": "./testing/fake-model.ts"
   },
   "dependencies": {
-    "@openartifactsai/protocol": "0.26.0",
+    "@openartifactsai/protocol": "0.26.3",
     "@anthropic-ai/sdk": "1.14.0"
   },
   "sideEffects": false,

@@ -107,9 +107,11 @@ describe('the Share panel: its menus with the mouse, and people on a site that s
    * its Share panel is opened later with {@link showPanel}.
    */
   const loadShell = (artifact, browser = ctx.browser) => browser.load(`${ctx.daemon.origin}/a/${artifact.id}`, { ready: `!!document.querySelector(${J(SHARE_BUTTON)})`, ignore: IGNORE });
-  /** Opens the Share panel, once the live card's general access shows. */
+  /** Opens the Share panel and the live card (every card starts closed), once the live card's general access shows. */
   const showPanel = async page => {
     if (!(await page.evaluate(`!!${q('[data-share-pop]')}`))) await page.evaluate(`document.querySelector(${J(SHARE_BUTTON)}).click()`);
+    assert.ok(await page.waitFor(`!!${q('[data-share-card-toggle="lab"]')}`, 15000), await body(page));
+    if ((await page.evaluate(`${q(inCard('lab'))}.dataset.open`)) !== 'true') await page.evaluate(`${q('[data-share-card-toggle="lab"]')}.click()`);
     assert.ok(await page.waitFor(`!!${q(inCard('lab', '[data-share-block="access"] button'))}`, 15000), await body(page));
     return page;
   };

@@ -16,15 +16,18 @@
 //      asked before): the same link, a new revision of it, still one share at the service.
 //  (d) The sites' way, `share <id> --refresh --site <site>`, finds a restore with its files too.
 //  (e) Restored without its files: `--status` says to share it again, and sharing again makes the same link live.
+//  (f) Taken back after a restore with its files, then taken down and restored without them with nothing here asking
+//      in between (the computer still keeps the share): `--status` says it was taken down and restored, and sharing
+//      again sends its files to that share, at the same link, leaving no second share.
 //
 // Then an artifact of a shared library folder (a second daemon, the fake with shared folders), shared with no page of
 // its own (`open-artifacts folder share <id> --yes`):
 //
-//  (f) Taken down: the folder leaves it out (`folder share <id> --status` says so), and the folder at the service shows
+//  (g) Taken down: the folder leaves it out (`folder share <id> --status` says so), and the folder at the service shows
 //      only the other artifact.
-//  (g) Restored with its files and read again (`share <id> --status`): the folder takes it again and sends its tree with
+//  (h) Restored with its files and read again (`share <id> --status`): the folder takes it again and sends its tree with
 //      it, at the same share, with no page of its own.
-//  (h) Taken down, a send of the folder (the service's tree loses it), restored with its files, then the person sends
+//  (i) Taken down, a send of the folder (the service's tree loses it), restored with its files, then the person sends
 //      the folder again before anything here asked: the send asks first, so the share is in the tree and still live
 //      (a tree without it would have ended it at the service).
 //
@@ -268,6 +271,45 @@ describe('a snapshot the share service took down and restored', () => {
     assert.equal(share.status, 'live');
     assert.equal((await fetch(ctx.share.url)).status, 200);
   });
+
+  it('(f) taken back, then taken down and restored without its files unasked: --status says so, and shared again the same link goes live', T, async () => {
+    assert.ok(ctx.share, 'the page is shared');
+    // Taken down and restored with its files: read again, it is taken back (this computer keeps the share again).
+    assert.ok(ctx.fake.takeDown(ctx.share.id, 'Reported a fifth time.'));
+    await ok(['share', ctx.page.id, '--status']);
+    assert.ok(ctx.fake.restore(ctx.share.id, { kept: true }));
+    assert.equal(JSON.parse((await ok(['share', ctx.page.id, '--status', '--json'])).stdout).share?.id, ctx.share.id, 'taken back');
+    // Taken down again, its files gone, and restored: nothing here asks in between.
+    assert.ok(ctx.fake.takeDown(ctx.share.id, 'Reported a sixth time.'));
+    assert.ok(ctx.fake.restore(ctx.share.id));
+    assert.equal((await fetch(ctx.share.url)).status, 404, 'pending: nothing to show yet');
+    const json = JSON.parse((await ok(['share', ctx.page.id, '--status', '--json'])).stdout);
+    assert.equal(json.share, null);
+    assert.equal(json.ended?.status, 'removed');
+    assert.equal(json.ended?.url, ctx.share.url);
+    assert.equal(json.remote?.status, 'pending');
+    assert.equal(json.remote?.id, ctx.share.id);
+    const status = await ok(['share', ctx.page.id, '--status']);
+    assert.match(status.stdout, new RegExp(`^${escape(ctx.page.id)} is not shared to the web\\.$`, 'm'));
+    assert.match(status.stdout, new RegExp(`Its link ${escape(ctx.share.url)} was taken down by the share service\\.`));
+    assert.match(status.stdout, new RegExp(`The share service has restored it: share it again \\(open-artifacts share ${escape(ctx.page.id)}\\) to make the same link live\\.`));
+    assert.doesNotMatch(status.stdout, /is shared:/);
+    const view = await panel();
+    assert.equal(card(view)?.target ?? null, null);
+    assert.equal(view.ended?.[ctx.site]?.status, 'removed');
+    const log = fs.readFileSync(path.join(ctx.home, 'logs', 'daemon.log'), 'utf8');
+    assert.ok(log.includes(`share: ${ctx.page.id} is no longer shared at ${ctx.fake.origin} (removed, and restored without its files`), 'the daemon log says so');
+    // Shared again: its files go to that share, and the same link is live again.
+    const again = JSON.parse((await ok(['share', ctx.page.id, '--yes', '--json'])).stdout);
+    assert.equal(again.share?.id, ctx.share.id, 'the same share');
+    assert.equal(again.share?.url, ctx.share.url, 'the same link');
+    const [share, ...more] = sharesAtService();
+    assert.equal(more.length, 0, 'no second share');
+    assert.equal(share.status, 'live');
+    assert.equal(share.live?.id, again.share?.content_id);
+    assert.equal([...ctx.fake.shares.values()].filter(s => s.status === 'pending').length, 0, 'no pending share left behind');
+    assert.equal((await fetch(ctx.share.url)).status, 200);
+  });
 });
 
 describe('an artifact of a shared folder the share service took down and restored', () => {
@@ -313,7 +355,7 @@ describe('an artifact of a shared folder the share service took down and restore
     assert.deepEqual(atService().live.sort(), [ctx.tideShare, ctx.lightShare].sort());
   });
 
-  it('(f) taken down: the folder leaves it out, and the service shows only the other artifact', T, async () => {
+  it('(g) taken down: the folder leaves it out, and the service shows only the other artifact', T, async () => {
     assert.ok(ctx.folder, 'the folder is shared');
     assert.ok(ctx.fake.takeDown(ctx.tideShare, 'Reported in a test.'));
     assert.match((await ok(['share', ctx.tide.id, '--status'])).stdout, /was taken down by the share service: Reported in a test\./);
@@ -322,7 +364,7 @@ describe('an artifact of a shared folder the share service took down and restore
     assert.deepEqual(atService().live, [ctx.lightShare]);
   });
 
-  it('(g) restored with its files: the folder takes it again and sends its tree with it, at the same share', T, async () => {
+  it('(h) restored with its files: the folder takes it again and sends its tree with it, at the same share', T, async () => {
     assert.ok(ctx.folder, 'the folder is shared');
     const before = sends();
     assert.ok(ctx.fake.restore(ctx.tideShare, { kept: true }));
@@ -340,7 +382,7 @@ describe('an artifact of a shared folder the share service took down and restore
     assert.ok(log.includes(`folders: ${ctx.folder} on official takes ${ctx.tide.id} again: the share service restored it`), 'the daemon log says so');
   });
 
-  it('(h) taken down, the folder sent without it, restored, then sent again: the send asks first and keeps it live', T, async () => {
+  it('(i) taken down, the folder sent without it, restored, then sent again: the send asks first and keeps it live', T, async () => {
     assert.ok(ctx.folder, 'the folder is shared');
     assert.ok(ctx.fake.takeDown(ctx.tideShare, 'Reported again.'));
     await ok(['share', ctx.tide.id, '--status']);

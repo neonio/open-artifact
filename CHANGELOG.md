@@ -8,6 +8,70 @@ the entries before 0.23.0 keep those names. Since 0.9.0 they all share one versi
 Each entry is written from the commits since the previous tag (`node scripts/changelog.mjs` lists them); see
 [Releasing](README.md#releasing).
 
+## [0.26.3] - 2026-12-09
+
+Export Motion films faster, see where whiteboard exports are saved, and edit or delete comments from their menus.
+
+### Changed
+
+- Motion renders audio alongside video frames and skips reading the effects canvas when it is blank. In two 1080p30 benchmarks, export time fell from 189 to 57 seconds and from 133 to 33 seconds.
+- Whiteboard shows when an export is in progress and displays the full file path when the host saves it (#142).
+
+### Fixed
+
+- **Edit** and **Delete thread** respond to clicks in comment menus across the editors (#141).
+- Artifact pages show hook-based sessions such as WorkBuddy as working or idle while they are active. On Windows, agent hooks no longer print an error from Git Bash's process command (#144).
+
+### Integrators
+
+- Artifact presence now uses hook activity for sessions without an adapter. For harnesses with hooks and no nudge, it reports the session as idle between turns until the owner timeout. See [Wake](docs/integrating/wake.md).
+
+## [0.26.2] - 2026-12-09
+
+Install Open Artifacts in Kimi Work and MiniMax Code, copy decks, design systems and pages shared on claude.ai, import a Motion film's source ZIP, and keep the Claude Code comments monitor out of sessions that never use the skill.
+
+### Added
+
+- Kimi Work (macOS) and MiniMax Code plugins. `open-artifacts agents install kimi` registers the plugin in Kimi Work's Personal plugins, where you install or update it with one click; `open-artifacts agents install minimax` copies it into MiniMax Code's plugins folder. Open Artifacts Desktop's **Agent plugins** page installs and updates both, and `open-artifacts-plugins.zip` carries them for installing by hand. See [Install and upgrade](plugins/README.md#install-and-upgrade).
+- Import from link copies a slide deck, a design system or a page shared on claude.ai, as a slides, design-system or page artifact. A doc, spreadsheet, whiteboard or dashboard shared there is refused with how to bring it over instead. See [Sharing](docs/sharing.md).
+- A Motion film's source ZIP (this type's own **Share → Export → Code**, or Motion's export on claude.ai) imports as a Motion film, with `open-artifacts import <file.zip>` or from your agent. See [Import a film's source ZIP](docs/types/motion.md#import-a-films-source-zip).
+
+### Changed
+
+- The Claude Code plugin's comments monitor starts the first time a session uses the `/open-artifacts` skill, instead of in every interactive session (#140). Claude Code counts a running monitor as background work, so `/goal` kept deferring and Orca automations kept waiting in sessions that never used Open Artifacts. A session without the monitor still gets comments while Claude works and with your next message; in a session that used the skill, stop the monitor from Claude Code's task list. See [Send to agent](plugins/claude-code/README.md#send-to-agent).
+
+### Integrators
+
+- New shipped harness profiles `kimi` and `minimax`, and a hook dialect `kimi`: `Stop` answers with `hookSpecificOutput.permissionDecision: "deny"`, and a `Stop` whose input says `stop_hook_active: true` only registers the session. See [Built-in profiles](docs/spec/profile.md).
+- The stdio bridge takes `--no-workspace` (or `OPEN_ARTIFACTS_NO_WORKSPACE=1`) for an app that starts one MCP server for every session: it names no workspace, and each call goes to the session the hooks registered. See [Level 1: MCP](docs/integrating.md#level-1-mcp).
+
+## [0.26.1] - 2026-12-08
+
+Install Open Artifacts in WorkBuddy and Doubao Work, update older plugins together from Desktop, and sign in to Cloudflare-hosted sites.
+
+### Added
+
+- WorkBuddy and Doubao Work plugins. The CLI and Desktop can install and update them. Doubao Work uses the Doubao Dev CLI (`dbx`) and also offers a ZIP for manual installation. See [Install and upgrade](plugins/README.md#install-and-upgrade).
+- Desktop's **Agent plugins** page can update older plugins in one queue with **Update all**. A failure in one update leaves the other updates running.
+
+### Changed
+
+- The Share panel opens with all site cards collapsed. Open a card to see its status and confirm sharing when signed in.
+- Artifact type instructions keep common steps up front and point agents to reference files for specialized work.
+- Installing, updating, or uninstalling the Orca plugin opens a closed Orca in the background first, instead of stopping until you open it. See [Install and upgrade](plugins/README.md#install-and-upgrade).
+
+### Fixed
+
+- OIDC, GitHub, and Cloudflare Access sign-in work on Cloudflare-hosted sites. Rejected Cloudflare Access assertions are logged with their reason.
+- Trackpad pinch zoom works in Safari on whiteboards and responds more closely to finger movement in Chrome on design canvases. Touch pinches in Safari on iPad zoom design and slide canvases once per gesture.
+- Artifacts shared only inside folders report a link to their place in the folder. Sharing also works when the service's newest viewer is older than the installed runtime. Re-sharing a restored link whose files were removed uploads them again to the same link.
+- Runtime downloads accept compressed registry responses, including from npmmirror.
+
+### Integrators
+
+- `HarnessProfile.entry` accepts `cli` for a skill whose launcher runs `open-artifacts`. The shipped `doubao` profile uses this entry, and `workbuddy` uses MCP and Claude Code-style hooks. Both use inbox feedback. See [Built-in profiles](docs/spec/profile.md).
+- Local and hosted MCP clients can read an artifact type's supplemental files with `Artifact {action: "read", type_url, path: "reference/<file>"}`. See the [agent guide](docs/agent-guide.md).
+
 ## [0.26.0] - 2026-12-08
 
 Feedback from a page can reach an MCP client as events (Beta), and the move to the new home holds up when two programs start at once.
@@ -1172,6 +1236,9 @@ One version for every package, with Docs and Sheets in every plugin.
 - Plugins for Claude Code, Codex, Cursor, Copilot, ChatGPT and DeepSeek Harness.
 - English and Chinese READMEs, under Apache-2.0.
 
+[0.26.3]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.2...v0.26.3
+[0.26.2]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.1...v0.26.2
+[0.26.1]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.4...v0.26.0
 [0.25.4]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.3...v0.25.4
 [0.25.3]: https://github.com/openartifactsai/open-artifacts/compare/v0.25.2...v0.25.3

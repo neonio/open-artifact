@@ -91,7 +91,7 @@ export const TYPES: Record<'docs' | 'sheets' | 'slides' | 'whiteboard', EditingC
       }
     },
     shown: `document.querySelectorAll('[data-open-artifacts-thumbs] [data-slide-index]').length === 1`,
-    export: { row: 'PowerPoint · PowerPoint, basic fonts', ext: '.pptx', check: (bytes) => bytes.subarray(0, 2).toString() === 'PK' },
+    export: { row: 'PowerPoint · Basic fonts', ext: '.pptx', check: (bytes) => bytes.subarray(0, 2).toString() === 'PK' },
   },
   whiteboard: {
     drawn: "!!document.querySelector('.wb-elements') && !!document.querySelector('.wb-surface')",

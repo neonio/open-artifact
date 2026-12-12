@@ -7,6 +7,16 @@ to the id it got, and `acks` holds one answer per member.
 
 ## In the birth
 
+`batch` in the birth runs its members too. Dropdown lists and new tabs run before the markdown is read, so a chip
+can name them by their `$lid`:
+
+```json
+"batch": [{"$lid": "status", "verb": "create", "object": "enum",
+           "payload": {"name": "Status", "options": [{"name": "Open"}, {"name": "Interviewing"}, {"name": "Filled"}]}}]
+```
+
+with `"st": {"type": "dropdown", "enum": "$lid:status", "index": 1}` in `blocks`.
+
 A birth with a second tab, the first one named, a link to the second, and a dropdown:
 
 ```json

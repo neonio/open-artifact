@@ -7,19 +7,22 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { LIBRARY_ROUTES, type DaemonState, type ToolCallResult } from '@openartifactsai/protocol';
 import { readZip } from '@openartifactsai/server-sdk/zip';
-import { fetchClaudeCopy, parseClaudeArtifactLink, skillNameOf } from '../src/claude-artifact.ts';
+import { CLAUDE_PAGE_CAPABILITIES_NOTE, claudeKindOf, fetchClaudeCopy, parseClaudeArtifactLink, skillNameOf, withoutClaudeRuntime } from '../src/claude-artifact.ts';
 import { readDaemon } from '../src/client.ts';
 import { startDaemon, type Daemon } from '../src/daemon.ts';
 import { importLinkOf } from '../src/import-link.ts';
 import { files as paths } from '../src/paths.ts';
 
 /**
- * A local copy of a design canvas shared on claude.ai, from its link: the link's forms, the page naming its content
- * origin, `/_f/current/` and `_files.json`, what is copied (the `project/` files and the uploads they name, an upload
- * without an id of this computer's renamed and its references rewritten, one the origin no longer has left out and
- * named), what is refused (not a design canvas, not shared publicly, a redirect elsewhere, another content origin, a
- * size or sha256 the listing does not give, the limits), and the import route's `{ url }` and
- * `Artifact {action: "import"}` making a design artifact of it.
+ * A local copy of a design canvas, a slide deck, a design system or a page shared on claude.ai, from its link: the
+ * link's forms, the page naming its content origin, `/_f/current/` and `_files.json`, what is copied (the `project/`
+ * files and the uploads they name by `/_blob/<id>` or a `"blob"` field, an upload without an id of this computer's
+ * renamed and its references rewritten, one the origin no longer has left out and named; a page of one file, whose
+ * listing refuses, without claude.ai's runtime, and a page whose listing can be read; a note when a page asks for
+ * capabilities), what is refused (a Claude doc, spreadsheet, whiteboard or dashboard, each with how to bring it over;
+ * another kind; not shared publicly, a redirect elsewhere, another content origin, a size or sha256 the listing does
+ * not give, the limits), and the import route's `{ url }` and `Artifact {action: "import"}` making an artifact of the
+ * right type of it.
  */
 
 const workspace = tempDir('open-artifacts-claude-ws-');
@@ -55,6 +58,12 @@ interface FakeArtifact {
   redirectFile?: string;
   /** The page answers with Cloudflare's check for a browser (403, `cf-mitigated: challenge`). */
   challenge?: boolean;
+  /**
+   * A page of one file, as claude.ai serves one: `_files.json` refuses (403, its "Unavailable" page) and `/_f/<ver>/`
+   * serves this document, as `documentType` (default `text/html; charset=utf-8`).
+   */
+  document?: Buffer;
+  documentType?: string;
 }
 
 const servers: Server[] = [];
@@ -74,6 +83,9 @@ const send = (res: ServerResponse, status: number, type: string, body: string | 
   res.end(body);
 };
 
+/** What claude.ai's content origin answers `_files.json` with for a page of one file (403). */
+const UNAVAILABLE = '<!doctype html><html lang="en"><meta charset=utf-8><title>Unavailable</title><p>Couldn’t load this artifact.</p><script>parent.postMessage({__frame_denied:true},"*")</script>';
+
 /** One artifact's content origin: `/_f/current/`, `/_f/<ver>/_files.json`, `/_f/<ver>/<path>`, `/_blob/<id>`. */
 async function contentOrigin(artifact: FakeArtifact): Promise<string> {
   const server = createServer((req, res) => {
@@ -84,6 +96,7 @@ async function contentOrigin(artifact: FakeArtifact): Promise<string> {
       return send(res, 302, 'text/html', 'Found', { location: artifact.currentTo ?? `/_f/${artifact.version}/` });
     }
     if (url === `/_f/${artifact.version}/_files.json`) {
+      if (artifact.document) return send(res, 403, 'text/html; charset=utf-8', UNAVAILABLE);
       const paths = Object.keys(artifact.files);
       const files = artifact.detailed ? Object.fromEntries(paths.map((p) => [p, { size: artifact.files[p]!.byteLength, sha256: sha(artifact.files[p]!) }])) : paths;
       let body: Record<string, unknown> = { ver: artifact.version, files, ...(artifact.detailed ? {} : { narrowed: true }) };
@@ -91,6 +104,7 @@ async function contentOrigin(artifact: FakeArtifact): Promise<string> {
       return send(res, 200, 'application/json', JSON.stringify(body));
     }
     const prefix = `/_f/${artifact.version}/`;
+    if (url === prefix && artifact.document) return send(res, 200, artifact.documentType ?? 'text/html; charset=utf-8', artifact.document);
     if (url.startsWith(prefix)) {
       const path = url.slice(prefix.length).split('/').map(decodeURIComponent).join('/');
       if (path === artifact.redirectFile) return send(res, 302, 'text/plain', 'Found', { location: '/elsewhere' });
@@ -172,6 +186,136 @@ const canvas = (extra: Partial<FakeArtifact> = {}): FakeArtifact => {
     ...extra,
   };
 };
+
+/**
+ * A slide deck as claude.ai serves it: Claude's editor beside the project, its index, two slides (one naming an
+ * upload) and the copy of the design system it installed.
+ */
+const deck = (extra: Partial<FakeArtifact> = {}, title: string | null = 'Quarterly Review'): FakeArtifact => {
+  const index = {
+    v: 4,
+    createdOnFiles: { v: 1, at: '2026-09-17T01:39:26Z' },
+    ...(title === null ? {} : { title }),
+    cover: 'cover',
+    order: ['cover', 'numbers'],
+    sections: { s0: { description: 'Opening', start: 'cover' } },
+    faces: { 'source-sans-3': { family: 'Source Sans 3', href: 'https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400..900&display=swap' } },
+    designSystems: [{ artifact: 'https://claude.ai/artifact/28wWyrSFbDkJw2pvCFWh1d', namespace: 'acme', title: 'Acme', version: null, copiedAt: '2026-09-17T01:39:26Z' }],
+    attachments: {},
+  };
+  return {
+    id: `Ge7E7vW7kjZ3nkpeX${String(counter++).padStart(5, '0')}`,
+    version: '1796771795-39ec',
+    files: {
+      'SKILL.md': Buffer.from('---\nname: slides\n---\n# Slides\n'),
+      'index.html': Buffer.from('<!doctype html><title>editor</title>\n'),
+      'artifact-type/app.js': Buffer.from('console.log("editor");\n'),
+      'project/deck.json': Buffer.from(JSON.stringify(index, null, 2)),
+      'project/slides/cover.html': Buffer.from(
+        '<section id="cover" style="background:#131313; color:#f2f2f2; padding:128px">\n<h1 style="font-size:144px">Quarterly Review</h1>\n  <aside>Open.</aside>\n</section>\n',
+      ),
+      'project/slides/numbers.html': Buffer.from(
+        '<section id="numbers" style="background:#f8f8f8; padding:128px">\n<img src="/_blob/upl_Chart-1" alt="Chart" style="width:960px; height:540px">\n</section>\n',
+      ),
+      'project/ds/acme/tokens.json': Buffer.from(JSON.stringify({ color: { accent: '#3b63fb' } })),
+    },
+    blobs: { 'upl_Chart-1': { bytes: PNG, type: 'image/png' } },
+    ...extra,
+  };
+};
+
+/** What claude.ai shares of an artifact made from one of its types whose content it keeps: the type's editor and `SKILL.md`. */
+const viewer = (skill: string): FakeArtifact => ({
+  id: `claudeDoc${String(counter++).padStart(5, '0')}`,
+  version: '1796457316-6376',
+  files: {
+    'SKILL.md': Buffer.from(skill),
+    'index.html': Buffer.from('<!doctype html><title>Claude Docs</title>\n'),
+    'artifact-type/app.js': Buffer.from('console.log("viewer");\n'),
+  },
+});
+
+const LOGO_ID = 'a7603c4a96e2bf1fe3db3cc390f051c8';
+const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
+const WOFF2 = Buffer.from('wOF2-a-font-of-the-brand');
+
+/**
+ * A design system as claude.ai serves it: Claude's editor beside the project, its index naming three uploads by
+ * `"blob"` fields (a logo under an id of ours, a mark and a font under claude.ai's), its manifest listing the asset
+ * uploads by `"id"`, and its README and an API card naming the mark by `/_blob/<id>`.
+ */
+const designSystem = (extra: Partial<FakeArtifact> = {}): FakeArtifact => {
+  const index = {
+    v: 3,
+    layout: 'files',
+    title: 'Acme Design System',
+    namespace: 'Acme',
+    libraries: [],
+    sections: {},
+    groups: ['Logos'],
+    assetGroups: {
+      Logos: {
+        name: 'Logos',
+        order: ['bell.svg', 'mark.png'],
+        files: {
+          'bell.svg': { name: 'bell.svg', blob: LOGO_ID, size: SVG.byteLength, type: 'image/svg+xml' },
+          'mark.png': { name: 'mark.png', blob: 'upl_Mark-1', size: PNG.byteLength, type: 'image/png' },
+        },
+      },
+    },
+    blobs: { 'fonts/Brand.woff2': { name: 'fonts/Brand.woff2', blob: 'upl_Font-1', size: WOFF2.byteLength, type: 'font/woff2' } },
+    docs: { readme: 'project/README.md', sections: [] },
+  };
+  const manifest = {
+    manifestVersion: 3,
+    name: 'Acme Design System',
+    namespace: 'Acme',
+    files: [],
+    libraries: [],
+    components: [{ name: 'Button', group: 'Actions' }],
+    assetGroups: [{ name: 'Logos', files: [{ path: 'assets/Logos/bell.svg', id: LOGO_ID }, { path: 'assets/Logos/mark.png', id: 'upl_Mark-1' }] }],
+  };
+  return {
+    id: `8EiyHvc7XhMxBVF1M${String(counter++).padStart(5, '0')}`,
+    version: '1796773201-6986',
+    files: {
+      'SKILL.md': Buffer.from('---\nname: design-system\n---\n# Design system\n'),
+      'index.html': Buffer.from('<!doctype html><title>editor</title>\n'),
+      'artifact-type/app.js': Buffer.from('console.log("editor");\n'),
+      'project/design-system.json': Buffer.from(JSON.stringify(index, null, 2)),
+      'project/manifest.json': Buffer.from(JSON.stringify(manifest, null, 2)),
+      'project/README.md': Buffer.from('# Acme\n\nWarm paper, one accent.\n\n![The mark](/_blob/upl_Mark-1)\n'),
+      'project/api/assets/logos.md': Buffer.from(`# Logos\n\n- \`/_blob/${LOGO_ID}\` (bell.svg)\n- \`/_blob/upl_Mark-1\` (mark.png)\n`),
+      'project/tokens.json': Buffer.from(JSON.stringify({ color: { accent: '#3b63fb' } })),
+      'project/components/Button/README.md': Buffer.from('# Button\n'),
+    },
+    blobs: {
+      [LOGO_ID]: { bytes: SVG, type: 'image/svg+xml' },
+      'upl_Mark-1': { bytes: PNG, type: 'image/png' },
+      'upl_Font-1': { bytes: WOFF2, type: 'font/woff2' },
+    },
+    ...extra,
+  };
+};
+
+/** The runtime claude.ai injects right after a page's `<head>` (its own script asks for a capability, which is not the page's). */
+const RUNTIME = '<!-- frame-runtime --><script>window.__FRAME_PREAMBLE={"v":1,"capabilities":{"db":"db.js"}};window.claude.use("db");</script><script src="/_runtime/frame.js"></script><!-- /frame-runtime -->';
+
+/**
+ * A page of one file as claude.ai serves it: `_files.json` refuses, `/_f/<ver>/` is the document, its runtime after
+ * `<head>`. `body` is the page's own; `title` its `<title>`, or none.
+ */
+const page = (body: string, title: string | null = 'Q&amp;A board', extra: Partial<FakeArtifact> = {}): FakeArtifact => ({
+  id: `Cy2d8Vn63CnzCtonA${String(counter++).padStart(5, '0')}`,
+  version: '1795622139-d6d1',
+  files: {},
+  document: Buffer.from(`<!doctype html><html lang="en"><head>${RUNTIME}<meta charset="utf-8">${title === null ? '' : `<title>${title}</title>`}<style>body{margin:0}</style></head><body>${body}</body></html>\n`),
+  blobs: { 'upl_Logo-1': { bytes: PNG, type: 'image/png' } },
+  ...extra,
+});
+
+/** A page's body that shows an upload and asks for its database, as a page written for claude.ai does. */
+const ASKS = '<h1>Questions</h1><img src="/_blob/upl_Logo-1" alt="Logo"><script>(async () => { const db = await window.claude.use(\'db\'); })();</script>';
 
 /** An archive's files, by their path under its top folder. */
 const filesOf = async (archive: Buffer): Promise<{ top: string; files: Map<string, Buffer> }> => {
@@ -320,33 +464,72 @@ describe('a copy of a Claude design canvas', () => {
   });
 
   test('another kind of claude.ai artifact is unsupported, and says what it is', async () => {
-    const deck = canvas();
-    delete deck.files['project/canvas.json'];
-    deck.files['project/deck.json'] = Buffer.from('{}');
-    await assert.rejects(fetchClaudeCopy(await serve(deck)), (error: any) => error.code === 'unsupported' && /a slide deck/.test(error.message));
-    const page = { id: 'plainPage001', version: '1-1', files: { 'index.html': Buffer.from('<!doctype html><p>hi</p>') } };
-    await assert.rejects(fetchClaudeCopy(await serve(page)), (error: any) => error.code === 'unsupported' && /a page/.test(error.message));
+    const other = canvas();
+    delete other.files['project/canvas.json'];
+    other.files['SKILL.md'] = Buffer.from('---\nname: kanban\n---\n# Kanban\n');
+    await assert.rejects(fetchClaudeCopy(await serve(other)), (error: any) =>
+      error.code === 'unsupported' &&
+      /is an artifact of a type Open Artifacts does not copy: Open Artifacts copies Claude's design canvases, slide decks, design systems and pages only\./.test(error.message) &&
+      /design canvas, slide deck, design system or page/.test(error.fix),
+    );
+    const nothing = { id: 'noPageInIt001', version: '1-1', files: { 'notes.txt': Buffer.from('hi') } };
+    await assert.rejects(fetchClaudeCopy(await serve(nothing)), (error: any) => error.code === 'unsupported' && /is an artifact with no index\.html:/.test(error.message));
   });
 
   test('a Claude doc is unsupported, and its fix says to export its tabs on claude.ai and import the files into a doc', async () => {
-    const viewer = (skill: string): FakeArtifact => ({
-      id: `claudeDoc${String(counter++).padStart(5, '0')}`,
-      version: '1796457316-6376',
-      files: {
-        'SKILL.md': Buffer.from(skill),
-        'index.html': Buffer.from('<!doctype html><title>Claude Docs</title>\n'),
-        'artifact-type/app.js': Buffer.from('console.log("viewer");\n'),
-      },
-    });
     const doc = viewer('---\r\nname: "pages"\r\ndescription: "The shared Claude Docs viewer"\r\n---\r\n# Docs\n');
     await assert.rejects(fetchClaudeCopy(await serve(doc)), (error: any) =>
-      error.code === 'unsupported' && /is a Claude doc/.test(error.message) && /Export menu/.test(error.fix) && /\.docx/.test(error.fix) && /Import file…/.test(error.fix),
+      error.code === 'unsupported' && /is a Claude doc: its text stays in Claude Docs/.test(error.message) && /Export menu/.test(error.fix) && /\.docx/.test(error.fix) && /Import file…/.test(error.fix),
     );
     // Another type's viewer, or a SKILL.md that cannot be read: refused all the same, saying less.
     const other = viewer('---\nname: kanban\n---\n');
     await assert.rejects(fetchClaudeCopy(await serve(other)), (error: any) => error.code === 'unsupported' && /a type Open Artifacts does not copy/.test(error.message) && !/Claude doc/.test(error.message));
     const unread = { ...viewer('---\nname: pages\n---\n'), redirectFile: 'SKILL.md' };
     await assert.rejects(fetchClaudeCopy(await serve(unread)), (error: any) => error.code === 'unsupported' && /a type Open Artifacts does not copy/.test(error.message));
+  });
+
+  test('a spreadsheet, a whiteboard and a dashboard are unsupported, each saying what it is and how to bring it over', async () => {
+    const refusal = async (skill: string): Promise<any> => {
+      const from = seen.length;
+      const error = await fetchClaudeCopy(await serve(viewer(skill))).then(
+        () => assert.fail('copied'),
+        (e: unknown) => e,
+      );
+      assert.ok(seen.slice(from).some((url) => url.endsWith('/SKILL.md')), 'its SKILL.md is read');
+      assert.ok(!seen.slice(from).some((url) => url.includes('artifact-type/') || url.endsWith('/index.html')), 'nothing else of its editor is read');
+      return error;
+    };
+    // Sheets' SKILL.md has no front matter: its heading says what it is.
+    for (const skill of ['# Claude Sheets\n\nA spreadsheet in Claude Docs.\n', '---\nname: sheets\n---\n# Sheets\n']) {
+      const error = await refusal(skill);
+      assert.equal(error.code, 'unsupported');
+      assert.match(error.message, /is a Claude spreadsheet \(Sheets\): its cells stay in Claude Docs, and what claude\.ai shares of it is only the editor, so it cannot be copied from its link\.$/);
+      assert.match(error.fix, /Export menu as Excel \(\.xlsx\) or CSV/);
+      assert.match(error.fix, /Import CSV in the add-sheet menu/);
+      assert.match(error.fix, /formulas coming over as their values/);
+      assert.match(error.fix, /Import from Excel/);
+    }
+    const board = await refusal('---\nname: whiteboard\ndescription: x\n---\n');
+    assert.equal(board.code, 'unsupported');
+    assert.match(board.message, /is a Claude whiteboard: what is on it stays in claude\.ai's live store/);
+    assert.match(board.fix, /download it as a PNG from its Export menu, then drop the picture on a whiteboard here; or ask an agent to redraw it/);
+    const dashboard = await refusal('---\nname: dashboard\n---\n');
+    assert.equal(dashboard.code, 'unsupported');
+    assert.match(dashboard.message, /is a Claude dashboard: its layout and data stay on claude\.ai, and its numbers are fetched with each viewer's own connectors/);
+    assert.match(dashboard.fix, /^Ask an agent to rebuild it here as a data dashboard/);
+    assert.match(dashboard.fix, /JSON file that lists its sources/);
+  });
+
+  test('what a Claude artifact made from a type is, from its SKILL.md', () => {
+    assert.equal(claudeKindOf('---\nname: pages\n---\n'), 'doc');
+    assert.equal(claudeKindOf('# Claude Sheets\n'), 'sheets');
+    assert.equal(claudeKindOf('\uFEFF\n# Claude Sheets\n'), 'sheets');
+    assert.equal(claudeKindOf('---\nname: sheets\n---\n'), 'sheets');
+    assert.equal(claudeKindOf('---\nname: "whiteboard"\n---\n'), 'whiteboard');
+    assert.equal(claudeKindOf('---\nname: dashboard\n---\n'), 'dashboard');
+    assert.equal(claudeKindOf('---\nname: kanban\n---\n# Claude Sheets\n'), null, 'a heading after front matter that names another type');
+    assert.equal(claudeKindOf('# Sheets of Claude\n'), null);
+    assert.equal(claudeKindOf('---\nname: slides\n---\n'), null);
   });
 
   test('the name a type gives itself is read from its SKILL.md front matter only', () => {
@@ -403,7 +586,185 @@ describe('a copy of a Claude design canvas', () => {
   });
 });
 
-describe('importing a Claude design canvas', () => {
+describe('a copy of a Claude slide deck', () => {
+  test('its index, slides, design system copy and the uploads they name, as a slides artifact named from its title', async () => {
+    const a = deck();
+    const from = seen.length;
+    const copy = await fetchClaudeCopy(await serve(a));
+    assert.equal(copy.kind.type, 'slides');
+    assert.equal(copy.title, 'Quarterly Review');
+    assert.equal(copy.version, a.version);
+    const { top, files } = await filesOf(copy.archive);
+    assert.equal(top, 'quarterly-review');
+    const chart = sha(PNG).slice(0, 32);
+    assert.deepEqual([...files.keys()].sort(), [
+      '.artifact.json',
+      `_blobs/${chart}.png`,
+      'project/deck.json',
+      'project/ds/acme/tokens.json',
+      'project/slides/cover.html',
+      'project/slides/numbers.html',
+    ]);
+    assert.deepEqual(JSON.parse(files.get('.artifact.json')!.toString()), { type: 'slides' });
+    // The index comes over byte for byte: what the slides type does not read it keeps, as Claude's editor does.
+    assert.deepEqual(files.get('project/deck.json'), a.files['project/deck.json']);
+    assert.deepEqual(files.get('project/slides/cover.html'), a.files['project/slides/cover.html']);
+    assert.match(files.get('project/slides/numbers.html')!.toString(), new RegExp(`<img src="/_blob/${chart}" alt="Chart"`));
+    assert.deepEqual(files.get(`_blobs/${chart}.png`), PNG);
+    assert.equal(copy.files, 5, 'four project files and one upload');
+    assert.deepEqual(copy.notes, []);
+    assert.ok(!seen.slice(from).some((url) => url.includes('artifact-type/') || url.endsWith('/SKILL.md')), "Claude's editor is not read");
+  });
+
+  test('a deck without a title is named claude-deck; an upload it lost is named in the notes, as the deck\'s', async () => {
+    const copy = await fetchClaudeCopy(await serve(deck({ blobs: {} }, null)));
+    assert.equal(copy.title, '');
+    assert.equal((await filesOf(copy.archive)).top, 'claude-deck');
+    assert.equal(copy.notes.length, 1);
+    assert.match(copy.notes[0]!, /^An upload the deck names is no longer on claude\.ai.*\/_blob\/upl_Chart-1/);
+  });
+
+  test('over the limits it says the deck holds too much', async () => {
+    await assert.rejects(fetchClaudeCopy(await serve(deck()), { limits: { files: 2 } }), (error: any) => error.code === 'too_large' && /^The deck holds 4 files/.test(error.message));
+  });
+});
+
+describe('a copy of a Claude design system', () => {
+  test('its project files and the uploads its index names by "blob" fields and its files by /_blob/, renamed where the id is not ours', async () => {
+    const a = designSystem();
+    const from = seen.length;
+    const copy = await fetchClaudeCopy(await serve(a));
+    assert.equal(copy.kind.type, 'design-system');
+    assert.equal(copy.title, 'Acme Design System');
+    const { top, files } = await filesOf(copy.archive);
+    assert.equal(top, 'acme-design-system');
+    const mark = sha(PNG).slice(0, 32);
+    const font = sha(WOFF2).slice(0, 32);
+    assert.deepEqual([...files.keys()].sort(), [
+      '.artifact.json',
+      `_blobs/${LOGO_ID}.svg`,
+      `_blobs/${font}.woff2`,
+      `_blobs/${mark}.png`,
+      'project/README.md',
+      'project/api/assets/logos.md',
+      'project/components/Button/README.md',
+      'project/design-system.json',
+      'project/manifest.json',
+      'project/tokens.json',
+    ].sort());
+    assert.deepEqual(JSON.parse(files.get('.artifact.json')!.toString()), { type: 'design-system' });
+    assert.deepEqual(files.get(`_blobs/${LOGO_ID}.svg`), SVG);
+    assert.deepEqual(files.get(`_blobs/${mark}.png`), PNG);
+    assert.deepEqual(files.get(`_blobs/${font}.woff2`), WOFF2);
+    // The index keeps its form: only the renamed uploads' fields change.
+    const index = a.files['project/design-system.json']!.toString();
+    assert.equal(files.get('project/design-system.json')!.toString(), index.replace('"blob": "upl_Mark-1"', `"blob": "${mark}"`).replace('"blob": "upl_Font-1"', `"blob": "${font}"`));
+    const manifest = JSON.parse(files.get('project/manifest.json')!.toString());
+    assert.deepEqual(manifest.assetGroups[0].files, [{ path: 'assets/Logos/bell.svg', id: LOGO_ID }, { path: 'assets/Logos/mark.png', id: mark }]);
+    assert.equal(files.get('project/README.md')!.toString(), `# Acme\n\nWarm paper, one accent.\n\n![The mark](/_blob/${mark})\n`);
+    assert.match(files.get('project/api/assets/logos.md')!.toString(), new RegExp(`/_blob/${LOGO_ID}\` \\(bell\\.svg\\)\n- \`/_blob/${mark}\``));
+    assert.deepEqual(files.get('project/tokens.json'), a.files['project/tokens.json']);
+    assert.equal(copy.files, 9, 'six project files and three uploads');
+    assert.deepEqual(copy.notes, []);
+    for (const id of [LOGO_ID, 'upl_Mark-1', 'upl_Font-1']) assert.equal(seen.slice(from).filter((url) => url === `/_blob/${id}`).length, 1, `/_blob/${id} is read once`);
+    assert.ok(!seen.slice(from).some((url) => url.includes('artifact-type/') || url.endsWith('/SKILL.md') || url.endsWith('/index.html')), "Claude's editor is not read");
+  });
+
+  test('an upload it lost is named in the notes, as the design system\'s', async () => {
+    const copy = await fetchClaudeCopy(await serve(designSystem({ blobs: {} })));
+    assert.equal(copy.notes.length, 1);
+    assert.match(copy.notes[0]!, /^3 uploads the design system names are no longer on claude\.ai/);
+    assert.match(copy.notes[0]!, new RegExp(`/_blob/${LOGO_ID}, /_blob/upl_Font-1, /_blob/upl_Mark-1\\.$`));
+  });
+});
+
+describe('a copy of a Claude page', () => {
+  test('a page of one file: its document without claude.ai\'s runtime, named from its <title>, its uploads, and a note on its capabilities', async () => {
+    const a = page(ASKS);
+    const from = seen.length;
+    const copy = await fetchClaudeCopy(await serve(a));
+    assert.equal(copy.kind.type, 'page');
+    assert.equal(copy.title, 'Q&A board');
+    assert.deepEqual(seen.slice(from).filter((url) => url.startsWith('/_f/')), ['/_f/current/', `/_f/${a.version}/_files.json`, `/_f/${a.version}/`], 'the listing refuses, then the document is read');
+    const { top, files } = await filesOf(copy.archive);
+    assert.equal(top, 'q-a-board');
+    const logo = sha(PNG).slice(0, 32);
+    assert.deepEqual([...files.keys()].sort(), ['.artifact.json', `_blobs/${logo}`, `_blobs/${logo}.json`, 'index.html']);
+    assert.deepEqual(JSON.parse(files.get('.artifact.json')!.toString()), { type: 'page' });
+    // The upload as the page type keeps one: its bytes, and its media type beside them.
+    assert.deepEqual(files.get(`_blobs/${logo}`), PNG);
+    const about = JSON.parse(files.get(`_blobs/${logo}.json`)!.toString());
+    assert.deepEqual({ ...about, createdAt: typeof about.createdAt }, { contentType: 'image/png', sizeBytes: PNG.byteLength, createdAt: 'string' });
+    // Exactly the runtime block is gone; the upload it names points at its new id.
+    const want = a.document!.toString().replace(RUNTIME, '').replace('/_blob/upl_Logo-1', `/_blob/${logo}`);
+    assert.equal(files.get('index.html')!.toString(), want);
+    assert.match(want, /^<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Q&amp;A board<\/title>/);
+    assert.equal(copy.files, 2, 'its document and its upload');
+    assert.deepEqual(copy.notes, [CLAUDE_PAGE_CAPABILITIES_NOTE]);
+    assert.match(CLAUDE_PAGE_CAPABILITIES_NOTE, /did not come over/);
+    assert.match(CLAUDE_PAGE_CAPABILITIES_NOTE, /Artifact \{action: "publish", url, capabilities: \{"db": true, …\}\}/);
+  });
+
+  test('a page that asks for no capabilities has no note, its runtime\'s asking aside; one with no title is named claude-page', async () => {
+    const copy = await fetchClaudeCopy(await serve(page('<p>Hello</p><script>window.c4l.use("x"); const claudeUse = 1;</script>', null)));
+    assert.equal(copy.title, '');
+    assert.deepEqual(copy.notes, []);
+    const { top, files } = await filesOf(copy.archive);
+    assert.equal(top, 'claude-page');
+    assert.doesNotMatch(files.get('index.html')!.toString(), /frame-runtime|__FRAME_PREAMBLE/);
+  });
+
+  test('a page written as a fragment keeps the head claude.ai wraps it in', async () => {
+    const wrapped = Buffer.from(`<!doctype html><html><head>${RUNTIME}<meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}</style></head><body>\n<title>The Last Slide</title>\n<p>Slide</p>\n</body></html>`);
+    const copy = await fetchClaudeCopy(await serve(page('', null, { document: wrapped })));
+    assert.equal(copy.title, 'The Last Slide');
+    const { files } = await filesOf(copy.archive);
+    assert.equal(files.get('index.html')!.toString(), wrapped.toString().replace(RUNTIME, ''));
+  });
+
+  test('only the first runtime block, and only one that opens inside <head>, is left out', () => {
+    const strip = (html: string): string => withoutClaudeRuntime(Buffer.from(html)).toString();
+    assert.equal(strip(`<html><head data-x="1">${RUNTIME}<title>t</title></head><body>${RUNTIME}</body></html>`), `<html><head data-x="1"><title>t</title></head><body>${RUNTIME}</body></html>`);
+    for (const kept of [
+      `<html><head></head><body>${RUNTIME}</body></html>`,
+      `<html>${RUNTIME}<head></head></html>`,
+      '<html><head><!-- frame-runtime --><script>x</script></head></html>',
+      '<html><head><!-- /frame-runtime --></head></html>',
+      '<html><head><title>t</title></head></html>',
+    ]) {
+      assert.equal(strip(kept), kept);
+    }
+    const bytes = Buffer.concat([Buffer.from(`<head>${RUNTIME}`), Buffer.from([0xff, 0xfe, 0x80])]);
+    assert.deepEqual(withoutClaudeRuntime(bytes), Buffer.from([0x3c, 0x68, 0x65, 0x61, 0x64, 0x3e, 0xff, 0xfe, 0x80]), 'bytes that are not UTF-8 are kept as they are');
+  });
+
+  test('a page of one file whose document is not HTML is refused', async () => {
+    await assert.rejects(fetchClaudeCopy(await serve(page(ASKS, 'x', { documentType: 'application/json' }))), (error: any) => error.code === 'download_failed' && /answered application\/json, not a page/.test(error.message));
+  });
+
+  test('an untyped artifact whose listing can be read: its files at the copy\'s top, the runtime block left out of index.html', async () => {
+    const a: FakeArtifact = {
+      id: `untypedPage${String(counter++).padStart(5, '0')}`,
+      version: '1-2',
+      files: {
+        'index.html': Buffer.from(`<!doctype html><html><head>${RUNTIME}<title>Board</title><script src="app.js"></script></head><body><img src="images/logo.svg"></body></html>`),
+        'app.js': Buffer.from('const store = await openArtifacts.use("db");\n'),
+        'images/logo.svg': SVG,
+      },
+    };
+    const copy = await fetchClaudeCopy(await serve(a));
+    assert.equal(copy.kind.type, 'page');
+    assert.equal(copy.title, 'Board');
+    const { top, files } = await filesOf(copy.archive);
+    assert.equal(top, 'board');
+    assert.deepEqual([...files.keys()].sort(), ['.artifact.json', 'app.js', 'images/logo.svg', 'index.html']);
+    assert.equal(files.get('index.html')!.toString(), a.files['index.html']!.toString().replace(RUNTIME, ''));
+    assert.deepEqual(files.get('app.js'), a.files['app.js']);
+    assert.deepEqual(copy.notes, [CLAUDE_PAGE_CAPABILITIES_NOTE], 'its script asks openArtifacts for a capability');
+  });
+});
+
+describe('importing a copy from a claude.ai link', () => {
   test('the import route makes a design artifact of it, named from its title, with its notes', async () => {
     const before = footprint();
     const r = await post(LIBRARY_ROUTES.import, { url: await serve(canvas()) });
@@ -435,6 +796,56 @@ describe('importing a Claude design canvas', () => {
     assert.equal(record.owner?.session, 'claude-1');
     assert.equal(record.type, 'design');
     assert.equal(JSON.parse(readFileSync(join(record.root, 'project', 'canvas.json'), 'utf8')).title, 'Spring Menu Poster');
+  });
+
+  test('a slide deck becomes a slides artifact, from the import route and from Artifact {action: "import"}', async () => {
+    const r = await post(LIBRARY_ROUTES.import, { url: await serve(deck()) });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.type, 'slides');
+    assert.equal(r.body.title, 'Quarterly Review');
+    assert.equal(r.body.files, 5);
+    assert.match(r.body.copied_from, /\/artifact\/Ge7E7vW7kjZ3nkpeX/);
+    const root = String(r.body.root);
+    assert.ok(existsSync(join(root, 'project', 'deck.json')));
+    assert.ok(existsSync(join(root, 'project', 'slides', 'numbers.html')));
+    assert.ok(!existsSync(join(root, 'artifact-type')));
+
+    const caller = { harness: 'perm-claude', session: 'claude-3', workspace };
+    const t = await tool(caller, { action: 'import', source: await serve(deck()), open: 'never' });
+    assert.equal(t.error, undefined, JSON.stringify(t.error));
+    assert.equal(t.type, 'slides');
+    assert.equal(t.type_url, 'open-artifacts://type/slides');
+    assert.equal(t.title, 'Quarterly Review');
+    const record = daemon.store.get(String(t.url).split('/').pop()!)!;
+    assert.equal(record.owner?.session, 'claude-3');
+    assert.equal(record.type, 'slides');
+    assert.notEqual(record.root, root, 'a second copy gets a folder of its own');
+  });
+
+  test('a design system and a page become design-system and page artifacts, from the import route and from Artifact {action: "import"}', async () => {
+    const r = await post(LIBRARY_ROUTES.import, { url: await serve(designSystem()) });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.type, 'design-system');
+    assert.equal(r.body.title, 'Acme Design System');
+    assert.equal(r.body.files, 9);
+    assert.equal(r.body.notes, undefined);
+    const root = String(r.body.root);
+    assert.ok(existsSync(join(root, 'project', 'design-system.json')));
+    assert.ok(existsSync(join(root, '_blobs', `${LOGO_ID}.svg`)));
+    assert.ok(!existsSync(join(root, 'artifact-type')) && !existsSync(join(root, 'SKILL.md')) && !existsSync(join(root, 'index.html')));
+
+    const a = page(ASKS);
+    const caller = { harness: 'perm-claude', session: 'claude-4', workspace };
+    const t = await tool(caller, { action: 'import', source: await serve(a), open: 'never' });
+    assert.equal(t.error, undefined, JSON.stringify(t.error));
+    assert.equal(t.type, 'page');
+    assert.equal(t.type_url, 'open-artifacts://type/page');
+    assert.equal(t.title, 'Q&A board');
+    assert.ok((t.notes as string[]).includes(CLAUDE_PAGE_CAPABILITIES_NOTE), JSON.stringify(t.notes));
+    const record = daemon.store.get(String(t.url).split('/').pop()!)!;
+    assert.equal(record.type, 'page');
+    assert.equal(record.capabilities ?? null, null, 'nothing is declared');
+    assert.equal(readFileSync(join(record.root, 'index.html'), 'utf8'), a.document!.toString().replace(RUNTIME, '').replace('/_blob/upl_Logo-1', `/_blob/${sha(PNG).slice(0, 32)}`));
   });
 
   test('a refusal leaves nothing behind', async () => {

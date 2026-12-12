@@ -68,6 +68,11 @@ like. Write normal CSS. How it is read:
   (`fonts.md`).
 - A `<style>` inside a slide holds that slide read-only: put the rules in `project/deck.css`.
 
+A rule like `.card p` also hits a `<p class="num">` inside it, and outranks `.num`, so that class's
+colour or size is lost with no note. Write `.card .num`, or give the general text its own class. People
+can't edit `::before` or `::after` text in its own box, and will ask you to change it; write words they
+may change as real text.
+
 ## What does not carry over
 
 What the inline format lacks is dropped from a source slide too, with an `info … dropped` line naming
@@ -108,6 +113,32 @@ it):
 - Caps: the ranges in `format.md`'s table (a `font-size` of 8–400px, `gap` 512, `padding` 1920, `margin`
   ±1920, 24 grid tracks, 2–8 gradient stops, 8 shadow layers, …) hold here too: `open-artifacts check`
   names a value past one and what became of it.
+
+## Using motion and click steps
+
+**Motion.** Use it where it helps the point, as ordinary CSS in `project/deck.css`; it plays only when presenting,
+as the slide appears. `@keyframes` with `animation`, and `@starting-style` with a `transition`, play when the slide
+arrives. For these, make the plain rule the finished look, which the editor, thumbnails and exports show, and put the
+start in `from` or `@starting-style`. Animate `opacity`, `transform`, `background-color`, `border-color`, `filter` and
+`box-shadow`, and `color` on text, not size or position. In an animation an `<x-shape>` can fade but not move or
+turn: put it in a `<div>` that does. Never make a slide flash more than three times a second, even if asked: the page
+slows or stops what would. Avoid endless loops beside text. By default play motion on arrival, staged with
+`animation-delay` (or a `transition-delay` such as `calc(var(--i) * 80ms)`), with the whole slide shown within a
+second. A line or dot in a drawing arrives with the boxes it joins, never before them, so stage the `<svg>` too, with
+`animation-delay` and `both`. Put dots on a curve in the slide's `<svg>` with `<animateMotion>`, not an embed or a
+moved box. A count-up is an animation on a registered numeric `@property` (Motion, below).
+Nothing reacts to the pointer and no script runs, so `:hover`, a pure `transition` and class changes of your own don't
+fire. Put motion inside `@media (prefers-reduced-motion: no-preference)`; never write rules under
+`@media (prefers-reduced-motion: reduce)`: they never run. A viewer with Reduce Motion gets no animation and sees the
+plain rule.
+
+**Click steps.** A click step is for the speaker's pace. `class="fragment"` waits for its click: a pinned one
+(`position:absolute`, a direct child of the section) is a build that fades in, one in the flow fades in at its own
+click; they step in `data-fragment-index` order, and fragments without one follow in document order. The editor,
+thumbnails and exports draw every fragment shown (`.fragment.visible`), so that is the look to style; HTML export
+shows flow fragments from the start. A word inside a line and a table row can't be a step.
+
+To move on from a slide, add `data-transition="fade|push|magic"` to the `<section>` of the slide being left.
 
 ## Motion
 

@@ -2,6 +2,7 @@
   {
     "name": "open-artifacts-comments",
     "command": "node \"${CLAUDE_PLUGIN_ROOT}/skills/open-artifacts/scripts/open-artifacts.mjs\" watch --harness claude-code",
-    "description": "Comments and requests people send to Claude from Open Artifacts pages"
+    "description": "Comments and requests people send to Claude from Open Artifacts pages",
+    "when": "on-skill-invoke:open-artifacts:open-artifacts"
   }
 ]

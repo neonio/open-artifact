@@ -6,7 +6,11 @@
  * `openartifactsai/open-artifacts-orca` (each release is tagged `v<version>`).
  *
  * The command line inside the app (`Orca.app/Contents/Resources/bin/orca`) does it, and only while Orca runs (else
- * `runtime_unavailable`: `app_not_running`). An install or an update runs `orca plugin install
+ * `runtime_unavailable`): it only asks the running app, which fetches, checks and approves the plugin itself. So an
+ * action first asks `orca status --json`, which answers whether Orca runs or not (not a step: it changes nothing); when
+ * it says Orca is not running, `orca open --json` opens it in the background (`open -g`: the app in front stays in
+ * front) and waits for it, at most 15 s. That step's failure is tolerated: the next one then finds Orca still closed,
+ * `app_not_running`, and the person opens it. An install or an update runs `orca plugin install
  * openartifactsai/open-artifacts-orca@v<version carried here> --json` (pinned, so Orca installs exactly this release over
  * an older one); an uninstall `orca plugin uninstall <key> --json`. A plugin that runs code needs the person's approval,
  * bound to that plugin, version, files and access: the first install exits 3 with `approval_required` and the
@@ -25,6 +29,7 @@ import { nothingFound, type AgentDriver, type Detection, type FoundPlugin, type 
 import type { AgentPluginSource } from '../contract.ts';
 import { AgentsError } from '../errors.ts';
 import { LEGACY_NAME, PLUGIN_NAME, present, readJsonFile, readText, record, text } from '../files.ts';
+import { childEnv } from '../programs.ts';
 import { engineStep, runStep } from './shared.ts';
 
 const TITLE = 'Orca';
@@ -130,16 +135,57 @@ const checked =
     return null;
   };
 
+/** How long `orca status --json` may take (it answers in well under a second, running or not). */
+const STATUS_TIMEOUT_MS = 15_000;
+
+/**
+ * What `orca status --json` says of Orca's runtime: `false` when it is not running, `true` when it is, `null` when the
+ * answer cannot be read (an Orca too old to say, a command line that failed).
+ */
+export function orcaReachable(run: ExecResult): boolean | null {
+  const start = run.stdout.indexOf('{');
+  if (run.code !== 0 || start < 0) return null;
+  try {
+    const answer = record(JSON.parse(run.stdout.slice(start)));
+    const reachable = record(record(answer?.result)?.runtime)?.reachable;
+    return answer?.ok === true && typeof reachable === 'boolean' ? reachable : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The actions that have asked whether Orca runs, and opened it if not: once each. */
+const opening = new WeakMap<StepIo, Promise<void>>();
+
+/**
+ * Opens Orca in the background when `orca status --json` says it is not running (an answer it cannot read opens
+ * nothing: the step that needs Orca says what is wrong). The open step's failure is tolerated, for the same reason.
+ */
+function openOrca(io: StepIo): Promise<void> {
+  let asked = opening.get(io);
+  if (!asked) {
+    asked = (async () => {
+      const status = await io.ctx.exec(io.cli, ['status', '--json'], { env: childEnv(io.ctx), timeoutMs: STATUS_TIMEOUT_MS });
+      if (orcaReachable(status) === false) await io.run('step-app-open', ['open', '--json'], { tolerate: true });
+    })();
+    opening.set(io, asked);
+  }
+  return asked;
+}
+
 /** Installs the release carried here; with `--replace`, another repository's plugin of that name goes once it is in. */
 async function install(io: StepIo, label: 'step-plugin-install' | 'step-plugin-update'): Promise<void> {
   const others = lockedAs(io.ctx, PLUGIN_NAME).filter((item) => !ours(item.url));
+  await openOrca(io);
   await io.run(label, ['plugin', 'install', pinned(io.ctx), '--json', ...(io.approve ? ['--approve', io.approve] : [])], { check: checked(io) });
   if (io.replace) for (const other of others) await io.run('step-plugin-uninstall', ['plugin', 'uninstall', other.key, '--json'], { check: checked(io) });
 }
 
 async function removeLegacy(io: StepIo): Promise<void> {
   const [legacy] = lockedAs(io.ctx, LEGACY_NAME);
-  if (legacy) await io.run('step-legacy-uninstall', ['plugin', 'uninstall', legacy.key, '--json'], { tolerate: true, check: checked(io) });
+  if (!legacy) return;
+  await openOrca(io);
+  await io.run('step-legacy-uninstall', ['plugin', 'uninstall', legacy.key, '--json'], { tolerate: true, check: checked(io) });
 }
 
 export const orca: AgentDriver = {
@@ -158,7 +204,9 @@ export const orca: AgentDriver = {
     install: (io) => install(io, 'step-plugin-install'),
     update: (io) => install(io, 'step-plugin-update'),
     async uninstall(io) {
-      for (const { key } of lockedAs(io.ctx, PLUGIN_NAME)) {
+      const keys = lockedAs(io.ctx, PLUGIN_NAME);
+      if (keys.length) await openOrca(io);
+      for (const { key } of keys) {
         await io.run('step-plugin-uninstall', ['plugin', 'uninstall', key, '--json'], { tolerate: true, check: checked(io) });
       }
     },

@@ -267,6 +267,11 @@ test('unknown apps, guide apps, apps not here and apps without their command lin
   assert.equal((await runAgentAction(w.ctx, 'dsh', 'install')).error?.code, 'not_available');
   mkdirSync(join(w.userHome, '.zcode'));
   assert.equal((await runAgentAction(w.ctx, 'zcode', 'install')).error?.code, 'not_available');
+  // Doubao Work with no dbx (and no npx): its command line is not found.
+  mkdirSync(join(w.userHome, 'Library', 'Application Support', 'DoubaoWork'), { recursive: true });
+  const doubao = await runAgentAction({ ...w.ctx, platform: 'darwin' }, 'doubao', 'install');
+  assert.equal(doubao.error?.code, 'cli_not_found');
+  assert.match(doubao.error!.message, /^The command line dbx was not found\. Install Node\.js 22\.13\.0 or later .*OPEN_ARTIFACTS_DBX_BIN; or follow the steps by hand/);
   mkdirSync(join(w.userHome, '.claude'));
   assert.equal((await runAgentAction(w.ctx, 'claude-code', 'install')).error?.code, 'cli_not_found');
   w.install('claude');

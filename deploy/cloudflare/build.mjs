@@ -11,7 +11,7 @@
 // static assets, and the other Worker, live in sibling folders outside it.
 //
 // The product bundle imports `open-artifacts:build`, made here: the version, the type table (each type's id and the
-// title the Library shows, its manifest and skill text, from artifact-types/*) and the Shell's and home page's
+// title the Library shows, its manifest, skill text and reference files, from artifact-types/*) and the Shell's and home page's
 // index.html templates (served with their boot by the Worker; not static assets), and the frame engine's (`frames`):
 // the `page` type (its manifest and artifact-type/ files, a few KiB) and where the frame client's browser files are in
 // the static assets (_open-artifacts/frame/<hash>/, the hash of their bytes, so a path never serves two builds). It imports `open-artifacts:plugins`
@@ -64,6 +64,21 @@ function skillOf(dir, manifest) {
   }
 }
 
+/** A type's reference files (the text its instructions name for one kind of work), as `reference/<name>` → text. */
+function referencesOf(dir) {
+  const out = {};
+  let entries = [];
+  try {
+    entries = readdirSync(join(dir, 'reference'), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.isFile() && /^[^.].*\.(md|json|txt)$/i.test(entry.name)) out[`reference/${entry.name}`] = readFileSync(join(dir, 'reference', entry.name), 'utf8');
+  }
+  return out;
+}
+
 /** What `open-artifacts:build` holds. */
 async function buildInfo() {
   const { TYPES, isTypeName } = await import(pathToFileURL(join(repo, 'packages/type-server/src/types.ts')).href);
@@ -80,7 +95,7 @@ async function buildInfo() {
     }
     const id = typeof manifest.slug === 'string' ? manifest.slug : folder.name;
     if (!isTypeName(id)) continue;
-    types.push({ id, title: TYPES[id].title, manifest, skill: skillOf(join(typesDir, folder.name), manifest) });
+    types.push({ id, title: TYPES[id].title, manifest, skill: skillOf(join(typesDir, folder.name), manifest), references: referencesOf(join(typesDir, folder.name)) });
   }
   types.sort((a, b) => a.id.localeCompare(b.id));
   return {

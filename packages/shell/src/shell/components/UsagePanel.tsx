@@ -314,7 +314,7 @@ export function UsagePanel() {
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <Button disabled={busy} data-usage-deny="" icon={<Ban className="size-3.5" />} className="text-danger" onClick={() => void act(() => changeGrant(notThisPageOf(boot.id)))}>
+              <Button disabled={busy} data-usage-deny="" icon={<Ban className="size-3.5" />} tone="danger" onClick={() => void act(() => changeGrant(notThisPageOf(boot.id)))}>
                 {t('usageNotThisPage')}
               </Button>
               <span className="min-w-0 flex-1 text-xs text-fg-muted">{t('usageNotThisPageHint')}</span>

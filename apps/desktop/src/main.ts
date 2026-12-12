@@ -51,7 +51,7 @@ import { electronAppUpdates } from './app-update-electron.ts';
 import { desktopChangelog, releaseNotesSources } from './changelog.ts';
 import { daemonHostGone, daemonHostLive } from './daemon-host.ts';
 import { desktopPage, rendererUrl } from './development.ts';
-import { Downloads } from './downloads.ts';
+import { Downloads, downloadsFolder } from './downloads.ts';
 import { libraryDefaultFolder, newArtifactFolder } from './folders.ts';
 import { TabHistory, folderOfEntry, homeEntry, tabOfEntry } from './history.ts';
 import { macosOps } from './installed-apps-macos.ts';
@@ -1238,6 +1238,14 @@ async function start() {
       return true;
     },
     openExternal,
+    // Download the ZIP: the system's downloads folder; in test mode the throwaway HOME's.
+    downloads: () => (profile.testMode ? downloadsFolder() : app.getPath('downloads')),
+    // Copy the prompt: in the window's language.
+    prompt: (id, command) => {
+      const key = `agents.prompt.${id}`;
+      const text = t(key, { command });
+      return text !== key ? text : null;
+    },
     log,
     onChange: (view) => {
       if (!window.isDestroyed()) window.webContents.send('desktop:agents', view);

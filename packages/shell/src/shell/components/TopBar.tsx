@@ -79,7 +79,7 @@ function SaveState() {
       );
     case 'retry':
       return (
-        <Button data-shell-save-state="unsaved" size="sm" variant="ghost" className="text-danger" title={t('notSavedTitle')} icon={<RotateCw className="size-3.5" />} onClick={() => runAction('save_now')}>
+        <Button data-shell-save-state="unsaved" size="sm" variant="ghost" tone="danger" title={t('notSavedTitle')} icon={<RotateCw className="size-3.5" />} onClick={() => runAction('save_now')}>
           <span className="max-sm:hidden">{t('saveRetry')}</span>
         </Button>
       );

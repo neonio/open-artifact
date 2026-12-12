@@ -359,6 +359,8 @@ describe(TYPE, { skip: skip() }, () => {
       const share = "document.querySelector('button[aria-label=Share]')";
       const textButton = label => `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
       await click(share);
+      // The cards start closed: this network's is opened by its row.
+      await click("document.querySelector('[data-share-card-toggle=local]')");
       await click("document.querySelector('[aria-label=\"General access\"]')");
       await click("[...document.querySelectorAll('[data-share-menu] [role^=menuitem]')].find(el => el.textContent.includes('Anyone on your network'))");
       assert.ok(await shell.waitFor("document.querySelector('[data-share-dot]')"), 'sharing was not enabled');

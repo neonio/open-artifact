@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "open-artifacts",
+  "market": "personal",
+  "sourcePath": "<OTHER>/kimi",
+  "approvedWorkspaceRoot": "<OTHER>/kimi",
+  "displayName": "Open Artifacts",
+  "pluginVersion": "0.24.0",
+  "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as local files that open in one page where you view, edit and comment. /open-artifacts <type> <what to make>. Comments you send from the page come back to Kimi.",
+  "developerName": "Open Artifacts",
+  "defaultLocale": "en-US",
+  "skillNames": [
+    "open-artifacts"
+  ],
+  "mcpServerNames": [
+    "open-artifacts"
+  ],
+  "agentNames": [],
+  "hookEvents": [
+    "SessionStart",
+    "Stop",
+    "UserPromptSubmit"
+  ],
+  "commandNames": [],
+  "sessionStartSkill": null,
+  "hasSystemPrompt": false,
+  "registeredBy": "cli",
+  "registeredAt": "2026-12-08T10:00:00.000Z",
+  "updatedAt": "2026-12-08T10:00:00.000Z"
+}

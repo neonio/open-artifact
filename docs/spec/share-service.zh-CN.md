@@ -28,7 +28,7 @@
 | `webshare.update` | `{ id }` | 新版本提交后的 `WebShareStatusView`。 |
 | `webshare.stop` | `{ id }` | `share: null` 的 `WebShareStatusView`。 |
 | `webshare.settings` | `{ id, auto?, allow_copy?, title? }` | `WebShareStatusView`。`auto` 保存在本机；`allow_copy` 和 `title` 发给服务。 |
-| `webshare.refresh` | `{ id }` | 带 `remote`（服务那边的分享）的 `WebShareStatusView`。在那边已停止或被移除的分享，本机会忘掉，`ended` 说明它是怎么结束的。对被下架的分享（`ended.status: "removed"`），会再问一次服务：服务在文件没了之后恢复它时，`remote.status` 是 `pending`。文件还在、恢复成 `live` 时，会把它收回来：按服务的答复重新记下 `share`（链接、版本、标题、复制设置、`visibility`、`live_url`；还是这台电脑最后发的版本时保留那个版本的摘要，否则 `behind` 为 true），`ended` 为 `null`，原来开着的自动更新重新启用。 |
+| `webshare.refresh` | `{ id }` | 带 `remote`（服务那边的分享）的 `WebShareStatusView`。在那边已停止或被移除的分享，本机会忘掉，`ended` 说明它是怎么结束的。对被下架的分享（`ended.status: "removed"`），会再问一次服务：服务在文件没了之后恢复它时，`remote.status` 是 `pending`。本机还记着、服务却答复 `pending` 的分享（这边没有询问时被下架、又在文件没了之后被恢复），在本机也这样结束：`share` 为 `null`，`ended.status` 为 `removed`，`remote.status` 为 `pending`，`webshare.start` 会把文件发到那个分享上。文件还在、恢复成 `live` 时，会把它收回来：按服务的答复重新记下 `share`（链接、版本、标题、复制设置、`visibility`、`live_url`；还是这台电脑最后发的版本时保留那个版本的摘要，否则 `behind` 为 true），`ended` 为 `null`，原来开着的自动更新重新启用。 |
 | `webshare.list` | `GET [?all=1&endpoint=]` | `{ endpoint, shares }`：用户的分享，每个带 `artifact`（本机对应的作品，或 `null`）。 |
 
 `id` 是作品 id 或它的 URL。`start`、`update` 和 `stop` 在工作完成后才回答；运行期间的进度以事件发出。
@@ -42,7 +42,7 @@
 | `{ type: "webshare/progress", id, progress }` | 上传的每个阶段（`listing`、`uploading`、`committing`、`done`、`failed`），以及发送文件的过程中。 |
 | `{ type: "webshare/account" }` | 登录或退出了：重新读取 `webshare.account`。 |
 
-作品的视图（`ArtifactView.webShare`）带 `{ url, updated_at, auto, allow_copy }` 或 `null`。
+作品的视图（`ArtifactView.webShare`）带 `{ url, updated_at, auto, allow_copy }` 或 `null`。`url` 是读者能打开它的地址：没有自己页面的分享（`visibility: "folder"`，它自己的链接返回 404）给的是它在本机第一个收录它的共享文件夹里的地址。
 
 ### 保存的内容
 
@@ -59,7 +59,7 @@
 
 | 调用 | 作用 |
 | --- | --- |
-| `GET /meta` | `protocol`、`viewers`（运行时版本）、`types`、`limits`（`share_bytes`、`file_bytes`、`files`）、`share_origin`、`terms_url`、`privacy_url`。 |
+| `GET /meta` | `protocol`、`viewers`（运行时版本）、`types`、`limits`（`share_bytes`、`file_bytes`、`files`）、`share_origin`、`terms_url`、`privacy_url`。一个修订用不低于它运行时版本的最低查看器显示，没有就用最新的；客户端只在 `viewers` 为空时拒绝，服务知道自己的查看器显示不了某个运行时时回答 `viewer_too_new`。 |
 | `POST /device/start` | 设备批准：`device_code`、`user_code`、`verification_uri(_complete)`、`expires_in`、`interval`。 |
 | `POST /device/token` | 轮询：`200` 带令牌，`428` 等待中，`410` 已过期，`403` 被拒绝。 |
 | `GET /me`、`POST /device/revoke` | 账号的限额和用量；让这台电脑退出登录。 |
@@ -114,7 +114,8 @@
 
 站点的托管 MCP 对 `Artifact import` 回答 `unsupported`：副本要在想要它的那个人的电脑上做。
 
-这两个入口也接受 claude.ai 上分享的设计画布的链接（`https://claude.ai/artifact/<id>`），这和任何分享服务都无关：复制哪些东西见
-[Design](../types/design.zh-CN.md#把-claudeai-上的设计搬过来)，怎么复制见架构参考（`docs/references/architecture.md`）。
+这两个入口也接受 claude.ai 上分享的设计画布、幻灯片、设计系统或网页的链接（`https://claude.ai/artifact/<id>`），这和任何分享服务都无关：复制哪些东西见
+[Design](../types/design.zh-CN.md#把-claudeai-上的设计搬过来)、[Slides](../types/slides.zh-CN.md#把-claudeai-上的幻灯片搬过来)、
+[Design System](../types/design-system.zh-CN.md#把-claudeai-上的设计系统搬过来)和[Page](../types/page.zh-CN.md#把-claudeai-上的网页搬过来)，怎么复制见架构参考（`docs/references/architecture.md`）。
 
 测试使用运行在 `127.0.0.1` 上的假服务（`e2e/lib/fake-share-server.mjs`）；没有任何测试调用真实服务。

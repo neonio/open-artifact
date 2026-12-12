@@ -3,6 +3,7 @@
 This page holds the first batch and how a scene module is built. SKILL.md says when each step happens; finalize.md says
 how the film gets drawn. The example is another film's (a bell foundry's open day): copy how it's built, never its
 scenes, words, colors, typeface, shapes or times.
+The last section, "Every document", lists the whole store and its limits.
 
 ## The first batch
 
@@ -154,6 +155,25 @@ away from, so that a line that wraps has room on any shape of film.
 
 **`film/script`**, last: `{"code":"window.CUT = kit.scenes();"}`, that line and nothing else, for the film's whole life.
 
+**A film whose every scene was added on the page** (`video-…` and `photo-…` scenes: `SKILL.md`, "Making a film").
+In its first batch (with `if_match` on documents that already exist),
+every one of those scenes stays in `scenes.json` with its id and its seconds, and keeps its module, until you rewrite a
+`video-…` scene the way footage.md describes; a `photo-…` scene keeps its module and its `desc` unless they ask
+otherwise.
+
+**Show the page now — before drawing the world, scenes, score, or running
+`check` —** so the person watches the rough cut play and sees each scene arrive live. Under a host: if the `publish`
+result returned `open: "after_first_write"`, the page opens by itself on this write; **otherwise (when `publish` has
+no `open` or says nothing opens by itself), show it right now:** if you have a built-in browser (browser panel, tab,
+or browser subagent), **always open `view_url` there by default** — do not use `ShowArtifact` in place of it
+(`ShowArtifact` only shows an inline card that can collapse or scroll out of view in a long build and does not open a
+browser tab). Only when you have no built-in browser, call `ShowArtifact {url}` if your app visibly renders MCP Apps
+inline, or call `Artifact {action: "open", url}` once if no preview opened visibly. Standalone, open the `url` that
+`open-artifacts open` printed in your app's built-in browser or preview pane, if you have one; if you have none, give
+the person the `url` in one line and go on in the same turn. Never show it before this batch (the page would be
+empty), and never open or reload a browser tab again: it updates by itself at every write. That pane is the person's
+view, so look at the film through stills, not by driving their page.
+
 ## A scene
 
 One document per scene: `modules/scene-pour.js` (`kind` js) for the scene `pour`. The player looks for that name and no
@@ -206,3 +226,39 @@ you never write or delete them (the store refuses them for you). If the film hol
 `reference/by-hand.md`.
 
 A change, Scenes missing or broken, How rough, Finalize ("A rough cut redrawn"), Cut short: now in `reference/later.md`.
+
+## Every document
+
+The whole store, and its limits. `SKILL.md` names the documents; this table says what each holds.
+
+| Document | Holds |
+|---|---|
+| `film/meta` | `{"v": 1, "title", "updatedAt"}`. The title is at most 120 characters; rename the film with `update` `{title}`. |
+| `film/script` | `{"code": "window.CUT = kit.scenes();"}`, that line and nothing else for the film's whole life, written last in the first batch. (An older film with no `scenes.json` sets `window.CUT` itself: `reference/later.md`.) |
+| `modules/scenes.json` | `{"kind": "json", "text": "…"}`: the list of scenes and how each comes on, the stage, size, frame rate, palettes, fonts, `"prompt": "2"`, and the film's other aspect ratios (`reference/rough-cut.md`). |
+| `modules/base.css` | The film's named colors, the type and the classes every scene uses. |
+| `modules/shared.js` | Runs a single time ahead of all scenes; creates `window.W`, then holds the plan and the runner that plays it (`reference/finalize.md` §2). |
+| `modules/shared-<n>-<thing>.js` | The kit (`shared-1-kit.js`), and each place or thing that scenes share, one module each; they run after `shared.js` in the order of `<n>`, each in its own scope. |
+| `modules/scene-<id>.js` | One scene: one `kit.scene('<id>', {init, render, rough?})` call. |
+| `modules/score.js` | `kit.score((S, T) => …)`: the music and effects (`reference/sound.md`). |
+| `modules/narration.js` | `kit.narration((T) => ({lines: […]}))`: a voiceover, or a clip's own sound, and its captions (`reference/voice.md`). |
+| `modules/<name>` | Any other module: `{"kind": "css" \| "html" \| "js" \| "json" \| "text", "text"}`, read with `kit.module(name)` or `kit.json(name)`. |
+| `assets/<name>` | `{"ref": "/_blob/<32 hex>" \| "data:…;base64,…", "mime", "w"?, "h"?}`: an image, font, clip or voice clip (`reference/film-api.md` §1). A clip's document may add `"note"`, at most 200 characters: which of their videos and which of its seconds it holds, never their file name (`reference/footage.md`). |
+| `film/versions`, `versions/<id>`, `version-modules/<id>.<module>`, `version-edits/<id>.<record>` | The film's other versions, each a whole edit of its own (`reference/versions.md`). `version-edits/` is the page's. |
+
+On disk each is `db/<path>.json` (`db/modules/scene-pour.js.json`). Names match `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`. The
+player reserves `scenes.json`, `base.css`, `shared.js`, `score.js`, `narration.js`, and every name starting with
+`scene-`, `shared-` or `layer-`; give no other module such a name.
+
+**Limits.** A document holds at most 200 KiB (as escaped JSON), `film/script` too. A module over that is split into
+parts, `<name>~1` … `<name>~99`, which the player joins in order (the page's records are never split). The player
+reads 500 modules and 16 MiB of them, 96 assets, and 2 MiB each of `film` and `assets`. A film has 1 to 24 scenes
+and runs at most 36,000 seconds (10 hours); a scene's `init` gets 5 seconds, all of them together 15. A batch holds at
+most 50 writes and 1 MB, and one refused write refuses all of it; so does a batch that would grow a collection past its
+size (16 MiB for `modules`, 2 MiB for `film` and `assets`). `if_match` goes on a `set` or `delete` of a document
+that exists: the sha256 your last read or write of it gave; a new document takes none. Standalone it is a field of the
+write (`"if_match": "<sha256>"`): `write-db` refuses a stale one (`CONFLICT`) and checks nothing where there is none,
+so give it for every document a person may have changed. A refused write to a document that exists, which
+names no fault of its own, means the person can't edit this film: tell them it wasn't saved.
+
+Write every document through `write-db` or ArtifactData: they check names and sizes and are all or nothing.

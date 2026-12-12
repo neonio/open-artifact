@@ -1,7 +1,7 @@
 {
   "name": "open-artifacts",
   "displayName": "Open Artifacts",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages you view, edit, comment on and export in one local page; comments come back to the agent.",
   "logo": "assets/icon.png",
   "author": {

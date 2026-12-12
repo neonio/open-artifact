@@ -206,17 +206,34 @@ export function agentMay(act: PersonAct, remote: string | null | undefined, sett
 /** The settings {@link agentMay} reads. */
 type SharingKeys = Pick<OpenArtifactsSettings, 'remotes' | 'share' | 'cloud' | 'sharing'>;
 
+/** An agent app's plugin an `agent-plugin` command changes: the app (`doubao`) and what is done to it. */
+export interface PluginAct {
+  app: string;
+  action: string;
+}
+
 /**
- * The refusal for `act` inside `agent`, or `null` when it may go ahead (no agent session, or the person allowed it).
- * `command` is the command line to give the person, e.g. `open-artifacts publish art_x --remote work`. The last
- * sentence is the one an agent acts on.
+ * Whether `agent` may change `plugin` itself. One case: Doubao Work's own agent installs or updates Doubao Work's
+ * plugin (`agents install doubao`, `agents update doubao`, nothing more), as the prompt Desktop and the guide give
+ * the person asks it to: the plugin is uploaded to the person's own Doubao account, whose sign-in the person approves
+ * on Doubao's page, and nothing changes in another app. Nothing else, and no other harness, has an exception.
+ */
+export function agentMayChangePlugin(agent: AgentSession | null, plugin: PluginAct | null | undefined): boolean {
+  return !!agent && !!plugin && agent.harness === 'doubao' && plugin.app === 'doubao' && (plugin.action === 'install' || plugin.action === 'update');
+}
+
+/**
+ * The refusal for `act` inside `agent`, or `null` when it may go ahead (no agent session, the person allowed it, or
+ * an `agent-plugin` act on `plugin` that {@link agentMayChangePlugin} lets that agent do). `command` is the command line
+ * to give the person, e.g. `open-artifacts publish art_x --remote work`. The last sentence is the one an agent acts on.
  */
 export function personOnlyRefusal(
   act: PersonAct,
   agent: AgentSession | null,
-  options: { remote?: string | null; settings: SharingKeys; command: string },
+  options: { remote?: string | null; settings: SharingKeys; command: string; plugin?: PluginAct | null },
 ): string | null {
   if (!agent || agentMay(act, options.remote, options.settings)) return null;
+  if (act === 'agent-plugin' && agentMayChangePlugin(agent, options.plugin)) return null;
   const text = ACT_TEXT[act];
   return (
     `${text.what} is the person's decision, and this command runs inside an agent session (${agent.harness}: ${agent.variable} is set), so it was not done.\n` +

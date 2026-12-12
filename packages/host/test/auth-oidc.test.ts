@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { pkceChallenge } from '../src/core/auth/flow.ts';
 import { base64urlEncode } from '../src/core/crypto.ts';
-import { makeHost, setCookies, type TestHost } from './auth-fixture.ts';
+import { makeHost, onWorkers, setCookies, type TestHost } from './auth-fixture.ts';
 
 const ISSUER = 'https://idp.test/realm';
 const CLIENT = 'oa-client';
@@ -71,8 +71,8 @@ before(async () => {
   issuer = new FakeIssuer();
   issuer.published = [rsa, ec];
   const auth = (secret: boolean): string => JSON.stringify([{ kind: 'oidc', id: 'corp', name: 'Corp SSO', issuer: ISSUER, clientId: CLIENT, ...(secret ? { clientSecret: 'shh' } : {}) }]);
-  host = await makeHost({ OA_AUTH: auth(true), OA_SIGNUP: 'open' }, { fetch: issuer.fetch });
-  publicHost = await makeHost({ OA_AUTH: auth(false), OA_SIGNUP: 'open' }, { fetch: issuer.fetch });
+  host = await makeHost({ OA_AUTH: auth(true), OA_SIGNUP: 'open' }, { fetch: onWorkers(issuer.fetch) });
+  publicHost = await makeHost({ OA_AUTH: auth(false), OA_SIGNUP: 'open' }, { fetch: onWorkers(issuer.fetch) });
 });
 
 after(async () => {

@@ -91,6 +91,10 @@ const CALLS_CLI_OTHERWISE = `- **Command line otherwise.** Run \`{{cli}}\`: the 
 const CALLS_CLI_ONLY = `- **Command line.** Run \`{{cli}}\`: the same JSON arguments go in one shell-quoted argument; the answer is JSON on
   stdout:`;
 
+/** For a command line that names `<skill>` (a launcher in the skill's own folder): what that stands for. */
+const CALLS_CLI_SKILL_DIR = `  \`<skill>\` stands for this skill's folder (the one holding this SKILL.md): put its full path there, quoted, as it
+  may hold spaces.`;
+
 const CALLS_CLI_EXAMPLES = `  \`\`\`bash
   {{cli}} artifact '{"action":"list","scope":"types"}'
   {{cli}} comments '{"action":"read","url":"open-artifacts://artifact/art_…"}'
@@ -352,8 +356,12 @@ const LATER_ITEMS = [
   `**A copy link** (\`https://…/a/<id>/copy\`) is an artifact someone shared to the web:
   \`Artifact {action: "import", source: "<the link>"}\` (or \`open-artifacts import <the link>\`) makes a local copy
   of it, a new artifact of this computer that opens for the person. The share page's own link (\`…/a/<id>\`) works too,
-  and so does the link of a design canvas shared on claude.ai (\`https://claude.ai/artifact/<id>\`): it becomes a
-  design artifact. Only Claude's design canvases copy this way; another kind of claude.ai artifact is refused.`,
+  and so does the link of an artifact shared on claude.ai (\`https://claude.ai/artifact/<id>\`): a design canvas
+  becomes a design artifact, a slide deck a slides artifact, a design system a design-system artifact, and a page Claude
+  made without a type a page artifact (when its \`notes\` say the page asks for capabilities, declare the ones it uses).
+  Another kind of claude.ai artifact (a Claude doc, sheet, whiteboard or dashboard) is refused, its \`fix\` saying how
+  to bring it over instead. \`open-artifacts import <file.zip>\` also takes a Motion film's source ZIP (from Motion's
+  Export, or from claude.ai's) and makes it a motion artifact.`,
   `**An artifact no session owns** (the person made it on the home page, or opened its folder) belongs to the first
   session that writes it through the tools (files, rows, a type action that writes): that result's \`notes\` say it is
   yours now, and its comments come to you from then on. What was sent from its page meanwhile comes along, starting
@@ -448,7 +456,7 @@ function callsSection(o: SkillOptions): string {
       body = CALLS_MCP;
       break;
     case 'cli':
-      body = [CALLS_CLI_ONLY, '', CALLS_CLI_EXAMPLES, '', CALLS_CLI_ONLY_MEANS].join('\n');
+      body = [CALLS_CLI_ONLY, '', CALLS_CLI_EXAMPLES, '', ...(o.cli?.includes('<skill>') ? [CALLS_CLI_SKILL_DIR, ''] : []), CALLS_CLI_ONLY_MEANS].join('\n');
       break;
     default:
       body = [CALLS_TOOLS, ownCli ? CALLS_CLI_OTHERWISE : CALLS_CLI_SKILL, '', CALLS_CLI_EXAMPLES, '', CALLS_CLI_MEANS].join('\n');
@@ -560,15 +568,27 @@ export function renderSkill(o: SkillOptions & { form?: 'entry' | 'full' } = {}):
   return skillFile({ name: o.command || SKILL_COMMAND, description: skillDescription(o), argumentHint: SKILL_ARGUMENT_HINT, body: renderSkillBody(o, o.form ?? 'full') });
 }
 
-/** A front-matter key of a skill file (`etag`, `generated-by`), or `null`. */
+/**
+ * A front-matter key of a skill file (`etag`, `generated-by`), or `null`: a top-level key, else the same key one level
+ * under `metadata:` (an app whose skills allow only `name`, `description` and `metadata` at the top, as Doubao's,
+ * keeps `generated-by` there).
+ */
 export function skillFileKey(text: string, key: string): string | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!match) return null;
+  let inMetadata = false;
+  let nested: string | null = null;
   for (const line of match[1]!.split(/\r?\n/)) {
     const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
-    if (kv && kv[1] === key) return kv[2]!.trim();
+    if (kv) {
+      if (kv[1] === key) return kv[2]!.trim();
+      inMetadata = kv[1] === 'metadata' && !kv[2]!.trim();
+      continue;
+    }
+    const inner = inMetadata ? /^[ \t]+([A-Za-z0-9_-]+):\s*(.*)$/.exec(line) : null;
+    if (inner && inner[1] === key && nested === null) nested = inner[2]!.trim();
   }
-  return null;
+  return nested;
 }
 
 /** The section after the skill: the installed types (author text on one line), or how to find them. */

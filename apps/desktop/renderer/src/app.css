@@ -1499,8 +1499,26 @@ button.section-head {
 }
 .agents-result .agents-next,
 .agents-result .agents-failed-step,
+.agents-result .agents-sign-in,
 .agents-result .agents-batch {
   margin-left: 24px;
+}
+/* A sign-in an action asks for first: the code the page shows, the button that opens it, what to press after. */
+.agents-sign-in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 4px;
+}
+.agents-sign-in .oa-set-code {
+  padding: 3px 6px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  user-select: text;
+}
+.agents-sign-in [data-testid='agents-sign-in-again'] {
+  flex-basis: 100%;
 }
 .agents-copy svg {
   margin-right: 4px;
@@ -1575,6 +1593,25 @@ button.section-head {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
+}
+.agents-zip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agents-prepare [data-testid='agents-zip-saved'] {
+  flex-basis: 100%;
+}
+/* A guide's prompt for an app's own agent: the text to paste, as it will be pasted. */
+.agents-prompt {
+  align-items: flex-start;
+}
+.agents-prompt .oa-set-pre {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  user-select: text;
 }
 .agents-form {
   display: flex;

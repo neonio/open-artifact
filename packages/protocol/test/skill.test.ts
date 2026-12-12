@@ -140,6 +140,26 @@ test('skill: an installed file says who wrote it and its etag', () => {
   assert.ok(file.endsWith('# Hi\n'));
 });
 
+test('skill: generated-by is read under metadata too (an app that allows only name, description and metadata)', () => {
+  const file = ['---', 'name: open-artifacts', 'description: "做幻灯片: slides"', 'metadata:', '  display_name: Open Artifacts', '  generated-by: open-artifacts 0.27.0', '---', '', '# Body', ''].join('\n');
+  assert.equal(skillFileKey(file, SKILL_GENERATED_BY), 'open-artifacts 0.27.0');
+  assert.equal(skillFileKey(file, 'display_name'), 'Open Artifacts');
+  assert.equal(skillFileKey(file, 'name'), 'open-artifacts');
+  // A top-level key wins over the one under metadata; a key under another map does not count.
+  assert.equal(skillFileKey(file.replace('metadata:', 'generated-by: top\nmetadata:'), SKILL_GENERATED_BY), 'top');
+  assert.equal(skillFileKey(file.replace('metadata:', 'other:'), SKILL_GENERATED_BY), null);
+  // CRLF line ends.
+  assert.equal(skillFileKey(file.replace(/\n/g, '\r\n'), SKILL_GENERATED_BY), 'open-artifacts 0.27.0');
+});
+
+test('skill: a command line in the skill folder says what <skill> is, only for the command-line form', () => {
+  const quoted = renderSkillBody({ tools: 'cli', cli: 'node "<skill>/scripts/open-artifacts.mjs"' });
+  assert.ok(quoted.includes('node "<skill>/scripts/open-artifacts.mjs" artifact \'{"action":"list","scope":"types"}\''));
+  assert.match(quoted, /`<skill>` stands for this skill's folder \(the one holding this SKILL\.md\)/);
+  assert.ok(!renderSkillBody({ tools: 'cli', cli: 'open-artifacts' }).includes('stands for this skill'));
+  assert.ok(!renderSkillBody({}).includes('stands for this skill'), 'the default form explains <skill> its own way');
+});
+
 test('action kinds: one table covers every action of every tool', () => {
   assert.deepEqual(Object.keys(TOOL_ACTION_KINDS.Artifact).sort(), [...ARTIFACT_ACTIONS].sort());
   assert.deepEqual(Object.keys(TOOL_ACTION_KINDS.ArtifactData).sort(), [...DATA_ACTIONS].sort());

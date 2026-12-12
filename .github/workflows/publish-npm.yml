@@ -3,8 +3,11 @@
 # so bump the versions you want released, then push a tag (v0.2.0) or run the workflow by hand.
 #
 # On a tag, CHANGELOG.md must have that version's entry (written from `node scripts/changelog.mjs`): the run stops
-# before publishing without one. The GitHub release gets those notes and a prebuilt plugin bundle. The run then
-# commits each plugin's build to the repository its app installs it from, and the skill to the skills repository.
+# before publishing without one. The GitHub release gets those notes, a prebuilt plugin bundle and the Doubao Work
+# plugin's ZIP (open-artifacts-doubao.zip, uploaded after npm publish: its launcher downloads that version). After
+# Publish, npmmirror is asked to copy each package now (best effort: `node scripts/publish-npm.mjs --sync-mirror`), so
+# `npx` on its registry finds the new version sooner. The run then commits each plugin's build to the repository its app
+# installs it from, and the skill to the skills repository.
 #
 # npm signs in by trusted publishing (OIDC): each package names this repository and this file as its trusted
 # publisher on npmjs.com (`npm trust github <package> --file publish-npm.yml --repo openartifactsai/open-artifacts --allow-publish`).
@@ -71,6 +74,8 @@ jobs:
         run: |
           node scripts/build-plugins.mjs --no-skill
           cp -R dist/plugins "$RUNNER_TEMP/open-artifacts-plugins"
+          # The Doubao Work plugin's ZIP (the file a person uploads in Doubao Work) is a release asset of its own.
+          mv "$RUNNER_TEMP/open-artifacts-plugins/open-artifacts-doubao.zip" "$RUNNER_TEMP/open-artifacts-doubao.zip"
           cd "$RUNNER_TEMP"
           zip -qr open-artifacts-plugins.zip open-artifacts-plugins
 
@@ -80,20 +85,31 @@ jobs:
           npm_config_loglevel: ${{ inputs.dry-run && 'verbose' || 'notice' }}
         run: node scripts/publish-npm.mjs ${{ inputs.dry-run && '--dry-run' || '' }}
 
+      # npmmirror (registry.npmmirror.com) copies npm on a schedule; asking now gets the new version to people who
+      # install from it sooner. Best effort: the script never fails, and the step may not either.
+      - name: Sync npmmirror
+        if: ${{ !inputs.dry-run }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: node scripts/publish-npm.mjs --sync-mirror
+
       - name: GitHub release
         if: github.ref_type == 'tag' && !inputs.dry-run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/changelog.mjs --notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
-          bundle="$RUNNER_TEMP/open-artifacts-plugins.zip"
-          if uploaded=$(gh release view "$GITHUB_REF_NAME" --json assets --jq 'any(.assets[]; .name == "open-artifacts-plugins.zip" and .state == "uploaded")'); then
-            if [[ "$uploaded" != true ]]; then
-              gh release upload "$GITHUB_REF_NAME" "$bundle" --clobber
-            fi
+          # After npm has the version: the Doubao plugin's launcher downloads exactly that version of @openartifactsai/cli.
+          assets=("$RUNNER_TEMP/open-artifacts-plugins.zip" "$RUNNER_TEMP/open-artifacts-doubao.zip")
+          if uploaded=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[] | select(.state == "uploaded") | .name'); then
+            for asset in "${assets[@]}"; do
+              if ! grep -qxF "$(basename "$asset")" <<<"$uploaded"; then
+                gh release upload "$GITHUB_REF_NAME" "$asset" --clobber
+              fi
+            done
             gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --draft=false
           else
-            gh release create "$GITHUB_REF_NAME" "$bundle" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
           fi
 
       # Each agent plugin's own repository (scripts/publish-plugin-repo.mjs has the table). A repository with no
@@ -120,6 +136,8 @@ jobs:
           ZCODE_PLUGIN_REPO_TOKEN: ${{ secrets.ZCODE_PLUGIN_REPO_TOKEN }}
           HERMES_PLUGIN_DEPLOY_KEY: ${{ secrets.HERMES_PLUGIN_DEPLOY_KEY }}
           HERMES_PLUGIN_REPO_TOKEN: ${{ secrets.HERMES_PLUGIN_REPO_TOKEN }}
+          WORKBUDDY_PLUGIN_DEPLOY_KEY: ${{ secrets.WORKBUDDY_PLUGIN_DEPLOY_KEY }}
+          WORKBUDDY_PLUGIN_REPO_TOKEN: ${{ secrets.WORKBUDDY_PLUGIN_REPO_TOKEN }}
         run: node scripts/publish-plugin-repo.mjs --all --skip-unauthenticated --version "$GITHUB_REF_NAME"
 
       - name: Sync Orca plugin repo

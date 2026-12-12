@@ -83,17 +83,17 @@ export function SignInBox({ flow, host, intro, which, onStart, onCancel, compact
 }) {
   if (!flow) {
     return (
-      <div className={cn(ROW, 'items-start', compact && 'min-h-10')} data-share-signin-box={which} data-share-signin-second={second ? 'true' : undefined}>
+      <div className={cn(ROW, compact && 'min-h-10')} data-share-signin-box={which} data-share-signin-second={second ? 'true' : undefined}>
         {compact ? null : (
           <Circle>
             <Globe className="size-4" />
           </Circle>
         )}
-        <div className="min-w-0 flex-1 pt-0.5 text-xs text-fg-muted">
+        <div className="min-w-0 flex-1 text-xs text-fg-muted">
           {intro ? `${intro} ` : ''}
           {second ? null : t('wsSignInHint', { host })}
         </div>
-        <Button size="lg" variant="ghost" className={PILL} data-share-signin={which} onClick={onStart}>
+        <Button size="lg" variant="soft" className={PILL} data-share-signin={which} onClick={onStart}>
           {t('wsSignIn')}
         </Button>
       </div>

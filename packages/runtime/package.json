@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/runtime",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The window.openartifacts page runtime: capability contracts, the local provider and the Shell protocol.",
@@ -15,7 +15,7 @@
     "./legacy-storage": "./src/legacy-storage.ts"
   },
   "dependencies": {
-    "@openartifactsai/protocol": "0.26.0"
+    "@openartifactsai/protocol": "0.26.3"
   },
   "license": "Apache-2.0"
 }

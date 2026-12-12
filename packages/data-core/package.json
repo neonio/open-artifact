@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/data-core",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "private": true,
   "type": "module",
   "description": "The Data type's model, free of DOM and React: dataset and dashboard documents, filters and their rules, SQL filling, tables and data files, connector answer readers, dash/look colors, drafts, the view context and the project check.",
@@ -8,8 +8,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@openartifactsai/live-store": "0.26.0",
-    "@openartifactsai/wasm-data-rules": "0.26.0"
+    "@openartifactsai/live-store": "0.26.3",
+    "@openartifactsai/wasm-data-rules": "0.26.3"
   },
   "license": "Apache-2.0"
 }

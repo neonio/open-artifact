@@ -69,7 +69,7 @@ import { PresenceLayer } from './Presence.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { setMenuPoint } from '../services/clipboard.ts';
 import { isLive, liveAll, startLive, useLive } from '../services/live.ts';
-import { activeEngine, engineEnabled, engineMotion, itemAt, liveCamera, measuredNoteSize, onCameraFrame, registerLiveBoard, startEngine, startEngineMove } from '../services/engine.ts';
+import { activeEngine, engineEnabled, engineMotion, itemAt, liveCamera, measuredNoteSize, onCameraFrame, registerLiveBoard, startEngine, startEngineMove, WHEEL_ZOOM_MAX, WHEEL_ZOOM_SPEED } from '../services/engine.ts';
 import { useLiveCamera } from '../services/camera-frame.ts';
 import { projectBox } from '../lib/overlay.ts';
 import { bezierPathData, relativeNodes, sampleBezier, type BezierNode } from '../lib/bezier.ts';
@@ -642,7 +642,8 @@ export function Canvas() {
           shift: event.shiftKey,
         });
       } else if (event.ctrlKey || event.metaKey || wheelZooms()) {
-        const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0025));
+        const unit = event.deltaMode === 1 ? 16 : 1;
+        const factor = Math.min(WHEEL_ZOOM_MAX, Math.max(1 / WHEEL_ZOOM_MAX, Math.exp(-event.deltaY * unit * WHEEL_ZOOM_SPEED)));
         view.setCamera(zoomAt(view.camera, view.camera.zoom * factor, event.clientX - bounds.left, event.clientY - bounds.top));
       } else {
         const scale = event.deltaMode === 1 ? 16 : 1;

@@ -135,7 +135,7 @@ read, never run.
      you bundled → `components/src/`. For LIVE previews list `react`,
      `react-dom` with an exact 18.x `version` and their `global`s in the
      index's `libraries` (the page loads their pinned builds), or, for
-     another React, carry it in `components/lib/` as SKILL.md says; a
+     another React, carry it in `components/lib/` as `format.md` says; a
      library that needs other runtime packages bundles them in, or its
      previews stay static — say which.
    - **Read-only** (a connector, code you will not run, or the user

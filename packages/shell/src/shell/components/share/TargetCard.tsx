@@ -1,11 +1,12 @@
 /**
- * One site's card in the Share tab. Collapsed: the site, a short state and Share. Expanded: the same blocks on every
- * site, each drawn only as far as the site offers it (`blocksOf`):
+ * One site's card in the Share tab. Every card starts collapsed: the site, a short state and Share. Expanded: the same
+ * blocks on every site, each drawn only as far as the site offers it (`blocksOf`):
  *
  * 1. the way of sharing, where the site has both ("The version I update" or "Live"); on a shared card, picking the
  *    other one turns the share into it after one confirmation (`ShareFacts.convert`);
- * 2. not shared yet: one sentence, signing in (a second approval for live where the site keeps them elsewhere) or
- *    Share… and its confirmation, and one line for what is locked (a paid feature, coming soon);
+ * 2. not shared yet: signing in (a second approval for live where the site keeps them elsewhere), or, once this
+ *    computer can share there, the confirmation itself (opening the card goes straight to it; after Cancel, one
+ *    sentence and Share… bring it back), and one line for what is locked (a paid feature, coming soon);
  * 3. shared: people with access, general access and the links (changed here, read-only, or managed on the site), and
  *    a notice when the site keeps a live share read-only (`locked`);
  * 4. the content (a snapshot's revision, a live share's sync and the earlier link that leads to it);
@@ -49,11 +50,13 @@ import {
   copyNetworkLink,
   copySiteLink,
   openShareConfirm,
+  openCard,
   pickSync,
   setCardOpen,
   shareOnNetwork,
   signInSite,
   startShare,
+  toggleCard,
 } from '../../share-actions.ts';
 import { useBoot, useShell } from '../../store.ts';
 import { AccessBlock, NetworkAccess, SiteAccess } from './blocks/Access.tsx';
@@ -238,9 +241,9 @@ function SharingBlocks({ card, sync }: { card: ShareSiteView; sync: SyncMode | n
         </LinksBlock>
       ) : null}
       {blocks.reconnect ? (
-        <div data-share-reconnect={site} className="mt-3 flex items-start gap-2 text-xs text-fg-muted">
+        <div data-share-reconnect={site} className="mt-3 flex items-center gap-2 text-xs text-fg-muted">
           <span className="min-w-0 flex-1">{t('reconnectLine', { site: name })}</span>
-          <Button size="sm" variant="ghost" className={PILL} onClick={() => void signInSite(site, 'live')}>
+          <Button size="sm" variant="soft" className={PILL} onClick={() => void signInSite(site, 'live')}>
             {t('pubReconnect')}
           </Button>
         </div>
@@ -262,8 +265,8 @@ function StartBlock({ card, sync, choiceShown }: { card: ShareSiteView; sync: Sy
   const loading = confirm?.step === 'loading' || busy === `${site}:start`;
   const sentence = choiceShown ? t(sync === 'live' ? 'shareStartLive' : 'shareStartSnapshot') : t(sync === 'snapshot' ? 'wsIntro' : 'shareStartLive');
   return (
-    <div className={cn(ROW, 'items-start')}>
-      <div className="min-w-0 flex-1 pt-0.5 text-xs text-fg-muted" data-share-intro="">
+    <div className={ROW}>
+      <div className="min-w-0 flex-1 text-xs text-fg-muted" data-share-intro="">
         {sentence}
       </div>
       <Button
@@ -329,7 +332,7 @@ function LockedNotice({ card }: { card: ShareSiteView }) {
       </p>
       <div className="mt-2 flex flex-wrap justify-end gap-2">
         {locked.snapshot ? (
-          <Button size="sm" variant="ghost" className={PILL} disabled={!!busy} data-share-locked-back={site} onClick={() => void openShareConfirm(site, 'snapshot')}>
+          <Button size="sm" variant="soft" className={PILL} disabled={!!busy} data-share-locked-back={site} onClick={() => void openShareConfirm(site, 'snapshot')}>
             {t('lockedBack')}
           </Button>
         ) : null}
@@ -363,7 +366,7 @@ function CardError({ card }: { card: ShareSiteView }) {
         ) : null}
       </span>
       {action?.kind === 'reconnect' ? (
-        <Button size="sm" variant="ghost" className={PILL} data-share-signin-again={site} onClick={() => void signInSite(site, 'live')}>
+        <Button size="sm" variant="soft" className={PILL} data-share-signin-again={site} onClick={() => void signInSite(site, 'live')}>
           {t('shareSignInAgain')}
         </Button>
       ) : null}
@@ -401,7 +404,7 @@ function Converting({ site }: { site: string }) {
 export function TargetCard({ card, enabled, ended }: { card: ShareSiteView; enabled: boolean; ended?: WebShareEnded | undefined }) {
   const site = card.site.id;
   const local = isLocal(card);
-  const open = useShell((state) => state.sharing.open?.[site] ?? false);
+  const open = useShell((state) => state.sharing.open[site] ?? false);
   const picked = useShell((state) => state.sharing.picked[site] ?? null);
   const signIn = useShell((state) => state.sharing.signIns[site]);
   const confirmStep = useShell((state) => (state.sharing.confirm?.site === site ? state.sharing.confirm.step : null));
@@ -418,12 +421,17 @@ export function TargetCard({ card, enabled, ended }: { card: ShareSiteView; enab
   const signInHost = need.url ? hostLabel(need.url) : host;
   const locked = shared || local ? [] : lockedLine(card, blocks.sync, !!options);
 
-  /** The collapsed row's Share: opens the card and takes the first step. */
+  /** The collapsed row's Share: opens the card and takes the first step (opening alone never signs in or shares). */
   const begin = (): void => {
-    setCardOpen(site, true);
-    if (local) return void shareOnNetwork();
-    if (blocks.signIn) return void signInSite(site, blocks.sync ?? undefined);
-    if (blocks.start && blocks.sync) void openShareConfirm(site, blocks.sync);
+    if (local) {
+      setCardOpen(site, true);
+      return void shareOnNetwork();
+    }
+    if (blocks.signIn) {
+      setCardOpen(site, true);
+      return void signInSite(site, blocks.sync ?? undefined);
+    }
+    openCard(site);
   };
   const canBegin = !shared && (local ? !card.refusal && !!card.local : blocks.signIn || blocks.start);
 
@@ -442,7 +450,7 @@ export function TargetCard({ card, enabled, ended }: { card: ShareSiteView; enab
           aria-label={t(open ? 'shareCardClose' : 'shareCardOpen', { site: name })}
           data-share-card-toggle={site}
           className="-ml-1.5 flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-1.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={() => setCardOpen(site, !open)}
+          onClick={() => toggleCard(site)}
         >
           {open ? <ChevronDown className="size-4 shrink-0 text-fg-muted" /> : <ChevronRight className="size-4 shrink-0 text-fg-muted" />}
           <span className="grid size-7 shrink-0 place-items-center rounded-full bg-surface-2">
@@ -466,7 +474,7 @@ export function TargetCard({ card, enabled, ended }: { card: ShareSiteView; enab
           </span>
         </button>
         {!open && canBegin ? (
-          <Button size="lg" variant="ghost" className={PILL} data-share-begin={site} disabled={!!busy} onClick={begin}>
+          <Button size="lg" variant="soft" className={PILL} data-share-begin={site} disabled={!!busy} onClick={begin}>
             {t('share')}
           </Button>
         ) : null}

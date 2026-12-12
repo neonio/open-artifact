@@ -1,0 +1,14 @@
+{
+  "open-artifacts": {
+    "manifestName": "open-artifacts",
+    "type": "directory",
+    "source": {
+      "source": "directory",
+      "path": "<MARKET>"
+    },
+    "installLocation": "<MARKET>",
+    "description": "Open Artifacts: decks, design canvases, whiteboards, spreadsheets, dashboards, docs, animated films and free pages you comment on, with comments sent back to the agent.",
+    "lastUpdated": "2026-12-08T02:14:05.902Z",
+    "autoUpdate": false
+  }
+}

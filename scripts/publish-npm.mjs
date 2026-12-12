@@ -9,6 +9,12 @@
  *   node scripts/publish-npm.mjs              publish
  *   node scripts/publish-npm.mjs --dry-run    show what would be published
  *
+ *   node scripts/publish-npm.mjs --sync-mirror [--dry-run]
+ *                                             ask npmmirror (registry.npmmirror.com, the registry many in China use) to
+ *                                             copy each package now, rather than at its next scheduled sync: best effort,
+ *                                             one PUT per package, never failing the run (the workflow's step after
+ *                                             Publish)
+ *
  * A pre-release version (0.23.0-rc.0) goes out under the `next` dist-tag, so `latest` stays on the last release (npm
  * 11 refuses a pre-release with no tag). A package npm doesn't have yet is the exception: npm points `latest` at its
  * first version whatever the tag, until a release moves it.
@@ -48,6 +54,35 @@ const dryRun = process.argv.includes('--dry-run');
 const ci = !!process.env.GITHUB_ACTIONS;
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const buildNpm = (...args) => execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-npm.mjs'), ...args], { encoding: 'utf8' }).split('\n').filter(Boolean);
+
+/** npmmirror's sync request for a package: `PUT <this>/<url-encoded name>/syncs`. */
+const MIRROR_SYNC = 'https://registry-direct.npmmirror.com/-/package';
+
+if (process.argv.includes('--sync-mirror')) {
+  // Best effort: npmmirror copies a package on its own schedule anyway; asking now only shortens the wait, so a refusal,
+  // a timeout or no network is a warning and the run still passes.
+  const names = buildNpm('--names');
+  const warn = (line) => console.log(ci ? `::warning::${line}` : line);
+  let asked = 0;
+  for (const name of names) {
+    const url = `${MIRROR_SYNC}/${encodeURIComponent(name)}/syncs`;
+    if (dryRun) {
+      console.log(`npmmirror sync: PUT ${url} (dry run)`);
+      continue;
+    }
+    try {
+      const response = await fetch(url, { method: 'PUT', signal: AbortSignal.timeout(20_000) });
+      if (response.ok) {
+        asked++;
+        console.log(`npmmirror sync: ${name} asked`);
+      } else warn(`npmmirror sync: ${name} answered ${response.status}`);
+    } catch (error) {
+      warn(`npmmirror sync: ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  console.log(`npmmirror sync: ${dryRun ? `${names.length} to ask` : `${asked} of ${names.length} asked`}`);
+  process.exit(0);
+}
 
 if (process.argv.includes('--deprecate-legacy')) {
   const plan = deprecations(buildNpm('--names'));

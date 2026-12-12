@@ -61,8 +61,9 @@ export function parseClaudeArtifactLink(link: string): ClaudeArtifactLink | null
 /**
  * Which kind of link Open Artifacts can copy an artifact from `link` is: `'share'`, the copy link of an artifact shared
  * to the web or its share page ({@link parseWebShareCopyLink}); `'claude'`, the link of an artifact shared on claude.ai
- * ({@link parseClaudeArtifactLink}); `null`, neither. Which links the daemon copies (only a design canvas of
- * claude.ai's, only a share whose owner allows copies) it says when it reads what they point at.
+ * ({@link parseClaudeArtifactLink}); `null`, neither. Which links the daemon copies (only a design canvas, a slide
+ * deck, a design system or a page of claude.ai's, only a share whose owner allows copies) it says when it reads what
+ * they point at.
  */
 export function importLinkKind(link: string): 'share' | 'claude' | null {
   if (parseWebShareCopyLink(link)) return 'share';

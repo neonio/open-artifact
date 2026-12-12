@@ -130,8 +130,8 @@ export interface SharingState {
   view: SharesView | null;
   /** The daemon has no `shares` (an older one): the panel shows its older sections. */
   missing: boolean;
-  /** Which cards are open, by site; `null` until the first view (`openCards`). */
-  open: Record<string, boolean> | null;
+  /** Which cards the person opened, by site: every card starts closed, one row, and the panel forgets this when it closes. */
+  open: Record<string, boolean>;
   /** The way of sharing the person picked on a card not shared yet, by site. */
   picked: Record<string, SyncMode>;
   /** What runs now: `<site>:<what>`. */
@@ -271,7 +271,7 @@ export interface ShellActions {
 
 const EMPTY_SHARE: ShareState = { view: null, unsupported: false, error: '', exports: null, copied: null };
 const EMPTY_WEB_SHARE: WebShareState = { account: null, status: null, signIn: { step: 'idle' }, confirm: { step: 'closed' }, busy: null, error: '' };
-const EMPTY_SHARING: SharingState = { view: null, missing: false, open: null, picked: {}, busy: null, errors: {}, actions: {}, notices: {}, signIns: {}, confirm: null, add: { step: 'closed' } };
+const EMPTY_SHARING: SharingState = { view: null, missing: false, open: {}, picked: {}, busy: null, errors: {}, actions: {}, notices: {}, signIns: {}, confirm: null, add: { step: 'closed' } };
 const EMPTY_PUBLISH: PublishState = { remotes: null, cloud: null, missing: false, connect: { step: 'closed' }, busy: null, error: '', data: null };
 
 /** The Shell's store. */

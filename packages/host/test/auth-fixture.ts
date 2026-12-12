@@ -84,3 +84,18 @@ export function form(fields: Record<string, string>, origin?: string): RequestIn
     body: new URLSearchParams(fields).toString(),
   };
 }
+
+/**
+ * `fetcher` held to what Cloudflare Workers accept (compatibility dates before 2026-12-22): `redirect: 'error'` is
+ * refused before the request is sent, with the message Workers give. The sign-in tests run their providers through it,
+ * so a request the Cloudflare host cannot make fails here too (issue #137: every provider sign-in failed there).
+ */
+export function onWorkers(fetcher: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined);
+    if (redirect === 'error') {
+      throw new TypeError('Invalid redirect value, must be one of "follow" or "manual" ("error" won\'t be implemented since it does not make sense at the edge; use "manual" and check the response status code).');
+    }
+    return fetcher(input, init);
+  };
+}

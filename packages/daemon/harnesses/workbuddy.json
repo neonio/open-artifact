@@ -1,0 +1,34 @@
+{
+  "name": "workbuddy",
+  "title": "WorkBuddy",
+  "agentName": "WorkBuddy",
+  "level": "L2",
+  "entry": "mcp",
+  "plugin": "open-artifacts",
+  "mcp": {
+    "command": "node",
+    "args": [
+      "${CODEBUDDY_PLUGIN_ROOT}/scripts/open-artifacts.mjs",
+      "mcp",
+      "--harness",
+      "workbuddy"
+    ]
+  },
+  "sessionEnv": "CODEBUDDY_SESSION_ID",
+  "wake": [
+    "inbox"
+  ],
+  "wakesIdle": false,
+  "hookDialect": "claude-code",
+  "caps": {
+    "tools": "mcp",
+    "commands": {
+      "names": [
+        "open-artifacts"
+      ]
+    }
+  },
+  "policy": {
+    "artifacts": "workspace"
+  }
+}

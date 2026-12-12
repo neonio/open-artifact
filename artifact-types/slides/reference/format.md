@@ -21,6 +21,42 @@ what each level means:
 
 Lints are estimates from your styles: `open-artifacts check` does not render the slide.
 
+## The inline format, in short
+
+A deck with slides and no `format` uses inline styles: classes, `<style>`, `var()`, `project/deck.css` and fragments
+do nothing in it. Every style is inline in `style="…"`, from a closed subset: px lengths (no `em`, `rem`, `vw`, `vh`),
+hex, rgb, hsl or named colors, no classes, `<style>`, `z-index` or `var()`. What is outside it is dropped
+when the page reads the slide; a few structural mistakes hold the whole slide read-only until the file is fixed.
+The rest of this page is the whole table (its **Errors, in one list** has the limits).
+
+- On the section: `background` (always), the text defaults (`font-family`, `color`), and the layout:
+  `display:flex; flex-direction:column` (or `display:grid`), `padding:128px`, `gap`, `align-items`,
+  `justify-content`. Space flow children with the parent's `gap` or `padding`; a flow child may also take a px
+  `margin`, a pinned one never (move it with `left`/`top`).
+- All flow content paints as one layer where the first flow child sits, so a full-bleed backdrop goes first.
+- Text: inline only `<b>` `<i>` `<u>` `<a href="https://…">` `<span style="color:…">` (or `font-weight:400`, a
+  regular phrase in bold text); lists one level.
+- `data-build-in`/`data-build-out` (`fade|rise|drop|left|right|scale|pop`) on the section's pinned direct children
+  are its click steps.
+
+```html
+<section id="plan" data-transition="fade" style="background:#fbfbf8;color:#1a1a1a;font-family:Inter, Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;justify-content:space-between;gap:48px">
+<h2 style="font-family:'Space Grotesk', Arial, sans-serif;font-size:72px;font-weight:600;line-height:1.1">Two changes this quarter</h2>
+<div style="display:flex;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:12px;background:#ffffff;padding:40px;border:1px solid #e3e6e4;border-radius:16px">
+<h3 style="font-size:40px;font-weight:600">One onboarding path</h3>
+<p style="font-size:28px;color:#4a5568">Six flows become one, owned by Support.</p>
+</div>
+<img src="/_blob/<id>" alt="The new welcome screen" style="width:640px;height:400px;object-fit:cover;border-radius:16px">
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6a7179">Source: [team survey, n=__]</p>
+<aside>Open with the onboarding numbers, then show what replaces the six flows.</aside>
+</section>
+```
+
+Never add `format` to such a deck: adding the key would change how its slides look. A flat slide in a deck with
+`format` is written in this inline format too.
+
 ## Supported CSS
 
 One line per property: the values it takes · the elements it applies to. `text` = `h1`, `h2`, `h3`,

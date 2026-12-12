@@ -1,0 +1,17 @@
+{
+  "displayName": "Open Artifacts",
+  "shortDescription": "幻灯片、设计稿、白板、数据看板、文档和动画，做成可以修改、评论的页面。",
+  "longDescription": "Kimi 在你的电脑上做幻灯片、设计画布、白板、表格、数据看板、文档、动画短片、设计系统和自由 HTML 页面。每个作品是本机的一个文件夹，打开就是一个页面：可以查看、修改、评论和导出；在页面上发出的评论会回到 Kimi，让它接着改。",
+  "developerName": "Open Artifacts",
+  "tryPrompts": [
+    "用 Open Artifacts 做一份 6 页的幻灯片，讲清楚我们的产品怎么用",
+    "用 Open Artifacts 给一家咖啡店画三版落地页",
+    "把这个 CSV 做成 Open Artifacts 数据看板"
+  ],
+  "mcpOverrides": {
+    "open-artifacts": { "displayName": "Open Artifacts", "description": "制作、打开和修改作品，读取页面上发来的评论。" }
+  },
+  "skillOverrides": {
+    "open-artifacts": { "displayName": "Open Artifacts", "description": "把幻灯片、设计稿、白板、数据看板、文档或动画做成可以修改、评论的页面：/open-artifacts <类型> <要做什么>。" }
+  }
+}

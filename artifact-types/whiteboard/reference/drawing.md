@@ -1,7 +1,7 @@
 # Drawing
 
-How to draw a picture for a board, and what each `style` asks of it. How a drawing is stored, sized and placed on the
-board is in SKILL.md, under Drawing.
+Read this before drawing or redrawing: how to draw a picture for a board, what each `style` asks of it, and (at the
+end) how a drawing is stored, sized and placed on the board.
 
 Draw as an illustrator who knows the subject would: true proportions, and the details someone who works with the thing
 would recognise. Make it striking and alive, caught in the middle of being used. Never draw people or any part of one
@@ -80,3 +80,56 @@ style asks for something different in the SVG, so a new style means a new drawin
 - `marker`: drawn with a pen and coloured with markers, bold and definite. Each part is fully coloured, the strongest
   colour going to what matters most; any ground or floor is a patch with a ragged edge, not a band across the picture.
 - `plain`: flat, clean and exact, seen straight on: a diagram or a mark, with only its own few parts.
+
+## How a drawing sits on the board
+
+section is about how a drawing sits on the board. Never draw a person or any part of one, a stick figure included, even
+when asked: nothing in a drawing looks as wrong. Draw what they would hold, use or work on instead.
+
+A drawing is an `image` element with `"by": "agent"`, a `style` (`watercolor`, `comic`, `draft`, `paper`,
+`blueprint`, `marker` or `plain`) and a `src` of `data:image/svg+xml,` followed by the SVG, with a `w` and `h` in its
+viewBox's ratio. The page paints the SVG in that style; `open-artifacts check` reports any other `style` word as an
+error, and the page draws such a drawing plain.
+
+The SVG sits in a JSON string, so write it on one line, with single quotes round every attribute's value, colours as
+`%23` plus six hex digits (a `#` must never appear), each `%` that isn't an escape as `%25`, every tag closed, and `&`
+as `&amp;`. Line breaks and tabs are dropped before the SVG is read, so a break never stands in for a space. Nothing
+may stand between the comma and `<svg`, or after `</svg>`. A picture that breaks one of these, or the limits in
+`reference/drawing.md`, doesn't show (a grey box or an empty frame takes its place), and the page does not tell you;
+`open-artifacts check` does, sizes included. With `write-db`, `"src": {"$file": "drawing.txt"}` takes the whole URI
+from a file.
+
+An arrow attached to a drawing follows it, while one that ends at a point stays where it is. People move, resize and
+delete a drawing as one piece. So whatever someone
+could want to lift out separately gets its own picture, laid over or next to the rest. On a map, the land and the
+roads across it make one drawing, and every landmark set on top is a separate drawing in the matching style (a
+drawing, not a block), labelled outside the map's edge. A storyboard is one drawing per frame. A floor plan is a single drawing that includes the walls and
+the furniture. A scene stays whole as well, because its parts overlap and pulling one out would leave a gap. Bar
+charts are made from blocks, not drawn.
+
+**Sizes.** On its own, when someone just wants a picture, make it around 800 units wide. On an explaining board, scale
+a picture to how much it has to show: 480 to 640 wide when it carries a section of the board (the main one fully drawn,
+nearly as rich as a standalone picture), 160 to 260 when it merely accompanies a step. Its viewBox width and height are
+its width and height on the board.
+
+**Placing it.** On a new board, set the main drawing's `x` and `y` to 0 and its `w` and `h` to the viewBox's width and
+height, with the title higher up, at a negative `y`. SVG coordinates and board coordinates then coincide, so an arrow
+pointing at a part of the drawing simply ends at that part's SVG coordinates, as `"to": [x, y]`. Put the drawing's own
+name in a `text` over it or next to it. When a big drawing anchors an explaining board, its parts get labels too: a
+`text` per part, joined to it by an `arrow`. Put the drawing, its labels and their arrows under one new id in
+`groups` so they move together, each drawing with its own id. Keep every label outside the drawing, on the side nearest its part and in
+line with it horizontally or vertically, so the arrow stays short, runs straight and crosses no other.
+
+**Plan first, briefly.** Only a board that explains with pictures needs this; a board without pictures, or a single
+standalone picture, you write right away. Before writing, decide these, a phrase or two for each, and stick with them:
+  - objects: every real thing, each drawn as an `image` of its own, the main one biggest
+  - boxes: each step and fact, and any part whose look tells nothing
+  - joins: which arrows connect what, and the meaning of each colour you use
+  - what each object is (its twenty or more parts go in its SVG's `<desc>`, not in this plan)
+
+Decide nothing else up front. Don't sketch SVG or work out label positions ahead of writing: someone is waiting. Pick
+every number a single time, while writing, and never revisit it; people will drag whatever is a little off.
+
+**Changing one.** Replace its `src` with a complete new one, updating `w` and `h` when the viewBox size changes. To give
+a drawing another style, change its `style` and draw the SVG again for that style. If a drawing's `src` comes back as
+`;base64,`, someone copied it on the board: you can move or resize it, or replace it with a fresh drawing.

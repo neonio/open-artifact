@@ -135,11 +135,19 @@ const status = await oa.runtime.status();
 
 ### 更新怎么校验
 
-- 来源是 npm 注册表上的 `@openartifactsai/cli`：`$OPEN_ARTIFACTS_REGISTRY`，否则 `settings.json` 的 `runtime.registry`，否则通常的 npm 配置，否则 `registry.npmjs.org`。只有回环地址上的注册表可以用明文 `http`。
+- 来源是 npm 注册表上的 `@openartifactsai/cli`：`$OPEN_ARTIFACTS_REGISTRY`，否则 `settings.json` 的 `runtime.registry`，否则通常的 npm 配置（`$npm_config_registry`、用户的 `.npmrc`，再是 `$NPM_CONFIG_GLOBALCONFIG` 指向的全局 npmrc：替 Agent 运行 npm 的应用可能在那里设了镜像），否则 `registry.npmjs.org`。只有回环地址上的注册表可以用明文 `http`。
 - 检查时不发送凭据、cookie，也不发送任何关于人或其作品的信息。它选择最新的、非预发布、未弃用、在锁定范围内、能在这个 Node 上运行、并且兼容最近见过的每个适配器的 Harness API 的版本。
 - 压缩包的 sha512 必须与注册表的 `dist.integrity` 一致，否则拒绝。注册表的来源证明（provenance attestation）会被记录并由 `runtime status` 显示，**但不做校验**。
 - 压缩包最大 256 MiB，解压后最大 1 GiB。保留三份共享运行时。
 - daemon 在空闲时（没有打开的页面，没有正在运行的工具调用或长操作）切换到新运行时，或在下次启动时切换。更新记录写到 `<home>/logs/daemon.log`。
+
+## 会下载运行时的启动器
+
+带不了运行时的插件（豆包工作的：它的插件只能带 skill，最大 16 MB；MiniMax Code 的：它不加载超过 1024 个文件或名字超出纯 ASCII 的插件）改带一个启动器，即 skill 里的 `scripts/open-artifacts.mjs`：由 `packages/daemon/src/light-launcher.ts` 和插件自己的设置打包而成（`plugins/doubao/src/`、`plugins/minimax/src/`），MiniMax Code 的 MCP 服务器和 hook 也运行它。每次调用时，它运行这里版本最高的运行时（登记过的或共享的），版本不低于插件的版本（插件的 SKILL.md 是这个版本渲染的），Harness API 版本也要满足它自己的，并且在锁定范围内。一个都没有时，它下载正好是插件版本的那一份，从不跟最新版，用的是和更新相同的代码（`packages/daemon/src/runtime-download.ts`：npm 配置、sha512 校验、压缩包读取器、先解到临时文件夹再改名成 `<home>/runtime/<version>/`）。它先用 npm 配置里的注册表，那里没有这个版本时再用 `registry.npmjs.org`；设了 `$OPEN_ARTIFACTS_REGISTRY` 或 `runtime.registry` 时只用它。
+
+这次下载在 Agent 会话里也允许，`runtime update` 则不行：这是人安装插件时就选定的运行时，只是晚一点取。它从不改锁定范围和更新策略。机器关掉了更新，或者锁定范围把插件的版本和所有更新的版本都排除在外时，它不下载，命令会说明怎么手动安装运行时。`node "<skill>/scripts/open-artifacts.mjs" runtime-path` 以 JSON 打印它的选择，不下载、不启动任何东西。
+
+`hook` 从不下载：应用只给 hook 几秒钟（MiniMax Code 10 秒后就停掉它），所以这里没有运行时时，启动器立刻以 0 退出，什么也不说。等别的调用（MCP 服务器第一次启动，在 MiniMax Code 里有 10 分钟）把运行时下载好之后，会话由它的下一个 hook 登记。
 
 ## 命令
 

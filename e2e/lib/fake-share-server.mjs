@@ -352,9 +352,11 @@ export async function startFakeShareServer(options = {}) {
       fail(res, 422, 'unsupported_type', `${manifest.type} cannot be shared yet.`, { types: meta.types });
       return null;
     }
-    const viewer = meta.viewers.filter((v) => compare(v, manifest.runtime) >= 0).sort(compare)[0];
+    // The lowest viewer at least the runtime; a runtime newer than every one is shown with the newest.
+    const sorted = [...meta.viewers].sort(compare);
+    const viewer = sorted.find((v) => compare(v, manifest.runtime) >= 0) ?? sorted[sorted.length - 1];
     if (!viewer) {
-      fail(res, 409, 'viewer_too_new', 'No viewer is new enough for this runtime yet.', { viewers: meta.viewers });
+      fail(res, 409, 'viewer_too_new', 'The service has no viewer yet.', { viewers: meta.viewers });
       return null;
     }
     if (manifest.files.length > meta.limits.files) {

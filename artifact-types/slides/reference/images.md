@@ -31,6 +31,13 @@ or base64 (all errors). Nothing fetches URLs: save the image as a file and uploa
   belongs, `<img alt="what goes here" style="width:…;height:…">` with no `src`: it keeps its box and
   people can fill it on the page. Tell the person which pictures are missing.
 
+In short. Pictures: png, jpg, gif, webp, avif or svg (SVG rules: SVG, below); clips: mp4 (H.264) or
+webm; fonts: woff2, woff, ttf or otf; 25 MB each at most. Any other format: convert it first. A
+system's: a file at a path under its `project/` is copied in Creating's step 3 (`SKILL.md`); one it
+names by id (`/_blob/<id>`) is uploaded here from `<its root>/_blobs/<id>.<ext>`. Can't upload, or a
+file refused: a sized `<img alt="what goes here" style="width:…;height:…">` with no `src`, or a basic
+face instead; say which files.
+
 When you read a slide, its `src` values are uploads (`/_blob/<id>`) or a design system's files
 (`project/ds/<folder>/…`). Keep every `src` exactly as it is when you edit the slide, and keep
 `data-crop` (a person's crop, `ZOOM X% Y%`) unless the `src` changes.
@@ -136,6 +143,11 @@ the notes shown with the download: a `double` border (drawn single), a shadow's 
 shadow, a blend mode, a `filter`.
 
 ## Polygon clipping
+
+For angular panels and images, write `clip-path:polygon(...)` on a `<div>`, `<x-shape>` or `<img>`.
+Use px, percentages and `calc(N% ± Npx)` for triangles, hexagons, concave outlines and fixed corner
+cuts. Put a picture's polygon on the `<img>` to keep its crop editable in PowerPoint. Only `polygon()` is
+read: for rounded or round frames use `border-radius`. Examples and export behavior are below.
 
 Give a panel or picture frame a `clip-path:polygon(...)`. The points use the border box as their
 reference. Percentage coordinates can describe triangles, hexagons, arrows and concave outlines.

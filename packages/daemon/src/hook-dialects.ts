@@ -23,6 +23,10 @@
  *   `{decision: "block", reason}`, `PostToolUse` `{hookSpecificOutput: {hookEventName, additionalContext}}`. Grok
  *   reads no context from `SessionStart` or `UserPromptSubmit`, so its `SessionStart` only registers the session, as
  *   does the `Stop` it runs when a session closes.
+ * - `kimi` (Kimi Work): Claude Code's event names and context answer; `Stop` answers `{hookSpecificOutput:
+ *   {hookEventName: "Stop", permissionDecision: "deny", permissionDecisionReason}}` (the turn goes on with the reason).
+ *   Kimi ignores the answer of a `Stop` that runs with `stop_hook_active: true` (the turn already went on once for a
+ *   `Stop`), so that one only registers the session and leaves the messages for the next `UserPromptSubmit`.
  *
  * Not Cursor's `beforeSubmitPrompt` or Copilot's `userPromptSubmitted`: their output never reaches the model, and the
  * daemon hands a hook the messages it waits with, so a plugin must not install them.
@@ -101,6 +105,13 @@ function grokLeaves(event: string, input: HookInput): boolean {
   if (event === 'SessionStart') return true;
   return event === 'Stop' && typeof input.reason === 'string' && input.reason !== 'end_turn';
 }
+/**
+ * Kimi Work ignores what a `Stop` answers when the turn already went on once for a `Stop` (`stop_hook_active: true`):
+ * the messages it took would be lost, so it only registers the session.
+ */
+function kimiLeaves(event: string, input: HookInput): boolean {
+  return event === 'Stop' && input.stop_hook_active === true;
+}
 const bothContexts = (text: string): unknown => ({ additional_context: text, additionalContext: text });
 const claudeContext = (event: string, text: string): unknown => ({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 
@@ -145,6 +156,13 @@ export const HOOK_DIALECTS: Readonly<Record<HookDialectName, ResolvedDialect>> =
     { SessionStart: 'SessionStart', PostToolUse: 'UserPromptSubmit', Stop: 'Stop' },
     (event, text) => (event === 'Stop' ? { decision: 'block', reason: text } : claudeContext(event, text)),
     grokLeaves,
+  ),
+  kimi: named(
+    'kimi',
+    { SessionStart: 'SessionStart', UserPromptSubmit: 'UserPromptSubmit', Stop: 'Stop' },
+    (event, text) =>
+      event === 'Stop' ? { hookSpecificOutput: { hookEventName: 'Stop', permissionDecision: 'deny', permissionDecisionReason: text } } : claudeContext(event, text),
+    kimiLeaves,
   ),
 });
 

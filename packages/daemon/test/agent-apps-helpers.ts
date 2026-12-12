@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AgentsContext, DaemonControl, ExecResult } from '../src/agent-apps/context.ts';
+import { doubaoSkillFile } from '../src/doubao-package.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(here, '..', '..', '..');
@@ -29,12 +30,15 @@ export const WRAPPER_MANIFESTS: Record<string, string> = {
   hermes: 'plugin.yaml',
   devin: 'plugin.json',
   zcode: join('.zcode-plugin', 'plugin.json'),
+  workbuddy: join('.codebuddy-plugin', 'plugin.json'),
+  kimi: 'kimi.plugin.json',
 };
 
 const MARKETPLACES: Record<string, (wrapper: string) => unknown> = {
   [join('.claude-plugin', 'marketplace.json')]: () => ({ name: 'open-artifacts', plugins: [{ name: 'open-artifacts', source: './claude-code' }] }),
   [join('.agents', 'plugins', 'marketplace.json')]: () => ({ name: 'open-artifacts', plugins: [{ name: 'open-artifacts', source: { source: 'local', path: './codex' } }] }),
   [join('.github', 'plugin', 'marketplace.json')]: () => ({ name: 'open-artifacts', plugins: [{ name: 'open-artifacts', source: './copilot' }] }),
+  [join('.codebuddy-plugin', 'marketplace.json')]: () => ({ name: 'open-artifacts', plugins: [{ name: 'open-artifacts', source: './workbuddy' }] }),
 };
 
 export function writeJsonAt(file: string, value: unknown): void {
@@ -47,7 +51,70 @@ export function manifestAt(dir: string, manifest: string, name: string, version:
   writeJsonAt(join(dir, manifest), { name, version });
 }
 
-/** A runtime (skill) folder carrying plugin version `version`, with every wrapper and marketplace file. */
+/** A PNG header of `side`×`side` (all the Doubao package check reads of an icon). */
+function pngHeader(side: number): Buffer {
+  const out = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(out, 0);
+  out.writeUInt32BE(13, 8);
+  out.write('IHDR', 12, 'latin1');
+  out.writeUInt32BE(side, 16);
+  out.writeUInt32BE(side, 20);
+  return out;
+}
+
+/**
+ * Doubao Work's plugin at `version`, whole as the skill build writes it (`vendor/agent-plugins/doubao/`): `plugin.json`
+ * with its icon, and a light skill of its own (SKILL.md and the launcher), which the Doubao package check accepts.
+ */
+export function fakeDoubaoPlugin(dir: string, version: string): void {
+  writeJsonAt(join(dir, 'plugin.json'), {
+    name: 'open-artifacts',
+    version,
+    description: '在本机做幻灯片。Slides on this computer.',
+    extensions: { 'com.doubao': { displayName: { zh: 'Open Artifacts', en: 'Open Artifacts' }, icon: './com.doubao/assets/plugin-icon.png' } },
+  });
+  mkdirSync(join(dir, 'com.doubao', 'assets'), { recursive: true });
+  writeFileSync(join(dir, 'com.doubao', 'assets', 'plugin-icon.png'), pngHeader(512));
+  const skill = join(dir, 'skills', 'open-artifacts');
+  mkdirSync(join(skill, 'scripts'), { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), doubaoSkillFile({ body: '# Make an artifact\n\nThe light skill.\n', version }));
+  writeFileSync(join(skill, 'scripts', 'open-artifacts.mjs'), '// the launcher\n');
+}
+
+/**
+ * MiniMax Code's plugin at `version`, whole as the skill build writes it (`vendor/agent-plugins/minimax/`): its native
+ * manifest (`.minimax-plugin/plugin.json`) with the files it names, and a light skill of its own (SKILL.md and the
+ * launcher).
+ */
+export function fakeMiniMaxPlugin(dir: string, version: string): void {
+  writeJsonAt(join(dir, '.minimax-plugin', 'plugin.json'), {
+    schemaVersion: 1,
+    name: 'open-artifacts',
+    displayName: 'Open Artifacts',
+    version,
+    description: 'Slides on this computer.',
+    author: 'Open Artifacts',
+    icon: 'assets/icon.png',
+    category: 'Productivity',
+    exampleQueries: ['Make a deck'],
+    apps: [],
+    mcpServers: ['open-artifacts.mcp.json'],
+    skills: ['skills/open-artifacts/SKILL.md'],
+    hooks: ['hooks/hooks.json'],
+  });
+  const launcher = './skills/open-artifacts/scripts/open-artifacts.mjs';
+  writeJsonAt(join(dir, 'open-artifacts.mcp.json'), { schemaVersion: 1, mcpServers: { 'open-artifacts': { type: 'stdio', command: 'node', args: [launcher, 'mcp', '--harness', 'minimax'], timeout: 600000 } } });
+  writeJsonAt(join(dir, 'hooks', 'hooks.json'), { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `node "\${MINIMAX_PLUGIN_ROOT}/${launcher.slice(2)}" hook SessionStart --harness minimax`, timeout: 10 }] }] } });
+  mkdirSync(join(dir, 'assets'), { recursive: true });
+  writeFileSync(join(dir, 'assets', 'icon.png'), pngHeader(512));
+  writeFileSync(join(dir, 'README.md'), 'minimax\n');
+  const skill = join(dir, 'skills', 'open-artifacts');
+  mkdirSync(join(skill, 'scripts'), { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: open-artifacts\ndescription: Make artifacts.\n---\n\nThe light skill.\n');
+  writeFileSync(join(skill, 'scripts', 'open-artifacts.mjs'), '// the launcher\n');
+}
+
+/** A runtime (skill) folder carrying plugin version `version`, with every wrapper (Doubao Work's and MiniMax Code's too) and marketplace file. */
 export function fakeRuntime(dir: string, version: string): string {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'SKILL.md'), '---\nname: open-artifacts\n---\n\nThe skill.\n');
@@ -63,6 +130,8 @@ export function fakeRuntime(dir: string, version: string): string {
     } else manifestAt(join(plugins, wrapper), manifest, 'open-artifacts', version);
     writeFileSync(join(plugins, wrapper, 'README.md'), `${wrapper}\n`);
   }
+  fakeDoubaoPlugin(join(plugins, 'doubao'), version);
+  fakeMiniMaxPlugin(join(plugins, 'minimax'), version);
   for (const [file, make] of Object.entries(MARKETPLACES)) writeJsonAt(join(plugins, 'marketplace', file), make(file));
   return dir;
 }
@@ -71,6 +140,8 @@ export function fakeRuntime(dir: string, version: string): string {
 export interface Call {
   app: string;
   args: string[];
+  /** The environment it ran with. */
+  env: NodeJS.ProcessEnv;
 }
 
 /** A daemon stub: alive or not, its command line, and what was done to it. */
@@ -157,7 +228,9 @@ export function world(options: { version?: string; programs?: string[]; override
         let app = file.split(/[\\/]/).pop()!.replace(/\.(?:exe|cmd)$/i, '');
         // DeepSeek Harness's command line is the app's own inside it (or linked to it there); elsewhere it is npm's.
         if (app === 'dsh' && !/[\\/]resources[\\/]runtime[\\/]cli[\\/]bin[\\/]dsh(?:\.cmd)?$/i.test(realOf(file))) app = 'dsh-cli';
-        calls.push({ app, args: [...args] });
+        // WorkBuddy's is CodeBuddy Code's `codebuddy`, inside its `.app`.
+        if (app === 'codebuddy' && /[\\/]WorkBuddy[^\\/]*\.app[\\/]/.test(file)) app = 'workbuddy';
+        calls.push({ app, args: [...args], env });
         return fakeModule.fakeAgentApp({ app, args, home: userHome, env });
       },
       copyTree: (from, to) => cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false }),

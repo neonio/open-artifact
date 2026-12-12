@@ -136,7 +136,7 @@ export function SnapshotContent({ card, enabled }: { card: ShareSiteView; enable
           {enabled ? (
             <Button
               size="sm"
-              variant="ghost"
+              variant="soft"
               className={PILL}
               disabled={!!busy || !signedIn || !!progress}
               data-share-update=""
@@ -265,7 +265,7 @@ export function PublishedData({ host, showError = false }: { host: string; showE
     return (
       <div data-publish-data="pending" className="mt-2 flex items-start gap-2 text-xs text-fg-muted">
         <span className="min-w-0 flex-1">{t('pubDataPending')}</span>
-        <Button size="sm" variant="ghost" className={PILL} disabled={!!busy} data-publish-data-confirm="" onClick={() => void setDataPublish(true)}>
+        <Button size="sm" variant="soft" className={PILL} disabled={!!busy} data-publish-data-confirm="" onClick={() => void setDataPublish(true)}>
           {t('pubDataConfirm')}
         </Button>
       </div>
@@ -278,7 +278,7 @@ export function PublishedData({ host, showError = false }: { host: string; showE
       <div className="mt-1 flex flex-wrap justify-end gap-2">
         <Button
           size="sm"
-          variant="ghost"
+          variant="soft"
           className={PILL}
           disabled={!!busy || data.running}
           data-publish-data-refresh=""
@@ -289,8 +289,9 @@ export function PublishedData({ host, showError = false }: { host: string; showE
         </Button>
         <Button
           size="sm"
-          variant="ghost"
-          className={cn(PILL, 'text-danger')}
+          variant="soft"
+          className={PILL}
+          tone="danger"
           disabled={!!busy}
           data-publish-data-stop=""
           onClick={() =>

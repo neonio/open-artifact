@@ -4,10 +4,13 @@
  *
  * The Shell's Share panel lists these formats in its Export tab. The board
  * reports availability and progress, and saves the requested file through
- * the host's downloads capability or a browser download.
+ * the host's downloads capability or a browser download. While it works it
+ * shows an `Exporting …` notice; a file the host saved (no download shows in
+ * the browser) is named with the folder it went to.
  */
 
 import { saveFile as saveKit } from '@openartifactsai/editor-kit';
+import { toast } from '@openartifactsai/ui';
 import { hasFlowingArrow, type ColorScheme } from '@openartifactsai/whiteboard-core';
 import { boardPngFilename, EXPORT_MAX_PX, exportFrameFor } from '../export/frame.ts';
 import { exportBoardFile } from '../export/board-file.ts';
@@ -20,7 +23,7 @@ import { currentMeasures } from '../state/measures.ts';
 import { usePresence } from '../state/presence.ts';
 import { useTheme } from '../state/theme.ts';
 import { paintLooksForExport } from './drawing-looks.ts';
-import { boardExportFormats, type VideoSupport } from './export-formats.ts';
+import { boardExportFormats, exportingTitle, savedNotice, type VideoSupport } from './export-formats.ts';
 import { maybeSession } from './session.ts';
 import { onShellCommand, setShellReport } from './shell.ts';
 
@@ -216,17 +219,24 @@ async function runShellExport(request: string, format: string, variant: string |
   }
   busy = true;
   shell.exportState(request, 'started');
+  // The Shell closes its panel on the click and says nothing more unless the export fails. A board with large
+  // pictures takes seconds to draw, so the board says it is at work; and a file the host saved shows no download in
+  // the browser, so the board says where it went.
+  const progress = toast.add({ title: exportingTitle(format), timeout: 0 });
   try {
     const file = await produce(format as ExportFormat);
     if (!file) {
       shell.exportState(request, 'declined', FLOW_FORMATS.includes(format) ? 'The board has no flowing arrows.' : 'The board is empty.');
       return;
     }
-    await saveKit(maybeSession()?.downloads, file.name, file.data, OBJECT_URL_LIFETIME_MS);
+    const saved = await saveKit(maybeSession()?.downloads, file.name, file.data, OBJECT_URL_LIFETIME_MS);
     shell.exportState(request, 'done');
+    const notice = savedNotice(file.name, saved);
+    if (notice) toast.add(notice);
   } catch (error) {
     shell.exportState(request, 'failed', error instanceof Error ? error.message : String(error));
   } finally {
+    toast.close(progress);
     busy = false;
   }
 }

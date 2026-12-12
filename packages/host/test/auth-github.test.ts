@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { makeHost, setCookies, type TestHost } from './auth-fixture.ts';
+import { makeHost, onWorkers, setCookies, type TestHost } from './auth-fixture.ts';
 
 const WEB = 'https://gh.test';
 const API = 'https://api.gh.test';
@@ -27,7 +27,7 @@ const fakeFetch: typeof fetch = async (input, init) => {
 let host: TestHost;
 
 before(async () => {
-  host = await makeHost({ OA_AUTH: JSON.stringify([{ kind: 'github', clientId: 'gh-client', clientSecret: 'gh-secret' }]), OA_SIGNUP: 'open' }, { fetch: fakeFetch, github: { web: WEB, api: API } });
+  host = await makeHost({ OA_AUTH: JSON.stringify([{ kind: 'github', clientId: 'gh-client', clientSecret: 'gh-secret' }]), OA_SIGNUP: 'open' }, { fetch: onWorkers(fakeFetch), github: { web: WEB, api: API } });
 });
 
 after(() => host.close());

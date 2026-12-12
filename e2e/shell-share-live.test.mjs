@@ -125,6 +125,11 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   const text = (page, selector) => page.evaluate(`${q(selector)}?.textContent ?? null`);
   const click = (page, selector) => page.evaluate(`${q(selector)}.click()`);
   const shared = (page, site) => page.evaluate(`${q(inCard(site))}?.dataset.shared ?? null`);
+  /** Opens a card by its row, as a person does (every card starts closed): one not shared yet that can be shared goes straight to its confirmation. */
+  const openCardOf = async (page, site) => {
+    if ((await page.evaluate(`${q(inCard(site))}.dataset.open`)) !== 'true') await click(page, `[data-share-card-toggle="${site}"]`);
+    assert.ok(await page.waitFor(`${q(inCard(site))}.dataset.open === 'true'`, 4000), await body(page));
+  };
   /** General access on the official site's card, picked from its menu as a person does. */
   const pickAccess = async (page, label, beforeClick) => {
     // Opened with the mouse, as a person does; also while the Shell's tab is behind the site's sign-in page.
@@ -199,12 +204,12 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     removeTmp(ctx.tmp);
   });
 
-  it('three sites, nothing shared: the default site is open; this network and the third are one row', T, async () => {
+  it('three sites, nothing shared: every card is one row until it is opened', T, async () => {
     const page = await openPanel(ctx.liveDeck);
     try {
       assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-share-targets] > [data-share-card]')].map(c => [c.dataset.shareCard, c.dataset.open])`), [
         ['local', 'false'],
-        ['official', 'true'],
+        ['official', 'false'],
         ['team', 'false'],
       ]);
       // A page cannot be shared on the network: one row that says why, no Share.
@@ -214,14 +219,27 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
       assert.match(await text(page, inCard('team')), /Team Share/);
       assert.ok(await page.evaluate(`!!${q(inCard('team', '[data-share-begin="team"]'))}`), 'a Share button on the row');
       assert.equal(await page.evaluate(`!!${q(inCard('team', '[data-share-card-body]'))}`), false);
-      // The official site's card, not shared: no access or link rows, its own name read afresh.
-      assert.equal(await page.evaluate(`document.querySelectorAll(${J(inCard('official', '[data-share-link]'))}).length`), 0);
+      // The official site's card, not shared: its own name read afresh, its state in the row, no access or link rows.
       assert.equal(await text(page, inCard('official', '[data-share-name]')), 'Open Artifacts');
-      // Opened and closed by the person: kept while the panel is open (across its polls).
+      assert.equal(await page.evaluate(`!!${q(inCard('official', '[data-share-card-body]'))}`), false);
+      assert.equal(await page.evaluate(`document.querySelectorAll(${J(inCard('official', '[data-share-link]'))}).length`), 0);
+      // Opened and closed by the person: kept while the panel is open (across its polls). The third is signed in, so
+      // opening it is the one step: its confirmation is there, with no Share… to press first; closing takes it away.
       await click(page, '[data-share-card-toggle="team"]');
       assert.ok(await page.waitFor(`${q(inCard('team'))}.dataset.open === 'true'`, 4000));
+      assert.ok(await page.waitFor(`!!${q(inCard('team', '[data-share-confirm="snapshot"]'))}`, 15000), await body(page));
+      assert.equal(await page.evaluate(`!!${q(inCard('team', '[data-share-start]'))}`), false);
       await new Promise(done => setTimeout(done, 4500));
       assert.equal(await page.evaluate(`${q(inCard('team'))}.dataset.open`), 'true');
+      assert.equal(await page.evaluate(`!!${q(inCard('team', '[data-share-confirm]'))}`), true, 'the confirmation stays across the panel’s polls');
+      await click(page, '[data-share-card-toggle="team"]');
+      assert.ok(await page.waitFor(`${q(inCard('team'))}.dataset.open === 'false'`, 4000));
+      // Opened again, then Cancel: the way back is one sentence and Share… (it does not ask again by itself).
+      await click(page, '[data-share-card-toggle="team"]');
+      assert.ok(await page.waitFor(`!!${q(inCard('team', '[data-share-confirm]'))}`, 15000), await body(page));
+      await page.evaluate(`[...document.querySelectorAll(${J(inCard('team', '[data-share-confirm] button'))})].find(b => b.textContent.trim() === 'Cancel').click()`);
+      assert.ok(await page.waitFor(`!!${q(inCard('team', '[data-share-start="team"]'))}`, 4000), await body(page));
+      assert.equal(await page.evaluate(`!!${q(inCard('team', '[data-share-confirm]'))}`), false);
       await click(page, '[data-share-card-toggle="team"]');
       assert.ok(await page.waitFor(`${q(inCard('team'))}.dataset.open === 'false'`, 4000));
       await panelShot(page, 'calm-three-sites.png');
@@ -234,6 +252,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   it('the two-way card: both ways with a line each; live is a second approval at its own origin', T, async () => {
     const page = await openPanel(ctx.liveDeck);
     ctx.page = page;
+    await openCardOf(page, 'official');
     assert.ok(await page.waitFor(`!!${q(inCard('official', '[data-share-sync-choice]'))}`, 10000), await body(page));
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(${J(inCard('official', '[data-share-sync-option]'))})].map(o => o.innerText.split('\\n'))`), [
       ['The version I update', 'You send a version, people see that version'],
@@ -242,16 +261,21 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     // Signed in for snapshots first, from the card.
     await click(page, '[data-share-signin="official"]');
     await approveService(ctx.service);
-    assert.ok(await page.waitFor(`!!${q('[data-share-start="official"]')}`, 15000), await body(page));
-    // Live: a second approval, at the live origin.
+    // Signed in from the open card: its confirmation, with no Share… to press first.
+    assert.ok(await page.waitFor(`!!${q('[data-share-confirm="snapshot"]')}`, 15000), await body(page));
+    assert.equal(await page.evaluate(`!!${q('[data-share-start="official"]')}`), false);
+    // Live: a second approval, at the live origin (the snapshot's confirmation goes with the pick).
     await click(page, '[data-share-sync-option="live"]');
+    assert.ok(await page.waitFor(`!${q('[data-share-confirm]')}`, 4000), 'the other way’s confirmation is gone');
     const host = new URL(ctx.host.url).host;
     assert.ok(await page.waitFor(`${q(inCard('official', '[data-share-signin-second="true"]'))}?.textContent.includes(${J(host)})`, 5000), await body(page));
     await panelShot(page, 'two-way-unshared-second-approval.png');
     await click(page, '[data-share-signin="official"]');
     assert.ok(await page.waitFor(`${q('[data-share-code="official"] .font-medium')}?.textContent.includes(${J(ctx.host.url)})`, 10000), await text(page, '[data-share-code="official"]'));
     await approveHost();
-    assert.ok(await page.waitFor(`!!${q('[data-share-start="official"]')}`, 15000), await body(page));
+    // Signed in for live too: its confirmation, at once.
+    assert.ok(await page.waitFor(`!!${q('[data-share-confirm="live"]')}`, 15000), await body(page));
+    assert.equal(await page.evaluate(`!!${q('[data-share-start="official"]')}`), false);
     // Signed in for each way, as different people there.
     assert.ok(await page.waitFor(`${q('[data-share-account="official"]')}?.textContent.includes('Pat') && ${q('[data-share-account="official"]')}?.textContent.includes('Kim')`, 10000), await text(page, '[data-share-account="official"]'));
     await panelShot(page, 'two-way-unshared.png');
@@ -284,7 +308,6 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   it('shares live where only people signed in can open it: “Anyone signed in with the link”', T, async () => {
     const page = ctx.page;
     assert.equal(await page.evaluate(`${q('[data-share-sync-option="live"]')}.getAttribute('aria-checked')`), 'true');
-    await click(page, '[data-share-start="official"]');
     assert.ok(await page.waitFor(`!!${q('[data-share-confirm="live"]')}`, 15000), await body(page));
     assert.match(await text(page, '[data-share-confirm-signed-in]'), /Only people signed in to Open Artifacts can open it with the link/);
     await click(page, '[data-share-confirm-ok]');
@@ -330,6 +353,10 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     const page = await openPanel(ctx.turned);
     try {
       assert.ok(await page.waitFor(`${q(inCard('official'))}?.dataset.shared === 'snapshot'`, 10000), await body(page));
+      // A shared card is one row too: its state is in the row (and on the Share button), the rest when it is opened.
+      assert.equal(await page.evaluate(`${q(inCard('official'))}.dataset.open`), 'false');
+      assert.equal(await page.evaluate(`!!${q(inCard('official', '[data-share-url]'))}`), false);
+      await openCardOf(page, 'official');
       await click(page, '[data-share-sync-option="live"]');
       assert.ok(await page.waitFor(`!!${q('[data-share-convert="live"]')}`, 15000), await body(page));
       const lines = await page.evaluate(`[...document.querySelectorAll('[data-share-convert-lines] li')].map(l => l.textContent)`);
@@ -373,6 +400,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     const page = await openPanel(ctx.turned);
     try {
       assert.ok(await page.waitFor(`${q(inCard('official'))}?.dataset.shared === 'snapshot'`, 10000), await body(page));
+      await openCardOf(page, 'official');
       // The service is older for one request: the live share stands, said as a warning, not an error.
       const shareId = ctx.daemon.store.require(ctx.turned.id).share.id;
       ctx.service.failNext('PATCH', new RegExp(`/api/v1/shares/${shareId}$`), { status: 400, code: 'invalid_request', message: 'Unknown field: live_url.' });
@@ -407,9 +435,15 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
   it('upgrade_required on sharing live with a plan without it: the sentence and Upgrade', T, async () => {
     const page = await openPanel(ctx.paid);
     try {
-      await click(page, '[data-share-sync-option="live"]');
-      await click(page, '[data-share-start="official"]');
+      // Signed in for both ways, it opens on live: its confirmation is the first thing the card shows.
+      await openCardOf(page, 'official');
       assert.ok(await page.waitFor(`!!${q('[data-share-confirm="live"]')}`, 15000), await body(page));
+      assert.equal(await page.evaluate(`!!${q('[data-share-start="official"]')}`), false);
+      // Picking the other way takes this confirmation away and brings that way's, and back.
+      await click(page, '[data-share-sync-option="snapshot"]');
+      assert.ok(await page.waitFor(`!!${q('[data-share-confirm="snapshot"]')} && !${q('[data-share-confirm="live"]')}`, 15000), await body(page));
+      await click(page, '[data-share-sync-option="live"]');
+      assert.ok(await page.waitFor(`!!${q('[data-share-confirm="live"]')} && !${q('[data-share-confirm="snapshot"]')}`, 15000), await body(page));
       // The plan changes while the confirmation is open.
       const upgrade = { url: `${ctx.service.origin}/upgrade`, live: true };
       ctx.host.capabilities = { live: null, upgrade };
@@ -461,6 +495,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     let page = await openPanel(other, ctx.zh);
     try {
       assert.equal(await page.evaluate('navigator.language'), 'zh-CN');
+      await openCardOf(page, 'official');
       assert.ok(await page.waitFor(`!!${q(inCard('official', '[data-share-sync-choice]'))}`, 10000), await body(page));
       assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-share-sync-option] .font-medium')].map(e => e.textContent)`), ['我更新的版本', '实时']);
       await panelShot(page, 'zh-two-way-unshared.png');
@@ -470,6 +505,7 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     await ok('shares.start', { id: other.id, site: 'official', sync: 'snapshot' });
     page = await openPanel(other, ctx.zh);
     try {
+      await openCardOf(page, 'official');
       await click(page, '[data-share-sync-option="live"]');
       assert.ok(await page.waitFor(`!!${q('[data-share-convert="live"]')}`, 15000), await body(page));
       assert.equal(await text(page, '[data-share-convert="live"] .font-medium'), '改为实时？');

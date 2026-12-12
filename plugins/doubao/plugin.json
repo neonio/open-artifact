@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "open-artifacts",
+  "version": "0.26.3",
+  "description": "让豆包工作在本地电脑任务里做幻灯片、设计稿、白板、表格、数据看板、文档和动画短片：作品存成本机文件夹，在浏览器里打开，可以查看、修改、评论和导出。Slide decks, designs, whiteboards, sheets, dashboards, docs and motion as local folders that open in the browser.",
+  "author": {
+    "name": "Jim Liu 宝玉",
+    "url": "https://github.com/JimLiu"
+  },
+  "homepage": "https://github.com/openartifactsai/open-artifacts",
+  "repository": "https://github.com/openartifactsai/open-artifacts",
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.doubao": {
+      "displayName": {
+        "zh": "Open Artifacts",
+        "en": "Open Artifacts"
+      },
+      "displayDescription": {
+        "zh": "让豆包在你的电脑上做幻灯片、设计稿、白板、表格、数据看板、文档和动画短片。每个作品是本机的一个文件夹，在浏览器里打开：你可以直接修改、评论、导出，再把评论发给豆包接着改。只在「本地电脑」任务里可用；第一次使用时会下载 Open Artifacts 运行时。",
+        "en": "Doubao makes slide decks, designs, whiteboards, spreadsheets, data dashboards, docs and short animated films on your computer. Each one is a folder of files that opens in your browser, where you edit, comment and export, and send your comments back to Doubao. Works in local-computer tasks; the first use downloads the Open Artifacts runtime."
+      },
+      "icon": "./com.doubao/assets/plugin-icon.png"
+    }
+  }
+}

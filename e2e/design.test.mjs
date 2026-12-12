@@ -11,7 +11,7 @@ import path from 'node:path';
 import { it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createTypeServer } from '../packages/type-server/src/server.ts';
-import { buttonNamed, checkFoldCard, clickOn, editorSuite, middleOf, publish, startWait, textIn, typeInto } from './lib/editor.mjs';
+import { buttonNamed, checkFoldCard, clickOn, editorSuite, middleOf, publish, safariPinch, startWait, textIn, typeInto } from './lib/editor.mjs';
 import { blockFont } from './lib/font.mjs';
 import { zipNames } from './lib/downloads.mjs';
 import { png, until } from './lib/http.mjs';
@@ -23,6 +23,15 @@ const T = { timeout: 90000 };
 const PART = { index: Number(new URL(import.meta.url).searchParams.get('part') ?? 1), of: 3 };
 const BOARD = 'project/Main.dc.html';
 const canvasOf = root => JSON.parse(fs.readFileSync(path.join(root, 'project', 'canvas.json'), 'utf8'));
+/**
+ * Ctrl+wheel from zoom `from` to `to` at (x, y): one wheel event zooms by exp(-deltaY × 0.01), at most 1.25× (zooming
+ * out, its inverse), so a long way takes several.
+ */
+async function ctrlWheelZoom(page, from, to, x = 720, y = 450) {
+  const total = Math.log(from / to) / 0.01;
+  const steps = Math.max(1, Math.ceil(Math.abs(Math.log(from / to)) / Math.log(1.2)));
+  for (let i = 0; i < steps; i++) await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: total / steps, modifiers: 2 });
+}
 
 /** An artboard title's control: problem, tweaks, expand, export or play (the PLAY menu, or EDIT / STOP while it plays). */
 const titleAction = (file, action) => `document.querySelector('[data-board-title="${file}"] [data-board-action="${action}"]')`;
@@ -154,6 +163,9 @@ function pdfPagePicture(file) {
 
 async function shellExport(page, label) {
   await clickOn(page, buttonNamed('Share'));
+  // The cards start closed: this network's is opened by its row, and then shows its role links.
+  assert.ok(await page.waitFor("document.querySelector('[data-share-card-toggle=local]')"), 'global Share panel has this network’s card');
+  await clickOn(page, "document.querySelector('[data-share-card-toggle=local]')");
   assert.ok(await page.waitFor("document.querySelector('[data-share-link=viewer]')"), 'global Share panel has role links');
   await clickOn(page, buttonNamed('Export'));
   const row = `document.querySelector('[data-export-row="' + ${JSON.stringify(label)} + '"]:not(:disabled)')`;
@@ -896,7 +908,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         const point = () => page.evaluate(`(() => { const box = ${title}.getBoundingClientRect(); return [box.left + 12, box.top + 10]; })()`);
         const wheel = deltaY => page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 720, y: 450, deltaX: 0, deltaY, modifiers: 2 });
         const zoomTo = async zoom => {
-          await wheel(Math.log(await page.evaluate(camera) / zoom) / 0.0025);
+          await ctrlWheelZoom(page, await page.evaluate(camera), zoom);
           assert.ok(await page.waitFor(`Math.abs(${camera} - ${zoom}) < 0.001 && !${surface}.hasAttribute('data-moving')`), `canvas settles at ${zoom}`);
         };
         try {
@@ -1035,8 +1047,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const surface = `document.querySelector('[data-canvas-surface]')`;
       const camera = 'window.__openArtifactsCanvas()';
       const zoomTo = async (zoom) => {
-        const current = await page.evaluate(`${camera}.zoom`);
-        await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 720, y: 450, deltaX: 0, deltaY: Math.log(current / zoom) / 0.0025, modifiers: 2 });
+        await ctrlWheelZoom(page, await page.evaluate(`${camera}.zoom`), zoom);
         assert.ok(await page.evaluate(`new Promise(resolve => {
           const until = performance.now() + 2000;
           const check = () => {
@@ -1227,7 +1238,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         try {
           assert.ok(await page.waitFor(`${live}.snapshots === 4`, 20000));
           const zoom = await page.evaluate(`${live}.camera.zoom`);
-          await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 720, y: 450, deltaX: 0, deltaY: Math.log(zoom / 0.2) / 0.0025, modifiers: 2 });
+          await ctrlWheelZoom(page, zoom, 0.2);
           assert.ok(await page.waitFor(names.map(name => `${image(name)}?.complete`).join(' && ')));
           const settled = frames === 'unmounted' ? `${live}.live.length === 0` : `${live}.resting.length === 4`;
           assert.ok(await page.waitFor(settled));
@@ -2262,6 +2273,47 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.deepEqual(page.problems, []);
       } finally {
         await page.evaluate(`localStorage.removeItem('open-artifacts-canvas-wheel-zoom')`).catch(() => {});
+        await page.close();
+      }
+    });
+
+    // 2026-12-08 (issue #138): Chrome's trackpad pinch (Ctrl+wheel) zoomed 1.19× for fingers spread to twice their
+    // width, and on an iPad Safari's pinch events zoomed along with the touches, which already pinch.
+    it('a pinch zooms the canvas as far as the fingers spread: in Chrome, in Safari, and with fingers on an iPad', T, async () => {
+      const { url } = await ctx.openNew('pinch-zoom');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const zoom = () => page.evaluate('window.__openArtifactsCanvas().zoom');
+      const settled = () => page.evaluate(`new Promise(resolve => setTimeout(resolve, 300))`);
+      try {
+        assert.ok(await page.waitFor('Boolean(window.__openArtifactsCanvas?.())'), 'the canvas engine did not start');
+        // A spot on the canvas itself, away from the artboard and the chrome.
+        const spot = await page.evaluate(`(() => {
+          for (const [fx, fy] of [[0.15, 0.8], [0.85, 0.8], [0.15, 0.25], [0.85, 0.3], [0.5, 0.85], [0.3, 0.5]]) {
+            const x = Math.round(innerWidth * fx), y = Math.round(innerHeight * fy);
+            if (document.elementFromPoint(x, y)?.tagName === 'CANVAS') return [x, y];
+          }
+          return null;
+        })()`);
+        assert.ok(spot, 'no spot on the canvas');
+        const [x, y] = spot;
+        const ratio = async (pinch) => {
+          const before = await zoom();
+          await pinch();
+          await settled();
+          return (await zoom()) / before;
+        };
+        const chrome = await ratio(async () => {
+          for (let i = 0; i < 20; i++) await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: (-100 * Math.log(2)) / 20, modifiers: 2 });
+        });
+        assert.ok(Math.abs(chrome - 2) < 0.02, `Ctrl+wheel of a pinch to twice the width zoomed by ${chrome}`);
+        const safari = await ratio(async () => assert.ok(await safariPinch(page, x, y, { to: 0.5 }), 'a gesture event was left to the browser'));
+        assert.ok(Math.abs(safari - 0.5) < 0.01, `Safari's pinch to half the width zoomed by ${safari}`);
+        await page.cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        const ipad = await ratio(() => safariPinch(page, x, y, { touches: true }));
+        assert.ok(Math.abs(ipad - 2) < 0.05, `fingers spread to twice their width zoomed by ${ipad}`);
+        assert.deepEqual(page.problems, []);
+      } finally {
+        await page.cdp('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
         await page.close();
       }
     });
@@ -5238,7 +5290,9 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(renameItem, 5000), 'the artboard menu offers Rename');
         await clickOn(page, renameItem, 'Rename');
         assert.ok(await page.waitFor(`${input} === document.activeElement && ${title}.getBoundingClientRect().top > 56`, 5000), 'the title came into view with its name field focused');
-        assert.equal(await page.evaluate('window.__openArtifactsCanvas().zoom'), zoom, 'revealing the title changed the zoom');
+        // The glide frames the rect the camera shows and takes its zoom back from that rect: the last digit may round.
+        const revealed = await page.evaluate('window.__openArtifactsCanvas().zoom');
+        assert.ok(Math.abs(revealed - zoom) < 1e-9 * zoom, `revealing the title changed the zoom from ${zoom} to ${revealed}`);
         await page.type('Home screen');
         await page.press('Enter');
         assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].title === 'Home screen'), 'the new name was not saved');

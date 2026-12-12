@@ -13,10 +13,13 @@ import type { Log } from './types.ts';
  *   target by id, an installed copy of the skill by its place in the report it was shown (with the report's
  *   `generation`), and a result's step by the result's id. Every argument is checked against the last report.
  *   "Add Projects…" and "Add Folder…" ask for the folders here (`pickMany`, `pick`).
- * - Several projects at once, and Update All of the skill's copies, are a queue: one command line at a time (its entry
- *   in `busy` names the one under way, `queue` how far it is), a failure does not stop the rest, each result is kept,
- *   and the list is read again at the end (`batch` names the results). A copy the daemon runs from comes back asking
- *   for the restart: the person is asked once for all of them, then those run again.
+ * - Several projects at once, Update All of the skill's copies, and Update All of the apps' plugins are a queue: one
+ *   command line at a time (its entry in `busy` names the one under way, `queue` how far it is), a failure does not
+ *   stop the rest, each result is kept, and the list is read again at the end (`batch` names the results). A copy the
+ *   daemon runs from (or an app's install from elsewhere) comes back asking: the person is asked once for all of them,
+ *   then those run again. The apps' queue is what `open-artifacts agents update --all` does (the apps whose plugin is
+ *   older and that take `update`: never a move to the new name, which is asked about on its own row); an app that asks
+ *   for the person's approval (Orca) is left to its own row, as its fingerprint is its own. One queue runs at a time.
  * - What needs the person's yes is decided here, from the report: uninstall, migrate, remove-legacy and removing a
  *   copy of the skill; replacing an install that came from elsewhere (the `replaces-other-source` note: `--replace`);
  *   an action on a plugin the daemon runs from (`daemon-in-use`: `--restart-daemon`). The page is answered with a
@@ -31,9 +34,15 @@ import type { Log } from './types.ts';
  *   it was opened, and not while an action runs), and after every action (a read already under way is followed by
  *   another, so the list shows what the action did).
  * - What the page is sent is picked field by field from the command line's JSON.
+ * - An app given a ZIP to upload (Doubao Work): Download the ZIP runs `prepare` when it is offered, then copies the ZIP
+ *   into the downloads folder as `<name>-<version>.zip` (replacing one of that name) and shows it in the Finder; Copy
+ *   the prompt copies, in this app's words (`prompt`), the message its guide gives to paste into the app, which has the
+ *   app's own agent install the plugin. A sign-in its install asks for (`doubao_sign_in`) is opened from the result,
+ *   here, and only when its page is Doubao's (`https://open.doubao.com/…`).
  */
 import { randomUUID } from 'node:crypto';
-import { join, sep } from 'node:path';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { basename, join, sep } from 'node:path';
 import { AGENT_CODES, DEFAULT_PROJECT_DIR, errorArgs, MAX_PROJECT_LINKS, MCP_FORMATS, mcpText, projectDirOf, type McpFormat } from './agent-contract.ts';
 import { errorLine, jsonOf, runCli } from './service.ts';
 
@@ -80,6 +89,8 @@ export interface AgentAppView {
   /** The actions offered, the first the main one (`guide`: the Steps dialog). */
   actions: string[];
   notes: AgentNote[];
+  /** What `prepare` makes for it (a folder, or a ZIP to upload), as it is now; null: nothing. */
+  prepared: { path: string; state: 'missing' | 'current' | 'outdated' | 'newer' | 'broken'; version: string | null; zip: boolean } | null;
 }
 export interface SkillView {
   path: string;
@@ -153,7 +164,8 @@ export interface AgentGuideView {
 export type AgentsSubject =
   | { kind: 'app'; id: string; title: string; action: string }
   | { kind: 'skill'; path: string; action: 'install' | 'update' | 'remove' }
-  | { kind: 'skills'; count: number; action: 'install' | 'update' };
+  | { kind: 'skills'; count: number; action: 'install' | 'update' }
+  | { kind: 'apps'; count: number; action: 'update' };
 export type ConfirmCode = 'uninstall' | 'migrate' | 'remove-legacy' | 'remove-skill' | 'replace' | 'restart' | 'approve';
 /** A question for the person; `retry`: the action ran and came back asking for it. */
 export interface AgentsConfirm {
@@ -167,9 +179,12 @@ export type AgentsBusy =
   | { kind: 'skill'; path: string; action: 'update' | 'remove' }
   /** `path`: the folder it goes into (a global folder, or a project), and as `~/…`. */
   | { kind: 'skill-install'; action: 'global' | 'project'; path: string; display: string };
-/** A queue under way: several projects (`projects`) or Update All (`update-all`), and how many are done. */
+/**
+ * A queue under way: several projects (`projects`), Update All of the skill's copies (`update-all`) or of the apps'
+ * plugins (`update-apps`), and how many are done.
+ */
 export interface AgentsQueue {
-  kind: 'projects' | 'update-all';
+  kind: 'projects' | 'update-all' | 'update-apps';
   done: number;
   total: number;
 }
@@ -190,9 +205,13 @@ export interface AgentsView {
   updatable: number;
   /** The copies of the skill older than the one carried here (the sidebar's dot, Update All). */
   skillUpdates: number;
+  /** The apps whose plugin Update All brings up to date: older, and offered `update` (a move to the new name is not). */
+  appUpdates: number;
   queue: AgentsQueue | null;
   /** The last queue's results, by id (in `results` while each is its folder's last). */
   batch: { kind: AgentsQueue['kind']; results: number[] } | null;
+  /** The ZIP each app was last given to upload, as saved in the downloads folder (Download the ZIP), by app id. */
+  zips: Record<string, string>;
 }
 /** What the page asks. */
 export type AgentsRequest =
@@ -204,20 +223,32 @@ export type AgentsRequest =
   | { act: 'skill-project'; subdir: string; links: string[] }
   | { act: 'skill'; index: number; generation: number; action: 'update' | 'remove' }
   | { act: 'skill-update-all'; generation: number }
+  /** Update every app's older plugin (`generation`: the list the person saw). */
+  | { act: 'apps-update-all'; generation: number }
   | { act: 'reveal'; what: 'app'; id: string }
   | { act: 'reveal'; what: 'skill'; index: number; generation: number }
   | { act: 'reveal'; what: 'guide'; id: string; index: number }
+  /** The ZIP last saved for the app (Download the ZIP). */
+  | { act: 'reveal'; what: 'zip'; id: string }
+  /** Download the ZIP: `prepare` when it is offered, then the ZIP copied to the downloads folder and shown. */
+  | { act: 'zip'; id: string }
   /** `node`: the entry names Node by its full path (the one the list found). */
   | { act: 'copy'; what: 'mcp'; format?: McpFormat; node?: boolean }
   | { act: 'copy'; what: 'guide'; id: string; index: number }
   | { act: 'copy'; what: 'step'; result: number; index: number }
+  /** The message to paste into the app, which has its own agent install the plugin, in this app's words. */
+  | { act: 'copy'; what: 'prompt'; id: string }
   | { act: 'link'; to: 'node' }
-  | { act: 'link'; to: 'app'; id: string };
+  | { act: 'link'; to: 'app'; id: string }
+  /** The sign-in page the app's last result asks the person to open (`doubao_sign_in`). */
+  | { act: 'link'; to: 'sign-in'; id: string };
 export type AgentsAnswer =
   | { kind: 'done'; result: AgentResultView }
   | { kind: 'confirm'; confirm: AgentsConfirm }
   | { kind: 'guide'; guide: AgentGuideView }
   | { kind: 'batch'; results: AgentResultView[] }
+  /** The ZIP saved (`path`), and how `prepare` went when it ran first. */
+  | { kind: 'saved'; id: string; path: string; result: AgentResultView | null }
   | { kind: 'cancelled' }
   | { kind: 'ok' };
 
@@ -234,6 +265,10 @@ export interface AgentAppsOptions {
   reveal?: (path: string) => boolean;
   copy?: (text: string) => boolean;
   openExternal?: (url: string) => boolean;
+  /** The folder Download the ZIP saves into (the system's downloads folder; a test's own in test mode). */
+  downloads?: () => string;
+  /** The prompt of app `id`'s guide in this app's words, running `command` (null: the guide's English). */
+  prompt?: (id: string, command: string) => string | null;
   onChange?: (view: AgentsView) => void;
   log?: Log;
   now?: () => number;
@@ -265,6 +300,26 @@ export function noteOf(value: unknown): AgentNote | null {
   return code && CODE.test(code) ? { code, args: argsOf(note.args) } : null;
 }
 const notesOf = (value: unknown) => (Array.isArray(value) ? value.slice(0, 40).map(noteOf).filter((note): note is AgentNote => note !== null) : []);
+const PREPARED_STATES = ['missing', 'current', 'outdated', 'newer', 'broken'] as const;
+
+/** The only pages a sign-in an action asks for may open. */
+const SIGN_IN_HOST = 'open.doubao.com';
+
+/**
+ * The sign-in page a `doubao_sign_in` error names, read back from its English, when it is an `https://open.doubao.com/`
+ * page (nothing else is opened); and the code the page shows.
+ */
+export function signInOf(message: string): { url: string; code: string } | null {
+  const args = errorArgs(AGENT_CODES.doubao_sign_in, message);
+  if (!args?.url || !args.code || !/^[A-Za-z0-9-]{1,40}$/.test(args.code)) return null;
+  try {
+    const url = new URL(args.url);
+    if (url.protocol !== 'https:' || url.hostname !== SIGN_IN_HOST || url.port || url.username || url.password) return null;
+    return { url: url.href, code: args.code };
+  } catch {
+    return null;
+  }
+}
 
 export function appOf(value: unknown): AgentAppView | null {
   const app = objectOf(value);
@@ -292,7 +347,16 @@ export function appOf(value: unknown): AgentAppView | null {
     },
     actions: (Array.isArray(app.actions) ? app.actions : []).filter((a): a is string => typeof a === 'string' && ACTION.test(a)).slice(0, 12),
     notes: notesOf(app.notes),
+    prepared: preparedOf(app.prepared),
   };
+}
+
+function preparedOf(value: unknown): AgentAppView['prepared'] {
+  if (!value || typeof value !== 'object') return null;
+  const prepared = objectOf(value);
+  const path = str(prepared.path);
+  const state = pick(prepared.state, PREPARED_STATES);
+  return path && state ? { path, state, version: str(prepared.version, 64), zip: prepared.zip === true } : null;
 }
 
 export function skillOf(value: unknown): SkillView | null {
@@ -388,6 +452,16 @@ export function agentsEnv(env: NodeJS.ProcessEnv, testMode: boolean): NodeJS.Pro
   };
 }
 
+/**
+ * The apps Update All brings up to date: the plugin is older than the one carried here and the app is offered `update`,
+ * as `agents update --all` does. A move to the new name (`migrate`) is asked about on its own row, and an app set up by
+ * hand (`guide`) is the person's.
+ */
+export const appUpdatable = (app: AgentAppView) => app.method !== 'guide' && app.plugin.state === 'outdated' && app.actions.includes('update');
+export function appUpdates(report: AgentsReportView | null) {
+  return (report?.apps ?? []).filter(appUpdatable).length;
+}
+
 /** The copies of the skill to update (the sidebar's dot, Update All). */
 export function skillUpdates(report: AgentsReportView | null) {
   return (report?.skills ?? []).filter(skillUpdatable).length;
@@ -433,6 +507,8 @@ export class AgentApps {
   reveal: NonNullable<AgentAppsOptions['reveal']>;
   copy: NonNullable<AgentAppsOptions['copy']>;
   openExternal: NonNullable<AgentAppsOptions['openExternal']>;
+  downloads: NonNullable<AgentAppsOptions['downloads']>;
+  prompt: NonNullable<AgentAppsOptions['prompt']>;
   onChange: NonNullable<AgentAppsOptions['onChange']>;
   log: Log;
   now: () => number;
@@ -448,6 +524,8 @@ export class AgentApps {
   lastResult: number | null = null;
   resultCount = 0;
   guides = new Map<string, AgentGuideView>();
+  /** The ZIP last saved for each app (Download the ZIP). */
+  zips = new Map<string, string>();
   /** The questions asked, waiting for the person's yes, by ticket (the newest last). */
   pending = new Map<string, { job: Job; flags: Flags; reasons: AgentsConfirm['reasons'] }>();
   /** A read asked for while one was under way: it runs once that one is done. */
@@ -456,7 +534,22 @@ export class AgentApps {
   opened = false;
   closed = false;
   abort = new AbortController();
-  constructor({ runtimeDir, profile, env = process.env, cli = runCli, pick: pickFolder = async () => null, pickMany, reveal = () => false, copy = () => false, openExternal = () => false, onChange = () => {}, log = () => {}, now = Date.now }: AgentAppsOptions) {
+  constructor({
+    runtimeDir,
+    profile,
+    env = process.env,
+    cli = runCli,
+    pick: pickFolder = async () => null,
+    pickMany,
+    reveal = () => false,
+    copy = () => false,
+    openExternal = () => false,
+    downloads = () => join(env.HOME ?? '', 'Downloads'),
+    prompt = () => null,
+    onChange = () => {},
+    log = () => {},
+    now = Date.now,
+  }: AgentAppsOptions) {
     this.runtimeDir = runtimeDir;
     this.profile = profile;
     this.env = env;
@@ -466,6 +559,8 @@ export class AgentApps {
     this.reveal = reveal;
     this.copy = copy;
     this.openExternal = openExternal;
+    this.downloads = downloads;
+    this.prompt = prompt;
     this.onChange = onChange;
     this.log = log;
     this.now = now;
@@ -482,8 +577,10 @@ export class AgentApps {
       last: this.lastResult,
       updatable: updatable(this.report),
       skillUpdates: skillUpdates(this.report),
+      appUpdates: appUpdates(this.report),
       queue: this.queue,
       batch: this.batch,
+      zips: Object.fromEntries(this.zips),
     };
   }
 
@@ -575,7 +672,7 @@ export class AgentApps {
   subject(job: Job): AgentsSubject {
     if (job.kind === 'app') return { kind: 'app', id: job.app.id, title: job.app.title, action: job.action };
     if (job.kind === 'skill') return { kind: 'skill', path: job.skill.path, action: job.action };
-    if (job.kind === 'queue') return { kind: 'skills', count: job.jobs.length, action: job.queue === 'projects' ? 'install' : 'update' };
+    if (job.kind === 'queue') return job.queue === 'update-apps' ? { kind: 'apps', count: job.jobs.length, action: 'update' } : { kind: 'skills', count: job.jobs.length, action: job.queue === 'projects' ? 'install' : 'update' };
     return { kind: 'skill', path: job.place, action: 'install' };
   }
 
@@ -639,19 +736,34 @@ export class AgentApps {
     return job.kind === 'queue' ? ['queue'] : this.keysOf(job);
   }
 
-  /** Refuses `job` while it would work on what an action under way works on (a queue runs alone among the skill's). */
+  /**
+   * Refuses `job` while it would work on what an action under way works on. One queue runs at a time; the skill's queue
+   * runs alone among the skill's actions, and the apps' holds every app it updates (the other apps' and the skill's
+   * actions still run).
+   */
   free(job: Job) {
     if (job.kind === 'queue') {
-      if (this.running.some((run) => run.skill)) throw new AgentsRefusal('busy', 'the skill has an action under way');
+      if (this.anyQueueRuns()) throw new AgentsRefusal('busy', 'several are being done already');
+      if (job.queue !== 'update-apps') {
+        if (this.running.some((run) => run.skill)) throw new AgentsRefusal('busy', 'the skill has an action under way');
+        return;
+      }
+      const keys = job.jobs.flatMap((one) => this.keysOf(one));
+      if (this.running.some((run) => run.keys.some((key) => keys.includes(key)))) throw new AgentsRefusal('busy', 'an action is under way there');
       return;
     }
-    if (job.kind !== 'app' && this.running.some((run) => run.queue)) throw new AgentsRefusal('busy', 'the skill has an action under way');
+    if (job.kind !== 'app' && this.queueRuns()) throw new AgentsRefusal('busy', 'the skill has an action under way');
     const keys = this.keysOf(job);
     if (this.running.some((run) => run.keys.some((key) => keys.includes(key)))) throw new AgentsRefusal('busy', 'an action is under way there');
   }
 
-  /** Whether a queue runs (the skill's actions wait for it). */
+  /** Whether the skill's queue runs (the skill's actions wait for it). */
   queueRuns() {
+    return this.running.some((run) => run.queue && run.skill);
+  }
+
+  /** Whether any queue runs (another waits for it). */
+  anyQueueRuns() {
     return this.running.some((run) => run.queue);
   }
 
@@ -675,8 +787,12 @@ export class AgentApps {
     return answer;
   }
 
-  /** Runs one job: its result, or the question it came back asking (then no result is kept). */
-  async runOne(job: One, flags: Flags): Promise<{ result: AgentResultView | null; again: Reason | null }> {
+  /**
+   * Runs one job: its result, or the question it came back asking (then no result is kept). In a queue (`queued`) an
+   * app that asks for approval is not asked about: the approval is bound to that app's plugin (its fingerprint), so it
+   * is kept as not done, and the person approves it on its own row.
+   */
+  async runOne(job: One, flags: Flags, queued = false): Promise<{ result: AgentResultView | null; again: Reason | null }> {
     const args = this.argsOf(job, flags);
     let out: CliResult;
     try {
@@ -687,7 +803,8 @@ export class AgentApps {
     const result = objectOf(jsonOf(out.stdout));
     const code = typeof objectOf(result.error).code === 'string' ? String(objectOf(result.error).code) : null;
     // Asked for now, though not when the list was read: the person is asked, then it runs again.
-    const again = this.retryReason(job, flags, code, result);
+    const asked = this.retryReason(job, flags, code, result);
+    const again = queued && asked?.code === 'approve' ? null : asked;
     if (again) {
       this.log(`agents: ${args.slice(1, 3).join(' ')}: ${code}`);
       return { result: null, again };
@@ -704,14 +821,16 @@ export class AgentApps {
     const again: One[] = [];
     const reasons: Reason[] = [];
     this.queue = { kind: job.queue, done: 0, total: job.jobs.length };
-    const run: Running = { busy: this.busyOf(job.jobs[0]!), keys: ['queue'], skill: true, queue: true };
+    const apps = job.queue === 'update-apps';
+    // The apps' queue holds each app it updates, so none is acted on meanwhile (the page shows the one under way).
+    const run: Running = { busy: this.busyOf(job.jobs[0]!), keys: apps ? ['queue', ...job.jobs.flatMap((one) => this.keysOf(one))] : ['queue'], skill: !apps, queue: true };
     this.running.push(run);
     try {
       for (const one of job.jobs) {
         if (this.closed) break;
         run.busy = this.busyOf(one);
         this.changed();
-        const ran = await this.runOne(one, flags);
+        const ran = await this.runOne(one, flags, true);
         if (ran.result) results.push(ran.result);
         if (ran.again) {
           again.push(one);
@@ -816,6 +935,47 @@ export class AgentApps {
     return { kind: 'guide', guide };
   }
 
+  /**
+   * Download the ZIP: `prepare` first when it is offered (a ZIP missing, older or broken), then the ZIP copied into the
+   * downloads folder as `<name>-<version>.zip`, replacing one of that name, and shown in the Finder.
+   */
+  async zip(app: AgentAppView): Promise<AgentsAnswer> {
+    if (!app.app.found || !app.prepared?.zip) throw new AgentsRefusal('not-offered', `${app.title} is given no ZIP here`);
+    let result: AgentResultView | null = null;
+    if (app.actions.includes('prepare')) {
+      const answer = await this.start({ kind: 'app', app, action: 'prepare' }, NO_FLAGS);
+      if (answer.kind !== 'done' || !answer.result.ok) return answer;
+      result = answer.result;
+      // The person asked for the ZIP, not the folder: "Saved to …" says it, and the prepare's own note (the ZIP in the
+      // home, "follow the steps") would only add a second path, in the row and in the steps they are reading.
+      if (this.results.get(`app:${app.id}`)?.id === result.id) this.results.delete(`app:${app.id}`);
+    }
+    const prepared = this.report?.apps.find((a) => a.id === app.id)?.prepared ?? null;
+    const version = prepared?.version ?? '';
+    if (!prepared?.zip || prepared.state !== 'current' || !/^[\w.+-]{1,64}$/.test(version)) throw new AgentsRefusal('no-path', 'the ZIP is not there');
+    const folder = this.downloads();
+    const saved = join(folder, `${basename(prepared.path).replace(/\.zip$/i, '')}-${version}.zip`);
+    mkdirSync(folder, { recursive: true });
+    copyFileSync(prepared.path, saved);
+    this.zips.set(app.id, saved);
+    this.log(`agents: ${app.id}: the ZIP is saved to ${saved}`);
+    this.reveal(saved);
+    this.changed();
+    return { kind: 'saved', id: app.id, path: saved, result };
+  }
+
+  /** The prompt of an app's guide (its step `guide-<id>-prompt`), in this app's words when it has them. */
+  async promptOf(app: AgentAppView): Promise<string | null> {
+    let guide = this.guides.get(app.id);
+    if (!guide) {
+      const answer = await this.guide(app);
+      guide = answer.kind === 'guide' ? answer.guide : undefined;
+    }
+    const step = guide?.steps.find((s) => s.code === `guide-${app.id}-prompt`);
+    if (!step) return null;
+    return (step.args.command ? this.prompt(app.id, step.args.command) : null) ?? step.command;
+  }
+
   guideStep(id: unknown, index: unknown) {
     const step = typeof id === 'string' && Number.isInteger(index) ? this.guides.get(id)?.steps[index as number] : undefined;
     if (!step) throw new AgentsRefusal('unknown', 'no such step');
@@ -838,6 +998,8 @@ export class AgentApps {
         if (!app.actions.includes('guide')) throw new AgentsRefusal('not-offered', `${app.title} has no steps`);
         return this.guide(app);
       }
+      case 'zip':
+        return this.zip(this.app(request.id));
       case 'confirm': {
         const pending = typeof request.ticket === 'string' ? this.pending.get(request.ticket) : undefined;
         if (!pending) throw new AgentsRefusal('no-ticket', 'nothing is waiting for that answer');
@@ -876,7 +1038,7 @@ export class AgentApps {
         const asked = request.links === undefined ? [] : Array.isArray(request.links) && request.links.length <= MAX_PROJECT_LINKS ? request.links.map(projectDirOf) : [null];
         if (!subdir || asked.some((link) => !link)) throw new AgentsRefusal('unknown', 'not a project install');
         const links = [...new Set(asked as string[])].filter((link) => link !== subdir);
-        if (this.queueRuns()) throw new AgentsRefusal('busy', 'the skill has an action under way');
+        if (this.anyQueueRuns()) throw new AgentsRefusal('busy', 'several are being done already');
         const projects = [...new Set(await this.pickFolders('project'))].slice(0, MAX_PROJECTS);
         if (!projects.length) return { kind: 'cancelled' };
         const jobs: One[] = projects.map((project) => ({ kind: 'skill-install', global: false, project, subdir, links, place: project }));
@@ -895,6 +1057,12 @@ export class AgentApps {
         if (!jobs.length) throw new AgentsRefusal('not-offered', 'no copy of the skill to update');
         return this.start({ kind: 'queue', queue: 'update-all', jobs, before: [] }, NO_FLAGS);
       }
+      case 'apps-update-all': {
+        if (request.generation !== this.generation) throw new AgentsRefusal('stale', 'the list changed since it was shown');
+        const jobs: One[] = (this.report?.apps ?? []).filter(appUpdatable).map((app) => ({ kind: 'app', app, action: 'update' }));
+        if (!jobs.length) throw new AgentsRefusal('not-offered', 'no plugin to update');
+        return this.start({ kind: 'queue', queue: 'update-apps', jobs, before: [] }, NO_FLAGS);
+      }
       case 'reveal': {
         const path =
           request.what === 'app'
@@ -903,7 +1071,9 @@ export class AgentApps {
               ? this.skill(request.index, request.generation).path
               : request.what === 'guide'
                 ? this.guideStep(request.id, request.index).path
-                : null;
+                : request.what === 'zip'
+                  ? (this.zips.get(this.app(request.id).id) ?? null)
+                  : null;
         if (!path) throw new AgentsRefusal('no-path', 'nothing to show');
         this.reveal(path);
         return { kind: 'ok' };
@@ -918,6 +1088,7 @@ export class AgentApps {
           text = mcp ? (format === 'json' && !node ? mcp.json : mcpText(format, node || mcp.command, mcp.args, process.platform === 'win32')) : null;
         }
         else if (request.what === 'guide') text = this.guideStep(request.id, request.index).command;
+        else if (request.what === 'prompt') text = await this.promptOf(this.app(request.id));
         else if (request.what === 'step') {
           const result = [...this.results.values()].find((r) => r.id === request.result);
           text = Number.isInteger(request.index) ? (result?.steps[request.index as number]?.command ?? null) : null;
@@ -929,7 +1100,12 @@ export class AgentApps {
       case 'link': {
         if (request.to === 'node') this.openExternal(NODE_DOWNLOAD);
         else if (request.to === 'app') this.openExternal(`${DOCS}/${this.app(request.id).id}`);
-        else throw new AgentsRefusal('unknown', 'not a link');
+        else if (request.to === 'sign-in') {
+          const error = this.results.get(`app:${this.app(request.id).id}`)?.error;
+          const signIn = error?.code === 'doubao_sign_in' ? signInOf(error.message) : null;
+          if (!signIn) throw new AgentsRefusal('no-path', 'no sign-in page to open');
+          this.openExternal(signIn.url);
+        } else throw new AgentsRefusal('unknown', 'not a link');
         return { kind: 'ok' };
       }
       default:

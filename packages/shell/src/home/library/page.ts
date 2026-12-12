@@ -103,7 +103,7 @@ export function daemonApi(
     update: async (id, patch) => shape(await post<ArtifactView>(LIBRARY_ROUTES.update, { id, ...patch })),
     remove: async (id) => deleteAnswer(await post<{ deleted?: string; folderKept?: string }>(LIBRARY_ROUTES.delete, { id }), id),
     restore: async (trash) => shape(await post<ArtifactView>(LIBRARY_ROUTES.restore, { id: trash })),
-    // The daemon downloads the share, or the claude.ai canvas, into a new artifact where new ones go (`artifacts.import`
+    // The daemon downloads the share, or the claude.ai artifact, into a new artifact where new ones go (`artifacts.import`
     // with a `url`); its `notes` say what the copy left out.
     importLink: async (link) => importedView(await post<ArtifactView & { notes?: unknown }>(LIBRARY_ROUTES.import, { url: link }), harness()),
     async saveThumbnail(id, version, jpeg) {

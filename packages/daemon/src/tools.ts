@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ import {
   FRAME_BACKED_CAPABILITIES,
   FRAME_STUBBED_CAPABILITIES,
   typeIdOf,
+  typeReferencePath,
   typeUrl,
   type ArtifactArgs,
   type ArtifactCommentsArgs,
@@ -405,6 +406,11 @@ export interface ToolsOptions {
   folderPathOf?: (id: string) => { id: string; path: string } | null;
   /** A new artifact was made (folders that follow its source file it or suggest it, `folder-shares.ts`). */
   created?: (record: ArtifactRecord) => void;
+  /**
+   * Where a reader opens the artifact's snapshot (`Shares.snapshotLink`): with no page of its own, its address inside a
+   * shared folder. Not given, or `null`: the share's own link.
+   */
+  snapshotLink?: (record: ArtifactRecord) => string | null;
   /** The daemon's library (home) page address, shown when `ShowArtifact` is launched with no `url` (e.g. sidebar entrypoint). */
   homeUrl?: () => string;
   /** Opens (resolves) the artifact's page, starting its type server when needed. */
@@ -460,9 +466,10 @@ export interface ToolsOptions {
    */
   replyRequest?: (id: string, threadId: string, text: string, options: { acknowledgeDuplicate?: boolean }) => string | null;
   /**
-   * `Artifact import`: downloads the artifact a link names (a copy link of a share, or a design canvas shared on
-   * claude.ai) and adds it the way an import of an artifact archive does (`import-link.ts`, the daemon's
-   * `importArchive`), in the folder and by the adoption {@link SharedImport} gives. Not given: `import` is unsupported.
+   * `Artifact import`: downloads the artifact a link names (a copy link of a share, or a design canvas, a slide deck, a
+   * design system or a page shared on claude.ai) and adds it the way an import of an artifact archive does
+   * (`import-link.ts`, the daemon's `importArchive`), in the folder and by the adoption {@link SharedImport} gives. Not
+   * given: `import` is unsupported.
    */
   importShared?: (source: string, how: SharedImport) => Promise<SharedImported>;
 }
@@ -569,6 +576,18 @@ function contentTitle(files: WorkspaceDirectory, titleFrom: string | null): stri
     return titleInFile(parsed.file, readFileSync(files.resolve(parsed.file), 'utf8'), parsed.pointer)?.slice(0, 200);
   } catch {
     return undefined;
+  }
+}
+
+/** The files of a type's `reference/` folder (`reference/<name>`, sorted, one level); empty when it has none. */
+export function typeReferenceFiles(dir: string): string[] {
+  try {
+    return readdirSync(join(dir, 'reference'), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+      .map((entry) => `reference/${entry.name}`)
+      .sort();
+  } catch {
+    return [];
   }
 }
 
@@ -708,12 +727,14 @@ export class Tools {
       case 'delete': {
         const record = this.o.store.require(args.url);
         this.allow(caller, 'remove', 'Artifact delete');
+        // Where it is read, found while the record is still there (a shared folder's address is found through it).
+        const link = record.share ? (this.o.snapshotLink?.(record) ?? record.share.url) : null;
         this.o.store.remove(record.id);
         // A share to the web is the person's: an agent's delete never stops it, and says that it stays live.
         const shared = record.share
-          ? ` It is still shared to the web at ${record.share.url}: anyone with that link can still open it. Tell the person; only they can stop it (on the share service's page for their shares, ${webShareAccountUrl(record.share.endpoint)}).`
+          ? ` It is still shared to the web at ${link}: anyone with that link can still open it. Tell the person; only they can stop it (on the share service's page for their shares, ${webShareAccountUrl(record.share.endpoint)}).`
           : '';
-        return { deleted: artifactUrl(record.id), note: `The record is gone; the folder ${record.root} stays.${shared}`, ...(record.share ? { web_share: record.share.url } : {}) };
+        return { deleted: artifactUrl(record.id), note: `The record is gone; the folder ${record.root} stays.${shared}`, ...(link ? { web_share: link } : {}) };
       }
       default:
         throw new OpenArtifactsError('invalid_argument', `Unknown action ${String(action)}.`);
@@ -1100,6 +1121,9 @@ export class Tools {
       restricted
         ? `${type.scope === 'installed' ? 'This type was installed from a package' : 'This type is in a project folder the person has not trusted yet'} (its folder is ${type.dir}). Do not run any of its files, its scripts included, with node or a shell: its page runs in the browser, and its actions run with Artifact call.`
         : `The instructions below were written for the type's own script. Its folder is ${type.dir}: "scripts/..." means ${join(type.dir, 'scripts')}/....`,
+      typeReferenceFiles(type.dir).length
+        ? `- The instructions below are the part every artifact needs. A reference/<file> they name is in ${join(type.dir, 'reference')}: read one when you reach the work it is for, with your file tool or Artifact {action: "read", type_url: "${typeUrl(type.id)}", path: "reference/<file>"}.`
+        : null,
       actions?.length ? "- The type's actions, run with Artifact call:" : null,
       ...(actions ?? []).map((a) => `  - ${a.name}: ${a.title} — Artifact {action: "call", url, name: "${a.name}"${argsShape(a.schema)}} (${a.effect ?? 'write'})`),
       !actions && declares
@@ -1479,7 +1503,7 @@ export class Tools {
 
   private async read(args: ArtifactArgs, caller: SessionRef): Promise<ToolCallResult> {
     if (!args.url) {
-      if (args.type_url) return this.readType(args.type_url, caller);
+      if (args.type_url) return args.path === undefined ? this.readType(args.type_url, caller) : this.readTypeFile(args.type_url, args.path, caller);
       throw new OpenArtifactsError('invalid_argument', 'read needs url (an artifact) or type_url (a type).');
     }
     const record = this.o.store.require(args.url);
@@ -1538,6 +1562,42 @@ export class Tools {
       instructions: skillBody(type) ?? `(The type ${type.id} has no SKILL.md: ${type.description})`,
       ...(actions ? { actions } : {}),
       next: `Create one with Artifact {action: "publish", type_url: "${typeUrl(type.id)}", title}; its result repeats these instructions with the artifact's root.`,
+    };
+  }
+
+  /**
+   * One file of a type's `reference/` folder (`read {type_url, path}`): what its instructions tell the agent to read
+   * for one kind of work. Only that folder is read, and only text: the type's scripts and page are not instructions.
+   */
+  private readTypeFile(url: string, path: unknown, caller: SessionRef): ToolCallResult {
+    const typeId = typeIdOf(url);
+    if (!typeId) throw new OpenArtifactsError('invalid_argument', 'type_url: open-artifacts://type/<id>.');
+    const type = this.o.types.get(typeId, caller.workspace);
+    if (!type) throw new OpenArtifactsError('type_missing', `No type ${typeId} is installed.`, { fix: 'Artifact {action: "quickstart", intent} lists the installed types.' });
+    const rel = typeReferencePath(path);
+    if (!rel) {
+      throw new OpenArtifactsError('invalid_argument', `read with type_url takes a path under the type's reference folder (reference/<file>), not ${JSON.stringify(path)}.`, {
+        fix: "Give the path as the type's instructions name it, such as reference/format.md.",
+      });
+    }
+    const file = inside(type.dir, rel);
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      const names = typeReferenceFiles(type.dir);
+      throw new OpenArtifactsError('not_found', `The type ${type.id} has no ${rel}.`, {
+        fix: names.length ? `Its reference files: ${names.join(', ')}.` : 'It has no reference files.',
+      });
+    }
+    // A link out of the type's folder (a package's, or an untrusted project's) is not its reference.
+    if (!inFolder(realpathSync(file), realpathSync(type.dir))) throw new OpenArtifactsError('bad_path', `${rel} leaves the type's folder.`);
+    const buffer = readFileSync(file);
+    if (buffer.subarray(0, 8000).includes(0)) throw new OpenArtifactsError('unsupported', `${rel} is a binary file: only a type's text references are read here.`);
+    const text = buffer.toString('utf8');
+    return {
+      type_url: typeUrl(type.id),
+      path: rel,
+      bytes: buffer.byteLength,
+      content: text.length > MAX_READ ? `${text.slice(0, MAX_READ)}\n...(cut at ${MAX_READ} characters)` : text,
+      ...this.noticeFields(type),
     };
   }
 
@@ -1760,14 +1820,14 @@ export class Tools {
 
   /**
    * `import {source, folder?, location?, open?}`: a local copy of an artifact shared to the web, from its copy link or
-   * its share page link, or of a design canvas shared on claude.ai, from its link. The daemon downloads and checks
-   * every file and adds the copy the way an import of an artifact archive does; the new artifact is the caller's, in
-   * the folder {@link place} chooses from the title (or `folder`, which must not exist yet), and opens at once unless
-   * `open: "never"`.
+   * its share page link, or of a design canvas, a slide deck, a design system or a page shared on claude.ai, from its
+   * link. The daemon downloads and checks every file and adds the copy the way an import of an artifact archive does;
+   * the new artifact is the caller's, in the folder {@link place} chooses from the title (or `folder`, which must not
+   * exist yet), and opens at once unless `open: "never"`.
    */
   private async importShared(args: ArtifactArgs, caller: SessionRef): Promise<ToolCallResult> {
     const source = typeof args.source === 'string' ? args.source.trim() : '';
-    if (!source) throw new OpenArtifactsError('invalid_argument', 'import takes source: the copy link of an artifact shared to the web, or the link of a design canvas shared on claude.ai.', { fix: IMPORT_LINK_FIX });
+    if (!source) throw new OpenArtifactsError('invalid_argument', 'import takes source: the copy link of an artifact shared to the web, or the link of a design canvas, a slide deck, a design system or a page shared on claude.ai.', { fix: IMPORT_LINK_FIX });
     importLinkOf(source);
     if (args.open !== undefined && args.open !== 'now' && args.open !== 'never') {
       throw new OpenArtifactsError('invalid_argument', 'open: "now" (the default: the copy opens once it is made) or "never".');

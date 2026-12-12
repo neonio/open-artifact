@@ -225,6 +225,23 @@ high-level guidance only. If you can't read the source, stop and say
 so rather than inventing from memory. (And the shared
 copyrighted-designs rule governs whether to recreate at all.)
 
+## With a Gemini model
+
+Read this BEFORE you design, when you are running on a Gemini model. In it, "this section" is Designing well, in
+`SKILL.md` and in this file; Creating and its steps are in `SKILL.md`.
+
+- Running on a Gemini model (in Antigravity or elsewhere)? Google's `gemini-frontend-design` skill pairs well with
+  this one for the look: visual direction, color, type, layout, motion. It is not shipped here. Loaded in your
+  session: read it with this section and design by both; where the two differ on how an artboard is written, how an
+  image gets in (an image you generate is an upload, Creating step 3) or on checking (skip any render or screenshot
+  step it asks for: Creating's NEVER VERIFY rule), these pages win. Not loaded: BEFORE you design (a new canvas, or
+  a change to the look), say once per conversation, in a line, that it is recommended with Gemini models and that
+  installing it first gives a better result, with its link:
+  https://github.com/google-gemini/demolab/blob/main/skills/gemini-frontend-design/SKILL.md. Asking Creating step
+  1's round anyway? Make it one of its questions (install it first, or go on without it). No round, or it is over:
+  say the line and build by this section; never wait on it, and don't repeat it at hand-over. Never fetch or
+  install it yourself unless the person asks. Not a Gemini model: nothing to do or say.
+
 ## Content and design rules shared by every artifact type
 
 These rules are about the CONTENT authored into the artifact — the

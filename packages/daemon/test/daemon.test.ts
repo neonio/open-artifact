@@ -208,6 +208,29 @@ test('Artifact quickstart and publish make a design artifact from the built-in r
   assert.deepEqual(record.owner, { harness: 'dsh', session: 'mcp-1', workspace });
   assert.match(String(made.instructions), /# This artifact/);
   assert.ok(String(made.instructions).length > 500, 'carries the SKILL.md body');
+  // The instructions are the part every artifact needs: the rest is the type's reference files, read one at a time.
+  assert.match(String(made.instructions), /A reference\/<file> they name is in .*reference: read one when you reach the work it is for, with your file tool or Artifact \{action: "read", type_url: "open-artifacts:\/\/type\/design", path: "reference\/<file>"\}/);
+  const reference = await call({ action: 'read', type_url: types[0]!.type_url, path: 'reference/craft.md' });
+  assert.equal(reference.path, 'reference/craft.md');
+  assert.equal(reference.type_url, 'open-artifacts://type/design');
+  assert.equal(reference.content, readFileSync(join(daemon.types.get('design')!.dir, 'reference', 'craft.md'), 'utf8'));
+  assert.equal(reference.instructions, undefined, 'a reference file, not the instructions again');
+  // Only the reference folder is read this way, and a name the type does not have lists the ones it has.
+  const refused = async (path: string): Promise<{ code?: string; error?: string; fix?: string }> => {
+    const response = await mcp(
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'Artifact', arguments: { action: 'read', type_url: types[0]!.type_url, path } } },
+      { 'X-Open-Artifacts-Harness': 'dsh', 'X-Open-Artifacts-Session': 'mcp-1', 'X-Open-Artifacts-Workspace': encodeURIComponent(workspace) },
+    );
+    const body = (await response.json()) as { result: { content: Array<{ text: string }>; isError: boolean } };
+    assert.equal(body.result.isError, true, path);
+    return JSON.parse(body.result.content[0]!.text) as { code?: string; error?: string; fix?: string };
+  };
+  for (const path of ['SKILL.md', 'scripts/cli.mjs', 'reference/../SKILL.md', '/etc/hosts', 'reference']) {
+    assert.match(JSON.stringify(await refused(path)), /invalid_argument/, path);
+  }
+  const missing = await refused('reference/no-such-file.md');
+  assert.match(JSON.stringify(missing), /not_found/);
+  assert.match(JSON.stringify(missing), /reference\/craft\.md/, 'names the files it has');
 });
 
 test('hook: take false registers the session and leaves the messages for the next hook (Copilot\'s prompt)', async () => {

@@ -46,9 +46,10 @@ and how to check it.
 | 3. Pages in your UI | An `open` callback and an embedding | The page beside the chat | As above, plus **Ask** starts or opens your sessions |
 | 4. The library | Cards or a list from artifact events | Cards under messages, or your own artifact list | As above |
 
-The shipped integrations sit at these levels: Claude Code, Codex, Cursor, Copilot, Antigravity, Grok Build, ZCode
-and Devin are level 1 with hooks; DeepSeek Harness (`plugins/dsh`), Pi (`plugins/pi`) and OMP (`plugins/omp`) are full adapters on the kit;
-Hermes Agent (`plugins/hermes`) is a full adapter in Python over `open-artifacts harness --stdio`.
+The shipped integrations sit at these levels: Claude Code, Codex, Cursor, Copilot, Antigravity, Grok Build, ZCode,
+Devin, WorkBuddy, Kimi Work and MiniMax Code are level 1 with hooks; DeepSeek Harness (`plugins/dsh`), Pi (`plugins/pi`) and OMP (`plugins/omp`) are full adapters on the kit;
+Hermes Agent (`plugins/hermes`) is a full adapter in Python over `open-artifacts harness --stdio`; Doubao Work
+(`plugins/doubao`) is level 0, a skill whose launcher runs the command line.
 [`plugins/README.md`](../plugins/README.md) lists them.
 
 ## Level 0: the skill and the command line
@@ -75,6 +76,14 @@ open-artifacts comments '{"action":"wait"}'
 `open-artifacts` is the `@openartifactsai/cli` package, or `node <plugin>/skills/open-artifacts/scripts/open-artifacts.mjs`
 inside a plugin. It starts the daemon when none runs.
 
+An app whose plugins can carry only a skill, under a size limit the runtime does not fit in, can ship a light skill, as
+Doubao Work's plugin does (`plugins/doubao`): the SKILL.md rendered for its harness and `scripts/open-artifacts.mjs`, a
+launcher of about 90 KB that runs the newest runtime on the computer at least as new as the skill, downloads exactly
+that version of `@openartifactsai/cli` the first time ([Runtime and updates](integrating/runtime.md#a-launcher-that-downloads-its-runtime)),
+and runs it with `OPEN_ARTIFACTS_HARNESS=<your harness>` and `OPEN_ARTIFACTS_PLUGIN_DIR=<the skill folder>`. Its profile
+says `entry: "cli"` ([profile reference](spec/profile.md)). The command line never takes a plugin's or a skill's own
+folder for the workspace: run from there, what it makes goes to the person's Open Artifacts folder.
+
 - **What the person sees:** the agent replies with the artifact's `view_url`; they open it in a browser.
 - **How comments come back:** in the `messages` of the agent's next tool result, or while it runs `open-artifacts wait`.
 - **Check:** `open-artifacts doctor` says the home, the daemon, the runtime and the installed types are fine.
@@ -94,11 +103,26 @@ The session id comes from your profile's `sessionEnv`. When your app's variable 
 person's own commands included (Orca's `ORCA_PANE_KEY`), it cannot be a `sessionEnv`, which marks a command as an
 agent's; name it on the command line instead: `mcp --harness my-agent --session-env MY_PANE_ID`.
 
+When your app starts one MCP server for all its sessions, in a folder that is none of theirs (MiniMax Code starts it in
+the home folder), run the bridge with `--no-workspace` (or `OPEN_ARTIFACTS_NO_WORKSPACE=1`): it names no workspace,
+and each call goes to the session your hooks registered (by process ancestry, else the session of your harness seen
+last) and into that session's folder. Named as the workspace, that folder would match no session, and artifacts would
+land in it.
+
+A plugin that cannot carry the runtime but does take an MCP server and hooks can run both through the light launcher
+of level 0, as MiniMax Code's does (`plugins/minimax`: the skill as it is, `scripts/open-artifacts.mjs` bundled from
+`packages/daemon/src/light-launcher.ts`). The launcher never downloads for a `hook`, since an app gives a hook only
+seconds: with no runtime on the computer the hook does nothing, and the MCP server's first start downloads it.
+
 Comments reach an MCP-only agent in the `messages` of its next tool result. If your app has hooks, run
 `open-artifacts hook <event> --harness my-agent` from them and comments arrive at session start, with the person's next
 message, and at the end of a turn. The hook reads your app's hook input on stdin and answers in your app's format; the
-profile's `hookDialect` says which (`claude-code`, `cursor`, `copilot`, `antigravity`, `grok`, or a mapping of your own,
+profile's `hookDialect` says which (`claude-code`, `cursor`, `copilot`, `antigravity`, `grok`, `kimi`, or a mapping of your own,
 [profile reference](spec/profile.md)).
+
+If your app's MCP client takes Claude Code's channel notices (`notifications/claude/channel`) and starts a turn on one,
+run the bridge with `--channel`: when comments wait for the session, it sends a one-line notice that names the artifact
+(never the comments' text), and the agent reads them with `ArtifactComments`. So an idle session wakes with no `nudge`.
 
 Without hooks, an MCP client can have comments pushed to it as they are sent (Beta): run the bridge with `--events`
 and speak MCP revision `2026-07-28` with the Events extension, and they arrive as `artifact.feedback` events

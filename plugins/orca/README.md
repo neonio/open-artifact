@@ -20,8 +20,9 @@ It needs **Orca 1.4.276 or later**, **Node.js 22.18+**, and Open Artifacts itsel
 sidebar). The plugin is read from Orca's `~/Library/Application Support/orca/plugins/plugins.lock.json`, so on macOS
 only. `open-artifacts agents install orca` (Desktop: **Install**) runs the command line inside the app,
 `Orca.app/Contents/Resources/bin/orca plugin install openartifactsai/open-artifacts-orca@v<version>`, pinned to the
-release of that Open Artifacts's version, while Orca is running (otherwise it stops and says to open Orca). The first
-install stops before anything is written, with what the plugin asks for (below) and a fingerprint: approve it with
+release of that Open Artifacts's version. That command line only hands the request to the running Orca, so a closed
+Orca is opened first, in the background (the app you are using stays in front); only if it cannot be opened does the
+action stop and say to open Orca. The first install stops before anything is written, with what the plugin asks for (below) and a fingerprint: approve it with
 `open-artifacts agents install orca --approve <fingerprint>` (Desktop asks you). After Open Artifacts is updated,
 `agents update orca` (Desktop: **Update**) installs the newer release the same way, and keeps your approval when it
 asks for nothing new; `agents uninstall orca` runs `orca plugin uninstall`. A plugin of the same name from another
@@ -62,7 +63,8 @@ name and command to `open-artifacts` (the old command works for as long as `@ope
   agent's own hooks hand them over on its next turn. When that agent is **done** (not working, not asking a question,
   not waiting for permission), the plugin types one fixed line into its terminal and presses Enter, so the turn starts
   now. The line is the **Wake line** setting, never text from the page; nothing is typed while the agent works, asks
-  or waits. Claude Code is left to its own plugin, whose monitor already starts that turn.
+  or waits. Claude Code is left to its own plugin, whose monitor starts that turn once the session has used the
+  `/open-artifacts` skill; a Claude Code session that never did gets the comments with its next turn.
 - **Sidebar panel.** The artifacts of the workspace in front (it follows when another comes to the front), newest first, with the ones whose messages are waiting
   marked. Open one in Orca or in the system browser, or ask its idle agent to read them. When the daemon is not
   running, the panel starts it. For a workspace on another computer it says so instead (see

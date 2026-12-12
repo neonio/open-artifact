@@ -108,6 +108,35 @@ export async function typeInto(page, element, text) {
 }
 
 /**
+ * A pinch at (x, y) as Safari reports it: `gesturestart`, `gesturechange` with the scale going to `to` (2: the
+ * fingers end twice as far apart), and `gestureend`, on the element there. `touches`: two touch points 100 px apart
+ * spreading with it, as on an iPad (each step's gesture event before its touch move); turn touch emulation on first.
+ * `wheel`: a Ctrl+wheel event in each step, as some pinches bring. The gesture events are made in the page (there is
+ * no Safari here). Whether every gesture event was taken (`preventDefault`).
+ */
+export async function safariPinch(page, x, y, { to = 2, touches = false, wheel = false } = {}) {
+  const gesture = (type, scale) => page.evaluate(`(() => {
+    const event = new Event('${type}', { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { scale: { value: ${scale} }, rotation: { value: 0 }, clientX: { value: ${x} }, clientY: { value: ${y} } });
+    document.elementFromPoint(${x}, ${y}).dispatchEvent(event);
+    return event.defaultPrevented;
+  })()`);
+  const points = width => [{ x: x - width / 2, y, id: 1 }, { x: x + width / 2, y, id: 2 }];
+  if (touches) await page.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(100) });
+  const taken = [await gesture('gesturestart', 1)];
+  for (let step = 1; step <= 10; step++) {
+    const scale = 1 + ((to - 1) * step) / 10;
+    taken.push(await gesture('gesturechange', scale));
+    if (touches) await page.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(100 * scale) });
+    if (wheel) await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: -10, modifiers: 2 });
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+  taken.push(await gesture('gestureend', to));
+  if (touches) await page.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  return taken.every(Boolean);
+}
+
+/**
  * Call in a `describe`: after each case in it, any page (any browser's, open or closed by then) whose editor crashed
  * while the case ran fails that case, whether or not the case looked at `problems` (browser.mjs's findCrash says what
  * counts).

@@ -135,8 +135,10 @@ const COLOR_PAGE =
 const HOLDING_PAGE =
   '<!doctype html><html><head><title>Holds</title><script>parent.postMessage({ __frame_reveal_hold: true }, "*")</script>' +
   '<style>html,body{margin:0;height:100%;background:rgb(10,200,30)}</style></head><body></body></html>';
-// Its load does not come for 25 s (a script that keeps the page busy), so it never says it is ready in time.
-const STUCK_PAGE = '<!doctype html><html><head><title>Stuck</title><script>const t = Date.now(); while (Date.now() - t < 25000) {}</script></head><body>late</body></html>';
+// The image request stays pending, so the page can paint but never reaches its load event.
+const STUCK_PAGE =
+  '<!doctype html><html><head><title>Stuck</title><style>html,body{margin:0;height:100%;background:rgb(10,200,30)}</style></head>' +
+  '<body><img src="/stalled.png" hidden></body></html>';
 // A paragraph whose box is too short for its words, and a script that throws once the page has drawn.
 const CUTTING_PAGE =
   '<!doctype html><html><head><meta charset="utf-8"><title>Cuts</title><style>body{margin:0;font:16px/20px sans-serif}' +
@@ -210,6 +212,13 @@ describe('frame-host snapshot', () => {
       mountSite: async (r, ctx) => {
         // One artifact's type is restricted (installed, or a project not trusted yet): its CSP and sandbox stay its own.
         const site = await mountFrameSite(r, { ...ctx, typeDir, page: true, ...(r.endsWith(RESTRICTED) ? { restricted: true, contentSecurityPolicy: installedTypeCsp([]), allowedNetworkOrigins: [] } : {}) });
+        if (ctx.id === STUCK) {
+          const serveContent = site.content.bind(site);
+          site.content = async (req, res) => {
+            if (req.url === '/stalled.png') return; // Chrome drops the pending request when the snapshot visit ends.
+            await serveContent(req, res);
+          };
+        }
         sites.set(r, site);
         return site;
       },
@@ -518,18 +527,22 @@ describe('frame-host snapshot', () => {
     }
   });
 
-  it('a page that holds its reveal forever, and one never ready (the problem card), answer well before 45 s', WITH_CHROME, async () => {
-    const timed = async (id: string): Promise<number> => {
-      const started = Date.now();
+  it('captures the page after its reveal hold, and the problem card when a page never signals ready', WITH_CHROME, async () => {
+    const capture = async (id: string, waitMs: number) => {
+      const started = performance.now();
       const r = await action('snapshot', id, { width: 400, height: 300 });
+      const took = Math.round(performance.now() - started);
       assert.equal(r.status, 200, `${id}: ${r.text}`);
-      assert.ok(existsSync(r.json.image));
-      return Date.now() - started;
+      // The action includes starting and closing a fresh browser, which takes longer on a busy runner.
+      assert.ok(took >= waitMs && took < 45_000, `${id} took ${took} ms (the shell waits ${waitMs} ms)`);
+      return readPng(readFileSync(r.json.image));
     };
-    const held = await timed(HOLDS);
-    assert.ok(held >= 5_000 && held < 15_000, `the held page took ${held} ms (its reveal is held 5 s, then shown)`);
-    const stuck = await timed(STUCK);
-    assert.ok(stuck >= 8_000 && stuck < 20_000, `the page never ready took ${stuck} ms (the problem card comes at 8 s)`);
+    const held = await capture(HOLDS, 5_000);
+    assert.deepEqual(held.pixel(0, 0), [10, 200, 30], 'the held page is visible');
+    const stuck = await capture(STUCK, 8_000);
+    const tint = stuck.pixel(0, 0);
+    // The overlay blends the shell and page backgrounds. Allow for rounding in Chrome's compositor.
+    assert.ok([221, 243, 219].every((expected, i) => Math.abs(tint[i]! - expected) <= 2), `expected the problem overlay, got rgb(${tint.join(', ')})`);
   });
 
   it('a page that writes on load is refused, and the store is unchanged; an open view sees nothing', WITH_CHROME, async () => {

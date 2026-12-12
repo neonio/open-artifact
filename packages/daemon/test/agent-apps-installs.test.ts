@@ -14,6 +14,7 @@ import { agentText } from '../src/agent-apps/contract.ts';
 import type { AgentsContext, ExecResult } from '../src/agent-apps/context.ts';
 import { inspect, runAgentAction, updateAllAgents } from '../src/agent-apps/engine.ts';
 import { readLedger } from '../src/agent-apps/ledger.ts';
+import { orcaReachable } from '../src/agent-apps/drivers/orca.ts';
 import { driverOf } from '../src/agent-apps/registry.ts';
 import type { Call, World } from './agent-apps-helpers.ts';
 
@@ -412,29 +413,28 @@ test('dsh: a dsh on PATH that links to the app’s own (as /usr/local/bin/dsh do
 const orcaDir = (w: World): string => join(w.userHome, 'Library', 'Application Support', 'orca');
 const orcaRunning = (w: World): void => writeJsonAt(join(orcaDir(w), 'orca-runtime.json'), { pid: 1 });
 
-test('orca: not running is app_not_running; the first install asks for approval; --approve installs it; an update keeps it', async () => {
+test('orca: not running, it is opened in the background first; the first install asks for approval; --approve installs it; an update keeps it', async () => {
   const w = world();
   const ctx = onMac(w, 'Orca.app', ORCA_CLI);
   assert.deepEqual((await statusOf(ctx, 'orca')).actions, ['install', 'guide']);
-  const closed = await runAgentAction(ctx, 'orca', 'install');
-  assert.equal(closed.error?.code, 'app_not_running');
-  assert.equal(closed.error?.message, 'Orca is not running: open it, then run again.');
-
-  orcaRunning(w);
-  w.calls.length = 0;
   const asked = await runAgentAction(ctx, 'orca', 'install');
   assert.equal(asked.ok, false);
   assert.equal(asked.error?.code, 'needs_approval');
   const fingerprint = /--approve (\S+?)\.$/.exec(asked.error!.message)?.[1];
   assert.ok(fingerprint, asked.error!.message);
   assert.equal(asked.error?.message, `Orca asks you to approve what the plugin may do (trusted-worker: agent:read, workspace:read): run again with --approve ${fingerprint}.`);
-  assert.deepEqual(argv(w.calls), ['orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json']);
+  // Asking whether Orca runs is not a step; opening it is.
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca open --json', 'orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json']);
+  assert.deepEqual(labels(asked), ['step-app-open', 'step-plugin-install']);
+  assert.deepEqual(asked.steps.map((step) => step.code), [0, 3]);
   assert.equal(asked.app?.plugin.state, 'absent');
 
+  // Running now: nothing opens it again.
   w.calls.length = 0;
   const approved = await runAgentAction(ctx, 'orca', 'install', { approve: fingerprint });
   assert.equal(approved.ok, true, JSON.stringify(approved.error));
-  assert.deepEqual(argv(w.calls), [`orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${fingerprint}`]);
+  assert.deepEqual(argv(w.calls), ['orca status --json', `orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${fingerprint}`]);
+  assert.deepEqual(labels(approved), ['step-plugin-install']);
   assert.equal(approved.app?.plugin.state, 'current');
   assert.equal(approved.app?.plugin.source, 'git');
   assert.deepEqual(approved.next, []);
@@ -443,14 +443,60 @@ test('orca: not running is app_not_running; the first install asks for approval;
   const later = onMac(w, 'Orca.app', ORCA_CLI, w.withVersion('0.26.0'));
   const updated = await runAgentAction(later, 'orca', 'update');
   assert.equal(updated.ok, true, JSON.stringify(updated.error));
-  assert.deepEqual(argv(w.calls), ['orca plugin install openartifactsai/open-artifacts-orca@v0.26.0 --json']);
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca plugin install openartifactsai/open-artifacts-orca@v0.26.0 --json']);
   assert.equal(updated.app?.plugin.version, '0.26.0');
 
+  // Closed again: an update opens it too, and so does an uninstall.
+  rmSync(join(orcaDir(w), 'orca-runtime.json'));
+  w.calls.length = 0;
+  const reopened = await runAgentAction(onMac(w, 'Orca.app', ORCA_CLI, w.withVersion('0.27.0')), 'orca', 'update');
+  assert.equal(reopened.ok, true, JSON.stringify(reopened.error));
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca open --json', 'orca plugin install openartifactsai/open-artifacts-orca@v0.27.0 --json']);
+  assert.deepEqual(labels(reopened), ['step-app-open', 'step-plugin-update']);
+
+  rmSync(join(orcaDir(w), 'orca-runtime.json'));
   w.calls.length = 0;
   const removed = await runAgentAction(later, 'orca', 'uninstall');
   assert.equal(removed.ok, true, JSON.stringify(removed.error));
-  assert.deepEqual(argv(w.calls), ['orca plugin uninstall openartifactsai.open-artifacts --json']);
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca open --json', 'orca plugin uninstall openartifactsai.open-artifacts --json']);
   assert.equal(removed.app?.plugin.state, 'absent');
+});
+
+test('orca: when it cannot be opened, or its status cannot be read, the install says it is not running', async () => {
+  const w = world();
+  const ctx = onMac(w, 'Orca.app', ORCA_CLI);
+  mkdirSync(orcaDir(w), { recursive: true });
+  writeFileSync(join(orcaDir(w), 'fake-open-fails'), '');
+  const closed = await runAgentAction(ctx, 'orca', 'install');
+  assert.equal(closed.ok, false);
+  assert.equal(closed.error?.code, 'app_not_running');
+  assert.equal(closed.error?.message, 'Orca is not running: open it, then run again.');
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca open --json', 'orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json']);
+  // The step that failed first, which the page shows, is the open.
+  assert.deepEqual(labels(closed), ['step-app-open', 'step-plugin-install']);
+  assert.deepEqual(closed.steps.map((step) => step.code), [1, 1]);
+  assert.match(closed.steps[0]!.tail, /runtime_open_timeout/);
+
+  // An Orca whose status says nothing to read (too old, or failing): nothing is opened, as before.
+  const old = world();
+  const quiet = failing(onMac(old, 'Orca.app', ORCA_CLI), (args) => args[0] === 'status', { code: 1, stdout: '', stderr: 'unknown command status' });
+  const unknown = await runAgentAction(quiet, 'orca', 'install');
+  assert.equal(unknown.error?.code, 'app_not_running');
+  assert.deepEqual(labels(unknown), ['step-plugin-install']);
+});
+
+test('orca: what its status command says, read as Orca prints it', () => {
+  const said = (stdout: string, code = 0): boolean | null => orcaReachable({ code, stdout, stderr: '' });
+  // As Orca 1.4 printed it while it was closed.
+  const closed = { id: 'local-status', ok: true, result: { target: { kind: 'local' }, app: { running: false, pid: null }, runtime: { state: 'not_running', reachable: false, runtimeId: null }, graph: { state: 'not_running' } }, _meta: { runtimeId: 'none' } };
+  assert.equal(said(JSON.stringify(closed, null, 2)), false);
+  assert.equal(said(JSON.stringify({ ...closed, result: { ...closed.result, runtime: { state: 'ready', reachable: true, runtimeId: 'r1' } } })), true);
+  assert.equal(said(`warning: something first\n${JSON.stringify(closed)}`), false);
+  assert.equal(said(JSON.stringify(closed), 1), null);
+  assert.equal(said(JSON.stringify({ ok: false, error: { code: 'runtime_unavailable' } })), null);
+  assert.equal(said(JSON.stringify({ ok: true, result: {} })), null);
+  assert.equal(said('not json {'), null);
+  assert.equal(said(''), null);
 });
 
 test('orca: another repository’s plugin needs --replace and goes only once ours is in; the old name after the new one', async () => {
@@ -469,12 +515,12 @@ test('orca: another repository’s plugin needs --replace and goes only once our
   // Approval still to give: the fork stays.
   const asked = await runAgentAction(ctx, 'orca', 'repair', { replace: true });
   assert.equal(asked.error?.code, 'needs_approval');
-  assert.deepEqual(argv(w.calls), ['orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json']);
+  assert.deepEqual(argv(w.calls), ['orca status --json', 'orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json']);
   const fingerprint = /--approve (\S+?)\.$/.exec(asked.error!.message)![1]!;
   w.calls.length = 0;
   const replaced = await runAgentAction(ctx, 'orca', 'repair', { replace: true, approve: fingerprint });
   assert.equal(replaced.ok, true, JSON.stringify(replaced.error));
-  assert.deepEqual(argv(w.calls), [`orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${fingerprint}`, 'orca plugin uninstall fork.open-artifacts --json']);
+  assert.deepEqual(argv(w.calls), ['orca status --json', `orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${fingerprint}`, 'orca plugin uninstall fork.open-artifacts --json']);
 
   const legacy = world();
   legacy.plant('orca/legacy');
@@ -487,7 +533,8 @@ test('orca: another repository’s plugin needs --replace and goes only once our
   legacy.calls.length = 0;
   const migrated = await runAgentAction(old, 'orca', 'migrate', { approve: print });
   assert.equal(migrated.ok, true, JSON.stringify(migrated.error));
-  assert.deepEqual(argv(legacy.calls), [`orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${print}`, 'orca plugin uninstall someone.open-artifact --json']);
+  // Asked once for the whole migration.
+  assert.deepEqual(argv(legacy.calls), ['orca status --json', `orca plugin install openartifactsai/open-artifacts-orca@v0.25.0 --json --approve ${print}`, 'orca plugin uninstall someone.open-artifact --json']);
   assert.equal(migrated.app?.plugin.legacy, null);
 });
 

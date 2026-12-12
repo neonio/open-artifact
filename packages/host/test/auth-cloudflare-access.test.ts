@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, test } from 'node:test';
-import { ACCESS_JWT_HEADER, accessCertsUrl, accessLogoutUrl, cloudflareAccessProvider } from '../src/core/auth/cloudflare-access.ts';
+import { ACCESS_JWT_HEADER, ACCESS_REFUSAL_LOG_MS, accessCertsUrl, accessLogoutUrl, cloudflareAccessProvider } from '../src/core/auth/cloudflare-access.ts';
 import { parseConfig, ConfigError } from '../src/core/config.ts';
 import { base64urlEncode } from '../src/core/crypto.ts';
-import { makeHost, setCookies, type TestHost } from './auth-fixture.ts';
+import { makeHost, onWorkers, setCookies, type TestHost } from './auth-fixture.ts';
 
 const TEAM = 'https://acme.cloudflareaccess.com';
 const AUD = 'aud-of-the-open-artifacts-app';
@@ -67,7 +67,8 @@ async function me(headers: Record<string, string> = {}, cookies?: Record<string,
 before(async () => {
   [rsa, ec, impostor, rotated] = await Promise.all([newKey('k1', 'RS256'), newKey('k2', 'ES256'), newKey('k1', 'RS256'), newKey('k3', 'RS256')]);
   published = [rsa, ec];
-  globalThis.fetch = fakeFetch;
+  // The provider's own fetch (no `deps` reaches `authenticate`), held to what Workers accept.
+  globalThis.fetch = onWorkers(fakeFetch);
   host = await makeHost({ OA_AUTH: JSON.stringify([{ kind: 'cloudflare-access', teamDomain: 'acme.cloudflareaccess.com', aud: AUD }]), OA_SIGNUP: 'open' });
 });
 
@@ -205,4 +206,35 @@ test('access URLs, iss check, and JWKS error paths handle trailing slashes, null
   assert.equal(await downProvider.verify(await signJwt(rsa, claims()), at), null);
   assert.ok(init?.signal instanceof AbortSignal, 'the keys request carries a timeout');
   assert.match(logs.at(-1) ?? '', /answered 503/);
+});
+
+// 2026-12-08, issue #137: on Cloudflare the keys request failed on every request and nothing said so anywhere; the
+// person passed Access and was sent to the sign-in page again. A refused assertion now reaches the host's log.
+test('a refused assertion is in the host log, one line per kind of refusal every few minutes', async () => {
+  // A team whose keys address answers 404 (a host of its own: the module's host has refusals of its own logged).
+  const broken = await makeHost({ OA_AUTH: JSON.stringify([{ kind: 'cloudflare-access', teamDomain: 'broken.cloudflareaccess.com', aud: AUD }]), OA_SIGNUP: 'open' });
+  try {
+    const ask = async (token: string): Promise<string> => {
+      const response = await broken.fetch('/api/open-artifacts.auth.me', { headers: { [ACCESS_JWT_HEADER]: token } });
+      return ((await response.json()) as { principal: { kind: string } }).principal.kind;
+    };
+    const lines = (): string[] => broken.logs.filter((line) => line.startsWith('cloudflare access:'));
+    const token = await signJwt(rsa, claims({ iss: 'https://broken.cloudflareaccess.com' }));
+
+    assert.equal(await ask(token), 'anonymous');
+    assert.equal(await ask(token), 'anonymous');
+    assert.deepEqual(lines(), ['cloudflare access: assertion refused (keys: GET https://broken.cloudflareaccess.com/cdn-cgi/access/certs answered 404)'], 'one line for two requests');
+
+    // Another kind of refusal has a line of its own; what the header says is quoted (no line of its own forged).
+    const forged = `${enc({ alg: 'HS256\ncloudflare access: forged', typ: 'JWT' })}.${enc({})}.c2ln`;
+    assert.equal(await ask(forged), 'anonymous');
+    assert.equal(lines().length, 2);
+    assert.equal(lines()[1], 'cloudflare access: assertion refused (alg "HS256\\ncloudflare access: forged")');
+
+    broken.advance(ACCESS_REFUSAL_LOG_MS);
+    assert.equal(await ask(token), 'anonymous');
+    assert.equal(lines().length, 3, 'the same refusal is logged again after a while');
+  } finally {
+    await broken.close();
+  }
 });

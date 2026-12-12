@@ -21,6 +21,7 @@
 
 import { posix, win32 } from 'node:path';
 import { compareVersions } from '@openartifactsai/harness-kit';
+import { shellWord } from '../paths.ts';
 import type { AgentsContext } from './context.ts';
 
 /** The oldest Node.js the plugins run on. */
@@ -140,6 +141,15 @@ export function childEnv(ctx: AgentsContext): NodeJS.ProcessEnv {
   if (ctx.platform === 'win32' && env.Path !== undefined && env.PATH === undefined) env.Path = merged;
   else env.PATH = merged;
   return env;
+}
+
+/**
+ * A command as one line to copy, its words quoted for `platform`, with the variables `env` set for it first
+ * (`NAME=value …`; on Windows, `set "NAME=value" && …`).
+ */
+export function commandLine(file: string, args: readonly string[], platform: NodeJS.Platform, env: Record<string, string> = {}): string {
+  const set = Object.entries(env).map(([name, value]) => (platform === 'win32' ? `set "${name}=${value}" && ` : `${name}=${shellWord(value, platform)} `));
+  return set.join('') + [file, ...args].map((word) => shellWord(word, platform)).join(' ');
 }
 
 /** `node`: where it is, its version, and whether it is new enough. */

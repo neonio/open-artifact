@@ -1,7 +1,7 @@
 {
   "name": "open-artifacts",
   "displayName": "Open Artifacts",
-  "version": "0.26.0",
+  "version": "0.26.3",
   "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as folders of files that open in one local page where the person views, edits, comments and exports; comments sent from the page come back to Grok. /open-artifacts <type> <what to make>. Runs locally on Node.js 22 or later.",
   "author": {
     "name": "Jim Liu 宝玉",

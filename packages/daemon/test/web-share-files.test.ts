@@ -202,6 +202,11 @@ test('the path rules and the viewer choice of the protocol', () => {
   assert.equal(webSharePathKey('Café.TXT'), webSharePathKey('café.txt'));
   assert.equal(webShareViewerFor('0.21.0', ['0.20.0', '0.21.2', '0.22.0']), '0.21.2');
   assert.equal(webShareViewerFor('0.21.2', ['0.21.2']), '0.21.2');
-  assert.equal(webShareViewerFor('0.23.0', ['0.20.0', '0.22.0']), null);
   assert.equal(webShareViewerFor('0.22.0-beta.1', ['0.22.0']), '0.22.0');
+  // A release newer than every viewer is shown with the newest one, whatever order the service lists them in.
+  assert.equal(webShareViewerFor('0.23.0', ['0.20.0', '0.22.0']), '0.22.0');
+  assert.equal(webShareViewerFor('0.26.0', ['0.25.0', '0.21.2', '0.24.0']), '0.25.0');
+  assert.equal(webShareViewerFor('1.0.0', ['0.25.0']), '0.25.0');
+  // Only a service with no viewer at all has none for it.
+  assert.equal(webShareViewerFor('0.26.0', []), null);
 });

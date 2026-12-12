@@ -12,7 +12,6 @@
 import { mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { compareVersions } from '@openartifactsai/harness-kit';
-import { shellWord } from '../paths.ts';
 import { agentText, type AgentAction, type AgentAppStatus, type AgentCode, type AgentGuide, type AgentMessage, type AgentPluginState, type AgentsActionResult, type AgentsBatchResult, type AgentsReport, type AgentStep } from './contract.ts';
 import { isFolder, type AgentsContext, type ExecResult } from './context.ts';
 import { folderInUse } from './daemon-use.ts';
@@ -22,8 +21,8 @@ import type { AgentPluginSource } from './contract.ts';
 import { INSTALL_MARK } from './drivers/copy.ts';
 import { managedRoot, preparedFolder, type PreparedFolder } from './drivers/shared.ts';
 import { assemblePlugin, readText, removeFolder, replaceFolder, wrappersOf, type FolderSwap } from './files.ts';
-import { readLedger, updateLedger } from './ledger.ts';
-import { childEnv, findBundle, findProgram, probeNode } from './programs.ts';
+import { readLedger, updateLedger, type LedgerApp } from './ledger.ts';
+import { childEnv, commandLine, findBundle, findProgram, probeNode } from './programs.ts';
 import { AGENT_DRIVERS, driverOf } from './registry.ts';
 import { skillsReport } from './skills.ts';
 
@@ -46,6 +45,8 @@ export interface Inspection {
   detection: Detection;
   /** Its command line (absolute), when found. */
   cli: string | null;
+  /** The words every run of that command line starts with (`npx` running Doubao's: `-y @doubao-dev/cli@1`). */
+  cliArgs: string[];
   /** The folders an action on it may change (the daemon must not run from one). */
   folders: string[];
   /** The plugin folder `prepare` makes for it (a `guide` app that is given one), as found now; else `null`. */
@@ -53,13 +54,11 @@ export interface Inspection {
 }
 
 /** The tail of a program's output (or why it did not run). */
-function tailOf(run: ExecResult): string {
-  const all = [run.stdout, run.stderr, run.error].filter(Boolean).join('\n').trim();
+function tailOf(run: ExecResult, hide: (text: string) => string = (text) => text): string {
+  // Hidden whole, before it is cut: a secret is found by what is around it.
+  const all = hide([run.stdout, run.stderr, run.error].filter(Boolean).join('\n')).trim();
   return all.length > TAIL_CHARS ? all.slice(-TAIL_CHARS) : all;
 }
-
-/** A command as one line to copy. */
-const commandLine = (file: string, args: readonly string[], platform: NodeJS.Platform): string => [file, ...args].map((word) => shellWord(word, platform)).join(' ');
 
 /** The plugin's state from what was found. */
 function stateOf(ctx: AgentsContext, current: FoundPlugin | null, legacy: FoundPlugin | null): AgentPluginState {
@@ -75,6 +74,22 @@ function stateOf(ctx: AgentsContext, current: FoundPlugin | null, legacy: FoundP
 
 /** Whether there is something under the old name to remove (an install, a registration, a dangling entry). */
 const hasLegacy = (legacy: FoundPlugin | null): boolean => !!legacy && !legacy.dev && !legacy.foreign;
+
+/** Whether a `cli` app's steps can do `action` (Doubao's command line cannot remove a plugin, so it is not offered). */
+function canDo(driver: AgentDriver, action: AgentAction): boolean {
+  const steps = driver.cli;
+  if (driver.method !== 'cli' || !steps) return true;
+  switch (action) {
+    case 'uninstall':
+      return !!steps.uninstall;
+    case 'repair':
+      return !!steps.repair || !!steps.uninstall;
+    case 'remove-legacy':
+      return !!steps.removeLegacy;
+    default:
+      return true;
+  }
+}
 
 /** The actions offered for a state (before what the app and this runtime allow). */
 function actionsFor(state: AgentPluginState, legacy: FoundPlugin | null): AgentAction[] {
@@ -99,14 +114,18 @@ const installSource = (driver: AgentDriver): AgentPluginSource => driver.install
 /** Whether a plugin found is one the engine did not install (from another folder, package or repository). */
 const fromElsewhere = (driver: AgentDriver, found: FoundPlugin | null): found is FoundPlugin => !!found && !found.dev && !found.foreign && found.source !== installSource(driver);
 
-/** Where the app is: its command line, its `.app`, its configuration folder. */
-function locate(ctx: AgentsContext, driver: AgentDriver): { app: AgentAppStatus['app']; cli: string | null } {
+/**
+ * Where the app is: its command line, its `.app`, its configuration folder. A command line that is not the app's own
+ * (`tool`: Doubao's) is looked for only once the app is found, and does not find it.
+ */
+async function locate(ctx: AgentsContext, driver: AgentDriver): Promise<{ app: AgentAppStatus['app']; cli: string | null; cliArgs: string[] }> {
   const cli = driver.program ? findProgram(ctx, driver.program, driver.programPlaces?.(ctx) ?? [], { placesOnly: !!driver.programInPlacesOnly, placesFirst: !!driver.programPlacesFirst }) : null;
   const bundle = driver.bundles ? findBundle(ctx, driver.bundles) : null;
   const configDir = driver.configDir(ctx);
   const config = !!configDir && isFolder(configDir);
   const by = cli ? 'cli' : bundle ? 'bundle' : config ? 'config' : null;
-  return { app: { found: !!by, by, cli, bundle }, cli };
+  const tool = !cli && by && driver.tool ? await driver.tool.find(ctx) : null;
+  return { app: { found: !!by, by, cli: cli ?? tool?.file ?? null, bundle }, cli: cli ?? tool?.file ?? null, cliArgs: tool?.args ?? [] };
 }
 
 /** The folders an action on the app changes. */
@@ -135,7 +154,7 @@ function missingPayload(ctx: AgentsContext, driver: AgentDriver): string | null 
 /** Finds an app and its plugin (`thorough`: also read the daemon's process, which only an action does). */
 export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: { thorough?: boolean; profiles?: ReturnType<AgentsContext['profiles']> | null } = {}): Promise<Inspection> {
   const title = titleOf(ctx, driver, options.profiles ?? null);
-  const { app, cli } = locate(ctx, driver);
+  const { app, cli, cliArgs } = await locate(ctx, driver);
   const detection = driver.detect(ctx);
   const { current, legacy } = detection;
   const state = stateOf(ctx, current, legacy);
@@ -147,7 +166,8 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
   if (current && !current.foreign && current.problem) notes.push(current.problem);
   if (current?.disabled) notes.push({ code: 'disabled' });
   if (state === 'newer' && current?.version) notes.push({ code: 'newer-than-here', args: { version: current.version, here: ctx.version } });
-  if (fromElsewhere(driver, current)) {
+  // A `guide` app's plugin is never installed here, so nothing here replaces it.
+  if (fromElsewhere(driver, current) && driver.method !== 'guide') {
     notes.push({ code: 'replaces-other-source', args: { path: current.path ?? '', source: current.source } });
   } else if (detection.conflict && driver.method !== 'guide') {
     notes.push({ code: 'replaces-other-source', args: { path: detection.conflict.path, source: detection.conflict.source } });
@@ -167,35 +187,41 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
   let actions: AgentAction[];
   const payload = missingPayload(ctx, driver);
   const prepared = preparedFolder(ctx, driver);
+  // What `prepare` makes is not there at the version carried here. A folder is offered only while the app has no plugin
+  // (`installed`); a ZIP whatever the plugin's state: it is only something to upload, never what the app runs.
+  const preparable = (installed: boolean): boolean => !!prepared && app.found && (!!prepared.zip || !installed) && prepared.state !== 'current' && prepared.state !== 'newer';
   if (driver.method === 'guide') {
     actions = ['guide'];
     notes.push({ code: 'guide-only' });
-    // The folder it is given: offered while it is not there at the version carried here (a link to a folder elsewhere
-    // does not use it).
-    if (prepared && app.found && state !== 'dev' && prepared.state !== 'current' && prepared.state !== 'newer') {
+    // Unless the app has the plugin at that version or a newer one already (or a link to a folder elsewhere, which does
+    // not use it).
+    if (preparable(state === 'current' || state === 'newer' || state === 'dev')) {
       if (payload) notes.push({ code: 'runtime-incomplete', args: { path: payload } });
       else actions.push('prepare');
     }
   } else if (!app.found) {
     actions = [];
-    notes.push({ code: 'app-not-found', args: { title } });
+    // Not looked for on this system: the note before says so.
+    if (!detection.notes.some((note) => note.code === 'detection-other-system')) notes.push({ code: 'app-not-found', args: { title } });
   } else if (driver.method === 'cli' && !cli) {
     actions = [];
-    notes.push({ code: 'cli-not-found', args: { program: driver.program ?? driver.id } });
+    notes.push({ code: 'cli-not-found', args: { program: driver.program ?? driver.tool?.name ?? driver.id } });
   } else if (current?.foreign) {
     actions = [];
   } else {
-    actions = actionsFor(state, legacy);
+    actions = actionsFor(state, legacy).filter((action) => canDo(driver, action));
+    if (driver.installUpdates && state === 'broken' && !actions.includes('install')) actions.unshift('install');
     if (payload) {
       actions = actions.filter((action) => !NEEDS_PAYLOAD.includes(action));
       notes.push({ code: 'runtime-incomplete', args: { path: payload } });
     }
   }
   if (driver.byHand) {
-    // The steps by hand come after what the engine does; their folder only while nothing is installed.
+    // The steps by hand come after what the engine does; their folder only while nothing is installed (a ZIP: whenever).
     actions.push('guide');
-    const installed = state === 'current' || state === 'outdated' || state === 'newer' || state === 'dev';
-    if (prepared && app.found && !installed && !payload && prepared.state !== 'current' && prepared.state !== 'newer') actions.push('prepare');
+    if (!payload && preparable(state === 'current' || state === 'outdated' || state === 'newer' || state === 'dev')) actions.push('prepare');
+    // An upload the app has not taken in yet may be sent again (it may have been removed in the app since): not the main action.
+    if (driver.installUpdates && current?.pending && state === 'current' && app.found && cli && !payload && !actions.includes('install')) actions.push('install');
   }
 
   const status: AgentAppStatus = {
@@ -212,8 +238,9 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
     },
     actions,
     notes,
+    ...(prepared ? { prepared: { path: prepared.path, state: prepared.state, version: prepared.version, ...(prepared.zip ? { zip: true as const } : {}) } } : {}),
   };
-  return { driver, status, detection, cli, folders, prepared };
+  return { driver, status, detection, cli, cliArgs, folders, prepared };
 }
 
 /** `agents list`: every app, `node`, and the skill copies. */
@@ -268,6 +295,7 @@ function refusal(inspection: Inspection, action: AgentAction): AgentsError {
   if (current?.foreign) return new AgentsError('foreign_folder', { path: current.foreign.path }, 'Move that folder away first, then run it again.');
   if (status.plugin.state === 'dev' && status.plugin.path) return new AgentsError('dev_install', { path: status.plugin.path }, 'Update it where it points (rebuild the checkout), or remove the link yourself.');
   if (driver.method === 'cli' && !inspection.cli && status.app.found) {
+    if (driver.tool) return new AgentsError('cli_not_found', { program: driver.tool.name }, driver.tool.fix);
     return new AgentsError('cli_not_found', { program: driver.program ?? driver.id }, `Install ${status.title}'s command line, or name it with OPEN_ARTIFACTS_${(driver.program ?? driver.id).toUpperCase()}_BIN.`);
   }
   if (incomplete && NEEDS_PAYLOAD.includes(action)) return new AgentsError('runtime_incomplete', { path: incomplete.args?.path ?? '' }, 'Rebuild the skill (node scripts/build-skill.mjs) or reinstall Open Artifacts.');
@@ -351,6 +379,8 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
   if (!driver) return failed(null, steps, new AgentsError('unknown_app', { app: id }, `The apps: ${AGENT_DRIVERS.map((d) => d.id).join(', ')}.`));
   const profiles = safeProfiles(ctx);
   const before = await inspect(ctx, driver, { thorough: true, profiles });
+  // One command installs or updates an app whose install brings an older plugin up to date.
+  if (action === 'install' && driver.installUpdates && !before.status.actions.includes('install') && before.status.actions.includes('update')) action = 'update';
   if (action === 'guide' || !before.status.actions.includes(action)) return failed(before.status, steps, refusal(before, action));
 
   const elsewhere = INSTALLING.includes(action) ? otherSource(before) : null;
@@ -364,6 +394,8 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
 
   const swaps: FolderSwap[] = [];
   const said: AgentMessage[] = [];
+  /** What the steps said the ledger keeps of the install (`StepIo.record`). */
+  const kept: { entry: Pick<LedgerApp, 'path'> & Partial<Pick<LedgerApp, 'resource'>> | null } = { entry: null };
   let stopped = false;
   let error: AgentsError | null = null;
   try {
@@ -372,14 +404,14 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
       stopped = true;
     }
     if (action === 'prepare' || driver.method === 'guide') await prepareManaged(ctx, driver, steps, swaps);
-    else if (driver.method === 'cli') await runCli(ctx, before, action, options, steps, swaps, said);
+    else if (driver.method === 'cli') await runCli(ctx, before, action, options, steps, swaps, said, kept);
     else await runCopy(ctx, before, action, steps, swaps);
   } catch (thrown) {
     error = thrown instanceof AgentsError ? thrown : new AgentsError('step_failed', { label: 'the action', command: (thrown as Error)?.message ?? String(thrown) });
   }
 
-  // An app whose files do not say: its commands did, and the ledger is what finding it again reads.
-  const unrecord = !error && driver.recorded && (INSTALLING.includes(action) || action === 'uninstall') ? recordInstall(ctx, driver, action) : null;
+  // An app whose files do not say (or say it only later): its commands did, and the ledger is what finding it again reads.
+  const unrecord = !error && (driver.recorded || kept.entry) && (INSTALLING.includes(action) || action === 'uninstall') ? recordInstall(ctx, driver, action, kept.entry) : null;
   let after = await inspect(ctx, driver, { profiles });
   const ok = !error && verified(action, after);
   if (!ok) {
@@ -406,7 +438,8 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
         const had = ledger.apps[driver.id];
         if (!had || had.method === 'guide') ledger.apps[driver.id] = { version: ctx.version, method: 'guide', path: after.prepared?.path ?? '', at: ctx.now().toISOString() };
       } else if (INSTALLING.includes(action)) {
-        ledger.apps[driver.id] = { version: ctx.version, method: driver.method, path: after.status.plugin.path ?? '', at: ctx.now().toISOString() };
+        const resource = kept.entry?.resource;
+        ledger.apps[driver.id] = { version: ctx.version, method: driver.method, path: after.status.plugin.path ?? kept.entry?.path ?? '', at: ctx.now().toISOString(), ...(resource ? { resource } : {}) };
       }
     });
   }
@@ -417,7 +450,7 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
 
   const next: AgentMessage[] = [];
   if (ok && action === 'prepare' && after.prepared) {
-    next.push({ code: 'prepared-follow-guide', args: { path: after.prepared.path, command: `open-artifacts agents guide ${id}` } });
+    next.push({ code: after.prepared.zip ? 'prepared-zip-follow-guide' : 'prepared-follow-guide', args: { path: after.prepared.path, command: `open-artifacts agents guide ${id}` } });
   } else if (ok) {
     const key: AgentAction = INSTALLING.includes(action) ? 'install' : action;
     for (const code of driver.next?.[key] ?? []) next.push({ code });
@@ -435,11 +468,14 @@ export async function runAgentAction(ctx: AgentsContext, id: string, action: Age
  * Writes a `recorded` app's ledger record as `action` leaves it (an install's managed folder, or none), and returns what
  * puts the record before it back.
  */
-function recordInstall(ctx: AgentsContext, driver: AgentDriver, action: AgentAction): () => void {
+function recordInstall(ctx: AgentsContext, driver: AgentDriver, action: AgentAction, entry: Pick<LedgerApp, 'path'> & Partial<Pick<LedgerApp, 'resource'>> | null): () => void {
   const had = readLedger(ctx).apps[driver.id];
   updateLedger(ctx, (ledger) => {
     if (action === 'uninstall') delete ledger.apps[driver.id];
-    else ledger.apps[driver.id] = { version: ctx.version, method: driver.method, path: join(managedRoot(ctx), driver.wrapper ?? driver.id), at: ctx.now().toISOString() };
+    else {
+      const path = entry?.path ?? join(managedRoot(ctx), driver.wrapper ?? driver.id);
+      ledger.apps[driver.id] = { version: ctx.version, method: driver.method, path, at: ctx.now().toISOString(), ...(entry?.resource ? { resource: entry.resource } : {}) };
+    }
   });
   return () =>
     updateLedger(ctx, (ledger) => {
@@ -466,11 +502,23 @@ async function fileStep<T>(steps: AgentStep[], label: AgentCode, work: () => Pro
   }
 }
 
-/** Assembles the app's plugin in the managed folder, and writes its marketplace files. */
+/**
+ * Assembles the app's plugin in the managed folder (or, for an app given a ZIP, writes the folder with only that ZIP,
+ * from the wrapper as it is), and writes its marketplace files.
+ */
 async function prepareManaged(ctx: AgentsContext, driver: AgentDriver, steps: AgentStep[], swaps: FolderSwap[]): Promise<void> {
   const wrapper = driver.wrapper!;
   const root = managedRoot(ctx);
-  swaps.push(await fileStep(steps, 'step-assemble', () => replaceFolder(ctx, join(root, wrapper), (dest) => assemblePlugin(ctx, wrapper, dest)), 'copy_failed'));
+  const zip = driver.prepare?.zip;
+  if (zip) {
+    const write = async (dest: string): Promise<void> => {
+      mkdirSync(dest, { recursive: true });
+      await zip.write(join(wrappersOf(ctx)!, wrapper), join(dest, zip.name));
+    };
+    swaps.push(await fileStep(steps, 'step-zip', () => replaceFolder(ctx, join(root, wrapper), write)));
+  } else {
+    swaps.push(await fileStep(steps, 'step-assemble', () => replaceFolder(ctx, join(root, wrapper), (dest) => assemblePlugin(ctx, wrapper, dest, driver.skillAt)), 'copy_failed'));
+  }
   for (const file of driver.marketplaceFiles ?? []) {
     const from = join(wrappersOf(ctx)!, 'marketplace', file);
     swaps.push(
@@ -484,19 +532,35 @@ async function prepareManaged(ctx: AgentsContext, driver: AgentDriver, steps: Ag
 }
 
 /** A `cli` app's action. */
-async function runCli(ctx: AgentsContext, before: Inspection, action: AgentAction, options: ActionOptions, steps: AgentStep[], swaps: FolderSwap[], said: AgentMessage[]): Promise<void> {
+async function runCli(
+  ctx: AgentsContext,
+  before: Inspection,
+  action: AgentAction,
+  options: ActionOptions,
+  steps: AgentStep[],
+  swaps: FolderSwap[],
+  said: AgentMessage[],
+  kept: { entry: Pick<LedgerApp, 'path'> & Partial<Pick<LedgerApp, 'resource'>> | null },
+): Promise<void> {
   const { driver } = before;
   const cli = before.cli!;
   const steps_ = driver.cli!;
-  const exec: StepIo['runProgram'] = async (label, file, args, runOptions = {}) => {
-    const command = commandLine(file, args, ctx.platform);
-    const run = await ctx.exec(file, args, { env: childEnv(ctx), timeoutMs: STEP_TIMEOUT_MS });
-    steps.push({ label, command, code: run.code, tail: tailOf(run) });
-    const own = runOptions.check?.(run, command);
-    if (own) throw own;
-    if (run.code !== 0 && !runOptions.tolerate) throw new AgentsError('step_failed', { label: agentText({ code: label }), command });
-    return run;
-  };
+  // The app's command line runs with the variables it needs (`programEnv`); another program with this process's.
+  const appEnv = driver.programEnv?.(ctx) ?? {};
+  const execWith =
+    (extra: Record<string, string>): StepIo['runProgram'] =>
+    async (label, file, args, runOptions = {}) => {
+      const hide = runOptions.redact ?? ((text: string) => text);
+      const command = hide(commandLine(file, args, ctx.platform, extra));
+      const run = await ctx.exec(file, args, { env: { ...childEnv(ctx), ...extra }, timeoutMs: STEP_TIMEOUT_MS });
+      steps.push({ label, command, code: run.code, tail: hide(tailOf(run, hide)) });
+      const own = runOptions.check?.(run, command, label);
+      if (own) throw own;
+      if (run.code !== 0 && !runOptions.tolerate) throw new AgentsError('step_failed', { label: agentText({ code: label }), command });
+      return run;
+    };
+  const exec = execWith({});
+  const execApp = execWith(appEnv);
   const io: StepIo = {
     ctx,
     cli,
@@ -506,17 +570,21 @@ async function runCli(ctx: AgentsContext, before: Inspection, action: AgentActio
     before: before.detection,
     action,
     approve: options.approve ?? null,
-    run: (label, args, runOptions) => exec(label, cli, args, runOptions),
+    run: (label, args, runOptions) => execApp(label, cli, [...before.cliArgs, ...args], runOptions),
     next: (message) => void said.push(message),
     runProgram: exec,
+    step: (label, work) => fileStep(steps, label, work),
+    record: (entry) => void (kept.entry = { ...entry }),
     async swap(label, work) {
       swaps.push(label ? await fileStep(steps, label, work) : await work());
     },
   };
-  // An app that fetches its plugin itself (npm, a repository) has no folder assembled here.
+  // An app that fetches its plugin itself (npm, a repository) has no folder assembled here, and neither has one given a
+  // ZIP to upload (its steps upload the plugin carried here themselves).
   const ready = async (): Promise<void> => {
-    if (driver.wrapper) await prepareManaged(ctx, driver, steps, swaps);
+    if (driver.wrapper && !driver.prepare?.zip) await prepareManaged(ctx, driver, steps, swaps);
   };
+  const unavailable = (): AgentsError => new AgentsError('not_available', { action, title: before.status.title, state: before.status.plugin.state });
   switch (action) {
     case 'install':
       await ready();
@@ -527,20 +595,23 @@ async function runCli(ctx: AgentsContext, before: Inspection, action: AgentActio
     case 'repair':
       await ready();
       if (steps_.repair) return steps_.repair(io);
+      if (!steps_.uninstall) throw unavailable();
       await steps_.uninstall(io);
       return steps_.install(io);
     case 'migrate':
       await ready();
       if (steps_.migrate) return steps_.migrate(io);
       // Best effort: what stays under the old name does not stop the new one.
-      await steps_.removeLegacy(io).catch(() => undefined);
+      await steps_.removeLegacy?.(io).catch(() => undefined);
       return steps_.install(io);
     case 'uninstall':
+      if (!steps_.uninstall) throw unavailable();
       return steps_.uninstall(io);
     case 'remove-legacy':
+      if (!steps_.removeLegacy) throw unavailable();
       return steps_.removeLegacy(io);
     default:
-      throw new AgentsError('not_available', { action, title: before.status.title, state: before.status.plugin.state });
+      throw unavailable();
   }
 }
 
@@ -550,23 +621,30 @@ async function runCopy(ctx: AgentsContext, before: Inspection, action: AgentActi
   const copy = driver.copy!;
   const target = copy.target(ctx);
   const legacyTarget = copy.legacyTarget(ctx);
+  // Where the new folder is built and the old one set aside: beside it, unless the app would load them there.
+  const aside = copy.aside ? { aside: copy.aside(ctx) } : {};
   const place = async (): Promise<void> => {
     swaps.push(
       await fileStep(
         steps,
         'step-swap',
         () =>
-          replaceFolder(ctx, target, async (dest) => {
-            await assemblePlugin(ctx, driver.wrapper!, dest);
-            writeFileSync(join(dest, INSTALL_MARK), `${JSON.stringify({ by: 'open-artifacts agents', version: ctx.version, at: ctx.now().toISOString() }, null, 2)}\n`);
-          }),
+          replaceFolder(
+            ctx,
+            target,
+            async (dest) => {
+              await assemblePlugin(ctx, driver.wrapper!, dest, driver.skillAt);
+              writeFileSync(join(dest, INSTALL_MARK), `${JSON.stringify({ by: 'open-artifacts agents', version: ctx.version, at: ctx.now().toISOString() }, null, 2)}\n`);
+            },
+            aside,
+          ),
         'copy_failed',
       ),
     );
   };
   const removeLegacy = async (): Promise<void> => {
     if (!hasLegacy(detection.legacy)) return;
-    swaps.push(await fileStep(steps, 'step-remove-legacy-folder', () => removeFolder(ctx, legacyTarget)));
+    swaps.push(await fileStep(steps, 'step-remove-legacy-folder', () => removeFolder(ctx, legacyTarget, aside)));
   };
   switch (action) {
     case 'install':
@@ -577,7 +655,7 @@ async function runCopy(ctx: AgentsContext, before: Inspection, action: AgentActi
       await place();
       return removeLegacy().catch(() => undefined);
     case 'uninstall':
-      swaps.push(await fileStep(steps, 'step-remove-folder', () => removeFolder(ctx, target)));
+      swaps.push(await fileStep(steps, 'step-remove-folder', () => removeFolder(ctx, target, aside)));
       return;
     case 'remove-legacy':
       return removeLegacy();

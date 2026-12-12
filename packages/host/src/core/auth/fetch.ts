@@ -9,11 +9,14 @@ export function callbackUrl(config: Pick<HostConfig, 'appOrigin'>, providerId: s
   return `${config.appOrigin}/auth/${providerId}/callback`;
 }
 
-/** Outbound JSON with a timeout; a network failure, non-2xx or non-JSON answer throws `Error`. */
+/** Outbound JSON with a timeout; a network failure, non-2xx (a redirect too: it is not followed) or non-JSON answer throws `Error`. */
 export async function fetchJson(fetcher: typeof fetch, url: string, init: RequestInit = {}): Promise<unknown> {
   const headers = new Headers(init.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
-  const response = await fetcher(url, { ...init, headers, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  // `manual`, not `error`: Cloudflare Workers refuse `redirect: 'error'` before sending the request (compatibility dates
+  // before 2026-12-22), which made every sign-in through a provider fail there. A redirect comes back as itself, not
+  // `ok`, so it is refused below like any other answer that is not 2xx.
+  const response = await fetcher(url, { ...init, headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
   const text = await response.text();
   if (!response.ok) throw new Error(`${init.method ?? 'GET'} ${url} answered ${response.status}`);
   try {

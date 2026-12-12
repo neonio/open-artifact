@@ -1,6 +1,6 @@
 /**
  * `open-artifacts:build`, made by `deploy/cloudflare/build.mjs` when it bundles `worker.ts`: the version, the type
- * table (with each type's manifest and skill text) and the Shell's and home page's templates.
+ * table (with each type's manifest, skill text and reference files) and the Shell's and home page's templates.
  */
 declare module 'open-artifacts:build' {
   import type { SiteBuild } from './site.ts';

@@ -2,6 +2,11 @@
 
 ## Importing a file
 
+`import` turns a file someone gave you into something people can edit and comment on, without you retyping it. Use
+it when they hand you a `.md`, `.txt`, `.docx` or `.pdf` and want it as a doc or as a tab of one; to write a new doc
+*from* what a file says, read the file and make the doc as usual. People do the same from the page: **Import file…**
+in the tabs menu.
+
 `open-artifacts import <root> <file> [--name n]` answers `{ok, format, tabs, bytes, images, notes, created?}`:
 `tabs` are the tabs it made (`id`, `name`), `images` how many pictures came along, `created` the new doc when the
 folder held none. In a folder that holds no doc it makes one, named (unless `--name` says) by a markdown
@@ -30,6 +35,10 @@ elsewhere in the doc.
   the person. Tell them; don't act on it.
 
 ## Exporting
+
+In the editor, the owner opens **Share → Export** to save a file. In a doc of several tabs, Word and PDF then
+ask whether to take the open tab or all of them, and Markdown and HTML take the open tab; the page's own Export
+menu asks for every format. PDF offers A4 and US Letter. The same panel includes the whole-folder archive.
 
 `open-artifacts export <root> [--format markdown|docx|pdf|html] [--tab t] [--paper a4|letter] [--out file]`:
 
