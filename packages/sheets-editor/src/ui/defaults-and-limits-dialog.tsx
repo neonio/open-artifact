@@ -7,9 +7,9 @@ import { FieldLabel, FieldRoot, FieldTextInput } from '../kit/field.tsx';
 import { TextInput } from '../kit/text-input.tsx';
 import { LiveAnnouncer } from './live-announcer.tsx';
 import { useLingeringValue } from '../agent/done-by-agent.tsx';
+import { Layers } from './repeated-key-guards.tsx';
 import { defaultsAndLimitsMessages, defaultsRefusalText } from '../messages/defaults-and-limits.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import type { DialogPopupProps } from '../kit/dialog.tsx';
 import type { DefaultsRefusal } from '../messages/defaults-and-limits.ts';
 
 /** A field of the form: mixed across the selection, none, blank, or text. */
@@ -100,14 +100,13 @@ export function DefaultAndLimitsForm({ shown, onChosen }: DefaultAndLimitsFormPr
 
 export interface DefaultAndLimitsDialogProps {
   shown: DefaultAndLimitsShown | null;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   /** What was chosen, or null when the dialog is put away. */
   onChosen: (chosen: DefaultAndLimitsChosen | null) => void;
 }
-export function DefaultAndLimitsDialog({ shown, whatHasCaretAfter, onChosen }: DefaultAndLimitsDialogProps) {
-  let lingeringShown = useLingeringValue(shown)?.shown ?? null;
-  let popupRef = React.useRef<HTMLDivElement>(null);
+export function DefaultAndLimitsDialog({ shown, onChosen }: DefaultAndLimitsDialogProps) {
+  let lingeringShown = useLingeringValue(shown)?.shown ?? null,
+    popupRef = React.useRef<HTMLDivElement>(null);
   return <Dialog.Root open={shown !== null} onOpenChange={(isOpen: boolean) => {
       if (!isOpen) onChosen(null);
-    }}><Dialog.Popup size="sm" ref={popupRef} initialFocus={() => popupRef.current?.querySelector('input') ?? true} finalFocus={whatHasCaretAfter}>{lingeringShown !== null && <DefaultAndLimitsForm shown={lingeringShown} onChosen={onChosen} />}</Dialog.Popup></Dialog.Root>;
+    }}><Layers.Dialog size="sm" ref={popupRef} initialFocus={() => popupRef.current?.querySelector('input') ?? !0}>{lingeringShown !== null && <DefaultAndLimitsForm shown={lingeringShown} onChosen={onChosen} />}</Layers.Dialog></Dialog.Root>;
 }

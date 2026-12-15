@@ -11,7 +11,8 @@ import { sheetPrefixForFormula, findFormulaReferences, resolveFormulaReference }
 import { hasValueLimits } from '../state/defaults-and-limits.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
-import { isOfferEmptyWithoutAgent, formulaReadForOffer } from '../formulas/from-words/offer.ts';
+import { isPersonsEventKind } from '../state/drag-events.ts';
+import { typedEntryOfAct } from './typed-entry.ts';
 import { formulaReadsAsWords, namesOfSheetsAndRanges } from '../formulas/word-tokens.ts';
 import { keepsAgentsFormula } from './commit-entry.ts';
 import { isNonNullObject } from '../utils/objects.ts';
@@ -38,7 +39,7 @@ export type AgentAskAct =
   | 'words_saved_no_offer'
   | 'fix_one_kept'
   | 'formula_of_agent_kept'
-  | 'formula_of_page_taken'
+  | 'formula_entered'
   | 'formula_ask_stopped'
   | 'formula_of_agent_shown'
   | 'formula_ask_failed'
@@ -164,7 +165,7 @@ export function updateEntryEndedUnasked(stateBefore: PageState, stateAfter: Page
     stateAfter.newsOfLoss !== null && stateAfter.newsOfLoss !== stateBefore.newsOfLoss && stateAfter.newsOfLoss.kind !== 'editsDropped';
   let isEndedUnasked =
     stateAfter.mode.kind !== 'editing' &&
-    (stateBefore.mode.kind === 'editing' ? EVENTS_NOT_ASKED_BY_PERSON.has(kind) || isLossNew : stateAfter.isEntryEndedUnasked);
+    (stateBefore.mode.kind === 'editing' ? !isPersonsEventKind(kind) || isLossNew : stateAfter.isEntryEndedUnasked);
   return isEndedUnasked === stateAfter.isEntryEndedUnasked
     ? stateAfter
     : {
@@ -173,58 +174,14 @@ export function updateEntryEndedUnasked(stateBefore: PageState, stateAfter: Page
       };
 }
 export function isAskedByPerson({ event, before, made }: Pick<ChangeOfPage, 'event' | 'before' | 'made'>): boolean {
-  if (event === null || isEventNotAskedByPerson(event.kind)) return false;
+  if (event === null || !isPersonsEventKind(event.kind)) return false;
   return !(before.mode.kind === 'editing' && made.state.mode.kind !== 'editing' && made.state.isEntryEndedUnasked);
 }
 export function actOfWordsSaved({ formulaFromWords: { stage, isWavedOff, agent } }: Pick<PageState, 'formulaFromWords'>): AgentAskAct {
   if (stage?.kind === 'cameToNothing') return 'words_saved_no_formula';
   if (isWavedOff) return 'words_saved_waved_off';
-  if (stage?.kind === 'offered' && !isOfferEmptyWithoutAgent(stage)) return 'words_saved_offer_up';
+  if (stage?.kind === 'offered') return 'words_saved_offer_up';
   return agent === 'unavailable' || agent === 'notToBeHad' ? 'words_saved_no_agent' : 'words_saved_no_offer';
-}
-export function textOfEnterEdit(edit: Edit): string | null {
-  if (edit.kind === 'enterInCells') return edit.text;
-  return edit.kind === 'enter' && edit.entry.kind === 'text' ? edit.entry.text : null;
-}
-export function actsOfFormulaEntered({ before, made, reads }: ChangeOfPage): AgentAskActSeen[] {
-  if (before.mode.kind !== 'editing') return [];
-  let { stage } = before.formulaFromWords;
-  for (let effect of made.effects) {
-    if (effect.kind !== 'queueEdit' || effect.ifQueued.isSaveOfOpenEntry === true) continue;
-    let { edit, ifQueued } = effect;
-    let text = textOfEnterEdit(edit);
-    if (text === null || !text.startsWith('=')) continue;
-    if (ifQueued.isKeepOfAgentsFix === true)
-      return [
-        {
-          act: 'fix_one_kept',
-          onceQueued: edit,
-        },
-      ];
-    if (ifQueued.isKeepOfAgentsFormula === true)
-      return [
-        {
-          act: 'formula_of_agent_kept',
-          onceQueued: edit,
-        },
-      ];
-    if (stage?.kind === 'offered' && (text === formulaReadForOffer(stage) || text === stage.readOtherwise?.formula))
-      return [
-        {
-          act: 'formula_of_page_taken',
-          onceQueued: edit,
-        },
-      ];
-    return formulaReadsAsWords(text, namesOfSheetsAndRanges(reads), reads.decimalSign)
-      ? [
-          {
-            act: actOfWordsSaved(before),
-            onceQueued: edit,
-          },
-        ]
-      : [];
-  }
-  return [];
 }
 export function actsOfFormulaAsk(change: ChangeOfPage): AgentAskActSeen[] {
   let { event, before, made } = change;
@@ -310,7 +267,7 @@ export function createAgentAskActs(whoActs: () => string): (change: ChangeOfPage
   return (change) => {
     let { mode, formulaFromWords, customNumberFormat } = change.made.state;
     let { stage } = formulaFromWords;
-    let isFormulaOfferShown = mode.kind === 'editing' && stage?.kind === 'offered' && stage.isDrawn && !isOfferEmptyWithoutAgent(stage);
+    let isFormulaOfferShown = mode.kind === 'editing' && stage?.kind === 'offered' && stage.isDrawn;
     let isFormatOfferShown = customNumberFormat?.isRefusalTold === false && canAskAgentForFormat(change.made.state);
     let offersShown = [
       ...(isFormulaOfferShown && !wasFormulaOfferShown ? actsByPage('formula_offer_shown') : []),
@@ -323,7 +280,7 @@ export function createAgentAskActs(whoActs: () => string): (change: ChangeOfPage
       ...actsOfAgentAsked(change),
       ...actsOfFormulaAsk(change),
       ...(isFormulaOfAgentLeft(change) ? actsByPerson('formula_of_agent_left') : []),
-      ...actsOfFormulaEntered(change),
+      ...entriesAnsweredLater(change),
       ...actsOfFixOne(change),
       ...actsOfFormatAsk(change),
     ];
@@ -348,6 +305,46 @@ export function createAgentAskActs(whoActs: () => string): (change: ChangeOfPage
     ];
   };
 }
+
+export function entriesAnsweredLater({ before, made, reads }: ChangeOfPage): AgentAskActSeen[] {
+  if (before.mode.kind !== 'editing') return [];
+  for (let effect of made.effects) {
+    if (effect.kind !== 'queueEdit' || effect.ifQueued.isSaveOfOpenEntry === !0) continue;
+    let { edit, ifQueued } = effect,
+      text = typedEntryOfAct(edit)?.text;
+    if (text?.startsWith('=') !== !0) continue;
+    let entered: AgentAskActSeen = {
+      act: 'formula_entered',
+      onceQueued: edit,
+    };
+    if (ifQueued.isKeepOfAgentsFix === !0)
+      return [
+        entered,
+        {
+          act: 'fix_one_kept',
+          onceQueued: edit,
+        },
+      ];
+    if (ifQueued.isKeepOfAgentsFormula === !0)
+      return [
+        entered,
+        {
+          act: 'formula_of_agent_kept',
+          onceQueued: edit,
+        },
+      ];
+    return formulaReadsAsWords(text, namesOfSheetsAndRanges(reads), reads.decimalSign)
+      ? [
+          entered,
+          {
+            act: actOfWordsSaved(before),
+            onceQueued: edit,
+          },
+        ]
+      : [entered];
+  }
+  return [];
+}
 export const MAX_TEXT_ANSWERED_LATER = 250;
 /** An entry whose formula reads a connected table is not drawn before it is answered. */
 export const formulaReadsConnectedTable = (reads: WorkbookReads, { sheetId }: CellId, text: string): boolean =>
@@ -360,49 +357,10 @@ export const ARROW_OR_TAB_KEY = /^(?:Arrow(?:Up|Down|Left|Right)|Tab)$/;
 export const isMoveOutEvent = (event: QueuedEvent): boolean =>
   event.kind === 'keyPressed'
     ? !event.isModifierHeld && !event.isAltHeld && ARROW_OR_TAB_KEY.test(event.key)
-    : event.kind === 'pointerPressed' || event.kind === 'pointerDragged' || event.kind === 'pointerReleased';
-export const EFFECTS_THAT_KEEP_ENTRY = new Set<PageEffect['kind']>(['waitForPeople', 'workOutFormulasLeft', 'dropWhatIsHeld']);
-export const EVENTS_NOT_ASKED_BY_PERSON = new Set<PageEvent['kind']>([
-  'figuresOfSelectionDue',
-  'waysInWaitedFor',
-  'agentRepliedAboutConditionalFormats',
-  'versionsLookedAtAgain',
-  'cellHistoryLookedAtAgain',
-  'findLookedAgain',
-  'windowCaretChanged',
-  'ownFiltersLookedAtAgain',
-  'agentRepliedWithANumberFormat',
-  'agentRepliedAboutImport',
-  'agentWroteOnAboutImport',
-  'importAskedByHost',
-  'formulaOfAgentArrived',
-  'agentsAnswerSeen',
-  'agentForFormulasChecked',
-  'agentRepliedWithAFormula',
-  'agentRepliedWithAFix',
-  'agentRepliedWhichRowsAreAskedFor',
-  'agentRepliedWithNameOfColumn',
-  'tablesRead',
-  'selectionsOfOthersChanged',
-  'workbookChanged',
-  'formulasWorkedOut',
-  'textMeasuredAnew',
-  'editsDropped',
-  'savingChanged',
-  'formulasLeftChanged',
-  'causeOfErrorRead',
-  'workShownLongEnough',
-  'agentActivityChanged',
-  'changesByAgentChanged',
-  'followAsked',
-  'viewShownByAgentChanged',
-  'commentModeChanged',
-  'commentsTold',
-  'commentsPointedAt',
-  'commentPicked',
-  'cellsLinkedTo',
-]);
-export const isEventNotAskedByPerson = (kind: PageEvent['kind']): boolean => EVENTS_NOT_ASKED_BY_PERSON.has(kind);
+    : (event.kind === 'pointerPressed' && event.onHandleOfTable === undefined) ||
+      event.kind === 'pointerDragged' ||
+      event.kind === 'pointerReleased';
+export const EFFECTS_THAT_KEEP_ENTRY = new Set<PageEffect['kind']>(['waitForPeople', 'workOutFormulasLeft']);
 export const actsByPerson = (act: AgentAskAct): AgentAskActSeen[] => [
   {
     act,

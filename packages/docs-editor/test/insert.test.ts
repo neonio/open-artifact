@@ -41,7 +41,7 @@ function caretAtEnd(block: PMNode): EditorState {
 }
 
 const trigger = (text: string) => findTrigger(caretAtEnd(para(text)));
-const anywhere: SlashPlace = { inTable: false, inQuoteOrItem: false, canPickImage: true };
+const anywhere: SlashPlace = { inTable: false, inQuoteOrItem: false, canPickImage: true, canFootnote: true };
 const labels = (list: readonly { label: string }[]) => list.map(item => item.label);
 const option = (name: string, order: number, disabled = false, color?: string): DocEnumOption => ({ name, order, disabled, ...(color ? { color } : {}) });
 
@@ -118,7 +118,7 @@ describe('menu state', () => {
 describe('slash items', () => {
   it('leads with headings, table and dropdown, then the rest A to Z', () => {
     assert.deepEqual(labels(ORDERED_ITEMS.slice(0, FEATURED_COUNT)), ['Heading 1', 'Heading 2', 'Heading 3', 'Table', 'Dropdown']);
-    assert.deepEqual(labels(ORDERED_ITEMS.slice(FEATURED_COUNT)), ['Bulleted list', 'Checklist', 'Code block', 'Date', 'Divider', 'Image', 'Numbered list', 'Quote', 'Table of contents']);
+    assert.deepEqual(labels(ORDERED_ITEMS.slice(FEATURED_COUNT)), ['Bulleted list', 'Checklist', 'Code block', 'Date', 'Divider', 'Footnote', 'Image or video', 'Numbered list', 'Quote', 'Table of contents', 'Toggle list']);
   });
 
   it('lists everything for an empty query', () => {
@@ -151,7 +151,9 @@ describe('slash items', () => {
     const inTable = labels(slashItems('', { ...anywhere, inTable: true }));
     for (const left of ['Heading 1', 'Table', 'Divider', 'Quote', 'Code block']) assert.ok(!inTable.includes(left), left);
     assert.ok(inTable.includes('Checklist'));
-    assert.ok(!labels(slashItems('', { ...anywhere, canPickImage: false })).includes('Image'));
+    assert.ok(!labels(slashItems('', { ...anywhere, canPickImage: false })).includes('Image or video'));
+    // A video is found by its own words, and the one item picks pictures and videos alike.
+    assert.deepEqual(labels(slashItems('movie', anywhere)), ['Image or video']);
     assert.ok(!labels(slashItems('', { ...anywhere, inQuoteOrItem: true })).includes('Quote'));
   });
 
@@ -310,11 +312,11 @@ describe('dropdown lists', () => {
     assert.deepEqual(next.options[2], { ...status.options[2], name: 'old', order: 3, disabled: false });
   });
 
-  it('names the one option an edit retired, for its undo toast', () => {
+  it('names the options an edit deleted, for its undo toast', () => {
     const retired = status.options.map((option, index) => (index === 0 ? { ...option, disabled: true } : option));
-    assert.equal(retiredByEdit(status.options, retired), 0);
-    assert.equal(retiredByEdit(status.options, status.options), null);
-    assert.equal(retiredByEdit(status.options, status.options.map(option => ({ ...option, disabled: true }))), null);
+    assert.deepEqual(retiredByEdit(status.options, retired), [0]);
+    assert.deepEqual(retiredByEdit(status.options, status.options), []);
+    assert.deepEqual(retiredByEdit(status.options, status.options.map(option => ({ ...option, disabled: true }))), status.options.flatMap((option, index) => (option.disabled ? [] : [index])), 'every option an edit deleted');
     assert.equal(toastOptionName('Ready\u200f\u0007'), 'Ready');
     assert.equal(toastOptionName('x'.repeat(41)), `${'x'.repeat(39)}…`);
     assert.equal(toastOptionName('x'.repeat(40)), 'x'.repeat(40));

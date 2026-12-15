@@ -4,7 +4,10 @@
  * spelling (or refused with the compiler's reason).
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import {
+  labelProperty,
+  textSubject,
   isPinned,
   nodeAt,
   parentAt,
@@ -50,8 +53,9 @@ export function elementKindOf(node: SlideNode | null): ElementKind {
 }
 
 /** The property-table context of the element at `path` (the section for []). */
-export function styleContextOf(slide: Slide, path: NodePath, faces: ReadonlySet<string>): StyleContext {
-  const node = path.length ? (nodeAt(slide, path) ?? null) : null;
+export function styleContextOf(slide: Slide, path: NodePath, faces: ReadonlySet<string>, property?: CssProperty): StyleContext {
+  const selected = path.length ? (nodeAt(slide, path) ?? null) : null;
+  const node = selected && property && labelProperty(property) ? textSubject(selected) : selected;
   const style = node ? node.style : slide.style;
   const parentStyle = path.length > 1 ? parentAt(slide, path)?.style : slide.style;
   const pinned = node ? isPinned(node) : false;
@@ -78,8 +82,8 @@ export type CheckedValue = { ok: true; patch: StylePatch; note?: string } | { ok
 export function checkDeclaration(slide: Slide, path: NodePath, property: CssProperty, raw: string, faces: ReadonlySet<string>): CheckedValue {
   const value = raw.trim();
   if (value === '') return { ok: true, patch: { [property]: undefined } };
-  const result = parseDeclaration(property, value, styleContextOf(slide, path, faces));
-  if (!result.ok) return { ok: false, reason: result.noop ? `${property} has no effect here` : result.reason };
+  const result = parseDeclaration(property, value, styleContextOf(slide, path, faces, property));
+  if (!result.ok) return { ok: false, reason: result.noop ? uiFormat`${property} has no effect here` : result.reason };
   const patch: StylePatch = {};
   for (const [name, v] of result.set) patch[name] = v;
   // A border shorthand replaces its sides.

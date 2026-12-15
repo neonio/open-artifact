@@ -16,6 +16,7 @@ import {
   CHROME_PROTOCOL,
   LEGACY_SHELL_PARAMS,
   MAX_CHROME_PEERS,
+  MAX_TOAST_PLACE,
   SHELL_PARAMS,
   adoptLegacyEnvelope,
   withLegacyEnvelope,
@@ -27,10 +28,20 @@ import {
   type ChromePeer,
   type ChromeRenameState,
   type ChromeReport,
+  type ChromeToastPlace,
 } from '@openartifactsai/protocol';
 
-export type { ChromeCommand, ChromeDraw, ChromeExportItem, ChromeExportState, ChromePeer, ChromeRenameState, ChromeReport };
-export { CHROME_PEER_KEY, MAX_CHROME_PEERS };
+/** A request the Shell never answered: it went away, or the page lost its line to it. */
+export class ShellNoAnswerError extends Error {
+  override readonly name = 'ShellNoAnswerError';
+
+  constructor() {
+    super('The Shell did not answer.');
+  }
+}
+
+export type { ChromeCommand, ChromeDraw, ChromeExportItem, ChromeExportState, ChromePeer, ChromeRenameState, ChromeReport, ChromeToastPlace };
+export { CHROME_PEER_KEY, MAX_CHROME_PEERS, MAX_TOAST_PLACE };
 
 /** A connected Shell. */
 export interface ShellConnection {
@@ -46,6 +57,13 @@ export interface ShellConnection {
   readonly draws: ReadonlySet<ChromeDraw>;
   /** Called after each `chrome_hello` (the Shell's `draws` may have changed). */
   onHello(handler: (draws: ReadonlySet<ChromeDraw>) => void): () => void;
+  /**
+   * The embedding host's sidebar beside the artifact: shown (`true`) or hidden (`false`); `null` when it has none, did
+   * not say, or the Shell has not said hello. {@link ShellConnection.onHello} hears its changes.
+   */
+  readonly hostSidebar: boolean | null;
+  /** Asks the host to show or hide its sidebar; nothing happens when {@link ShellConnection.hostSidebar} is `null`. */
+  showHostSidebar(show: boolean): void;
   /** The Shell writes the clipboard for the page ({@link ShellConnection.writeClipboard}); false until it says hello. */
   readonly writesClipboard: boolean;
   /**
@@ -66,10 +84,22 @@ export interface ShellConnection {
   copySheetLink(page: string): void;
   currentDesignPage(page: string | null): void;
   currentDocPlace(hash: string): void;
+  currentAnchor?(hash: string): void;
+  copyDashboardLink?(hash: string): void;
   currentSlide(hash: string): void;
   copySlideLink(hash: string): void;
   /** Has the Shell copy the link to a whiteboard element (its address at `#element=<id>`). */
   copyElementLink(id: string): void;
+  /** Has the Shell copy the link to a whiteboard group (its address at `#group=<id>`). */
+  copyGroupLink(group: string): void;
+  /** Has the Shell copy the link to a page of a whiteboard or a design canvas (its address at `#page-<id>`). */
+  copyBoardPageLink(page: string): void;
+  /** Has the Shell copy the link to a place on a design canvas: `#page-<id>`, `#artboard-<name>` or `#play-<name>`. */
+  copyDesignPlaceLink(hash: string): void;
+  /** Copy a link to a film page, version or moment. */
+  copyMomentLink(hash: string): void;
+  /** Report the selected cut and watch mode. Send `''` to clear a previous place. */
+  currentFilmPlace(hash: string): void;
   // The optional page-defined anchor opens a draft at the context menu's target.
   requestCommentMode(on: boolean, anchor?: string): void;
   /** Handles commands; return the export items for `exports`. */
@@ -121,6 +151,7 @@ export function connectShell(): ShellConnection | null {
   let lastReport: ChromeReport = {};
   let draws: ReadonlySet<ChromeDraw> = new Set();
   let writesClipboard = false;
+  let hostSidebar: boolean | null = null;
   let clipboardSeq = 0;
   /** `clipboard_write`s waiting for `clipboard_done`, by id. */
   const clipboardWaiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
@@ -144,6 +175,8 @@ export function connectShell(): ShellConnection | null {
         const said = (data as { draws?: unknown }).draws;
         draws = new Set(Array.isArray(said) ? (said.filter((d) => typeof d === 'string') as ChromeDraw[]) : []);
         writesClipboard = (data as { clipboard?: unknown }).clipboard === true;
+        const sidebar = (data as { sidebar?: unknown }).sidebar;
+        hostSidebar = typeof sidebar === 'boolean' ? sidebar : null;
         // The embedding host's colour scheme and accent, when the Shell passes one on: the page follows it,
         // with the same properties as the Shell (an accent dropped since is taken back).
         if (typeof document !== 'undefined') pinHostTheme(document.documentElement, (data as { theme?: { scheme?: unknown; accent?: unknown } }).theme);
@@ -196,6 +229,12 @@ export function connectShell(): ShellConnection | null {
     get writesClipboard() {
       return writesClipboard;
     },
+    get hostSidebar() {
+      return hostSidebar;
+    },
+    showHostSidebar(show) {
+      if (hostSidebar !== null) post({ openArtifacts: 'host_sidebar', show });
+    },
     writeClipboard(items) {
       if (!writesClipboard) return Promise.reject(new Error('The Shell does not write the clipboard.'));
       const id = `c${++clipboardSeq}`;
@@ -205,7 +244,7 @@ export function connectShell(): ShellConnection | null {
       const done = new Promise<void>((resolve, reject) => {
         // A Shell that went away never answers.
         const timer = setTimeout(() => {
-          if (clipboardWaiting.delete(id)) reject(new Error('The Shell did not answer.'));
+          if (clipboardWaiting.delete(id)) reject(new ShellNoAnswerError());
         }, CLIPBOARD_TIMEOUT_MS);
         clipboardWaiting.set(id, {
           resolve: () => (clearTimeout(timer), resolve()),
@@ -232,6 +271,27 @@ export function connectShell(): ShellConnection | null {
     },
     copyElementLink(id) {
       post({ openArtifacts: 'copy_element_link', id });
+    },
+    copyGroupLink(group) {
+      post({ openArtifacts: 'copy_group_link', group });
+    },
+    copyBoardPageLink(page) {
+      post({ openArtifacts: 'copy_board_page_link', page });
+    },
+    copyDesignPlaceLink(hash) {
+      post({ openArtifacts: 'copy_design_place_link', hash });
+    },
+    currentAnchor(hash) {
+      post({ openArtifacts: 'page_anchor', hash });
+    },
+    copyDashboardLink(hash) {
+      post({ openArtifacts: 'copy_dashboard_link', hash });
+    },
+    copyMomentLink(hash) {
+      post({ openArtifacts: 'copy_moment_link', hash });
+    },
+    currentFilmPlace(hash) {
+      post({ openArtifacts: 'film_place', hash });
     },
     currentSheetPage(page) { post({ openArtifacts: 'sheet_page', page }); },
     copySheetLink(page) { post({ openArtifacts: 'copy_sheet_link', page }); },

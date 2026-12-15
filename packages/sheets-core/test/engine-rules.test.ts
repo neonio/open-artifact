@@ -423,7 +423,7 @@ test('a sheet keeps its named views, each named once', () => {
     const set: Op = { kind: 'setNamedViews', sheetId: book.sheetId, namedViews: [view] };
     const other = new EngineClient(sheetsEngine().session());
     try {
-      assert.deepEqual(other.request({ kind: 'load', ops: [...ops, set] }), { kind: 'loaded' });
+      assert.equal(other.request({ kind: 'apply', ops: [...ops, set] }).kind, 'applied');
       const twice = other.request({ kind: 'apply', ops: [{ ...set, namedViews: [view, view] }] });
       assert.deepEqual(twice, { kind: 'refused', refusal: 'namedViewNamedTwice' });
       const removed = other.request({ kind: 'apply', ops: [{ ...set, namedViews: [{ namedViewId: view.namedViewId, namedView: null }] }] });
@@ -579,7 +579,7 @@ test('columns moved among the cells of a table take their named views along', ()
   }
 });
 
-test('a sheet that shows an interactive view takes its writes, keeps their defaults and resets to them', () => {
+test('a sheet that shows an interactive view takes its writes and keeps their defaults', () => {
   // No edit makes an interactive element, so the workbook is loaded with one.
   const client = new EngineClient(sheetsEngine().session());
   try {
@@ -646,7 +646,6 @@ test('a sheet that shows an interactive view takes its writes, keeps their defau
       kind: 'inputsOfView',
       viewId,
       elements: [{ elementId: 'vel_baaaaaaaaa.0', inputs: [{ name: 'rate', rows: [[{ value: 5, text: '5', default: 1, isChanged: true }]] }] }],
-      canBeReset: true,
       countOfCellsToReset: 1,
       hasDefaultsToSave: true,
     } satisfies InputsOfViewAnswer);
@@ -658,7 +657,6 @@ test('a sheet that shows an interactive view takes its writes, keeps their defau
     assert.deepEqual(element?.kind === 'interactive' ? element.writes : undefined, [
       { input: 'rate', saved: [{ ...at(0), value: { kind: 'number', value: 5 } }, { ...at(1), value: null }] },
     ]);
-    assert.equal(inputs().canBeReset, undefined);
     assert.equal(inputs().countOfCellsToReset, undefined);
     assert.equal(inputs().hasDefaultsToSave, undefined);
     const rateCell = () => inputs().elements[0]?.inputs[0]?.rows[0]?.[0];
@@ -666,16 +664,18 @@ test('a sheet that shows an interactive view takes its writes, keeps their defau
 
     queue({ kind: 'writeFromInteractive', viewId, cells: [{ input: 'rate', row: 0, column: 0, value: { kind: 'text', value: 'high' } }] });
     assert.deepEqual(rateCell(), { value: 'high', text: 'high', default: 5, isChanged: true });
-    const reset = queue({ kind: 'resetInteractive', viewId });
-    assert.deepEqual(reset.ops.map((op) => op.kind), ['setCells']);
-    assert.equal(inputs().canBeReset, undefined);
+    assert.equal(inputs().countOfCellsToReset, 1);
+    const back = queue({ kind: 'writeFromInteractive', viewId, cells: [{ input: 'rate', row: 0, column: 0, value: { kind: 'number', value: 5 } }] });
+    assert.deepEqual(back.ops.map((op) => op.kind), ['setCells']);
+    assert.equal(inputs().countOfCellsToReset, undefined);
     assert.deepEqual(rateCell(), { value: 5, text: '5', default: 5, isChanged: false });
 
     const refusal = (edit: Edit) => {
       const { answer } = queue(edit);
       return answer.kind === 'refused' ? answer.refusal : answer.kind;
     };
-    assert.equal(refusal({ kind: 'resetInteractive', viewId: 'viw_zzzzzzzzzz.0' }), 'unknownInteractive');
+    assert.equal(refusal({ kind: 'resetInteractive', viewId } as unknown as Edit), 'unreadableRequest');
+    assert.equal(refusal({ kind: 'saveDefaultsOfInteractive', viewId: 'viw_zzzzzzzzzz.0' }), 'unknownInteractive');
     assert.equal(
       refusal({ kind: 'writeFromInteractive', viewId, cells: [{ input: 'rate', row: 3, column: 0, value: null }] }),
       'cellIsNotTheInteractives',
@@ -688,5 +688,168 @@ test('a sheet that shows an interactive view takes its writes, keeps their defau
     assert.equal(sheetsOf(client)[1]?.interactive, undefined);
   } finally {
     client.free();
+  }
+});
+
+/** What a cell holds as `readCells` tells it, or undefined for an empty one. */
+const cellOf = (book: Workbook, row: number, column: number) => {
+  const answer = book.client.request({ kind: 'readCells', sheetId: book.sheetId, cells: [book.at(row, column)] });
+  assert.equal(answer.kind, 'cellsContents', JSON.stringify(answer));
+  return answer.kind === 'cellsContents' ? answer.cells[0] : undefined;
+};
+
+test('a dropdown that allows several options gives a cell them one by one, in its own order, up to 40', () => {
+  const book = new Workbook();
+  try {
+    const none = { kind: 'none' } as const;
+    const column = (c: number) => ({ sheetId: book.sheetId, rows: book.rows([0, 2]), oneColumn: book.column(c), otherColumn: book.column(c) });
+    book.edit({ kind: 'makeDropdown', cells: column(0), options: ['Red', 'Green', 'Blue'].map((label) => ({ label, color: none })) });
+    book.edit({ kind: 'makeDropdown', cells: column(1), options: [{ label: 'Yes', color: none }] });
+    const dropdownOf = (label: string) => {
+      const found = (sheetsOf(book.client)[0]?.dropdowns ?? []).find((d) => d.options.some((o) => o.label === label));
+      assert.ok(found, label);
+      return found;
+    };
+    const colors = dropdownOf('Red');
+    const id = (label: string) => dropdownOf(label).options.find((o) => o.label === label)!.optionId;
+    assert.equal(colors.allowsSeveral, undefined);
+
+    const allowing = book.edit({ kind: 'setWhetherDropdownAllowsSeveral', sheetId: book.sheetId, dropdownId: colors.dropdownId, allowsSeveral: true });
+    assert.deepEqual(allowing.map((edit) => edit.v), [58]);
+    assert.equal(dropdownOf('Red').allowsSeveral, true);
+
+    book.edit({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 0), optionId: id('Blue') });
+    assert.deepEqual(cellOf(book, 0, 0)?.input, { kind: 'dropdownOption', optionId: id('Blue'), label: 'Blue' });
+    const both = book.edit({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 0), optionId: id('Red') });
+    assert.deepEqual(both.map((edit) => edit.v), [58]);
+    const held = cellOf(book, 0, 0);
+    assert.deepEqual(held?.input, { kind: 'dropdownOptions', options: [{ optionId: id('Red'), label: 'Red' }, { optionId: id('Blue'), label: 'Blue' }] });
+    assert.deepEqual(held?.value, { kind: 'text', value: 'Red, Blue' });
+    assert.deepEqual(held?.dropdownOptions?.map((o) => o.label), ['Red', 'Blue']);
+
+    assert.equal(book.refusal({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 1), optionId: id('Yes') }), 'dropdownAllowsOneOption');
+    const kept = dropdownOf('Red').options.map(({ optionId, label, color }) => ({ optionId, label, color }));
+    assert.equal(
+      book.refusal({
+        kind: 'setDropdownOptions',
+        sheetId: book.sheetId,
+        dropdownId: colors.dropdownId,
+        options: [...kept, { optionId: null, label: 'Cyan, light', color: none }],
+        appliesTo: { kind: 'everyCell' },
+      }),
+      'dropdownOptionHoldsComma',
+    );
+
+    book.edit({ kind: 'removeOptionFromCell', sheetId: book.sheetId, cell: book.at(0, 0), optionId: id('Red') });
+    assert.deepEqual(cellOf(book, 0, 0)?.input, { kind: 'dropdownOption', optionId: id('Blue'), label: 'Blue' });
+    book.edit({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 0), optionId: id('Green') });
+    assert.deepEqual(cellOf(book, 0, 0)?.value, { kind: 'text', value: 'Green, Blue' });
+
+    // No longer allowing several leaves each cell the first of its options, in the dropdown's order.
+    book.edit({ kind: 'setWhetherDropdownAllowsSeveral', sheetId: book.sheetId, dropdownId: colors.dropdownId, allowsSeveral: false });
+    assert.equal(dropdownOf('Red').allowsSeveral, undefined);
+    assert.deepEqual(cellOf(book, 0, 0)?.input, { kind: 'dropdownOption', optionId: id('Green'), label: 'Green' });
+
+    const labels = Array.from({ length: 41 }, (_, i) => `Tag ${i + 1}`);
+    book.edit({ kind: 'makeDropdown', cells: column(2), options: labels.map((label) => ({ label, color: none })) });
+    const tags = dropdownOf('Tag 1');
+    book.edit({ kind: 'setWhetherDropdownAllowsSeveral', sheetId: book.sheetId, dropdownId: tags.dropdownId, allowsSeveral: true });
+    for (const option of tags.options.slice(0, 40)) book.edit({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 2), optionId: option.optionId });
+    const forty = cellOf(book, 0, 2)?.input;
+    assert.equal(forty?.kind === 'dropdownOptions' ? forty.options.length : 0, 40);
+    assert.equal(book.refusal({ kind: 'addOptionToCell', sheetId: book.sheetId, cell: book.at(0, 2), optionId: tags.options[40]!.optionId }), 'tooManyOptionsInCell');
+  } finally {
+    book.free();
+  }
+});
+
+/** The first rows of the sheet, in their order there, each by its place when the sheet was made. */
+const rowOrder = (book: Workbook, count: number) =>
+  (sheetsOf(book.client)[0]?.rows ?? [])
+    .flatMap((run) => Array.from({ length: run.count }, (_, i) => `${run.base}.${run.first + i}`))
+    .slice(0, count)
+    .map((id) => `r${Number(id.slice(id.lastIndexOf('.') + 1))}`);
+
+test('rows apart move together after a row, in their order in the sheet, those already there staying', () => {
+  const book = new Workbook();
+  try {
+    const order = () => rowOrder(book, 6);
+    const moved = book.edit({ kind: 'moveRows', sheetId: book.sheetId, rows: book.rows([3, 1], [1, 1]), afterRow: book.row(4) });
+    assert.deepEqual(moved.flatMap((edit) => edit.ops.map((op) => op.kind)), ['moveRows']);
+    assert.deepEqual(order(), ['r0', 'r2', 'r4', 'r1', 'r3', 'r5']);
+
+    // r1, r3 and r5 after r2: r3 is there already and stays, r1 goes in before it and r5 after it.
+    const book2 = new Workbook();
+    try {
+      book2.edit({ kind: 'moveRows', sheetId: book2.sheetId, rows: book2.rows([1, 1], [3, 1], [5, 1]), afterRow: book2.row(2) });
+      assert.deepEqual(rowOrder(book2, 6), ['r0', 'r2', 'r1', 'r3', 'r5', 'r4']);
+    } finally {
+      book2.free();
+    }
+
+    // After one of the rows that move, nothing moves.
+    const after = book.client.request({ kind: 'queueEdit', opId: 'still', newIdCode: 'baaaaaaazz', edit: { kind: 'moveRows', sheetId: book.sheetId, rows: book.rows([1, 1], [3, 1]), afterRow: book.row(1) } });
+    assert.equal(after.kind, 'nothingToChange', JSON.stringify(after));
+    assert.equal(book.refusal({ kind: 'moveRows', sheetId: book.sheetId, oneRow: book.row(1), otherRow: book.row(2), afterRow: null } as unknown as Edit), 'unreadableRequest');
+  } finally {
+    book.free();
+  }
+});
+
+test('restores and undos are worked out from the whole log, each edit as recorded', () => {
+  const book = new Workbook();
+  try {
+    book.type([[0, 0, '1']]);
+    const first = book.sent.length;
+    book.type([[0, 1, '2']]);
+    const second = book.sent.length;
+    book.type([[0, 0, '3']]);
+    const log = book.sent.map(({ v, base, ops }) => ({ v, base, ops }));
+    const last = log.length;
+
+    const engine = sheetsEngine();
+    /** The workbook after the log and the edits taken back: A1 and B1. */
+    const after = (edits: RecordedEdit[]) => {
+      const client = new EngineClient(engine.session());
+      try {
+        assert.equal(client.request({ kind: 'apply', ops: [...log, ...edits].flatMap((edit) => edit.ops) }).kind, 'applied');
+        client.request({ kind: 'calculate' });
+        const answer = client.request({ kind: 'readCells', sheetId: book.sheetId, cells: [book.at(0, 0), book.at(0, 1)] });
+        assert.equal(answer.kind, 'cellsContents');
+        const held = (c: number) => (answer.kind === 'cellsContents' ? answer.cells.find((cell) => cell.c === book.column(c))?.input : undefined);
+        return [held(0), held(1)];
+      } finally {
+        client.free();
+      }
+    };
+    const asked = (request: Parameters<EngineClient['request']>[0]) => {
+      const client = new EngineClient(engine.session());
+      try {
+        return client.request(request);
+      } finally {
+        client.free();
+      }
+    };
+
+    const undo = asked({ kind: 'editsThatUndo', revisions: [second], edits: log });
+    assert.equal(undo.kind, 'editsThatTakeBack', JSON.stringify(undo));
+    if (undo.kind !== 'editsThatTakeBack') return;
+    assert.deepEqual(after(undo.edits), [number(3), undefined]);
+
+    const restore = asked({ kind: 'editsThatRestore', revision: first, edits: log });
+    assert.equal(restore.kind, 'editsThatTakeBack', JSON.stringify(restore));
+    if (restore.kind !== 'editsThatTakeBack') return;
+    assert.deepEqual(after(restore.edits), [number(1), undefined]);
+
+    assert.deepEqual(asked({ kind: 'editsThatRestore', revision: last, edits: log }), { kind: 'editsThatTakeBack', edits: [] });
+    // What the first edit did to A1 is no longer so.
+    assert.deepEqual(asked({ kind: 'editsThatUndo', revisions: [first], edits: log }), { kind: 'refused', refusal: 'changedSince' });
+    assert.deepEqual(asked({ kind: 'editsThatUndo', revisions: [second, second], edits: log }), { kind: 'refused', refusal: 'unknownRevision' });
+    assert.deepEqual(asked({ kind: 'editsThatRestore', revision: last + 1, edits: log }), { kind: 'refused', refusal: 'unknownRevision' });
+    // Each edit is {v, base, ops} and nothing else.
+    const withMore = log.map((edit, i) => ({ ...edit, revision: i + 1 })) as unknown as RecordedEdit[];
+    assert.deepEqual(asked({ kind: 'editsThatRestore', revision: first, edits: withMore }), { kind: 'refused', refusal: 'unreadableEdit' });
+  } finally {
+    book.free();
   }
 });

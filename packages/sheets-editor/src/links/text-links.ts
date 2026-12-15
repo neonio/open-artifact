@@ -265,14 +265,15 @@ export const PLAIN_LINK_PART_LOOK = {
 };
 export const MAX_LINKS_IN_TEXT = 10;
 export const MAX_URL_CANDIDATES = 30;
-export const URL_IN_TEXT_PATTERN = /https?:\/\/[^\s<>"'`。，、；：！？]+|\bwww\.[^\s<>"'`。，、；：！？]+/gi;
+export const URL_IN_TEXT_PATTERN = /https?:\/\/[^\s<>"'`。，、；：！？」』】》〉〕］]+|\bwww\.[^\s<>"'`。，、；：！？」』】》〉〕］]+/gi;
 export const URL_GLUED_BEFORE_PATTERN = /[A-Za-z\d@.-]/;
 export const URL_PUNCTUATION_BEFORE_PATTERN = /[/:=?&#%]/;
-export const URL_TRAILING_PUNCTUATION = '.,;:!?\f\r\uFEFF*_';
+export let URL_TRAILING_PUNCTUATION: string = '.,;:!?،؛؟\f\r\uFEFF*_';
 export const CLOSING_BRACKET_OPENERS: Partial<Record<string, string>> = {
   ')': '(',
   ']': '[',
   '}': '{',
+  '）': '（',
 };
 export const CONTROL_OR_BACKSLASH_PATTERN = /[\p{C}\\]/u;
 export const PLAIN_HOSTNAME_PATTERN = /^[a-z\d-]+(?:\.[a-z\d-]+)+$/;

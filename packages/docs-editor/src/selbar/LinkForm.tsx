@@ -42,7 +42,8 @@ function useTargets(view: EditorView): { headings: DocHeading[]; tabs: DocTab[] 
   );
 }
 
-export function LinkForm({ view, pop }: { view: EditorView; pop: LinkPop }): ReactNode {
+/** `shown`: the box is placed and visible; a hidden field can't take the focus, so it is taken once the box shows. */
+export function LinkForm({ view, pop, shown }: { view: EditorView; pop: LinkPop; shown: boolean }): ReactNode {
   const listId = useId();
   const textRef = useRef<HTMLInputElement>(null);
   const urlRef = useRef<HTMLInputElement>(null);
@@ -54,11 +55,16 @@ export function LinkForm({ view, pop }: { view: EditorView; pop: LinkPop }): Rea
   const [hovered, setHovered] = useState(-1);
   const all = useTargets(view);
 
+  const focusedFor = useRef<string | null>(null);
   useEffect(() => {
+    // Once per box (and again when its words change), not each time it scrolls back into sight.
+    const key = `${pop.text}\u0000${pop.textFixed ? 1 : 0}`;
+    if (!shown || focusedFor.current === key) return;
+    focusedFor.current = key;
     const field = pop.text || pop.textFixed ? urlRef.current : textRef.current;
     field?.focus();
     if (field === urlRef.current) urlRef.current?.select();
-  }, [pop.text, pop.textFixed]);
+  }, [pop.text, pop.textFixed, shown]);
 
   useEffect(() => {
     if (!pop.changed) return;

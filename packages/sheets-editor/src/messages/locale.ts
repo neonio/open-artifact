@@ -1,28 +1,36 @@
-import { translateMessage, localeForSheetFormatting, sheetLanguageTag } from '../i18n/messages.ts';
+import { translateMessage, localeForSheetFormatting, sheetLanguageTag, usesBaseMessageLocale, withBaseMessageLocale } from '../i18n/messages.ts';
+import { isNoSpaceScript, foldWordForMatch } from '../formulas/word-tokens.ts';
 import { compareLabelsByCodePoint } from './import.ts';
 import type { ComboboxOption } from '../kit/combobox.tsx';
-export let languageNamesFormatter: Intl.DisplayNames | null;
+/** The language names of each locale the page writes in. */
+export const languageNamesFormatter = new Map<string, Intl.DisplayNames>();
+
 export function languageNameOfLocale(locale: string): string {
-  languageNamesFormatter ??= new Intl.DisplayNames(localeForSheetFormatting('DisplayNames'), {
-    type: 'language',
-    languageDisplay: 'standard',
-  });
-  return languageNamesFormatter.of(locale) ?? locale;
+  let writtenIn = localeForSheetFormatting('DisplayNames'),
+    names =
+      languageNamesFormatter.get(writtenIn) ??
+      new Intl.DisplayNames(writtenIn, {
+        type: 'language',
+        languageDisplay: 'standard',
+      });
+  return (languageNamesFormatter.set(writtenIn, names), names.of(locale) ?? locale);
+}
+
+/** Whether a locale's label, or its label in English, has a word starting with what was typed. */
+export function doesLocaleMatchTyped({ label, labelInEnglish = label }: Pick<ComboboxOption, 'label' | 'labelInEnglish'>, typed: string): boolean {
+  let typedFolded = `${isNoSpaceScript(typed) ? '' : ' '}${foldLocaleWords(typed)}`;
+  return [label, labelInEnglish].some((name) => ` ${foldLocaleWords(name)}`.includes(typedFolded));
 }
 export const sortByLabel = function sortByLabel<Choice extends { label: string }>(choices: Iterable<Choice>): Choice[] {
   let tag = sheetLanguageTag();
   let compare = tag === undefined ? compareLabelsByCodePoint : new Intl.Collator(tag).compare;
   return [...choices].toSorted((choice, other) => compare(choice.label, other.label));
 };
-export const foldTextForSearch = (text: string): string =>
-  text
-    .normalize('NFD')
-    .replaceAll(/\p{M}/gu, '')
-    .toLowerCase()
-    .replaceAll(/[^\p{L}\p{N}]+/gu, ' ')
+
+export const foldLocaleWords = (text: string): string =>
+  foldWordForMatch(text)
+    .replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
-export const labelMatchesSearch = ({ label }: { label: string }, search: string): boolean =>
-  ` ${foldTextForSearch(label)}`.includes(` ${foldTextForSearch(search)}`);
 export const localeMessages = {
   locale: () =>
     translateMessage({
@@ -36,7 +44,6 @@ export const localeMessages = {
       id: 'zR1o5jt0ws',
     }),
 };
-languageNamesFormatter = null;
 export const localeSetWords = (locale: string): string =>
   translateMessage(
     {
@@ -53,6 +60,9 @@ export const localeChoices = (locales: readonly string[]): ComboboxOption[] =>
       (locale) => ({
         value: locale,
         label: languageNameOfLocale(locale),
+        ...(!usesBaseMessageLocale() && {
+          labelInEnglish: withBaseMessageLocale(() => languageNameOfLocale(locale)),
+        }),
       }),
     ),
   );

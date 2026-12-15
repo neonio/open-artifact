@@ -1,26 +1,33 @@
 /**
  * Suggesting mode in the text: the person's own edits are written as suggestions of theirs instead of changes. Typing,
- * Backspace and Delete, Enter, paste and cut are each worked out as ops (typing.ts) and written to the tab's sync, which
- * shows them in the editor at once; the editor's own change never goes through. Whatever else would change the text
- * (formatting, a table's shape, a picture) is refused with a line saying so. Others' writes, the binding's patches and
- * the editor's own fix-ups pass untouched.
+ * Backspace and Delete, Enter, formatting, paste and cut are each worked out as ops (typing.ts) and written to the tab's
+ * sync, which shows them in the editor at once; the editor's own change never goes through. A quote, list or caption
+ * put round blocks or taken off them, a picture's crop, size or alignment, a block's settings and whole blocks taken out
+ * are suggested too (planShape, planSettings, block-settings.ts, whole-blocks.ts). Whatever else would change the text
+ * (a table's shape) is refused with a line saying so. Others' writes, the binding's patches and the editor's own fix-ups pass untouched.
  *
  * An input method composes in the text as usual; once it is done, what it wrote is taken back and written as a
  * suggestion. Undo takes back the person's last suggestion still open (it is withdrawn); Redo brings it back.
  */
-import { type DocState, Refusal, proposalIds } from '@openartifactsai/docs-core';
+import { planBlockSettings } from './block-settings.ts';
+import { planTableShape } from './table-shape.ts';
+import { FROM_BLOCK_MENU, planBlockDelete } from './whole-blocks.ts';
+import { type DocState, Refusal, proposalIds, walk } from '@openartifactsai/docs-core';
 import { isComposingKey } from '@openartifactsai/ui/keys';
-import { isApplePlatform as isApple } from '@openartifactsai/editor-kit';
+import { announce, isApplePlatform as isApple } from '@openartifactsai/editor-kit';
 import { Plugin, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { type OpenTab, docClient } from '../app/doc-client.ts';
 import { getDocs } from '../app/store.ts';
 import { isSyncedTransaction, pmDocOf, posOfIdPlace } from '../editor/binding.ts';
+import { FOOTNOTE_WORDS, freshFootnoteKey, notePlace, setFootnoteSuggester } from '../editor/footnotes.ts';
 import { useEditor } from '../editor/format.ts';
 import { schema } from '../editor/schema.ts';
-import { decide, undoDecisionByKeys, undoLastDecision } from './decide.ts';
-import { newSuggestionId, startedHere, suggestingNow } from './mode.ts';
+import { decide, redoDecisionByKeys, undoDecisionByKeys, undoLastDecision } from './decide.ts';
+import { mineIn, newSuggestionId, suggestingNow } from './mode.ts';
+import { markDecidedHere } from './focused-card.ts';
 import { getSuggest, setSuggest, showNotice } from './store.ts';
+import { closeTalks } from './talks.ts';
 import {
   type Caret,
   type Plan,
@@ -31,8 +38,13 @@ import {
   marksAt,
   planDeleteChar,
   planEnter,
+  planFootnote,
+  planFormat,
   planInsert,
   planRemove,
+  planSettings,
+  planShape,
+  splitHalf,
   textContent,
 } from './typing.ts';
 
@@ -47,11 +59,6 @@ const PEER_CODES = new Set(['others_pending', 'in_suggestion', 'not_yours']);
 export const refusalWords = (code: string): string => (PEER_CODES.has(code) ? REFUSALS.peer : REFUSALS.notYet);
 
 /** Whether the person may add to a suggestion: one this page started, or one recorded as theirs (not their agent's). */
-export function mineIn(shadow: DocState, me: string | null, id: string): boolean {
-  if (startedHere(id)) return true;
-  const info = shadow.suggestions?.[id];
-  return !!me && !!info && info.by === me && info.via !== 'agent';
-}
 
 /** A plan's context over the tab as the editor shows it. */
 export function contextOf(state: EditorState, open: OpenTab): PlanContext {
@@ -70,25 +77,67 @@ export function contextOf(state: EditorState, open: OpenTab): PlanContext {
 
 // ---- the suggestions the person wrote here, for Undo -------------------------------------------------------------
 
-const recent = new Map<string, string[]>();
+/** What Undo takes back, last first: a suggestion of the person's (withdrawn), or someone else's they rejected (back). */
+type Undoable = string | { rejected: string };
+const recent = new Map<string, Undoable[]>();
 /** The suggestion Undo withdrew last, which Redo brings back. */
 let withdrawn: { tab: string; id: string } | null = null;
 let undoing = false;
 
-function noteRecent(tab: string, id: string): void {
+export const FORMAT_REJECTED_OTHERS = 'Your formatting change rejected other people\u2019s suggestions in the selection. Undo brings them back one at a time.';
+
+function noteRecent(tab: string, id: string, rejected: readonly string[] = []): void {
   const list = (recent.get(tab) ?? []).filter(each => each !== id);
+  for (const other of rejected) list.push({ rejected: other });
   list.push(id);
   recent.set(tab, list.slice(-50));
   withdrawn = null;
+}
+
+/** Said when Undo in Suggesting finds the person's suggestion already decided or removed. */
+export const CLOSED = 'That suggestion was already decided or removed, so there was nothing here to undo.';
+export const CLOSED_PASSED = 'That suggestion was already decided or removed, so undo passed over it.';
+
+export const UNDO_SHARED = 'Undo can\u2019t take back that suggestion now: someone else has added to it. Accept or reject it on its card.';
+
+/** Whether suggestion `id` adds anything this page did not write: someone else added to it. */
+function addedFromElsewhere(doc: DocState, id: string, sess: string): boolean {
+  const elsewhere = (item: { id: string; suggest?: { id: string; op: string } }) => item.suggest?.id === id && item.suggest.op === 'ins' && !item.id.startsWith(`${sess}.`);
+  return [...walk(doc.blocks)].some(({ block }) => elsewhere(block) || (block.inline ?? []).some(elsewhere));
 }
 
 function undoSuggestion(open: OpenTab): void {
   if (undoing) return;
   const list = recent.get(open.id) ?? [];
   const live = new Set(proposalIds(open.sync.shadow.blocks));
-  while (list.length && !live.has(list[list.length - 1]!)) list.pop();
+  let passed = false;
+  while (list.length) {
+    const top = list[list.length - 1]!;
+    if (typeof top === 'string' ? live.has(top) : !live.has(top.rejected)) break;
+    passed ||= typeof top === 'string';
+    list.pop();
+  }
   const id = list.pop();
+  if (passed) {
+    const line = id ? CLOSED_PASSED : CLOSED;
+    said(line);
+    announce(line);
+  }
   if (!id) return;
+  if (typeof id !== 'string') {
+    // Someone else's suggestion this person's formatting rejected: the decision is taken back, one at a time.
+    undoing = true;
+    setSuggest({ last: { tab: open.id, ids: [id.rejected], verdict: 'reject', editSerial: -1 } });
+    void undoLastDecision().finally(() => {
+      undoing = false;
+    });
+    return;
+  }
+  if (addedFromElsewhere(open.sync.shadow, id, open.sync.sess)) {
+    said(UNDO_SHARED);
+    announce(UNDO_SHARED);
+    return;
+  }
   undoing = true;
   void decide(open.id, [id], 'withdraw').finally(() => {
     undoing = false;
@@ -122,6 +171,8 @@ function openOf(view: EditorView): OpenTab | null {
 }
 
 function placeCaret(view: EditorView, open: OpenTab, caret: Caret): void {
+  // A format change moves no text: the selection is where the person left it.
+  if ('stay' in caret) return;
   const doc = view.state.doc;
   let selection: Selection | null = null;
   if ('bid' in caret) {
@@ -150,7 +201,13 @@ export function runPlan(view: EditorView, open: OpenTab, plan: Plan | null): boo
     said(refusalWords(error.code));
     return false;
   }
-  noteRecent(open.id, plan.id);
+  noteRecent(open.id, plan.id, plan.rejected);
+  if (plan.rejected?.length) {
+    // Rejected in the same write as the new suggestion: their cards and talks close as for a Reject.
+    markDecidedHere(plan.rejected);
+    void closeTalks(plan.rejected, 'reject');
+    if (plan.rejected.length >= 2) said(FORMAT_REJECTED_OTHERS);
+  }
   // An edit since the last decision: the undo keys no longer take that decision back.
   const last = getSuggest().last;
   if (last && last.editSerial !== -1) setSuggest({ last: { ...last, editSerial: -1 } });
@@ -184,6 +241,17 @@ function deletePlan(state: EditorState, ctx: PlanContext, event: KeyboardEvent, 
   return planDeleteChar(ctx, selection.head, dir);
 }
 
+export function suggestionHistory(state: EditorState, redo: boolean, checkOnly = false): boolean {
+  if ((redo ? redoDecisionByKeys : undoDecisionByKeys)(state, checkOnly)) return true;
+  const { view, tab } = useEditor.getState();
+  if (!suggestingNow() || !view || !tab || undoing || getSuggest().busy) return false;
+  const open = openOf(view);
+  if (!open) return false;
+  if (redo ? withdrawn?.tab !== tab || withdrawn.id !== getSuggest().last?.ids[0] : !recent.get(tab)?.length) return false;
+  if (!checkOnly) (redo ? redoSuggestion : undoSuggestion)(open);
+  return true;
+}
+
 function handleKey(view: EditorView, event: KeyboardEvent): boolean {
   if (!suggestingNow() || view.composing || isComposingKey(event)) return false;
   const open = openOf(view);
@@ -193,8 +261,7 @@ function handleKey(view: EditorView, event: KeyboardEvent): boolean {
   const key = event.key;
   if (mod && !event.altKey && (key === 'z' || key === 'Z' || key === 'y')) {
     const redo = key === 'y' || event.shiftKey;
-    if (redo) redoSuggestion(open);
-    else if (!undoDecisionByKeys(state)) undoSuggestion(open);
+    suggestionHistory(state, redo);
     return true;
   }
   if (key === 'Backspace' || key === 'Delete') {
@@ -281,14 +348,20 @@ function letThrough(tr: Transaction, state: EditorState): boolean {
   const open = openOf(view);
   if (!open) return true;
   const intent = intentOf(tr);
+  const shaped = intent.kind === 'refuse' ? (planSettings(contextOf(state, open), tr) ?? planBlockSettings(contextOf(state, open), tr) ?? planTableShape(contextOf(state, open), tr) ?? planShape(contextOf(state, open), tr)) : null;
   let plan: Plan | null;
-  if (intent.kind === 'refuse') plan = { kind: 'refuse', why: intent.why };
+  if (shaped) plan = shaped;
+  else if (intent.kind === 'refuse') plan = { kind: 'refuse', why: intent.why };
   else {
     const ctx = contextOf(state, open);
-    plan =
-      intent.kind === 'remove'
-        ? planRemove(ctx, intent.from, intent.to, -1)
-        : planInsert(ctx, intent.from, intent.to, intent.content.length ? intent.content : []);
+    if (intent.kind === 'format') plan = planFormat(ctx, intent.ranges, intent.add, intent.remove);
+    else if (intent.kind === 'remove') plan = planBlockDelete(ctx, intent.from, intent.to, tr.getMeta(FROM_BLOCK_MENU) === true) ?? planRemove(ctx, intent.from, intent.to, -1);
+    else plan = planInsert(ctx, intent.from, intent.to, intent.content.length ? intent.content : []);
+  }
+  // A line an open suggestion splits in two takes no other change of shape (an indent, among others) yet.
+  if (plan?.kind === 'refuse' && plan.why === REFUSALS.notYet) {
+    const bid = state.selection.$from.parent.attrs.bid;
+    if (typeof bid === 'string' && splitHalf(open.sync.shadow, bid)) plan = { kind: 'refuse', why: REFUSALS.splitHome };
   }
   // Written once this dispatch is over, over the text it was worked out for.
   queueMicrotask(() => {
@@ -300,6 +373,15 @@ function letThrough(tr: Transaction, state: EditorState): boolean {
   });
   return false;
 }
+
+setFootnoteSuggester(view => {
+  const open = openOf(view);
+  if (!open) return false;
+  const state = view.state;
+  const pos = state.selection.to;
+  if (runPlan(view, open, planFootnote(contextOf(state, open), pos, freshFootnoteKey(state.doc), notePlace(state.doc, pos)))) announce(FOOTNOTE_WORDS.inserted);
+  return true;
+});
 
 export function suggestingPlugin(): Plugin {
   return new Plugin({

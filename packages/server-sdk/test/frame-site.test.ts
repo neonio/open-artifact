@@ -22,7 +22,7 @@ const PAGE = 'https://page.site.example.test';
 
 const VIEWERS: Record<string, FrameViewer> = {
   owner: { id: 'u_owner', name: 'Olga', email: 'olga@example.test', avatarUrl: null, color: '#785ee8', level: 'owner', guest: false, canComment: true },
-  editor: { id: 'u_editor', name: 'Edda', email: 'edda@example.test', avatarUrl: 'https://a.example.test/e.png', color: '#dc3c3d', level: 'admin', guest: false, canComment: true },
+  editor: { id: 'u_editor', name: 'Edda', email: 'edda@example.test', avatarUrl: 'https://a.example.test/e.png', color: '#dc3c3d', level: 'admin', guest: false, canComment: true, canAskAgent: true },
   member: { id: 'u_member', name: 'Mona', email: 'mona@example.test', avatarUrl: null, color: '#019c7f', level: 'interact', guest: false, canComment: true },
   viewer: { id: 'u_viewer', name: 'Vic', email: 'vic@example.test', avatarUrl: null, color: '#fbb315', level: 'view', guest: false, canComment: false },
 };
@@ -50,6 +50,7 @@ after(() => {
 interface Site {
   core: FrameCore;
   agent: string[];
+  root: string;
 }
 
 /** `page`: page mode, the artifact's own index.html, with these capabilities in its `.artifact.json`. */
@@ -114,7 +115,7 @@ function mount(capabilities: Record<string, CapabilityDecl> = DECLARATION, page?
     writeFileSync(join(root, '.artifact.json'), JSON.stringify({ type: 'page', id: env.id, capabilities: page }));
     writeFileSync(join(root, 'index.html'), '<!doctype html><title>p</title>');
   }
-  return { core: mountFrameCore(root, env), agent };
+  return { core: mountFrameCore(root, env), agent, root };
 }
 
 function req(who: string, method: string, url: string, opts: { body?: unknown; raw?: () => Promise<Uint8Array>; headers?: Record<string, string> } = {}): FrameRequest {
@@ -420,6 +421,17 @@ describe('site mode: several people of different levels on one instance', () => 
       assert.equal((await cap(core, 'member', 'comments', 'resolve', { threadId: byEditor.threadId })).error.code, 'forbidden');
       assert.equal((await cap(core, 'member', 'comments', 'delete', { threadId: byEditor.threadId })).error.code, 'forbidden');
       const own = (await cap(core, 'member', 'comments', 'create', { anchor: {}, text: 'mine' })).result;
+      // Same display name as the commenter, different principal. The card uses the same check as the action.
+      const sameName = { ...VIEWERS.editor!, name: VIEWERS.member!.name };
+      await core.capability('comments', 'create', { text: 'same name' }, '', sameName);
+      const list = async (who: string) => {
+        const answer = await core.capability('comments', 'list', {}, '', VIEWERS[who]!, true) as { threads: { canModerate: boolean }[] };
+        return answer.threads.map((t) => t.canModerate);
+      };
+      assert.deepEqual(await list('member'), [false, true, false]);
+      assert.deepEqual(await list('editor'), [true, true, true]);
+      const myReply = (await cap(core, 'member', 'comments', 'reply', { threadId: byEditor.threadId, text: 'my reply' })).result;
+      assert.equal((await cap(core, 'member', 'comments', 'delete', { threadId: byEditor.threadId, commentId: myReply.commentId })).result.deleted, 'message');
       assert.equal((await cap(core, 'member', 'comments', 'resolve', { threadId: own.threadId })).result.thread.resolved, true);
       assert.equal((await cap(core, 'editor', 'comments', 'resolve', { threadId: own.threadId, resolved: false })).result.thread.resolved, false, 'an editor moderates');
     } finally {
@@ -483,6 +495,116 @@ describe('site mode: several people of different levels on one instance', () => 
       assert.equal((await cap(core, 'editor', 'room', 'sendToAgentSession', { data: 'ok' })).result.to, 'agent');
       assert.equal((await cap(core, 'editor', 'comments', 'sendToAgent', { anchor: {}, text: 'please' })).result.status, 'delivered');
       assert.deepEqual(agent, ['request:ok', 'thread']);
+    } finally {
+      core.close();
+    }
+  });
+
+  it('keeps one saved comment after a refused send, retries only the delivery and preserves a concurrent reply', async () => {
+    const { core } = mount();
+    const hooks = (core as unknown as { env: FrameEnv }).env.agentHook;
+    try {
+      let attempts = 0;
+      hooks.thread = async () => {
+        attempts++;
+        throw new FrameError('not_granted', 'The owner closed sharing.', 403);
+      };
+      const send = (args: object) => cap(core, 'owner', 'comments', 'sendToAgent', args);
+      const input = { operation: 'the-first-attempt-01', text: 'Please review' };
+      assert.equal((await send({ ...input, operation: 'bad key' })).error.code, 'invalid_argument');
+      assert.equal(core.comments.threads().length, 0);
+      const { result } = await send(input);
+      assert.equal(result.status, 'failed');
+      assert.equal(result.commentId, result.thread.messages[0].id);
+      assert.equal(result.thread.agent, null);
+      assert.equal((await send(input)).result.threadId, result.threadId);
+      assert.equal(attempts, 1);
+      hooks.thread = async ({ id }) => {
+        core.comments.addMessage(id, { name: 'Agent', kind: 'agent' }, 'Done');
+        return { status: 'inbox', via: 'link' };
+      };
+      await send({ threadId: result.threadId, operation: 'the-next-attempt-02' });
+      const threads = core.comments.threads();
+      assert.equal(threads.length, 1);
+      assert.deepEqual(threads[0]!.messages.map((m) => m.text), ['Please review', 'Done']);
+      assert.equal(threads[0]!.agent?.status, 'replied');
+    } finally {
+      core.close();
+    }
+  });
+
+  it('keeps the earlier receipt when a follow-up fails and retries only the new delivery', async () => {
+    const { core } = mount();
+    const hooks = (core as unknown as { env: FrameEnv }).env.agentHook;
+    try {
+      const send = async (args: object) => (await cap(core, 'owner', 'comments', 'sendToAgent', args)).result;
+      const { threadId } = await send({ text: 'Review the chart' });
+      const receipt = core.comments.threads()[0]!.agent;
+      assert.equal(receipt?.status, 'delivered');
+      hooks.thread = async () => {
+        throw new FrameError('not_granted', 'Sharing changed.', 403);
+      };
+      const failed = await send({ threadId, text: 'And the caption' });
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.thread.agent, null);
+      assert.deepEqual(core.comments.threads()[0]!.agent, receipt);
+      hooks.thread = async () => ({ status: 'inbox', via: 'link' });
+      const retried = await send({ threadId });
+      assert.equal(retried.thread.agent.status, 'pending');
+      assert.equal(retried.thread.messages.length, 2);
+    } finally {
+      core.close();
+    }
+  });
+
+  it('recovers a lost answer by submission, ignores an older receipt and never re-posts the text', async () => {
+    const { core } = mount();
+    const env = (core as unknown as { env: FrameEnv }).env;
+    try {
+      const send = (args: object) => cap(core, 'owner', 'comments', 'sendToAgent', args);
+      const list = async () => (await cap(core, 'owner', 'comments', 'list', {})).result.threads;
+      const operation = 'lost-answer-00000001';
+      let calls = 0;
+      env.agentHook.thread = async () => {
+        calls++;
+        throw new Error('Connection lost');
+      };
+      const first = (await send({ operation, text: 'Check this' })).result;
+      assert.equal(first.status, 'unknown');
+      assert.equal(first.thread.agent, null);
+      const threadId = first.threadId;
+      env.threadReceipts = async () => new Map([[threadId, { operation: 'earlier-delivery', state: 'taken', at: new Date().toISOString() }]]);
+      assert.equal((await list())[0].agent, null);
+      env.threadReceipts = async () => new Map([[threadId, { operation, state: 'waiting', at: new Date().toISOString() }]]);
+      const retry = (await send({ threadId })).result;
+      assert.equal(retry.thread.agent.status, 'pending');
+      assert.equal(calls, 1, 'recover the queued wake before retrying delivery');
+      const recovered = await core.capability('comments', 'submission', { operation }, '', VIEWERS.owner!, true);
+      assert.equal((recovered as { status: string }).status, 'inbox');
+      assert.equal(await core.capability('comments', 'submission', { operation }, '', VIEWERS.member!, true), null);
+      await send({ threadId, text: 'And this', operation: 'new-answer-00000002' });
+      const replay = (await send({ operation, text: 'Check this' })).result;
+      assert.equal(replay.commentId, first.commentId);
+      assert.equal(calls, 2);
+      assert.equal((await list()).length, 1);
+      assert.deepEqual(core.comments.threads()[0]!.messages.map((m) => m.text), ['Check this', 'And this']);
+      assert.equal((await list())[0].agent, null, 'the first wake does not confirm the second');
+    } finally {
+      core.close();
+    }
+  });
+
+  it('shows a legacy pending mark without a matching receipt as unconfirmed and leaves the file alone', async () => {
+    const { core } = mount();
+    try {
+      const { threadId } = (await cap(core, 'owner', 'comments', 'create', { text: 'From an older page' })).result;
+      core.comments.markSent(threadId);
+      const before = core.comments.readText();
+      (core as unknown as { env: FrameEnv }).env.threadReceipts = async () => new Map();
+      const thread = (await cap(core, 'owner', 'comments', 'list', {})).result.threads[0];
+      assert.equal(thread.agent, null);
+      assert.equal(thread.deliveryStatus, 'unknown');
+      assert.equal(core.comments.readText(), before);
     } finally {
       core.close();
     }
@@ -565,6 +687,44 @@ describe('site mode: several people of different levels on one instance', () => 
       }
     } finally {
       core.close();
+    }
+  });
+
+  it('comments: where the page says a comment is lands in its location as target and space, checked; a move takes the new one', async () => {
+    const place = {
+      target: { id: 'hero', kind: 'heading', label: 'Spring sale', bounds: [24, 310.5, 412, 48] },
+      space: { kind: 'page', unit: 'px', width: 1024, at: { file: 'index.html', view: 'prices' } },
+    };
+    const locationOf = (root: string, id: string): Record<string, unknown> =>
+      (JSON.parse(readFileSync(join(root, 'comments.json'), 'utf8')) as { threads: { id: string; location: Record<string, unknown> }[] }).threads.find((t) => t.id === id)!.location;
+    const pageSite = mount(DECLARATION, { comments: true });
+    try {
+      const made = (await cap(pageSite.core, 'owner', 'comments', 'create', { anchor: { path: '#hero', x: 0.5, y: 0.5 }, text: 'Bigger', label: 'Spring sale', place })).result;
+      assert.deepEqual(locationOf(pageSite.root, made.threadId), { custom: { path: '#hero', x: 0.5, y: 0.5 }, ...place });
+      // Malformed parts are left out; the comment is still made.
+      const bad = (await cap(pageSite.core, 'owner', 'comments', 'create', { anchor: {}, text: 'x', place: { target: { kind: 'no id' }, space: { kind: 'page', unit: 'px', width: 900 } } })).result;
+      assert.deepEqual(locationOf(pageSite.root, bad.threadId), { custom: {}, space: { kind: 'page', unit: 'px', width: 900 } });
+      const none = (await cap(pageSite.core, 'owner', 'comments', 'create', { anchor: {}, text: 'y', place: 'nonsense' })).result;
+      assert.deepEqual(locationOf(pageSite.root, none.threadId), { custom: {} }, 'an older page sends no place: the location is as before');
+      // Sent to the agent as it is made: the same place.
+      const sent = (await cap(pageSite.core, 'owner', 'comments', 'sendToAgent', { anchor: { path: '#hero' }, text: 'z', place })).result;
+      assert.deepEqual(locationOf(pageSite.root, sent.threadId).target, place.target);
+      // Moved with a new place: that one; moved without one (an older page): none, since the old one is elsewhere.
+      const there = { target: { id: 'main > p:nth-of-type(2)', kind: 'paragraph', label: 'Ends Sunday', bounds: [24, 900, 300, 20] }, space: place.space };
+      await cap(pageSite.core, 'owner', 'comments', 'move', { threadId: made.threadId, anchor: { path: 'main > p:nth-of-type(2)' }, place: there });
+      assert.deepEqual(locationOf(pageSite.root, made.threadId).target, there.target);
+      await cap(pageSite.core, 'owner', 'comments', 'move', { threadId: made.threadId, anchor: { path: 'footer' } });
+      assert.deepEqual(locationOf(pageSite.root, made.threadId), { custom: { path: 'footer' } });
+    } finally {
+      pageSite.core.close();
+    }
+    // Another type's page is its type's file, which the agent does not edit: no `file` in the space.
+    const typeSite = mount();
+    try {
+      const made = (await cap(typeSite.core, 'owner', 'comments', 'create', { anchor: {}, text: 'Bigger', place })).result;
+      assert.deepEqual(locationOf(typeSite.root, made.threadId).space, { kind: 'page', unit: 'px', width: 1024, at: { view: 'prices' } });
+    } finally {
+      typeSite.core.close();
     }
   });
 

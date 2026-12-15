@@ -17,7 +17,6 @@
 import {
   FOLDER_ERRORS,
   LIBRARY_ROUTES,
-  type CloudMember,
   type FolderGeneralAccess,
   type FolderShareInherited,
   type FolderShareRequest,
@@ -27,7 +26,7 @@ import {
   type ShareView,
 } from '@openartifactsai/protocol';
 import type { ShareChanges } from '@openartifactsai/host-plugin';
-import { folderRoles } from '../authz/folders.ts';
+import { folderInviteOn, folderRoles } from '../authz/folders.ts';
 import { capRole, peopleKindOf, peopleKindOn, roleAtLeast } from '../authz/roles.ts';
 import type { FolderFacts, FolderLinkRecord, FolderRow } from '../catalog/folders.ts';
 import { readForm } from '../auth/owner-key.ts';
@@ -38,10 +37,10 @@ import { authenticate, folderGuestCookie, guestsOn } from '../auth/session.ts';
 import { fetchSite, httpError, isTopLevelNavigation, json, readJson, serializeCookie, type Router } from '../http.ts';
 import { guards } from '../plugins/hooks.ts';
 import type { ArtifactRole, GrantSubjectKind, Principal, UserRecord } from '../types.ts';
-import { accessChanged, folderAsker, folderRoleOf, libraryPath, sharedHere, type FolderAsker, type FolderCtx } from './folders.ts';
+import { accessChanged, folderAsker, folderRoleOf, libraryPath, type FolderAsker, type FolderCtx } from './folders.ts';
 import { signInRedirect } from './pages.ts';
 import type { AppCtx } from './services.ts';
-import { cleanGuestName, goneLink, isShareRole, linkRoles, linkUrl, MAX_GUEST_NAME, memberOf, MAX_MEMBER_CHANGES, peopleKindOff, SHARE_BODY_BYTES, subjectOf } from './share.ts';
+import { cleanGuestName, goneLink, isShareRole, linkRoles, linkUrl, MAX_GUEST_NAME, MAX_MEMBER_CHANGES, peopleKindOff, SHARE_BODY_BYTES, shareMembers, subjectOf, type LinkMode } from './share.ts';
 import { personOf, sitePeople } from './views.ts';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -59,27 +58,28 @@ function mayManageFolder(asker: Pick<FolderAsker, 'principal'>, role: ArtifactRo
 }
 
 /**
- * The folder's links by role; a manager's first look makes the missing ones, on (as an artifact's, decision 23): the
- * general access is the switch, so with `link` they work at once and with `restricted` they let nobody in.
+ * As for an artifact, prepare the allowed links once. A newly allowed role on an existing share starts off.
  */
-async function folderLinksOf(ctx: FolderCtx, folder: FolderRow, create: boolean): Promise<Map<ShareRole, FolderLinkRecord>> {
+async function folderLinksOf(ctx: FolderCtx, folder: FolderRow, mode: LinkMode): Promise<Map<ShareRole, FolderLinkRecord>> {
   const byRole = new Map<ShareRole, FolderLinkRecord>();
   for (const link of await ctx.catalog.listFolderLinks(folder.id)) byRole.set(link.role, link);
-  if (create) {
+  if (mode !== 'read') {
+    const first = mode === 'prepare' && byRole.size === 0;
     let made = false;
     for (const role of linkRoles(ctx)) {
       if (byRole.has(role)) continue;
       try {
-        byRole.set(role, (await ctx.catalog.createFolderLink(folder.id, role)).link);
+        byRole.set(role, (await ctx.catalog.createFolderLink(folder.id, role, { enabled: first })).link);
         made = true;
-      } catch {
+      } catch (error) {
         // Made by a request running at the same time: read it.
         const found = (await ctx.catalog.listFolderLinks(folder.id)).find((link) => link.role === role);
-        if (found) byRole.set(role, found);
+        if (!found) throw error;
+        byRole.set(role, found);
       }
     }
     // A new link lets nobody in until someone opens it, but an open link makes a `link` folder "shared" in lists.
-    if (made && folder.generalAccess === 'link') ctx.events.emit('folders-changed', { id: folder.id });
+    if (made && first && folder.generalAccess === 'link') ctx.events.emit('folders-changed', { id: folder.id });
   }
   return byRole;
 }
@@ -117,7 +117,7 @@ async function folderGuestsOf(ctx: FolderCtx, folder: FolderRow, links: Readonly
       role: capRole(link.role, ctx.config.linkMaxRole),
       joined: row.joinedAt,
       online: false,
-      active: link.enabled && linksOn,
+      active: link.enabled && linksOn && users.get(row.userId)?.disabledAt === null,
     });
   }
   return out;
@@ -132,7 +132,7 @@ async function folderGuestsOf(ctx: FolderCtx, folder: FolderRow, links: Readonly
  */
 export async function folderShareView(ctx: FolderCtx, asker: { principal: Principal; manager?: boolean }, folder: FolderRow, role: ArtifactRole, facts: FolderFacts): Promise<FolderShareView> {
   const manager = asker.manager ?? mayManageFolder(asker, role);
-  const linkMap = await folderLinksOf(ctx, folder, manager);
+  const linkMap = await folderLinksOf(ctx, folder, manager ? 'prepare' : 'read');
   const linksOn = folder.generalAccess === 'link';
   const links: ShareView['links'] = {};
   for (const linkRole of linkRoles(ctx)) {
@@ -143,15 +143,22 @@ export async function folderShareView(ctx: FolderCtx, asker: { principal: Princi
     links[linkRole] = { on: link.enabled, ...(token ? { url: linkUrl(ctx, token) } : {}) };
   }
 
-  const resolve = folderRoles(asker.principal, facts, ctx.config, ctx.now());
+  const now = ctx.now();
+  const at = now.toISOString();
+  const resolve = folderRoles(asker.principal, facts, ctx.config, now);
+  const shared = await ctx.catalog.sharedFolders(facts.folders.map((f) => f.id), { config: ctx.config, at });
   // The chain comes from the folder up: the nearest folder above it first.
-  const above = facts.folders.filter((row) => row.id !== folder.id && sharedHere(facts, row) && resolve(row.id).role);
-  const grants = await ctx.catalog.listFolderGrants(folder.id);
-  const inheritedGrants = facts.grants.filter((grant) => above.some((row) => row.id === grant.folderId));
-  const userIds = [folder.ownerUser, ...[...grants, ...inheritedGrants].filter((grant) => grant.subjectKind === 'user').map((grant) => grant.subject)];
-  const users: Map<string, UserRecord> = await ctx.catalog.getUsers([...new Set(userIds)]);
-  const membersOf = (list: typeof grants): CloudMember[] => list.map((grant) => memberOf(grant, users, manager)).filter((member): member is CloudMember => member !== null);
-  const inherited: FolderShareInherited[] = above.map((row) => ({ id: row.id, name: row.name, access: row.generalAccess, members: membersOf(inheritedGrants.filter((grant) => grant.folderId === row.id)) }));
+  const above = facts.folders.filter((row) => row.id !== folder.id && shared.has(row.id) && resolve(row.id).role);
+  const grants = facts.grants.filter((grant) => grant.folderId === folder.id);
+  const userIds = [folder.ownerUser, ...facts.grants.filter((grant) => grant.subjectKind === 'user').map((grant) => grant.subject)];
+  const users: Map<string, UserRecord> = await ctx.catalog.getUsers(userIds);
+  const inherited: FolderShareInherited[] = above.map((row) => ({
+    id: row.id,
+    name: row.name,
+    access: row.generalAccess,
+    link: folderInviteOn(row, facts, ctx.config),
+    members: shareMembers(facts.grants.filter((grant) => grant.folderId === row.id), users, manager, ctx, at, true),
+  }));
   const owner = users.get(folder.ownerUser);
   return {
     id: folder.id,
@@ -163,10 +170,11 @@ export async function folderShareView(ctx: FolderCtx, asker: { principal: Princi
       owner: {
         id: folder.ownerUser,
         name: owner?.name ?? 'Owner',
-        ...(owner?.email ? { email: owner.email } : {}),
+        ...(manager && owner?.email ? { email: owner.email } : {}),
         ...(owner?.avatar ? { avatar: owner.avatar } : {}),
       },
-      members: membersOf(grants),
+      members: shareMembers(grants, users, manager, ctx, at),
+      shared: shared.size > 0,
       canManage: manager,
     },
     inherited,
@@ -193,7 +201,7 @@ async function checkChange(ctx: FolderCtx, folder: FolderRow, body: Record<strin
   if (body.settings !== undefined) throw invalid('A folder has no sharing settings: they are each artifact\'s own.');
   if (body.access !== undefined) {
     if (body.access !== 'restricted' && body.access !== 'link') throw invalid("A folder's access is restricted or link.");
-    steps.push({ kind: 'access', access: body.access });
+    if (body.access === 'restricted') steps.push({ kind: 'access', access: body.access });
   }
   if (body.members !== undefined) {
     if (!isRecord(body.members)) throw invalid('members is {<member id>: role or null}.');
@@ -226,7 +234,7 @@ async function checkChange(ctx: FolderCtx, folder: FolderRow, body: Record<strin
     if (!isRecord(body.guests)) throw invalid('guests is {<guest id>: null}.');
     const entries = Object.entries(body.guests);
     if (entries.length > MAX_MEMBER_CHANGES) throw invalid(`At most ${MAX_MEMBER_CHANGES} guests per change.`);
-    const known = new Set((await folderGuestsOf(ctx, folder, await folderLinksOf(ctx, folder, false))).map((guest) => guest.id));
+    const known = new Set((await folderGuestsOf(ctx, folder, await folderLinksOf(ctx, folder, 'read'))).map((guest) => guest.id));
     for (const [id, role] of entries) {
       // A guest's role is the link's they came in by: turn links on or off instead.
       if (role !== null) throw invalid("A folder guest's role is its link's: guests is {<guest id>: null} to remove them.");
@@ -234,6 +242,8 @@ async function checkChange(ctx: FolderCtx, folder: FolderRow, body: Record<strin
       steps.push({ kind: 'unguest', id });
     }
   }
+  // Close access first, but only open it after the requested link switches and resets are in place.
+  if (body.access === 'link') steps.push({ kind: 'access', access: body.access });
   return steps;
 }
 
@@ -269,7 +279,7 @@ async function applyChange(ctx: FolderCtx, folder: FolderRow, steps: readonly St
         add(await catalog.removeFolderGrant(folder.id, step.subjectKind, step.subject));
         break;
       case 'link': {
-        const link = (await folderLinksOf(ctx, folder, true)).get(step.role);
+        const link = (await folderLinksOf(ctx, folder, 'configure')).get(step.role);
         if (link) add(await catalog.setFolderLinkEnabled(link.id, step.on));
         break;
       }

@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/design-system-editor",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "private": true,
   "type": "module",
   "description": "The Design System artifact page: browse and edit a brand's README, tokens, components and assets, with live previews and agent requests.",
@@ -9,10 +9,11 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@openartifactsai/design-system-core": "0.26.3",
-    "@openartifactsai/editor-kit": "0.26.3",
-    "@openartifactsai/runtime": "0.26.3",
-    "@openartifactsai/ui": "0.26.3"
+    "@openartifactsai/design-system-core": "0.28.5",
+    "@openartifactsai/editor-kit": "0.28.5",
+    "@openartifactsai/export-kit": "0.28.5",
+    "@openartifactsai/runtime": "0.28.5",
+    "@openartifactsai/ui": "0.28.5"
   },
   "license": "Apache-2.0"
 }

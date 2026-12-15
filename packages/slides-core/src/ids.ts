@@ -74,20 +74,29 @@ export function positionedElements(slide: Slide): Positioned[] {
   slide.children.forEach((child, i) => {
     if (isPinned(child)) pinned.push(i);
   });
-  const count = pinned.length + 1;
   const taken = slideElementIds(slide);
-  const mint = (n: number): string => {
-    let name = mintedId(slide.id, n);
-    for (let k = 1; taken.has(name); k++) name = mintedId(slide.id, n + k * count);
+  const indexes: (number | null)[] = [null, ...pinned];
+  // Each unnamed element takes its own position's id; one whose id another element already has takes the lowest free number.
+  const names = indexes.map((index, n) => {
+    const own = index === null ? undefined : slide.children[index]!.id;
+    if (own) return own;
+    const name = mintedId(slide.id, n);
+    if (taken.has(name)) return undefined;
     taken.add(name);
     return name;
-  };
-  const out: Positioned[] = [{ index: null, name: mint(0) }];
-  pinned.forEach((index, i) => {
-    const own = slide.children[index]!.id;
-    out.push({ index, name: own ?? mint(i + 1) });
   });
-  return out;
+  let free = 0;
+  return indexes.map((index, n) => {
+    let name = names[n];
+    while (name === undefined) {
+      const next = mintedId(slide.id, free++);
+      if (!taken.has(next)) {
+        taken.add(next);
+        name = next;
+      }
+    }
+    return { index, name };
+  });
 }
 
 /** The node at a path, or undefined. */
@@ -367,6 +376,53 @@ export function nodeLabel(node: SlideNode, max = 60): string {
       return text ? truncate(`${name} — ${text}`, max) : name;
     }
   }
+}
+
+const startsWith = (path: NodePath, prefix: NodePath): boolean => prefix.every((index, i) => path[i] === index);
+
+/**
+ * Tells the node at `path` apart from others on the slide that would be
+ * listed the same (same kind, label and number of children): `in "<words>"`,
+ * the first words of the nearest box around it that holds no other, when
+ * that sets it apart; else its place among them in file order (`3 of 8`).
+ * Empty when nothing else reads the same.
+ */
+export function lookAlikeNote(slide: Slide, path: NodePath): string {
+  const node = nodeAt(slide, path);
+  if (!node) return '';
+  const sign = (n: SlideNode): string => [n.kind, nodeLabel(n, Infinity), n.kind === 'box' ? n.children.length : ''].join('|');
+  const own = sign(node);
+  const same: NodePath[] = [];
+  walkNodes(slide, (n, p) => {
+    if (sign(n) === own) same.push(p);
+  });
+  const at = same.findIndex((p) => p.length === path.length && startsWith(p, path));
+  if (same.length < 2 || at < 0) return '';
+  const pinnedAt = (p: NodePath): number | null => (isPinned(slide.children[p[0]!]!) ? p[0]! : null);
+  const flowWords = (): string | undefined => {
+    for (const child of slide.children) {
+      const text = isPinned(child) ? undefined : firstText(child);
+      if (text) return text;
+    }
+    return undefined;
+  };
+  const ownWords = firstText(node);
+  // Boxes around `p`, nearest first, up to its positioned element (the flow as a whole for a flow child).
+  const around = (p: NodePath): string | undefined => {
+    const anchor = pinnedAt(p);
+    const boxes: (NodePath | null)[] = [];
+    for (let depth = p.length - 1; depth >= 1; depth--) boxes.push(p.slice(0, depth));
+    if (anchor === null) boxes.push(null);
+    for (const box of boxes) {
+      const inside = same.filter((q) => pinnedAt(q) === anchor && (box === null || startsWith(q, box)));
+      if (inside.length > 1) return undefined;
+      const words = box === null ? flowWords() : firstText(nodeAt(slide, box)!);
+      if (words !== undefined && words !== ownWords) return [...words].slice(0, 20).join('').replace(/"/g, '\u2019');
+    }
+    return undefined;
+  };
+  const mine = around(path);
+  return mine !== undefined && same.every((p, i) => i === at || around(p) !== mine) ? `in "${mine}"` : `${at + 1} of ${same.length}`;
 }
 
 /** A slide's title: its first heading, else its first text (≈ 60 chars); undefined when wordless. */

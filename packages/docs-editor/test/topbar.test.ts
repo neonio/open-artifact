@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { SHORTCUT_GROUPS, keyLabel } from '../src/topbar/shortcuts.ts';
+import { SHORTCUT_GROUPS, keyLabel, shortcutGroups } from '../src/topbar/shortcuts.ts';
 import { allTabsFailure, cleanDocName, defaultPaper, exportedTitle, exportFailure, fileTypeText, notesText, otherNotes, printToPdfWords } from '../src/topbar/words.ts';
 
 describe('key labels', () => {
@@ -11,6 +11,17 @@ describe('key labels', () => {
     assert.equal(keyLabel('Alt-Enter', false), 'Alt+Enter');
     assert.equal(keyLabel('Mod-]', false), 'Ctrl+]');
     assert.equal(keyLabel('?', true), '?');
+    assert.equal(keyLabel('Mod--', true), '⌘-');
+    assert.equal(keyLabel('Mod--', false), 'Ctrl+-');
+    assert.equal(keyLabel('Mod-=', true), '⌘=');
+  });
+
+  it('lists the zoom keys after Find and replace only while they zoom the page', () => {
+    const general = (zoomKeys: boolean) => shortcutGroups(zoomKeys)[0]!.rows.map(row => row.label);
+    assert.ok(!general(false).includes('Zoom in'));
+    const labels = general(true);
+    const at = labels.indexOf('Find and replace');
+    assert.deepEqual(labels.slice(at + 1, at + 4), ['Zoom in', 'Zoom out', 'Reset zoom']);
   });
 
   it('lists each shortcut once per group, with keys', () => {

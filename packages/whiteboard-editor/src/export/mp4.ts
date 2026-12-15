@@ -6,11 +6,11 @@
  * whether it can make one.
  */
 
-import { drawnImagePen } from './drawn-svg.ts';
 import { exportFrameFor } from './frame.ts';
 import { evenVideoFrame, FLOW_VIDEO_FPS, FLOW_VIDEO_FRAMES, FLOW_VIDEO_MAX_PX, flowLoopPhases, flowVideoFrameIndex } from './flow-frames.ts';
 import { loadPictureAssets, RASTER_IMAGE_LOAD_TIMEOUT_MS, type ImageLoadTally } from './images.ts';
 import { drawBoardCanvas } from './paint.ts';
+import { wetStrokePictures } from './wet-strokes.ts';
 import type { BoardPngInput } from './png.ts';
 
 type FramesVideoModule = typeof import('@openartifactsai/motion-export/frames');
@@ -56,9 +56,10 @@ export async function exportBoardMp4(input: BoardPngInput): Promise<BoardMp4> {
   const frame = evenVideoFrame(found);
   const [module, assets] = await Promise.all([
     loadFramesVideo(),
-    loadPictureAssets(input.elements, drawnImagePen(input.scheme), input.timeoutMs ?? RASTER_IMAGE_LOAD_TIMEOUT_MS, input.looks),
+    loadPictureAssets(input.elements, input.scheme, input.timeoutMs ?? RASTER_IMAGE_LOAD_TIMEOUT_MS, input.looks),
   ]);
   const pictures: ImageBitmap[] = [];
+  const wet = wetStrokePictures();
   try {
     for (const phase of flowLoopPhases()) {
       const canvas = drawBoardCanvas({
@@ -72,7 +73,9 @@ export async function exportBoardMp4(input: BoardPngInput): Promise<BoardMp4> {
         icons: assets.icons,
         showAuthors: input.showAuthors,
         faceName: input.faceName,
+        ...(input.pageCard ? { pageCard: input.pageCard } : {}),
         flowPhase: phase,
+        wetStrokes: wet,
       });
       try {
         pictures.push(await createImageBitmap(canvas));
@@ -97,5 +100,6 @@ export async function exportBoardMp4(input: BoardPngInput): Promise<BoardMp4> {
   } finally {
     for (const picture of pictures) picture.close();
     assets.release();
+    wet.release();
   }
 }

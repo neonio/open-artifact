@@ -4,13 +4,14 @@
  * corner radius new rectangles take.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { HtmlElement } from '@openartifactsai/dc';
 import { acceptsChildren } from './outline.ts';
 import { dashArray } from './notes.ts';
 import type { Address, BoardOp } from './ops.ts';
 
 /** Tools that place an element inside an artboard (`frame` is the Artboard tool there). */
-export type PlaceTool = 'text' | 'rect' | 'oval' | 'line' | 'arrow' | 'frame';
+export type PlaceTool = 'text' | 'rect' | 'oval' | 'line' | 'arrow' | 'table' | 'frame';
 
 /** A box in the container's pixels; a size of 0 is left to the element. */
 export interface PlaceBox {
@@ -43,6 +44,24 @@ export const MAX_PATH_EXTENT = 8000;
 /** Stroke of paths drawn with the Pencil. */
 export const PEN_INK = '#2b2b2b';
 
+/** The least width of a table placed with the Table tool; a wider drag makes it wider. */
+export const TABLE_MIN_WIDTH = 300;
+
+/** A cell's border and the header row's tint: the text color, faded, so the table suits any page. */
+const faded = (percent: number): string => `color-mix(in srgb, currentColor ${percent}%, transparent)`;
+const TABLE_CELL = `padding: 0.625em 1em; border: 0 solid ${faded(10)}; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; text-align: start; vertical-align: top; overflow-wrap: anywhere`;
+const TABLE_HEAD = `color: ${faded(72)}; background-color: ${faded(7)}; font-weight: inherit`;
+/** The words of each heading of a new table. */
+export const TABLE_HEADING = 'Column';
+
+/** A new table: a header row of three columns over two empty rows, each heading cell sharing the width. */
+export function tableHtml(columns = 3, bodyRows = 2): string {
+  const share = `${Math.round(1000 / columns) / 10}%`;
+  const head = `<tr>${Array.from({ length: columns }, () => `<th scope="col" style="${TABLE_CELL}; width: ${share}">${TABLE_HEADING}</th>`).join('')}</tr>`;
+  const row = `<tr>${Array.from({ length: columns }, () => `<td style="${TABLE_CELL}; border-top-width: 1px"><br></td>`).join('')}</tr>`;
+  return `<table style="box-sizing: border-box; margin: 0; table-layout: fixed; border-collapse: separate; border-spacing: 0; border: 1px solid ${faded(10)}; border-radius: 3px; overflow: hidden; font-size: 16px; line-height: 1.4"><thead style="${TABLE_HEAD}">${head}</thead><tbody>${row.repeat(bodyRows)}</tbody></table>`;
+}
+
 /** Size a click places (0: sized by the content). */
 export const CLICK_SIZES: Record<Exclude<PlaceTool, 'frame'>, { w: number; h: number }> = {
   text: { w: 0, h: 0 },
@@ -50,6 +69,7 @@ export const CLICK_SIZES: Record<Exclude<PlaceTool, 'frame'>, { w: number; h: nu
   oval: { w: 96, h: 96 },
   line: { w: 160, h: 0 },
   arrow: { w: 160, h: 0 },
+  table: { w: TABLE_MIN_WIDTH, h: 0 },
 };
 
 /** What the refusals call each tool's element. */
@@ -60,14 +80,16 @@ export const PLACE_NOUNS: Record<Exclude<PlaceTool, 'frame'> | 'pen', string> = 
   oval: 'an oval',
   arrow: 'an arrow',
   line: 'a line',
+  table: 'a table',
 };
 
 /** The refusal when the artboard under the pointer has not loaded. */
-export const notLoadedMessage = (tool: keyof typeof PLACE_NOUNS): string => `That artboard didn’t load — pick another one to add ${PLACE_NOUNS[tool]}.`;
-export const PATH_TOO_LARGE = 'That path is too large to keep. Draw it smaller, or in pieces.';
-export const PATH_FAILED = 'Couldn’t add that path to the artboard. Try again.';
-export const PLACE_FAILED = 'Couldn’t place the element. Try again.';
-export const EMPTY_TEXT_REMOVED = 'Empty text box removed';
+export const notLoadedMessage = (tool: keyof typeof PLACE_NOUNS): string => uiFormat`That artboard didn\u2019t load \u2014 pick another one to add ${PLACE_NOUNS[tool]}.`;
+export const PATH_TOO_LARGE = uiText('That path is too large to keep. Draw it smaller, or in pieces.');
+export const PATH_FAILED = uiText('Couldn\u2019t add that path to the artboard. Try again.');
+export const PLACE_FAILED = uiText('Couldn\u2019t place the element. Try again.');
+export const EMPTY_TEXT_REMOVED = uiText('Empty text box removed');
+export const TABLE_OUTSIDE = uiText('Click inside an artboard to add a table.');
 
 /** Four corner radii in px: top-left, top-right, bottom-right, bottom-left. */
 export type Corners = readonly [number, number, number, number];
@@ -147,8 +169,10 @@ function placement(box: PlaceBox): string {
 }
 
 /** The element a box tool places, without its position. */
-function template(tool: 'text' | 'rect' | 'oval' | 'frame', options: { radius?: Corners | null; font?: string | null }): string {
+function template(tool: 'text' | 'rect' | 'oval' | 'table' | 'frame', options: { radius?: Corners | null; font?: string | null }): string {
   switch (tool) {
+    case 'table':
+      return tableHtml();
     case 'rect':
       return `<div style="box-sizing: border-box; display: flex; flex-direction: column; width: 120px; height: 120px; background-color: ${PLACE_FILL}; ${radiusCss(options.radius ?? null)}"></div>`;
     case 'oval':

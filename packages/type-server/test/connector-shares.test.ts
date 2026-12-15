@@ -78,6 +78,29 @@ describe('ConnectorShares', () => {
     assert.equal(calls.length, 0);
   });
 
+  it('uses the approved list bounds after a restart and rejects unreadable rules before calling the connector', async () => {
+    calls = [];
+    const limits = { type: 'integer', exclusiveMinimum: 0, exclusiveMaximum: 5, description: 'Open days' };
+    const list = { ...filtered, args: { days: '{{days}}' }, rules: { days: { type: 'array', items: limits, minItems: 1, maxItems: 2 } } };
+    const pattern = { ...filtered, rules: { region: { type: 'string', pattern: '^(north|south)$', title: 'District' } } };
+    const unknown = { ...filtered, rules: { region: { type: 'string', misspelledLimit: 3 } } };
+    make().share('bounds', 'sales', [list, pattern, unknown], { id: 'owner', name: 'Ada' });
+    const answers = await make().run(
+      'bounds',
+      [
+        ...[[0], [1, 5], [1, 2, 3], [1, 4]].map((days) => ({ ...list, params: { days } })),
+        { ...pattern, params: { region: 'east' } },
+        { ...pattern, rules: { region: { type: 'string', pattern: '.*' } }, params: { region: 'east' } },
+        { ...unknown, params: { region: 'east' } },
+      ],
+      { viewerId: 'guest-1' },
+    );
+    assert.deepEqual(answers.map((each) => each.ok ? 'ok' : each.code), [
+      'value_refused', 'value_refused', 'value_refused', 'ok', 'value_refused', 'not_approved', 'value_refused',
+    ]);
+    assert.deepEqual(calls, [['sales', 'run', { days: [1, 4] }]]);
+  });
+
   it('reuses an answer for at least five minutes, even when asked to refresh, and runs one call for identical asks', async () => {
     calls = [];
     const shares = make();
@@ -117,6 +140,20 @@ describe('ConnectorShares', () => {
     assert.equal(big?.ok === false && big.code, 'too_large');
     assert.equal(again?.ok === false && again.code, 'too_large');
     assert.equal(calls.length, SHARED_RESULTS_KEPT + 3, 'the too-large answer is not asked for again within the reuse time');
+  });
+
+  it('reports a missing tool to viewers without disclosing its error message or arguments', async () => {
+    const shares = make();
+    const sharer = { id: 'owner', name: 'Ada' };
+    shares.share('gone', 'sales', [plainCall], sharer);
+    for (const thrown of [true, false]) {
+      answer = async () => {
+        if (thrown) throw Object.assign(new Error('Unknown tool: totals'), { code: 'upstream_error' });
+        return { isError: true, content: [{ type: 'text', text: 'No such tool: totals (private details)' }] };
+      };
+      const [answerForViewer] = await shares.run('gone', [plainCall], { viewerId: 'guest-1' });
+      assert.deepEqual(answerForViewer, { ok: false, code: 'tool_missing', sharer });
+    }
   });
 
   it('says a tool’s own error only to the sharer, and stops sharing with no calls', async () => {
@@ -219,5 +256,16 @@ describe('the shared connector routes', () => {
     // A malformed share is refused in words the page shows.
     const refused = await post(API.dataShare, { connector: 'fake', calls: [{ tool: 'echo' }] });
     assert.equal(refused.status, 400);
+  });
+
+  it('keeps a late query save from replacing a newer approval or restarting sharing', async () => {
+    const shared = await post(API.dataShare, { connector: 'fake', calls: [echo] });
+    const { holder } = (await shared.json()) as { holder: { at: number } };
+    const edit = { connector: 'fake', calls: [echo], ifSharedAt: holder.at };
+    assert.equal((await post(API.dataShare, edit)).status, 200);
+    assert.equal((await post(API.dataShare, edit)).status, 409);
+    assert.equal((await post(API.dataShare, { connector: 'fake', calls: [] })).status, 200);
+    assert.equal((await post(API.dataShare, edit)).status, 409);
+    assert.deepEqual(await (await fetch(new URL(API.dataShares, page))).json(), { shares: [] });
   });
 });

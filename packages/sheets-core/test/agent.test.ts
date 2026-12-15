@@ -51,7 +51,7 @@ function record(steps: unknown[][], edits: unknown[]): unknown[][] {
 function workbookAfter(steps: unknown[][]): { workbook: WorkbookContents; answer: (request: Record<string, unknown>) => Record<string, unknown> } {
   const session = engine.session();
   const ops = steps.flat();
-  if (ops.length) assert.equal(session.answer({ kind: 'load', ops }).kind, 'loaded');
+  if (ops.length) assert.equal(session.answer({ kind: 'apply', ops }).kind, 'applied');
   for (let i = 0; i < 1000 && session.answer({ kind: 'calculate' }).calculation === 'unfinished'; i++);
   const workbook = workbookOf(session.answer({ kind: 'readWorkbook' }));
   assert.ok(workbook);
@@ -183,6 +183,16 @@ test('chart code: faults, the projection, and stock charts', () => {
   assert.deepEqual(describeStockChart('bar', rows), { kind: 'bar', direction: 'vertical', stacking: 'none', data: { from: 'table', input: 'rows', seriesAre: 'columns', labelsLeftOut: [] } });
 });
 
+test('stock charts write their numbers in the workbook\'s locale, which the page gives as chartLocale', () => {
+  for (const kind of STOCK_KINDS) {
+    const program = STOCK_CHART_PROGRAMS[kind];
+    const readsLocale = !['pie', 'stackedBar100'].includes(kind);
+    assert.equal(program.includes("chartLocale: {kind: 'data', data: [{locale: 'en-US'}]}"), readsLocale, kind);
+    assert.equal(program.includes('chartLocale.at(0).locale'), readsLocale, kind);
+    if (readsLocale) assert.ok(!program.includes("toLocaleString('en-US'"), kind);
+  }
+});
+
 test('stock charts: every kind passes the code checks, is known by its text, and is described for the file but today\'s scatter', () => {
   for (const kind of STOCK_KINDS) {
     assert.deepEqual(chartCodeErrors(STOCK_CHART_PROGRAMS[kind]), [], kind);
@@ -218,4 +228,23 @@ test('stock charts: every kind passes the code checks, is known by its text, and
   assert.deepEqual(describeStockChart('scatter', points), { kind: 'scatter', data: table });
   assert.equal(describeStockChart('scatter', rows), null);
   assert.equal(describeStockChart('scatter', [...points, [cell('n/a', 'n/a'), cell(1, '1')]]), null);
+});
+
+test('readSheets names the saved view a table opens in for everyone', () => {
+  let steps = record([], [{ kind: 'addSheet', name: 'Sheet1' }]);
+  steps = record(steps, [
+    { kind: 'writeCells', sheet: 'Sheet1', topLeft: 'A1', rows: [['City', 'Amount'], ['Leeds', 10], ['York', 30]] },
+    { kind: 'setCellTable', sheet: 'Sheet1', cellTable: { columns: 'A:B', headerRows: '1', footerRows: null } },
+  ]);
+  const sheet = workbookAfter(steps).workbook.sheets[0]!;
+  const cellTableId = sheet.cellTables?.[0]?.cellTableId;
+  assert.ok(cellTableId);
+  const saved = (namedViewId: string, name: string, isDefault: boolean) => [
+    { kind: 'setNamedViews', sheetId: sheet.sheetId, namedViews: [{ namedViewId, namedView: { name, cellTableId, filter: null, sortBy: [], ...(isDefault ? { isDefault: true } : {}) } }] },
+  ];
+  const table = (): Record<string, unknown> => ((read(steps, { kind: 'readSheets' }).sheets as { cellTables: Record<string, unknown>[] }[])[0]!.cellTables[0]!);
+  steps = [...steps, saved('nvw_baaaaaaaaa.0', 'Everything', false)];
+  assert.equal(table().defaultView, undefined);
+  steps = [...steps, saved('nvw_caaaaaaaaa.0', 'Leeds first', true)];
+  assert.equal(table().defaultView, 'Leeds first');
 });

@@ -279,16 +279,6 @@ export const importTextAt = (table: Pick<ImportFile, 'lines'>, lineNumber: numbe
   table.lines[lineNumber - 1]?.[columnIndex] ?? '';
 export const importColumnTexts = (table: Pick<ImportFile, 'lines'>, lineNumbers: number[], columnIndex: number) =>
   lineNumbers.map((lineNumber) => importTextAt(table, lineNumber, columnIndex));
-export const planWithAgentRecommendations = (plan: ImportPlan) =>
-  planWithAnswers(
-    plan,
-    Object.fromEntries(
-      plan.questions.flatMap(
-        ({ id, recommendedByAgentIndex }): [string, number][] =>
-          recommendedByAgentIndex === undefined ? [] : [[id, recommendedByAgentIndex]],
-      ),
-    ),
-  );
 export const isSameJson = <Value>(value: Value, otherValue: Value) => JSON.stringify(value) === JSON.stringify(otherValue);
 export const chosenAnswersOf = (plan: ImportPlan, answers: Record<string, number>) =>
   plan.questions.flatMap((question): ImportAnswerChosen[] => {

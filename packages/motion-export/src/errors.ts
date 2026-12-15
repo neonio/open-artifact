@@ -28,6 +28,13 @@ export class RasterDecodeError extends Error {
   override name = 'RasterDecodeError';
 }
 
+/** The canvas the frames were drawn on was taken away by the browser. */
+export class CanvasLostError extends DOMException {
+  constructor() {
+    super('The canvas was lost', 'InvalidStateError');
+  }
+}
+
 /** The raster host was disposed while frames were still asked for. */
 export class RasterGoneError extends Error {
   override name = 'RasterGoneError';

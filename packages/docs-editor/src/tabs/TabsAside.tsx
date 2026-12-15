@@ -1,19 +1,18 @@
-/** The tab list beside the text, when the doc shows its tabs on the page and has two tabs or two headings. */
+/** A fixed list in the page margin when it fits, otherwise the compact outline at the left edge. */
+import { PanelEdge } from '@openartifactsai/editor-kit/react';
 import type { ReactNode } from 'react';
-import { useDisplay, useDocs } from '../app/store.ts';
-import { TabList, useTabsFitOnPage } from './TabList.tsx';
-import { NewTabButton, TabsError } from './TabPicker.tsx';
+import { TAB_MIN } from './layout.ts';
+import { TabList } from './TabList.tsx';
+import { useTabsLayout } from './TabsFrame.tsx';
 
 export function TabsAside(): ReactNode {
-  const display = useDisplay();
-  const fits = useTabsFitOnPage();
-  const writable = useDocs(state => state.writable);
-  if (display.tabsLocation !== 'left' || !fits) return null;
+  const layout = useTabsLayout();
+  if (!layout || layout.mode === 'menu') return null;
+  if (layout.mode === 'edge') return <TabList variant="edge" />;
   return (
-    <aside aria-label="Tabs" className="hidden w-60 shrink-0 flex-col overflow-y-auto overscroll-contain bg-ground px-2 pt-14 pb-4 md:flex" data-tabs-aside="">
-      <TabList />
-      <TabsError />
-      {writable ? <NewTabButton /> : null}
+    <aside aria-label="Tabs" data-tabs-aside="" className="absolute bottom-6 left-2.5 top-10 z-20 flex flex-col" style={{ width: layout.width }}>
+      <TabList variant="aside" />
+      <PanelEdge label="Resize tabs list" side="right" width={layout.width} min={TAB_MIN} max={layout.max} onResize={layout.resize} onReset={layout.reset} />
     </aside>
   );
 }

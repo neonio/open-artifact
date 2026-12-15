@@ -10,6 +10,7 @@
  * Page Down). After a drag, the keyboard goes back where it was.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Slider as BaseSlider } from '@base-ui/react/slider';
 import { Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
@@ -28,9 +29,9 @@ import { type ChromeSide, ToolButton } from './chrome.tsx';
 import { useCoarsePointer, useMediaQuery } from './hooks.ts';
 
 /** Why the slider waits for a video not playing. */
-const PLAY_TO_SCRUB = 'Play the video to move through it.';
+const PLAY_TO_SCRUB = uiText('Play the video to move through it.');
 /** Why the slider is off for a video without a length. */
-const NO_LENGTH = 'This video doesn’t say how long it is (a screen recording often doesn’t), so you can’t move through it.';
+const NO_LENGTH = uiText('This video doesn\u2019t say how long it is (a screen recording often doesn\u2019t), so you can\u2019t move through it.');
 
 /** Play or pause the selected video, move through it, and turn its sound off or on. */
 export function VideoControls({ id, side }: { id: ElementId; side: ChromeSide }) {
@@ -46,8 +47,8 @@ export function VideoControls({ id, side }: { id: ElementId; side: ChromeSide })
 /** Plays the video, or pauses it while it plays. */
 function VideoPlayButton({ id, side }: { id: ElementId; side: ChromeSide }) {
   const playing = useVideoPlayback((state) => state.playing === id && !state.paused);
-  const label = playing ? 'Pause video' : 'Play video';
-  return <ToolButton label={label} tipSide={side} size="lg" icon={playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />} onClick={() => toggleVideo(id)} />;
+  const label = playing ? uiText('Pause video') : uiText('Play video');
+  return <ToolButton label={label} tipSide={side} size="lg" icon={playing ? <Pause fill="currentColor" aria-hidden="true" /> : <Play aria-hidden="true" />} onClick={() => toggleVideo(id)} />;
 }
 
 /** The time slider, with where the video is and how long it is. */
@@ -58,7 +59,7 @@ function VideoScrubber({ id }: { id: ElementId }) {
   const coarse = useCoarsePointer();
   const duration = clock?.duration ?? 0;
   const reason =
-    clock === null || !clock.ready ? PLAY_TO_SCRUB : !clock.seekable ? NO_LENGTH : clock.reach < duration - 0.5 ? 'This video is still loading.' : undefined;
+    clock === null || !clock.ready ? PLAY_TO_SCRUB : !clock.seekable ? NO_LENGTH : clock.reach < duration - 0.5 ? uiText('This video is still loading.') : undefined;
 
   // Where the video was moved to, shown until the clock catches up.
   const clockKey = `${clock?.time} ${playing}`;
@@ -139,8 +140,8 @@ function VideoScrubber({ id }: { id: ElementId }) {
           <BaseSlider.Track className="h-1 w-full rounded-full bg-chrome-line">
             <BaseSlider.Indicator className="rounded-full bg-chrome-accent" />
             <BaseSlider.Thumb
-              aria-label="Time"
-              getAriaValueText={(_formatted, value) => `${formatPlaybackTime(value)} of ${formatPlaybackTime(duration)}`}
+              aria-label={uiText("Time")}
+              getAriaValueText={(_formatted, value) => uiFormat`${formatPlaybackTime(value)} of ${formatPlaybackTime(duration)}`}
               className="size-3 rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.2),0_1px_2px_rgb(0_0_0/0.2)] outline-none focus-visible:outline-2 focus-visible:outline-chrome-accent"
             />
           </BaseSlider.Track>
@@ -159,8 +160,8 @@ function VideoSoundButton({ id, side }: { id: ElementId; side: ChromeSide }) {
   const started = useVideoPlayback((state) => state.playing === id);
   const muted = useVideoPlayback((state) => state.playing === id && state.muted);
   const silent = useVideoClock((state) => state.clock?.id === id && state.clock.silent);
-  const reason = !started ? 'Play the video to change its sound.' : silent ? 'This video has no sound.' : undefined;
-  const label = muted ? 'Unmute' : 'Mute';
+  const reason = !started ? uiText('Play the video to change its sound.') : silent ? uiText('This video has no sound.') : undefined;
+  const label = muted ? uiText('Unmute') : uiText('Mute');
   return (
     <ToolButton
       label={label}

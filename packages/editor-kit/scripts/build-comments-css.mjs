@@ -2,7 +2,8 @@
 /**
  * Compiles the comments UI's stylesheet (src/collab/cds/comments.css) with the Tailwind classes its views use
  * (src/collab/cds/*.tsx, CommentViews.tsx, CommentList.tsx) into src/collab/cds/comments-css.ts, the string
- * layer.tsx puts in each comments layer's shadow root. The `@` list's views (src/collab/mentions/*.tsx) are scanned too.
+ * layer.tsx puts in each comments layer's shadow root. The `@` list's views (src/collab/mentions/*.tsx) and the
+ * annotation tools' views (src/annotate/*.tsx) are scanned too.
  *
  * The output is committed, so building the editors needs no extra step; run this after changing comments.css or a
  * class in those views. `--check` only reports whether the committed file is current (exit code 1 when not).
@@ -18,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const collab = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'collab');
 const cds = join(collab, 'cds');
+const annotate = join(collab, '..', 'annotate');
 const OUT = join(cds, 'comments-css.ts');
 
 /** The compiled, minified stylesheet. */
@@ -29,6 +31,7 @@ export async function buildCommentsCss() {
       { base: cds, pattern: '*.tsx', negated: false },
       { base: collab, pattern: 'Comment{Views,List}.tsx', negated: false },
       { base: join(collab, 'mentions'), pattern: '*.tsx', negated: false },
+      { base: annotate, pattern: '*.tsx', negated: false },
     ],
   }).scan();
   return optimize(compiler.build(candidates), { minify: true }).code;

@@ -89,12 +89,20 @@ export function runVideoJob(job: VideoJob, unable: VideoPartError['problem'], op
   });
 }
 
+export interface ReadVideoOptions {
+  /** Report the size the clip shows longest rather than its header's. */
+  longest?: boolean;
+  /** Starts the worker (tests give their own). */
+  start?: StartVideoWorker;
+}
+
 /** Reads a file's length and frame in a worker; throws a {@link VideoPartError} for one that is not a video this browser reads. */
-export async function readVideoFile(file: Blob, start?: StartVideoWorker): Promise<VideoFileFacts> {
+export async function readVideoFile(file: Blob, options: ReadVideoOptions = {}): Promise<VideoFileFacts> {
+  const { start } = options;
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
   if (!looksLikeVideoFile(head)) throw new VideoPartError('not-video');
   if (start === undefined && !videoWorkerAvailable()) throw new VideoPartError('unreadable');
-  const answer = await runVideoJob({ job: 'read', file }, 'unreadable', { quietMs: READ_QUIET_MS, ...(start ? { start } : {}) });
+  const answer = await runVideoJob({ job: 'read', file, ...(options.longest ? { longest: true } : {}) }, 'unreadable', { quietMs: READ_QUIET_MS, ...(start ? { start } : {}) });
   if (answer.kind !== 'read') throw new VideoPartError('failed');
   return answer.facts;
 }

@@ -1,0 +1,87 @@
+{
+  "format": "open-artifacts-docs",
+  "version": 1,
+  "id": "d2bbc438-610e-4918-abae-8490c41e1c77",
+  "name": "Bike library pilot",
+  "created": "2026-12-12T16:49:29.584Z",
+  "updated": "2026-12-12T16:49:29.866Z",
+  "head": 5,
+  "tabs": {
+    "8cf21a94-3504": {
+      "name": "Tab 1",
+      "order": "V",
+      "node": "8a3629f4-15cd"
+    }
+  },
+  "enums": {},
+  "visuals": {
+    "8616f55b-7133-4e3c-bf35-d418397e8a8f": {
+      "id": "8616f55b-7133-4e3c-bf35-d418397e8a8f",
+      "tab": "8cf21a94-3504",
+      "pub": 1,
+      "code": "{\"definition\":{\"kind\":\"chart\",\"title\":\"Friday trips doubled Monday’s count\",\"source\":\"trips\",\"axes\":{\"x\":[{\"type\":\"band\",\"column\":\"day\"}],\"y\":[{\"title\":\"Trips\"}]},\"marks\":[{\"type\":\"bar\",\"y\":\"rides\"}]},\"sources\":{\"trips\":{\"kind\":\"data\",\"data\":[{\"day\":\"Mon\",\"rides\":40},{\"day\":\"Tue\",\"rides\":56},{\"day\":\"Wed\",\"rides\":48},{\"day\":\"Thu\",\"rides\":62},{\"day\":\"Fri\",\"rides\":80}]}}}",
+      "visual": {
+        "definition": {
+          "kind": "chart",
+          "title": "Friday trips doubled Monday’s count",
+          "source": "trips",
+          "axes": {
+            "x": [
+              {
+                "type": "band",
+                "column": "day"
+              }
+            ],
+            "y": [
+              {
+                "title": "Trips"
+              }
+            ]
+          },
+          "marks": [
+            {
+              "type": "bar",
+              "y": "rides"
+            }
+          ]
+        },
+        "sources": {
+          "trips": {
+            "kind": "data",
+            "data": [
+              {
+                "day": "Mon",
+                "rides": 40
+              },
+              {
+                "day": "Tue",
+                "rides": 56
+              },
+              {
+                "day": "Wed",
+                "rides": 48
+              },
+              {
+                "day": "Thu",
+                "rides": 62
+              },
+              {
+                "day": "Fri",
+                "rides": 80
+              }
+            ]
+          }
+        }
+      }
+    },
+    "4fea8cd4-9a57-4feb-b201-30b8c4356ef1": {
+      "id": "4fea8cd4-9a57-4feb-b201-30b8c4356ef1",
+      "tab": "8cf21a94-3504",
+      "pub": 1,
+      "code": "{\"svg\":\"<svg viewBox=\\\"0 0 700 100\\\" role=\\\"img\\\" aria-label=\\\"Reserve, unlock and ride\\\"><g data-anchor=\\\"stage-0\\\"><rect x=\\\"20\\\" y=\\\"18\\\" width=\\\"180\\\" height=\\\"64\\\" rx=\\\"10\\\" fill=\\\"#edf4fc\\\"/><text data-text-id=\\\"step-0\\\" x=\\\"110\\\" y=\\\"56\\\" font-size=\\\"18\\\" fill=\\\"#163357\\\" text-anchor=\\\"middle\\\">Reserve</text></g><g data-anchor=\\\"stage-1\\\"><rect x=\\\"260\\\" y=\\\"18\\\" width=\\\"180\\\" height=\\\"64\\\" rx=\\\"10\\\" fill=\\\"#edf4fc\\\"/><text data-text-id=\\\"step-1\\\" x=\\\"350\\\" y=\\\"56\\\" font-size=\\\"18\\\" fill=\\\"#163357\\\" text-anchor=\\\"middle\\\">Unlock</text></g><g data-anchor=\\\"stage-2\\\"><rect x=\\\"500\\\" y=\\\"18\\\" width=\\\"180\\\" height=\\\"64\\\" rx=\\\"10\\\" fill=\\\"#edf4fc\\\"/><text data-text-id=\\\"step-2\\\" x=\\\"590\\\" y=\\\"56\\\" font-size=\\\"18\\\" fill=\\\"#163357\\\" text-anchor=\\\"middle\\\">Ride</text></g><path d=\\\"M200 50H260M250 42L260 50L250 58M440 50H500M490 42L500 50L490 58\\\" fill=\\\"none\\\" stroke=\\\"#335682\\\" stroke-width=\\\"2\\\"/></svg>\"}",
+      "visual": {
+        "svg": "<svg viewBox=\"0 0 700 100\" role=\"img\" aria-label=\"Reserve, unlock and ride\"><g data-anchor=\"stage-0\"><rect x=\"20\" y=\"18\" width=\"180\" height=\"64\" rx=\"10\" fill=\"#edf4fc\"/><text data-text-id=\"step-0\" x=\"110\" y=\"56\" font-size=\"18\" fill=\"#163357\" text-anchor=\"middle\">Reserve</text></g><g data-anchor=\"stage-1\"><rect x=\"260\" y=\"18\" width=\"180\" height=\"64\" rx=\"10\" fill=\"#edf4fc\"/><text data-text-id=\"step-1\" x=\"350\" y=\"56\" font-size=\"18\" fill=\"#163357\" text-anchor=\"middle\">Unlock</text></g><g data-anchor=\"stage-2\"><rect x=\"500\" y=\"18\" width=\"180\" height=\"64\" rx=\"10\" fill=\"#edf4fc\"/><text data-text-id=\"step-2\" x=\"590\" y=\"56\" font-size=\"18\" fill=\"#163357\" text-anchor=\"middle\">Ride</text></g><path d=\"M200 50H260M250 42L260 50L250 58M440 50H500M490 42L500 50L490 58\" fill=\"none\" stroke=\"#335682\" stroke-width=\"2\"/></svg>"
+      }
+    }
+  }
+}

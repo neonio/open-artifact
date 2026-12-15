@@ -153,7 +153,7 @@ async function runInteractive(
       <FailsOnThrow onThrown={(error) => fail(faultOf(error))}>
         <LocaleContext.Provider value={given.locale}>
         <TooltipGroup delay={0}>
-          <ToldContext.Provider value={{ inputs: inputsWithWritesAwaited(inputs, awaited), controls, size: size() }}>
+          <ToldContext.Provider value={{ inputs: inputsWithWritesAwaited(inputs, awaited), controls, size: size(), locale: given.locale }}>
             <div className="interactive-root">
               <Code />
             </div>

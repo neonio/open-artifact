@@ -2,15 +2,18 @@
  * Small HTTP helpers on top of `node:http`.
  */
 
+import { createReadStream } from 'node:fs';
+import { open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { MEDIA_TYPES, mediaTypeOf, withLegacyEnvelope, type FrameDeniedReason } from '@openartifactsai/protocol';
 
 /** Media types by extension (the protocol's table, which the daemon shares uploads by too). */
 export const MIME: Readonly<Record<string, string>> = MEDIA_TYPES;
 
 /** Media type of a path. */
-export function mimeOf(path: string): string {
-  return mediaTypeOf(path);
+export function mimeOf(path: string, bytes?: Uint8Array): string {
+  return mediaTypeOf(path, bytes);
 }
 
 /** Extension for a media type (for stored blobs). */
@@ -99,25 +102,38 @@ export function byteRange(header: string | undefined, size: number): { start: nu
   return end < start ? null : { start, end };
 }
 
-/**
- * Sends bytes, honouring a single-span `Range` request with 206 (or 416
- * past the end); every answer says ranges are accepted.
- */
-export function sendBytes(req: IncomingMessage, res: ServerResponse, body: Buffer, contentType: string, headers: Record<string, string> = {}): void {
-  // Node leaves the body out of a HEAD answer by itself.
-  const ranged = { ...headers, 'accept-ranges': 'bytes' };
-  const span = byteRange(req.headers.range, body.length);
-  if (span === 'unsatisfiable') {
-    res.writeHead(416, { ...BASE_HEADERS, ...ranged, 'content-range': `bytes */${body.length}` });
-    res.end();
-    return;
+/** Stream only the requested span of an upload, keeping the file open from stat to the last byte. */
+export async function sendUpload(req: IncomingMessage, res: ServerResponse, file: string, headers: Record<string, string>): Promise<void> {
+  const handle = await open(file, 'r').catch(() => {
+    throw new HttpError(404, 'not_found', 'Not found.');
+  });
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new HttpError(404, 'not_found', 'Not found.');
+    const ranged = { ...BASE_HEADERS, ...headers, 'accept-ranges': 'bytes' };
+    const span = byteRange(req.headers.range, info.size);
+    if (span === 'unsatisfiable') {
+      res.writeHead(416, { ...ranged, 'content-range': `bytes */${info.size}` });
+      res.end();
+      return;
+    }
+    const { start, end } = span ?? { start: 0, end: info.size - 1 };
+    res.writeHead(span ? 206 : 200, {
+      'content-type': mimeOf(file),
+      ...ranged,
+      'content-length': end - start + 1,
+      ...(span ? { 'content-range': `bytes ${start}-${end}/${info.size}` } : {}),
+    });
+    if (req.method === 'HEAD' || !info.size) {
+      res.end();
+      return;
+    }
+    // A player may abandon a seek partway through. Stop reading when it closes the connection.
+    const stream = createReadStream(file, { fd: handle, autoClose: false, start, end });
+    await pipeline(stream, res).catch(() => res.destroy());
+  } finally {
+    await handle.close();
   }
-  if (span === null) {
-    send(res, 200, body, contentType, ranged);
-    return;
-  }
-  const part = body.subarray(span.start, span.end + 1);
-  send(res, 206, part, contentType, { ...ranged, 'content-range': `bytes ${span.start}-${span.end}/${body.length}` });
 }
 
 /** `cache-control` of a file whose name carries its content's hash: it never changes under that name. */

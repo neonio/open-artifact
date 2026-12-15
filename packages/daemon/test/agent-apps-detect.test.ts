@@ -262,7 +262,7 @@ test('the list reads only: no command line runs, nothing is written', async () =
   w.plant('codex/legacy');
   const report = await listAgents(w.ctx);
   assert.equal(report.version, '0.25.0');
-  assert.deepEqual(report.apps.map((app) => app.id), ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
+  assert.deepEqual(report.apps.map((app) => app.id), ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'opencode', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
   // node --version is the only program it may start (node is not on this world's PATH: none).
   assert.deepEqual(w.calls, []);
   assert.equal(existsSync(w.home), false, 'the Open Artifacts home is not made');

@@ -321,6 +321,18 @@ describe('the Share panel and a site with both ways of sharing', { skip: skip() 
     assert.match(await text(page, inCard('official', '[data-share-access]')), /^Anyone signed in with the link/);
     assert.match(await text(page, inCard('official', '[data-share-links-note]')), /People must sign in to Open Artifacts to open these links/);
     await panelShot(page, 'two-way-shared-live.png');
+    const viewer = ctx.host.sharing.get(ctx.liveDeck.id).links.viewer;
+    assert.equal(viewer.on, true);
+    await page.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async text => { window.copied = text } })`);
+    const copy = `[...${q(inCard('official'))}.querySelectorAll('button')].find(el => el.textContent.trim() === 'Copy viewer invitation')`;
+    const toggle = '[data-share-card-toggle="official"]';
+    for (const open of [false, true]) {
+      await click(page, toggle);
+      assert.ok(await page.waitFor(`${q(inCard('official'))}.dataset.open === '${open}' && !!(${copy})`, 6000));
+      await page.evaluate(`window.copied = ''; (${copy}).click()`);
+      assert.ok(await page.waitFor('!!window.copied', 5000));
+      assert.ok((await page.evaluate('window.copied')) === ctx.host.url + '/s/' + viewer.token, 'only the viewer invitation');
+    }
   });
 
   it('scope_missing: “Sign in again to manage access from here”, and its button signs in again', T, async () => {

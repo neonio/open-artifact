@@ -20,6 +20,8 @@ import { exitPrototype } from './prototype.ts';
 
 /** Attributes whose words count as an element's text. */
 const LABEL_ATTRIBUTES = ['alt', 'placeholder', 'aria-label', 'title'] as const;
+/** Set by the renderer on an image it named itself. */
+const NO_ALT_ATTRIBUTE = 'data-dc-no-alt';
 
 /** The box an element takes up: an element with `display: contents` has none of its own, so its nearest boxed parent's. */
 function boxedElement(element: Element): Element {
@@ -46,6 +48,8 @@ function frameTree(doc: Document, width: number, height: number): TextTree<Eleme
       const labels: string[] = [];
       for (const node of element.childNodes) if (node.nodeType === Node.TEXT_NODE) labels.push(tidyText(node.textContent ?? ''));
       for (const name of LABEL_ATTRIBUTES) {
+        // The name the renderer gives an image nobody named is not words on the page.
+        if (name === 'aria-label' && element.hasAttribute(NO_ALT_ATTRIBUTE)) continue;
         const value = element.getAttribute(name);
         if (value) labels.push(tidyText(value));
       }

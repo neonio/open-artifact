@@ -1,10 +1,11 @@
 import { srect } from '../kit/geometry.ts';
 import type { StageRect } from '../kit/geometry.ts';
 import { inOwnColors } from '../snapshot/serialize.ts';
+import { ownOutlineText } from '../retouch/bend.ts';
 import { paintsOver, seenAt } from '../texts.ts';
 import { FAINT, FULL, newItem, opacityOf, wordsIn } from './item.ts';
 import type { Item, Vary } from './item.ts';
-import { PAINT, PAINT_KEYS, SKIP, UNIT, drawnAs, fills, hiddenByHand, inks, isHeld, isPart, isPen, isWords, kidsOf, ownText, paints, saidOf, showsPaint, styleOf } from './parts.ts';
+import { COPY_ATTRIBUTE, PAINT, PAINT_KEYS, SKIP, UNIT, drawnAs, fills, hiddenByHand, inks, isHeld, isPart, isPen, isWords, kidsOf, ownText, paints, saidOf, showsPaint, styleOf } from './parts.ts';
 
 /*
  * One look at the stage as drawn at one moment: every thing on it, where it is, how solid, and what of it the film
@@ -100,6 +101,8 @@ function walk(r: Reading, el: Element, op: number, i: number, memo: Map<Element,
   }
   if (it.el !== el) it.anew = true;
   if (el.hasAttribute('data-film-over')) it.laid = true;
+  it.within = up ? (up.within ?? (up.twin ? up : null)) : null;
+  it.twin = !it.within && el.hasAttribute(COPY_ATTRIBUTE);
   // An svg or a g not read part by part at some look is one thing for the rest of the reading. away: not on the picture at this look.
   const away = state.away.has(el);
   if (!away && it.easel !== false && SVG_TAGS.test(el.tagName) && art === /^g$/i.test(el.tagName) && !(it.easel = state.open.has(el))) it.unit = true;
@@ -142,20 +145,33 @@ function walk(r: Reading, el: Element, op: number, i: number, memo: Map<Element,
       if (was && was[p] !== now[p]) setVary(it, p);
     }
     it.hues = now;
+    const line = ownOutlineText(el);
+    if (it.line !== undefined && it.line !== line) setVary(it, 'points');
+    it.line = line;
     if (/^(path|line|polyline|polygon)$/i.test(el.tagName) && [cs.markerStart, cs.markerMid, cs.markerEnd].some((m) => !!m && m !== 'none')) markOdd(it);
   }
+  if (!state.closed && it.art) {
+    const stood: [string, string, string] = [cs.scale, cs.translate, cs.rotate];
+    if (it.stood) (['size', 'move', 'turn'] as const).forEach((key, n) => it.stood![n] !== stood[n] && setVary(it, key));
+    it.stood = stood;
+  }
+  // A painted thing is stretched along its own sides, so it may rock a little.
+  const thing = el.hasAttribute('data-film-thing');
+  if (thing ? rocksFar(el) : turnedOrSkewed(cs.transform) || svgMayTurn(el.getAttribute('transform'))) it.leans = true;
   if (!state.closed && !it.art) {
     const now: Record<string, string> = {
       fill: cs.backgroundColor + cs.backgroundImage,
       ink: cs.color,
       radius: cs.borderTopLeftRadius + cs.borderTopRightRadius + cs.borderBottomRightRadius + cs.borderBottomLeftRadius,
       size: cs.scale,
+      move: cs.translate,
+      turn: cs.rotate,
     };
     const was = it.hues;
-    if (was) for (const h of ['fill', 'ink', 'radius', 'size'] as const) if (now[h] !== was[h]) setVary(it, h);
+    if (was) for (const h of ['fill', 'ink', 'radius', 'size', 'move', 'turn'] as const) if (now[h] !== was[h]) setVary(it, h);
     it.hues = now;
   }
-  const under = (it.unit && !it.easel) || it.words || away ? [] : kidsOf(el);
+  const under = (it.unit && !it.easel) || it.words || away ? [] : kidsOf(el, true);
   // How many parts of each tag it holds: where that changes, so does the print of each of that tag.
   if (!state.closed && it.easel && !away) {
     const tally: Record<string, number> = {};
@@ -270,7 +286,7 @@ function opened(r: Reading): { open: Set<Element>; away: Set<Element> } {
   while (level.length) {
     let next: Element[] = [];
     for (const h of level.reverse()) {
-      const parts = kidsOf(h).filter(isPart);
+      const parts = kidsOf(h, true).filter(isPart);
       if (parts.length > left && !must.has(h)) continue;
       left -= parts.length;
       open.add(h);
@@ -297,7 +313,7 @@ export function lookAt(r: Reading, render: (t: number) => void, t: number, i: nu
   const plan = opened(r);
   const state: LookState = { count: 0, open: plan.open, away: plan.away, watch: MOST_ART, closed, on: [], covers: [] };
   // One inOwnColors for the whole walk: under a contrast theme each makes the browser work out every style twice more.
-  inOwnColors(() => kidsOf(r.stage).forEach((c, k) => walk(r, c, 1, i, memo, state, [k], null, false, false)));
+  inOwnColors(() => kidsOf(r.stage, true).forEach((c, k) => walk(r, c, 1, i, memo, state, [k], null, false, false)));
   // Hit testing is dear, so only what has its middle under something large and solid is tested.
   for (const it of state.on) {
     const box = it.box[i];
@@ -320,3 +336,20 @@ export function lookAt(r: Reading, render: (t: number) => void, t: number, i: nu
     }
   }
 }
+
+/** A painted thing rocks by its own `rotate(…)`: past 5° it leans. */
+function rocksFar(el: Element): boolean {
+  const transform = el instanceof HTMLElement || el instanceof SVGElement ? el.style.transform : '';
+  return Math.abs(parseFloat(transform.slice('rotate('.length))) > 5;
+}
+
+/** A computed transform that turns or skews: anything but none or a 2D matrix with nothing off its diagonal. */
+function turnedOrSkewed(transform: string): boolean {
+  if (transform === 'none') return false;
+  if (!transform.startsWith('matrix(')) return true;
+  const [, b, c, rest] = transform.slice('matrix('.length).split(', ');
+  return b !== '0' || c !== '0' || rest === undefined;
+}
+
+/** An svg transform attribute that can turn or skew what it is on. */
+const svgMayTurn = (transform: string | null): boolean => transform !== null && ['rotate', 'skew', 'matrix'].some((word) => transform.includes(word));

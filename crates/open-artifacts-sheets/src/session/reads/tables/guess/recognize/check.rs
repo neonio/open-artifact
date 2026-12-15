@@ -191,7 +191,7 @@ impl Sheet<'_> {
                     NUMBER | BOOLEAN => true,
                     PLAIN_TEXT | MIXED => false,
                     _ => self.grid.input(row, column).is_some_and(|input| {
-                        !matches!(input, Input::Formula { .. } | Input::DropdownOption { .. } | Input::User { .. } | Input::Users { .. })
+                        !matches!(input, Input::Formula { .. } | Input::DropdownOption { .. } | Input::DropdownOptions { .. } | Input::User { .. } | Input::Users { .. })
                     }),
                 }
         })

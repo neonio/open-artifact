@@ -41,6 +41,11 @@ export function peopleKindOn(config: Pick<HostConfig, 'sharePeople'>, subjectKin
   return !config.sharePeople || config.sharePeople.includes(peopleKindOf(subjectKind));
 }
 
+/** Whether a grant can still give a role, before matching a person. The clock is an ISO time. */
+export function grantActive(grant: Pick<GrantRecord, 'subjectKind' | 'expiresAt'>, config: Pick<HostConfig, 'sharePeople'>, at: string): boolean {
+  return (grant.expiresAt === null || grant.expiresAt > at) && peopleKindOn(config, grant.subjectKind);
+}
+
 /** What {@link effectiveRole} needs besides the principal, artifact, grants and config. */
 export interface EffectiveRoleOptions {
   /** The artifact's links; a guest's role comes from theirs. Without them a guest has no access. */
@@ -133,9 +138,7 @@ export function sharedRole(
   if (principal.kind === 'user') {
     for (const grant of grants) {
       if (grant.artifactId !== artifact.id) continue;
-      if (grant.expiresAt !== null && grant.expiresAt <= now) continue;
-      // A share with a kind of people the site has turned off (`OA_SHARE_PEOPLE`) is kept but gives nothing.
-      if (!peopleKindOn(config, grant.subjectKind)) continue;
+      if (!grantActive(grant, config, now)) continue;
       if (grantMatches(grant, principal)) better(grant.role, `a share with ${grant.subjectKind} ${grant.subject} (${grant.role}${grant.expiresAt ? `, until ${grant.expiresAt}` : ''})`);
     }
   }

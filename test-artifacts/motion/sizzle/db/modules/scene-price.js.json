@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('price', W.section('pull', (kit) => ({ line: 'Change a price in a tap', carry: W.coin(kit), screen: W.phone, from: '.price', swap: '<b style=\"font:800 80px system-ui\">Latte $3</b>', strip: 5 })));"}

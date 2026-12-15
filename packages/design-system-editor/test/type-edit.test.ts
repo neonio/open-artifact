@@ -5,10 +5,13 @@ import {
   addTypeGroup,
   addTypeStyle,
   boundLineHeight,
+  familiesWithoutFiles,
+  familyForFontFile,
   firstFamily,
   freeFamilyKey,
   guessFontFace,
   hostedCandidates,
+  namedFamilies,
   removeTypeStyle,
   setFamilyStack,
   updateTypeGroup,
@@ -120,5 +123,29 @@ describe('boundLineHeight', () => {
   it('leaves lengths and keywords alone', () => {
     assert.deepEqual(boundLineHeight('48px'), { value: '48px' });
     assert.deepEqual(boundLineHeight('normal'), { value: 'normal' });
+  });
+});
+
+describe('font families by name', () => {
+  it('gives a font file the family its name matches among those named', () => {
+    const families = ['Inter Display', 'Inter', 'Söhne'];
+    assert.equal(familyForFontFile('InterDisplay-SemiBoldItalic.woff2', families), 'Inter Display');
+    assert.equal(familyForFontFile('inter_display_400.woff2', families), 'Inter Display');
+    assert.equal(familyForFontFile('Inter-Bold.woff2', families), 'Inter');
+    assert.equal(familyForFontFile('Inter[wght].woff2', families), 'Inter');
+    assert.equal(familyForFontFile('InterTight-Bold.woff2', families), undefined);
+    assert.equal(familyForFontFile('Inter-Bold.woff2', ['"Inter"']), undefined);
+  });
+
+  it('names the families of the stacks and of the font files', () => {
+    const raw = { type: { families: { sans: '"Acme Sans", sans-serif', mono: 'ui-monospace' }, fonts: [{ family: 'Acme Serif', file: 'fonts/a.woff2' }], groups: [] } };
+    assert.deepEqual(namedFamilies(raw), ['Acme Sans', 'ui-monospace', 'Acme Serif']);
+  });
+
+  it('lists the families styles use that no file, system font or hosted font provides', () => {
+    const stacks = ['"Acme Sans", sans-serif', 'Inter, sans-serif', 'Georgia, serif', '"Acme Sans", Arial', 'Brand Serif'];
+    const unhosted = new Set(['Acme Sans', 'Brand Serif']);
+    assert.deepEqual(familiesWithoutFiles(stacks, ['Brand Serif'], ['Georgia'], unhosted), ['Acme Sans']);
+    assert.deepEqual(familiesWithoutFiles(stacks, [], ['Georgia'], unhosted), ['Acme Sans', 'Brand Serif']);
   });
 });

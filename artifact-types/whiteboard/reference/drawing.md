@@ -20,6 +20,10 @@ or sky running out to the edges.
   paints `currentColor` in the style's own ink, dark on a light board and light on a dark one.
 - Its first child is a `<desc>` of plain text: the viewpoint, then a list of at least twenty actual parts and props
   you are going to draw. Writing it first settles what the picture holds. The whole SVG is one line.
+- After the `<desc>`, the `<svg>` contains only layers, between four and nine of them, the farthest first. A layer is
+  a `<g>` whose `id` names the thing as the person would, in their language, lower case with hyphens; inside it is the
+  complete thing, including whatever is attached to it or flows from it. People find, move, resize, reorder and hide
+  a layer by that name.
 - Each part is a single closed shape that carries its fill and its edge together. Nearer parts come later in the SVG,
   so they cover the ones behind.
 - Solid things are turned so a corner faces us, with three tones of one colour for the front, the side and the top,
@@ -31,13 +35,13 @@ or sky running out to the edges.
 
 ## What the page accepts
 
-The page draws `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline` and `polygon`, plus a `<desc>` or
-`<title>` holding plain text. Give each attribute once, and keep to geometry, `fill`, `stroke`, `stroke-width`,
+Group the artwork with `g`. Combine `circle`, `ellipse` and `rect` with `line`, `polyline`, `polygon`,
+`path` and short runs of `text`. Both `<desc>` and `<title>` take plain text. Give each attribute once, and keep to geometry, `fill`, `stroke`, `stroke-width`,
 `fill-opacity`, `stroke-linecap`, `stroke-linejoin` and `stroke-dasharray`. Any of these keeps the whole picture from
 showing: the page puts a grey box or an empty frame in its place without saying why, and `open-artifacts check` names
 the problem.
 
-- a `<text>` with words in it (names belong in `text` elements beside the picture), or an `<image>`, `<use>`,
+- a `<tspan>`, `<image>`, `<use>`,
   `<style>`, `<script>`, `<foreignObject>` or `<filter>`;
 - a `style` attribute, or a `filter`, `mask` or `clip-path` other than `none`;
 - a shape inside five nested `<g>`s, or a 65th `opacity` attribute (use `fill-opacity` instead);
@@ -46,12 +50,33 @@ the problem.
 - a slip in how the SVG is written into its `src` (SKILL.md, Drawing): a `#` anywhere, a `%` not written `%25`, a tag
   left open, a bare `&`, or anything before `<svg` or after `</svg>`.
 
+## Words in the picture
+
+Use SVG lettering for words painted on the subject, a measurement along an edge or a sound in a comic.
+For explanations, callouts and anything the team might want to type over, add separate board text.
+Keep each inscription to a plain line. Position it with `x`, `y` and `text-anchor`. Set `font-size` and
+`fill` on the line or the enclosing group. Use `textLength` to fit the letters into a known width.
+
+```xml
+<g id='station'><rect x='20' y='20' width='150' height='56' rx='6' fill='none'/>
+<text x='95' y='57' text-anchor='middle' font-size='24' textLength='110' fill='currentColor'>Gate 4</text></g>
+```
+
+The example shows a layer. Put it on one line inside the SVG. The drawing gets a total lettering
+budget of 200 UTF-16 units, with a minimum cost of five per line. Leave out direction controls,
+hidden characters and nested markup. The renderer shapes the words for the drawing's current style.
+
 ## Style
 
 Every drawing of yours carries a `style`, and the page paints the SVG in it. Any subject can be drawn in any style. Use
-the one the person names, or the closest to what they describe; otherwise choose as an illustrator would, the one that
-does most for this particular drawing, and don't fall back on one out of habit. A board mostly keeps to one style. Each
-style asks for something different in the SVG, so a new style means a new drawing.
+the one the person names, or the closest to what they describe; failing that the `pinnedStyle`; failing that choose as an
+illustrator would, the one that does most for this particular drawing, and don't fall back on one out of habit. A board
+mostly keeps to one style. Each style asks for something different in the SVG, so a new style means a new drawing.
+
+Look for `pinnedStyle` in the request's `context`. Next look for it in `board/style`.
+If neither supplies a style, older boards can carry it in `board/meta`. An explicit `false` clears it.
+This preference applies to future drawings. Keep the current style when changing a detail of an existing
+picture and leave the pin to the person using the Style menu.
 
 - `watercolor`: a few loose, wet washes around the subject, set apart from each other, each a different size, none of
   them a ring around it, breaking off into drips and stray spots. Put `stroke='none'` on the `<svg>`: everything is
@@ -63,7 +88,7 @@ style asks for something different in the SVG, so a new style means a new drawin
   `currentColor` lines are 4 wide for what is near and 2 wide for what is far, with speed lines and impact marks.
 - `draft`: a designer thinking on paper with a pen. First, at the very back, a couple of faint guide lines; over them,
   big loose forms left almost all white, their edges overshooting the corners; then two or three bold colours in broad
-  patches, laid on a little off the lines, only where it matters.
+  patches, laid on a little off the lines, only where it matters, each in the layer of its thing.
 - `paper`: a collage of cut paper. Put `stroke='none'` on the `<svg>`; every part is a flat, saturated fill. Each
   thing is a few bold sheets of its own, with folds in two tones. Land or water takes six sheets or more, none
   following the edge of the next: each swells and dips in its own way, crowded on one side and spread out on the
@@ -74,22 +99,20 @@ style asks for something different in the SVG, so a new style means a new drawin
   Shapes are left white and told by their lines: 4 wide around the whole, 2 for the parts, 1 for all the detail that
   makes it real, dimension lines with ticks, straight centre lines dashed as `stroke-dasharray='18 4 3 4'`, and edges
   out of sight dashed as `'8 5'`. Walls are solid dark; mark what the drawing cuts through with `class='cut'` (on the
-  shape or on a `<g>` around the shapes) and the page fills it mid grey. Colour
+  shape or on a `<g>` around the shapes) and give it a grey fill, which the page hatches. Colour
   marks only what moves or flows (its arrowheads filled); a fill stays coloured only if its stroke has that same
-  colour. The page lays the blue sheet and its grid behind it.
+  colour. The page redraws it all in blue ink straight on the board.
 - `marker`: drawn with a pen and coloured with markers, bold and definite. Each part is fully coloured, the strongest
   colour going to what matters most; any ground or floor is a patch with a ragged edge, not a band across the picture.
 - `plain`: flat, clean and exact, seen straight on: a diagram or a mark, with only its own few parts.
 
 ## How a drawing sits on the board
 
-section is about how a drawing sits on the board. Never draw a person or any part of one, a stick figure included, even
-when asked: nothing in a drawing looks as wrong. Draw what they would hold, use or work on instead.
-
 A drawing is an `image` element with `"by": "agent"`, a `style` (`watercolor`, `comic`, `draft`, `paper`,
 `blueprint`, `marker` or `plain`) and a `src` of `data:image/svg+xml,` followed by the SVG, with a `w` and `h` in its
-viewBox's ratio. The page paints the SVG in that style; `open-artifacts check` reports any other `style` word as an
-error, and the page draws such a drawing plain.
+viewBox's ratio, and its `alt`. The page paints the SVG in that style; `open-artifacts check` reports any other
+`style` word as an error, and the page draws such a drawing plain. Give every `image` you add, uploads included, an `alt`:
+a brief, plain sentence a screen reader can say, written in the person's language.
 
 The SVG sits in a JSON string, so write it on one line, with single quotes round every attribute's value, colours as
 `%23` plus six hex digits (a `#` must never appear), each `%` that isn't an escape as `%25`, every tag closed, and `&`
@@ -130,6 +153,30 @@ standalone picture, you write right away. Before writing, decide these, a phrase
 Decide nothing else up front. Don't sketch SVG or work out label positions ahead of writing: someone is waiting. Pick
 every number a single time, while writing, and never revisit it; people will drag whatever is a little off.
 
-**Changing one.** Replace its `src` with a complete new one, updating `w` and `h` when the viewBox size changes. To give
-a drawing another style, change its `style` and draw the SVG again for that style. If a drawing's `src` comes back as
-`;base64,`, someone copied it on the board: you can move or resize it, or replace it with a fresh drawing.
+## Changing a drawing
+
+Check `context` for the selected layer before editing. A selection reported as `partId` identifies the
+group by its name. If the board contains a generated figure, preserve its `data-person` instructions,
+the generated contents, `data-drawn` and the matching `-front` group when working on another layer.
+The editor can place the hands in front of a prop and the body behind it. Flattening or reordering
+these groups would change that pose.
+
+Write the complete `src` back, updating `w` and `h` when the viewBox size changes. To give
+a drawing another style, change its `style` and draw the SVG again for that style. Restyling a drawing or editing a
+layer doesn't touch its `alt`; rewrite the `alt` only if the picture now shows something else, or if you're asked to.
+
+People can move and resize the named `<g>` layers of a drawing, put them in another order or hide them. Whatever they did
+that way (where a layer sits among the others, `opacity='0'`, a `transform` on it) is their choice: keep it unless they ask otherwise. To redo one layer, swap only that `<g>` inside `src`, with the same `id`, and leave the rest
+untouched. A `partId` in the view context means they selected a single layer of the selected drawing (`part` gives its
+position, 0 farthest back): "this" means that layer only, and the other layers are not to be touched.
+
+**Keeping people's marks.** Leave `paint` on the element and let the board manage the records it points to. In
+`edits`, each `box` bounds an area where someone drew or erased. Read its coordinates in the named `layer`'s local
+space, or in the SVG viewBox if there's no layer. Keep each named layer at the same position with the same id, even
+when redrawing. Leave erased details out of descriptions, even if their shapes remain in the SVG.
+
+If asked to bring back a detail erased on one layer, draw that detail in a separate group with a fresh id. For an
+erasure across the picture, the person needs to open **Draw** on the whole drawing and choose **Eraser → Clear edits**.
+That clears all their edits to this picture. To see the picture without losing those edits, use **Layers → Hide edits**.
+
+A drawing copied or recoloured on the board may have a base64-encoded `src`. You can move or resize it, or redraw it when asked.

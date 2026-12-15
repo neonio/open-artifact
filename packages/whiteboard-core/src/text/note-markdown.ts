@@ -83,10 +83,11 @@ export const NOTE_INLINE_TOKEN_OPTIONS = { escapes: true, literalUnsafeLinks: tr
 
 /**
  * Tokenizes one line of note text. `linksTo` limits which targets become
- * links; `pretty` draws typed arrows.
+ * links; `pretty` draws typed arrows; `lineMarks` reads struck and
+ * underlined stretches.
  */
-export function tokenizeNoteInline(text: string, linksTo?: ReadonlySet<string>, pretty = false): InlineToken[] {
-  return tokenizeInlineMarkdown(text, { ...NOTE_INLINE_TOKEN_OPTIONS, ...(linksTo ? { linksTo } : {}), pretty });
+export function tokenizeNoteInline(text: string, linksTo?: ReadonlySet<string>, pretty = false, lineMarks = false): InlineToken[] {
+  return tokenizeInlineMarkdown(text, { ...NOTE_INLINE_TOKEN_OPTIONS, ...(linksTo ? { linksTo } : {}), pretty, lineMarks });
 }
 
 /**

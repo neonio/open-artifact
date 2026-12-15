@@ -1,5 +1,5 @@
 import { layoutOfView, rowsHiddenByOwnFilters, sheetOfViewOrEmpty } from '../grid/layout.ts';
-import { columnLetters } from '../model/a1-references.ts';
+import { columnLetters, rowNumberAsStored } from '../model/a1-references.ts';
 import { selectionPositionsOf, selectedArea, selectionAreaAndKind, selectionAtCell } from '../selection/model.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
@@ -25,8 +25,9 @@ import type { SheetChange } from '../state/event-reducer.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { CellArea } from '../selection/model.ts';
 import type { LayoutView } from '../grid/layout.ts';
-import type { OwnFilter } from './own-filters.ts';
+import type { FilterTable, OwnFilter } from './own-filters.ts';
 import { errorCodeOfCell, showsRealError } from '../formulas/error-tells.ts';
+import { isSameJsonValue } from '../model/same-json.ts';
 /** The sorts of a whole sheet by a column. */
 export type SheetSortChange = Extract<SheetChange, 'sortAscending' | 'sortDescending'>;
 /** The sorts of the selected range by a column. */
@@ -95,6 +96,8 @@ export interface RecordsOfTable {
   /** Whether the snapshot's rows are fetched but not held yet. */
   areOnTheirWay: boolean;
   areAllFilteredOut: boolean;
+  /** The number of a record's row, as the sheet stores it (the names' row is 0). */
+  numberOf(record: number): number;
   textsOf(record: number): string[];
   /** For each cell of a record: no error, an error shown as one, or an error the sheet does not mark. */
   errorsOf(record: number): RecordErrorShown[];
@@ -230,26 +233,32 @@ export function rangeSortArea(state: PageState, reads: ReadsWithTextMeasurer): C
   return sortArea.rowCount < 2 ? null : sortArea;
 }
 export function widenToRegionColumns(state: PageState, reads: ReadsWithTextMeasurer, area: CellArea): CellArea {
-  let [firstCell] = reads.cellsOnShowIn(state.sheetId, area);
-  if (firstCell === undefined) return area;
-  let { leftColumnIndex, columnCount } = currentRegionAround(state, reads, area);
-  let rightColumnIndex = leftColumnIndex + columnCount - 1;
-  let isColumnShown = (columnIndex: number) =>
-    columnIndex >= 0 &&
-    reads.areaOnShowIn(state.sheetId, {
+  let firstCell =
+    reads.cellsOnShowIn(state.sheetId, {
       ...area,
-      leftColumnIndex: columnIndex,
-      columnCount: 1,
-    }) !== null;
-  let table = [leftColumnIndex - 2, rightColumnIndex + 2].some(isColumnShown) ? headedTableBoundsAtCell(reads, firstCell)?.table : undefined;
-  if (table === undefined)
+      rowCount: 1,
+    })[0] ?? reads.cellsOnShowIn(state.sheetId, area)[0];
+  if (firstCell === void 0) return area;
+  let { leftColumnIndex, columnCount } = currentRegionAround(state, reads, area),
+    rightColumnIndex = leftColumnIndex + columnCount - 1,
+    isColumnShown = (columnIndex: number) =>
+      columnIndex >= 0 &&
+      reads.areaOnShowIn(state.sheetId, {
+        ...area,
+        leftColumnIndex: columnIndex,
+        columnCount: 1,
+      }) !== null,
+    table = [leftColumnIndex - 2, rightColumnIndex + 2].some(isColumnShown)
+      ? headedTableBoundsAtCell(reads, firstCell)?.table
+      : void 0;
+  if (table === void 0)
     return {
       ...area,
       leftColumnIndex,
       columnCount,
     };
-  let left = Math.min(leftColumnIndex, table.leftColumnIndex);
-  let end = Math.max(rightColumnIndex + 1, table.leftColumnIndex + table.columnCount);
+  let left = Math.min(leftColumnIndex, table.leftColumnIndex),
+    end = Math.max(rightColumnIndex + 1, table.leftColumnIndex + table.columnCount);
   return {
     ...area,
     leftColumnIndex: left,
@@ -370,9 +379,13 @@ export function sortHoldsOfCell(reads: WorkbookReads, cellId: CellId): SortHolds
   let cell = reads.cellOnShowIn(cellId);
   if (cell === null) return null;
   let input = 'input' in cell ? cell.input : null;
-  if (input?.kind === 'dropdownOption') {
-    let { optionId } = input;
-    return reads.dropdownOf(cellId)?.options.some((option) => option.optionId === optionId) === true ? 'options' : 'other';
+  if (input?.kind === 'dropdownOption' || input?.kind === 'dropdownOptions') {
+    let options = reads.dropdownOf(cellId)?.options ?? [];
+    return (input.kind === 'dropdownOption' ? [input] : input.options).every(({ optionId }) =>
+      options.some((option) => option.optionId === optionId),
+    )
+      ? 'options'
+      : 'other';
   }
   let value = cell.value ?? (input?.kind === 'formula' ? null : input);
   if (value === null || value.kind === 'boolean') return 'other';
@@ -472,10 +485,16 @@ export function recordsOfConnectedTable(view: ViewOfRecords, reads: ReadsWithTex
         return cellId === null ? null : reads.cellOnShowIn(cellId);
       },
     );
-  let holdsNumbers = (columnIndex: number): boolean =>
-    sampleCells(columnIndex)
-      .map(cellValueOf)
-      .find((value) => value !== null)?.kind === 'number';
+  let holdsNumbers = (columnIndex: number): boolean => {
+    let from = connectedTable.columns[columnIndex]?.column.from;
+    if (rowCount === 0 && from?.kind === 'field' && from.reading !== null)
+      return from.reading.kind !== 'text' && from.reading.kind !== 'dropdown';
+    return (
+      sampleCells(columnIndex)
+        .map(cellValueOf)
+        .find((value) => value !== null)?.kind === 'number'
+    );
+  };
   let fittedWidth = (name: string, columnIndex: number): number =>
     Math.min(
       RECORDS_VIEW_COLUMN_WIDTHS.widest,
@@ -510,6 +529,7 @@ export function recordsOfConnectedTable(view: ViewOfRecords, reads: ReadsWithTex
     canBeFiltered: rowCount > 0,
     areOnTheirWay: connectedTable.snapshot !== null && connectedTable.rows.kind === 'notHeld',
     areAllFilteredOut: rowCount > 0 && lines.totalSize === 1,
+    numberOf: (record) => rowNumberAsStored(lines.indexAt(record + 1), ownRowOrderOfSheet(reads, sheetId)) - 1,
     textsOf: (record) =>
       connectedTable.columns.map((input, columnIndex) =>
         cellShownText(cellOfRecord(record, columnIndex), reads.decimalSign),
@@ -537,6 +557,16 @@ export function recordsOfConnectedTable(view: ViewOfRecords, reads: ReadsWithTex
   });
   return records;
 }
+
+/** The id of the table as the sheet declares it: by its id, or by its shape when it has none. */
+export const declaredCellTableIdOf = (
+  reads: WorkbookReads,
+  { cellTableId, cellTable, table: { sheetId } }: Pick<FilterTable, 'cellTableId' | 'cellTable' | 'table'>,
+): string | null =>
+  reads
+    .cellTablesDeclaredIn(sheetId)
+    .find((declared) => (cellTableId === null ? isSameJsonValue(declared.cellTable, cellTable) : declared.cellTableId === cellTableId))
+    ?.cellTableId ?? null;
 export const MIN_SORT_HEADING_ROWS = 1;
 export const headingRowCountByFreeze = (state: PageState, reads: WorkbookReads): number =>
   Math.max(MIN_SORT_HEADING_ROWS, sheetOfViewOrEmpty(state, reads).frozenRowCount);

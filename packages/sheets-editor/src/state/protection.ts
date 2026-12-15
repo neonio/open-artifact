@@ -280,7 +280,7 @@ export function openRangesFromText(reads: WorkbookReads, sheetId: SheetId, text:
       }),
     )
     .map((area) => (area === null ? null : lineRangeOfArea(reads, sheetId, area)));
-  return ranges.length <= reads.limitsOfProtections().mostOpenRangesInAProtection &&
+  return ranges.length <= reads.limits.mostOpenRangesInAProtection &&
     ranges.every((range): range is ProtectedRange => range !== null)
     ? ranges
     : null;
@@ -344,7 +344,7 @@ export function protectionPaneOf(state: PageState, reads: WorkbookReads): Protec
     opensOn,
     staysAnEditor: userId,
     viewerId: userId ?? state.viewerId,
-    mostEditors: reads.limitsOfProtections().mostEditorsOfAProtection,
+    mostEditors: reads.limits.mostEditorsOfAProtection,
     areOpenRanges: (text) => openRangesFromText(reads, sheetId, text) !== null,
   };
 }

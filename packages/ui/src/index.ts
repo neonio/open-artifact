@@ -5,12 +5,14 @@
  * against the semantic tokens in `styles.css`; icons come from lucide.
  */
 export * from './cn.ts';
+export * from './control-language.ts';
 export * from './button.tsx';
 export * from './tooltip.tsx';
 export * from './menu.tsx';
 export * from './tab-strip.tsx';
 export * from './tab-strip-layout.ts';
 export * from './overlays.tsx';
+export * from './picture-viewer.tsx';
 export * from './fields.tsx';
 export * from './text-area-view.tsx';
 export * from './layout.tsx';
@@ -34,5 +36,7 @@ export * from './number-entry.ts';
 export { announceFromField, prepareFieldAnnounce } from './field-announce.ts';
 export * from './slider-session.ts';
 export * from './scrub-number-field.tsx';
+export * from './rename-field.ts';
+export * from './font-sizes.ts';
 export * from './fonts.ts';
 export * from './font-picker.tsx';

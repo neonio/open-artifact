@@ -223,11 +223,12 @@ Show the frame links you will re-read, re-run step 5 on them (no
 step 4), and steps 6–7 only for what the user names: recorded
 components that changed, or not-synced components and icons they now
 want — each by node id in the file the user linked (skip and name any
-recorded link with another); then merge into those files: update
-changed values and component code, add new tokens and fetched icons,
-KEEP usage notes, README prose (update its Not-synced note), fonts,
-existing assets and anything added on the page,
-and LIST tokens the variables call no longer returns — ask before removing them.
+recorded link with another). Merge token and component changes, including
+new icons, without replacing existing assets, fonts, guidance or edits made
+in the page. Revise the README's “Not synced” note and any descriptions or
+examples that still refer to old values. Keep the rest of the text intact.
+Follow SKILL.md, Revising, to refresh the generated files. If the variables
+response omits tokens, list them and get approval before deleting them.
 Update `meta.synced` and `lastChange` (`note` like "re-synced: 3 colors
 changed, 1 added"); right before saving, read each file you are
 about to rewrite once more and redo your change on THAT text (a person's save in

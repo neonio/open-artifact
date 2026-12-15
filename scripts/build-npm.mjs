@@ -12,6 +12,8 @@
  *                             the three packages above it runs on as dependencies, at this release's version
  *   omp-open-artifacts         the OMP package (plugins/omp/): the same shape, with its `skills/` as they are (OMP scans
  *                             them in an extension package)
+ *   opencode-open-artifacts    the OpenCode 2 plugin (plugins/opencode/): the same shape (OpenCode runs its TypeScript
+ *                             under the Bun of its own executable)
  *
  * Needs a build first: `npm run build` (the frame client, the DSH plugin) and `node scripts/build-skill.mjs`.
  *
@@ -19,7 +21,8 @@
  * `dsh-open-artifacts`, `pi-open-artifacts` and `omp-open-artifacts`, under the names they had before the rename
  * (`@open-artifact/cli` with only the `open-artifact` command, `dsh-open-artifact`, `pi-open-artifact`,
  * `omp-open-artifact`) and with a README that says where they moved. Published once (0.23.0), they are the update the
- * runtimes and plugins installed by the old names still look for (scripts/legacy-runtime.mjs).
+ * runtimes and plugins installed by the old names still look for (scripts/legacy-runtime.mjs). `opencode-open-artifacts`
+ * came after the rename and has no old name.
  *
  *   node scripts/build-npm.mjs                      stage every package; prints them in publishing order
  *   node scripts/build-npm.mjs --order              print the folders in publishing order (dependencies first)
@@ -136,7 +139,7 @@ function importsOf(dir) {
 function common(pkg, directory) {
   return {
     license: pkg.license ?? 'Apache-2.0',
-    author: { name: 'Jim Liu 宝玉', url: 'https://github.com/JimLiu' },
+    author: { name: 'openartifactsai', url: 'https://github.com/openartifactsai' },
     homepage: `${REPOSITORY}#readme`,
     repository: { type: 'git', url: `git+${REPOSITORY}.git`, directory },
     bugs: { url: `${REPOSITORY}/issues` },
@@ -406,6 +409,31 @@ function stageOmp() {
   return published;
 }
 
+// ---------------------------------------------------------------- opencode-open-artifacts
+
+function stageOpencode() {
+  const source = join(ROOT, 'plugins', 'opencode');
+  const pkg = readJson(join(source, 'package.json'));
+  const out = join(OUT, 'opencode-open-artifacts');
+  // The part for OpenCode Desktop (`./gui-experimental`), built by `npm run build` (`--only opencode`), not committed.
+  if (!existsSync(join(source, 'dist', 'gui-experimental.cjs'))) fail('plugins/opencode/dist/gui-experimental.cjs is missing: run npm run build -- --only opencode');
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  for (const entry of pkg.files) {
+    if (!existsSync(join(source, entry))) fail(`plugins/opencode/${entry} is missing`);
+    cpSync(join(source, entry), join(out, entry), { recursive: true });
+  }
+  // The packages it imports are published with this release: one version for all of them.
+  const version = readJson(join(ROOT, 'packages', 'daemon', 'package.json')).version;
+  if (pkg.version !== version) fail(`plugins/opencode is ${pkg.version}, the release is ${version}: raise its version too`);
+  const dependencies = Object.fromEntries(Object.keys(pkg.dependencies ?? {}).map((name) => [name, version]));
+  const { private: _private, devDependencies: _dev, scripts: _scripts, ...rest } = pkg;
+  const published = { ...rest, dependencies, files: [...pkg.files, 'LICENSE', 'NOTICE'], ...common(pkg, 'plugins/opencode') };
+  writeJson(join(out, 'package.json'), published);
+  copyLegal(out);
+  return published;
+}
+
 // ---------------------------------------------------------------- order
 
 /** Folders under dist/npm/, dependencies first. */
@@ -437,13 +465,16 @@ function stageLegacy() {
   ].map(([folder, stage]) => ({ folder, pkg: toBridge(join(OUT, folder), folder, stage(), { repository: REPOSITORY }) }));
 }
 
-/** The names of the packages this stages (without `--legacy`), for publish-npm --deprecate-legacy. */
+/**
+ * The names of the packages this stages (without `--legacy`), for publish-npm --deprecate-legacy (which skips a name
+ * that had no old one) and --sync-mirror.
+ */
 function packageNames() {
   const name = (dir) => readJson(join(dir, 'package.json')).name;
   return [
     ...LIBRARIES.map((dir) => name(join(ROOT, 'packages', dir))),
     '@openartifactsai/cli',
-    ...['dsh', 'pi', 'omp'].map((dir) => name(join(ROOT, 'plugins', dir))),
+    ...['dsh', 'pi', 'omp', 'opencode'].map((dir) => name(join(ROOT, 'plugins', dir))),
   ];
 }
 
@@ -469,6 +500,7 @@ else {
   staged.push({ folder: 'dsh-open-artifacts', pkg: stageDsh() });
   staged.push({ folder: 'pi-open-artifacts', pkg: stagePi() });
   staged.push({ folder: 'omp-open-artifacts', pkg: stageOmp() });
+  staged.push({ folder: 'opencode-open-artifacts', pkg: stageOpencode() });
   rmSync(TSC_OUT, { recursive: true, force: true });
 }
 for (const folder of publishingOrder(staged)) {

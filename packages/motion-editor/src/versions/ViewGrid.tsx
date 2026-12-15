@@ -1,62 +1,89 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
-import { Ellipsis, Minus, Plus } from 'lucide-react';
-import { announce } from '@openartifactsai/editor-kit';
-import { ToolButton } from '@openartifactsai/editor-kit/react';
+import { Ellipsis } from 'lucide-react';
+import { GridZoom } from './GridZoom.tsx';
+import { maybeSession } from '../host/session.ts';
+import { ToolButton, useExportAllowed } from '@openartifactsai/editor-kit/react';
 import { isComposingKey, Menu, MenuItem, MenuSeparator } from '@openartifactsai/ui';
 import { sameFilmView, shapeIdOfSize, type FilmView } from '@openartifactsai/motion-core';
 import { filmSource, storedFilmDocuments } from '../host/live-film.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
+import { ParkingLot, parkingPlace } from './film-pool.ts';
 import { Follower } from './follower.ts';
-import { clampZoom, fitGridHigh, GRID_FULL_HIGH, GRID_GAP, GRID_MIN_ZOOM, GRID_NAME_HEIGHT, GRID_RAIL_HEIGHT, gridBoardWidth, gridBoards, liveBoards, reducedRatio, wheelPan, type GridBoard } from './grid.ts';
+import { fitGridHigh, GRID_CONTROLS, GRID_GAP, GRID_NAME_HEIGHT, GRID_RAIL_HEIGHT, GRID_MAX_LIVE, gridBoardWidth, gridBoards, liveBoards, reducedRatio, type GridBoard } from './grid.ts';
 import { exportOf } from './grid-export.ts';
 import { useHeld } from './held.ts';
-import { showView, viewDocuments } from './lens.ts';
+import { pickView, viewDocuments } from './lens.ts';
 import { rovingIndex } from './model.ts';
 import { useVersions } from './store.ts';
-import { useViewStill } from './stills.ts';
+import { useViewStill, useViewWash } from './stills.ts';
 import { useCanChange, useStrip } from './use-strip.ts';
-import { VersionGroupItems } from './ViewStrip.tsx';
+import { VersionGroupItems, ViewWash } from './ViewStrip.tsx';
 import * as words from './words.ts';
 
-const MOST_ZOOM = 4;
+/** Boards of the grid that went away, kept playing nothing out of sight in case they come back. */
+const parkedBoards = new ParkingLot<HTMLElement, Follower>(parkingPlace);
 
-function LiveBoard({ view, style, onDuration }: { view: FilmView; style: CSSProperties; onDuration: (duration: number) => void }): ReactElement {
+interface LiveBoardProps {
+  boardKey: string;
+  view: FilmView;
+  style: CSSProperties;
+  onDuration: (duration: number) => void;
+  /** Its turn to load among the grid's boards (lower first). */
+  rank: () => number;
+  /** Whether a board going away now may come back soon (the grid closes, or the board moves). */
+  parks: () => boolean;
+}
+
+function LiveBoard({ boardKey, view, style, onDuration, rank, parks }: LiveBoardProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const latest = useRef({ rank, parks, onDuration });
+  latest.current = { rank, parks, onDuration };
+  // A layout effect: a board going away hands its player on while the player is still in the page.
+  useLayoutEffect(() => {
     const element = host.current;
     if (element === null) return;
-    const follower = new Follower(element);
-    const show = (): void => void follower.show(viewDocuments(storedFilmDocuments(), view));
+    const follower = parkedBoards.reuse(boardKey, element) ?? new Follower(element);
+    const show = (): void => void follower.show(viewDocuments(storedFilmDocuments(), view), () => latest.current.rank());
     show();
     const stopFilm = filmSource.subscribe(show);
-    const stopMeta = follower.onMeta((meta) => {
-      if (meta !== null) onDuration(meta.duration);
-      const { time, playing } = usePlayback.getState();
-      follower.render(time, playing);
-    });
-    const stopTime = usePlayback.subscribe((state) => follower.render(state.time, state.playing));
+    const caughtUp = (): void => {
+      const meta = follower.meta;
+      if (meta !== null) latest.current.onDuration(meta.duration);
+      const { time, playing, rate } = usePlayback.getState();
+      follower.render(time, playing, rate);
+    };
+    const stopMeta = follower.onMeta(caughtUp);
+    if (follower.meta !== null) caughtUp();
+    const stopTime = usePlayback.subscribe((state) => follower.render(state.time, state.playing, state.rate));
     return () => {
       stopFilm();
       stopMeta();
       stopTime();
+      if (follower.meta !== null && latest.current.parks()) {
+        follower.render(usePlayback.getState().time, false);
+        if (parkedBoards.park(boardKey, follower)) return;
+      }
       follower.dispose();
     };
-  }, [view.version, view.ratio]);
+  }, [boardKey, view.version, view.ratio]);
   return <div ref={host} aria-hidden="true" className="absolute top-0 overflow-hidden rounded-md bg-black [&>*]:size-full" style={style} />;
 }
 
-function StillBoard({ view, style }: { view: FilmView; style: CSSProperties }): ReactElement {
+function StillBoard({ view, style, at }: { view: FilmView; style: CSSProperties; at: number }): ReactElement {
   const still = useViewStill(view);
+  const colors = useViewWash(view);
   return (
     <div
       aria-hidden="true"
-      className="absolute top-0 rounded-md bg-chrome-hover bg-cover bg-center"
+      className="absolute top-0 overflow-hidden rounded-md bg-chrome-hover bg-cover bg-center"
       style={{
         ...style,
         ...(still === null ? {} : { backgroundImage: `url("${still}")` }),
       }}
-    />
+    >
+      <ViewWash colors={colors} at={at} state={still === null ? 'moving' : 'gone'} />
+    </div>
   );
 }
 
@@ -107,6 +134,7 @@ export function ViewGrid(): ReactElement | null {
 }
 
 function Grid(): ReactElement {
+  const canExport = useExportAllowed(maybeSession()?.downloads);
   const model = useStrip();
   const view = useVersions((s) => s.view);
   const canChange = useCanChange();
@@ -120,9 +148,14 @@ function Grid(): ReactElement {
   const boards = gridBoards(model);
   const fit = fitGridHigh(boards, room);
   const high = fit * zoom;
-  const pct = Math.round((high / GRID_FULL_HIGH) * 100);
-  const most = Math.max(1, (GRID_FULL_HIGH * MOST_ZOOM) / Math.max(1, fit));
   const live = liveBoards(boards, view);
+  const liveNow = useRef(live);
+  liveNow.current = live;
+  const closing = useRef(false);
+  useLayoutEffect(() => {
+    closing.current = false;
+    return () => void (closing.current = true);
+  }, []);
   const open = boards.findIndex((board) => board.view !== null && sameFilmView(board.view, view));
   const tabAt = focusAt >= 0 && focusAt < boards.length ? focusAt : Math.max(0, open);
 
@@ -135,31 +168,6 @@ function Grid(): ReactElement {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-
-  const zoomBy = (next: (zoom: number) => number): void =>
-    setZoom((current) => {
-      const zoomed = clampZoom(next(current), most);
-      announce(words.zoomPct(Math.round(((fit * zoomed) / GRID_FULL_HIGH) * 100)));
-      return zoomed;
-    });
-
-  useEffect(() => {
-    const element = root.current;
-    if (element === null) return;
-    const wheel = (event: WheelEvent): void => {
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        return zoomBy((current) => current * Math.exp(-Math.min(60, Math.max(-60, event.deltaY)) * 0.01));
-      }
-      const pan = wheelPan(event);
-      if (pan === null) return;
-      event.preventDefault();
-      element.scrollLeft += pan.x;
-      element.scrollTop += pan.y;
-    };
-    element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  });
 
   useEffect(() => {
     const key = (event: globalThis.KeyboardEvent): void => {
@@ -183,7 +191,15 @@ function Grid(): ReactElement {
   // up through here: only the grid's own background takes them.
   const grab = (event: PointerEvent<HTMLDivElement>): void => {
     const { target, currentTarget } = event;
-    if (event.button !== 0 || !(target instanceof Element) || !currentTarget.contains(target) || target.closest('[data-grid-cell]') !== null) return;
+    if (
+      event.pointerType === 'touch' ||
+      (event.button !== 0 && event.button !== 2) ||
+      !(target instanceof Element) ||
+      !currentTarget.contains(target)
+    )
+      return;
+    if (event.button === 0 && target.closest('[data-grid-cell]')) return;
+    if (event.button === 2) event.preventDefault();
     currentTarget.setPointerCapture(event.pointerId);
   };
   const drag = (event: PointerEvent<HTMLDivElement>): void => {
@@ -195,8 +211,20 @@ function Grid(): ReactElement {
   const rows = boards.length === 0 ? 0 : Math.max(...boards.map((board) => board.row)) + 1;
   return (
     <div data-film-grid="" className="absolute inset-0 z-[8] bg-chrome">
-      <div ref={root} data-grid-pan="" className="absolute inset-0 overflow-auto" onPointerDown={grab} onPointerMove={drag}>
-        <div role="group" aria-label={words.ASPECT_RATIOS} className="flex min-h-full w-max min-w-full flex-col items-center justify-center" style={{ gap: GRID_GAP, padding: GRID_GAP }}>
+      <div
+        ref={root}
+        data-grid-pan=""
+        className="absolute inset-0 overflow-auto"
+        onPointerDown={grab}
+        onPointerMove={drag}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <div
+          role="group"
+          aria-label={words.ASPECT_RATIOS}
+          className="flex min-h-full w-max min-w-full flex-col items-center justify-center"
+          style={{ gap: GRID_GAP, padding: GRID_GAP, paddingBottom: GRID_CONTROLS }}
+        >
           {Array.from({ length: rows }, (_, row) => (
             <div key={row} className="flex items-start" style={{ gap: GRID_GAP }}>
               {boards
@@ -231,15 +259,20 @@ function Grid(): ReactElement {
                         <Caption board={board} />
                       </div>
                       {board.view === null ? (
-                        <div aria-hidden="true" data-status="loading" className="absolute animate-pulse rounded-md bg-chrome-hover" style={picture} />
+                        <div aria-hidden="true" data-status="loading" className="absolute overflow-hidden rounded-md bg-chrome-hover" style={picture}>
+                          <ViewWash colors={null} at={index} state="moving" />
+                        </div>
                       ) : live.has(board.key) ? (
                         <LiveBoard
+                          boardKey={board.key}
+                          rank={() => liveNow.current.get(board.key) ?? GRID_MAX_LIVE}
+                          parks={() => closing.current || liveNow.current.has(board.key)}
                           view={board.view}
                           style={picture}
                           onDuration={(seconds) => setDurations((known) => (known.get(board.key) === seconds ? known : new Map(known).set(board.key, seconds)))}
                         />
                       ) : (
-                        <StillBoard view={board.view} style={picture} />
+                        <StillBoard view={board.view} style={picture} at={index} />
                       )}
                       <button
                         type="button"
@@ -251,7 +284,7 @@ function Grid(): ReactElement {
                         tabIndex={index === tabAt ? 0 : -1}
                         onFocus={() => setFocusAt(index)}
                         onKeyDown={(event) => move(event, index)}
-                        onClick={() => board.view !== null && !isOpen && boardHeld === null && showView(board.view)}
+                        onClick={() => board.view !== null && !isOpen && boardHeld === null && pickView(board.view)}
                         className="absolute rounded-md outline-none ring-chrome-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-chrome-focus data-[open]:ring-2"
                         data-open={isOpen || undefined}
                         style={picture}
@@ -259,18 +292,20 @@ function Grid(): ReactElement {
                       <div className="absolute inset-x-0" style={{ top: GRID_NAME_HEIGHT + high }}>
                         <Rail duration={duration} />
                       </div>
-                      {board.view !== null || versionRows ? (
+                      {(board.view !== null && canExport) || versionRows ? (
                         <span className="absolute right-0 top-0.5">
                           <Menu side="bottom" align="end" trigger={<ToolButton size="md" label={words.optionsFor(label)} tipSide="bottom" icon={<Ellipsis />} />}>
-                            {board.view !== null ? (
+                            {board.view !== null && canExport ? (
                               <MenuItem onSelect={() => board.view !== null && exportOf(board.view)} disabled={boardHeld !== null} title={boardHeld ?? undefined}>
                                 {words.EXPORT}
                               </MenuItem>
                             ) : null}
                             {versionRows ? (
                               <>
-                                {board.view !== null ? <MenuSeparator /> : null}
-                                <VersionGroupItems version={board.version} name={board.name} />
+                                {board.view !== null && canExport ? <MenuSeparator /> : null}
+                                {model.groups?.[board.row] !== undefined ? (
+                                  <VersionGroupItems group={model.groups[board.row]!} order={model.groups.map((group) => group.version)} />
+                                ) : null}
                               </>
                             ) : null}
                           </Menu>
@@ -283,22 +318,7 @@ function Grid(): ReactElement {
           ))}
         </div>
       </div>
-      <div role="group" aria-label={words.ZOOM} className="absolute bottom-3 left-1/2 z-[1] flex -translate-x-1/2 items-center gap-0.5 rounded-[10px] bg-chrome p-0.5 shadow-chrome">
-        <ToolButton size="md" label={words.ZOOM_OUT} tipSide="top" icon={<Minus />} disabled={zoom <= GRID_MIN_ZOOM} onClick={() => zoomBy((current) => current * 0.8)} />
-        <button
-          type="button"
-          aria-label={words.zoomFit(pct)}
-          onClick={() => {
-            setZoom(1);
-            root.current?.scrollTo({ left: 0, top: 0 });
-            announce(words.zoomPct(Math.round((fit / GRID_FULL_HIGH) * 100)));
-          }}
-          className="h-7 min-w-12 rounded-[8px] px-1.5 text-[13px] tabular-nums hover:bg-chrome-hover"
-        >
-          {words.zoomPct(pct)}
-        </button>
-        <ToolButton size="md" label={words.ZOOM_IN} tipSide="top" icon={<Plus />} disabled={zoom >= most} onClick={() => zoomBy((current) => current * 1.25)} />
-      </div>
+      <GridZoom root={root} fit={fit} zoom={zoom} setZoom={setZoom} current={tabAt} boards={boards} />
     </div>
   );
 }

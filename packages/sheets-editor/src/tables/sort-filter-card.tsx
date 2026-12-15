@@ -1,4 +1,5 @@
 import { Icon } from '../kit/icon.tsx';
+import { withAskInChatPrompt, askInChatLabel } from '../format/custom-format-row.tsx';
 import type { ColumnId } from '@openartifactsai/sheets-core';
 import type { SuggestedAsk } from '../state/initial-state.ts';
 import type { RowsAsked, RowsAskedForAct } from '../state/event-reducer.ts';
@@ -22,8 +23,6 @@ import { MOST_CHARACTERS_OF_WORDS } from '../words/vocabulary.ts';
 import { SIDE_PANE_DEFAULT_WIDTH } from '../ui/side-pane/side-pane.tsx';
 import { isoDayOfDate } from '../chips/calendar.ts';
 import { namedViewMessages } from './named-view-messages.ts';
-import { enterToGoToChatLabel, goToChatInsteadWords, GoToChatInstead } from '../format/conditional/ask-box.tsx';
-import type { ChatInsteadWords } from '../format/conditional/ask-box.tsx';
 import type { NamedViewOfTable } from './named-view-model.ts';
 /** A column of the table offered on the card, and whether the filter asks of it. */
 export interface ColumnOnSortFilterCard {
@@ -74,6 +73,8 @@ export interface SortFilterCardListProps {
   onColumnAsked?: (tableKey: string, c: ColumnId) => void;
   /** Takes the words to the chat; `null` when the chat cannot take them. */
   onAskedInChat: ((words: string) => void) | null;
+  /** The table's named views and its other ways in are in the filter bar, so the card leaves them out. */
+  areViewsInBar?: boolean;
 }
 /** How a card says the words are no filter or sort: with a way to the chat, alone, or not at all. */
 export type NoFilterOrSortSaid = 'withWayToChat' | 'alone' | null;
@@ -85,6 +86,7 @@ export function SortFilterCardList({
   onCustomSortAsked,
   onColumnAsked,
   onAskedInChat,
+  areViewsInBar = false,
 }: SortFilterCardListProps) {
   let [text, setText] = React.useState('');
   let whyOutOfUseId = React.useId();
@@ -111,8 +113,8 @@ export function SortFilterCardList({
       }),
     ),
   ];
-  let filterRows = rows.filter(({ asked }) => asked.filter !== null);
-  let hasSortRows = rows.length > filterRows.length;
+  let filterRows = rows.filter(({ asked }) => asked.filter !== null && (!areViewsInBar || asked.sortBy.length === 0));
+  let hasSortRows = rows.some(({ asked }) => asked.filter === null);
   let headingCount = hasSortRows && filterRows.length > 0 ? 2 : 1;
   let namedViewRowCount = card.namedViews.length === 0 ? 0 : card.namedViews.length + 1.5;
   let [shownRowCount] = React.useState(Math.max(rows.length + 1 + headingCount + namedViewRowCount + (hasTable ? 0 : 0.75), 4));
@@ -121,7 +123,6 @@ export function SortFilterCardList({
       ? null
       : {
           id: answerRowId,
-          isOfAgent: card.askThatAnswered !== null,
           laysItselfOut: true,
           drawn: <span className="flex min-w-0 flex-1 flex-col"><span className={`min-w-0 wrap-anywhere ${card.askThatAnswered === null ? 'line-clamp-2' : ''}`}>{filterAndSortSummaryParts(answer).first}{filterAndSortSummaryParts(answer).thenSort !== null &&
                     <span className="text-muted">{' '}{filterAndSortSummaryParts(answer).thenSort}</span>}</span>{(answer.lines.length > 0 || answer.records !== null) &&
@@ -141,16 +142,16 @@ export function SortFilterCardList({
   let areSortsForOneself = hasSortRows && card.areSortsForOneself;
   let sortsGroup = {
     id: 'sorts',
-    heading: labelWithCount(filterMessages.sorts(), areSortsForOneself ? filterMessages.forYouOnly() : filterMessages.forEveryone()),
-    rows: areSortsForOneself ? sortRows : [...sortRows, customSortRow],
+    heading: labelWithCount(filterMessages.sorts(), areSortsForOneself ? null : filterMessages.forEveryone()),
+    rows: areSortsForOneself && !areViewsInBar ? sortRows : [...sortRows, customSortRow],
   };
   let filtersGroup = {
     id: 'filters',
-    heading: labelWithCount(filterMessages.filters(), filterMessages.forYouOnly()),
+    heading: filterMessages.filters(),
     rows: filterRows,
   };
   let groupsWithoutText = areSortsForOneself
-    ? [sortsGroup, ...(filterRows.length === 0 ? [] : [filtersGroup]), alwaysGroup]
+    ? [sortsGroup, ...(filterRows.length === 0 ? [] : [filtersGroup]), ...(areViewsInBar ? [] : [alwaysGroup])]
     : filterRows.length === 0
       ? [sortsGroup]
       : !hasSortRows
@@ -175,13 +176,7 @@ export function SortFilterCardList({
     canChatTakeWords: onAskedInChat !== null,
   });
   let noFilterOrSortNote = noFilterOrSortSaid === null ? null : sortAndFilterMessages.onlyFiltersAndSorts();
-  let wayToChat: ChatInsteadWords | null =
-    noFilterOrSortNote !== null && noFilterOrSortSaid === 'withWayToChat'
-      ? {
-          whyNotHere: noFilterOrSortNote,
-          goThere: enterToGoToChatLabel(),
-        }
-      : null;
+  let wayToChat: boolean = noFilterOrSortSaid === 'withWayToChat';
   let askInChat = () => void onAskedInChat?.(text);
   let whyNoAnswerOfCard = !hasTable
     ? sortAndFilterMessages.noTable()
@@ -202,14 +197,26 @@ export function SortFilterCardList({
               : card.sortLeftOutBecause === 'hasSections'
                 ? sortAndFilterMessages.tableHasSections()
                 : sortAndFilterMessages.tableHasBlankRows(card.sortLeftOutBecause.blankRows);
-  let whyNoAnswer = wayToChat !== null ? goToChatInsteadWords(wayToChat) : (noFilterOrSortNote ?? whyNoAnswerOfCard);
+  let whyNoAnswer = noFilterOrSortNote ?? whyNoAnswerOfCard;
+  let whyNoAnswerFound = whyNoAnswer !== null && wayToChat ? withAskInChatPrompt(whyNoAnswer) : whyNoAnswer;
+  let answerRows = [
+    ...(answerRow === null ? [] : [answerRow]),
+    ...(wayToChat
+      ? [
+          {
+            id: TO_CHAT_ITEM_ID,
+            drawn: askInChatLabel(),
+          },
+        ]
+      : []),
+  ];
   let answerGroups =
     answerRow !== null || whyNoAnswer !== null
       ? [
           {
             id: 'answer',
             heading: null,
-            rows: answerRow === null ? [] : [answerRow],
+            rows: answerRows,
           },
         ]
       : [];
@@ -230,7 +237,7 @@ export function SortFilterCardList({
     }),
   );
   let namedViewGroups =
-    namedViewRows.length === 0
+    namedViewRows.length === 0 || areViewsInBar
       ? []
       : [
           {
@@ -248,11 +255,11 @@ export function SortFilterCardList({
       kind: 'takeAnswer',
       askOnShow: card.askThatAnswered,
     });
-  return <AskOrPickList nameOfField={sortAndFilterMessages.sayWhichRowsToShow()} nameOfList={sortAndFilterMessages.waysToSortAndFilter()} placeholder={sortAndFilterMessages.whichRowsToShow()} text={text} {...(!hasTable && {
+  return <AskOrPickList nameOfField={sortAndFilterMessages.sayWhichRowsToShow()} nameOfList={sortAndFilterMessages.waysToSortAndFilter()} placeholder={areViewsInBar ? filterMessages.addFilterOrSort() : sortAndFilterMessages.whichRowsToShow()} text={text} {...(!hasTable && {
       idOfWhyFieldIsOutOfUse: whyOutOfUseId,
-    })} mostCharacters={MOST_CHARACTERS_OF_WORDS} stands="atRest" isAgentAtWork={card.isAgentAsked} said={card.isAgentAsked ? sortAndFilterMessages.agentIsWorking() : hasText ? null : whyNoAnswer} foundSaid={hasText ? sortFilterFoundSaid(answer, columnFound ?? null, whyNoAnswer) : askListFoundSaid(null)} note={whyNoAnswer === null
+    })} mostCharacters={MOST_CHARACTERS_OF_WORDS} stands="atRest" isAgentAtWork={card.isAgentAsked} said={card.isAgentAsked ? sortAndFilterMessages.agentIsWorking() : hasText ? null : whyNoAnswer} foundSaid={hasText ? sortFilterFoundSaid(answer, columnFound ?? null, whyNoAnswerFound) : askListFoundSaid(null)} note={whyNoAnswer === null
         ? null
-        : <div id={whyOutOfUseId} className="px-md py-1 text-footnote text-secondary">{wayToChat === null ? whyNoAnswer : <GoToChatInstead {...wayToChat} onTaken={askInChat} />}</div>} idOfAgentsNote={card.callToAgent === null && wayToChat === null ? null : `call ${card.askThatAnswered}`} sections={groups} doesFirstRowAnswer={hasText && (answer !== null || isColumnFoundOnly)} {...(card.columnCameBackFrom !== null && {
+        : <div id={whyOutOfUseId} className="px-2.5 py-1 text-footnote text-secondary">{whyNoAnswer}</div>} sections={groups} doesFirstRowAnswer={hasText && (answer !== null || isColumnFoundOnly || wayToChat)} {...(card.columnCameBackFrom !== null && {
       rowPointedAtFirst: `column ${card.columnCameBackFrom}`,
     })} foot={null} wordsOfFoot={{
       keep: '',
@@ -287,6 +294,7 @@ export function SortFilterCardList({
       });
     }} onRowTaken={(rowId: string) => {
       if (rowId === CUSTOM_SORT_ROW_ID) return onCustomSortAsked();
+      if (rowId === TO_CHAT_ITEM_ID) return askInChat();
       let namedView = card.namedViews.find(({ namedViewId }) => rowId === `view ${namedViewId}`);
       if (namedView !== undefined)
         return onAct({
@@ -303,9 +311,11 @@ export function SortFilterCardList({
             kind: 'take',
             asked,
           });
-    }} onEntered={wayToChat === null ? takeAnswer : askInChat} onKept={() => {}} onSteppedBack={() => {}} />;
+    }} onEntered={takeAnswer} onKept={() => {}} onSteppedBack={() => {}} />;
 }
 [SORT_FILTER_ANSWER_ROW_ID, CUSTOM_SORT_ROW_ID] = ['answer', 'customSort'];
+
+export let TO_CHAT_ITEM_ID = 'toChat';
 export const sortFilterCardHeight = (rowCount: number): string => `calc(3.625rem + ${rowCount} * max(var(--ui-h-control), 1.75rem))`;
 export const SORT_FILTER_REST_MS = 500;
 export const sortFilterFoundSaid = (answer: SortFilterAnswer | null, foundColumn: RuleColumn | null, note: string | null) =>

@@ -12,6 +12,7 @@
  * around the copying, so a page that prepares itself for printing is copied prepared.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   CAPTURE_LIMITS,
   PAPER,
@@ -197,7 +198,7 @@ function copyPrintPath(root: HTMLElement, doc: Document): Element {
   for (let element: Element | null = root; element !== null; element = element.parentElement) path.unshift(element);
   const html = path[0];
   const body = path[1];
-  if (html === undefined || body === undefined || path.length < 3) throw new Error('The dashboard isn’t showing yet.');
+  if (html === undefined || body === undefined || path.length < 3) throw new Error(uiText('The dashboard isn\u2019t showing yet.'));
   copyAttributes(html, doc.documentElement);
   copyAttributes(body, doc.body);
   doc.documentElement.setAttribute(PRINT_PATH_ATTRIBUTE, '');
@@ -285,7 +286,7 @@ export async function withPrintCopy<T>(root: HTMLElement, size: { width: number;
   Object.assign(iframe.style, { position: 'fixed', left: '0', top: '0', width: `${size.width}px`, height: `${size.height}px`, border: '0', opacity: '0', pointerEvents: 'none', zIndex: '-1' });
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('The page took too long to lay out.')), FRAME_LOAD_TIMEOUT_MS);
+      const timer = setTimeout(() => reject(new Error(uiText('The page took too long to lay out.'))), FRAME_LOAD_TIMEOUT_MS);
       iframe.addEventListener(
         'load',
         () => {
@@ -299,7 +300,7 @@ export async function withPrintCopy<T>(root: HTMLElement, size: { width: number;
       live.body.append(iframe);
     });
     const doc = iframe.contentDocument;
-    if (!doc) throw new Error('The page can’t be laid out here.');
+    if (!doc) throw new Error(uiText('The page can\u2019t be laid out here.'));
     const base = doc.createElement('base');
     base.href = live.baseURI;
     doc.head.append(base);

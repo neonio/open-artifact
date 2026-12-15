@@ -1,9 +1,13 @@
 /** The export dialog: its picks or where the export stands, and the buttons for that step. */
 
+import { uiText } from '../i18n/labels.ts';
 import { Button, Dialog } from '@openartifactsai/ui';
 import type { ReactNode } from 'react';
 import { reloadPage, useStaleBuild } from '../app/stale-build.ts';
-import { useFilm } from '../stores/film.ts';
+import { filmTextFile } from '../reading/film-text.ts';
+import { useSceneTextBuilder } from '../reading/use-scene-texts.ts';
+import { TEXT_FILE_WORDS } from '../reading/words.ts';
+import { selectDuration, useFilm } from '../stores/film.ts';
 import { useWorking } from '../stores/working.ts';
 import { ExportOptions } from './ExportOptions.tsx';
 import { ExportStatus } from './ExportStatus.tsx';
@@ -14,6 +18,9 @@ import * as words from './words.ts';
 
 function OptionsFooter(): ReactNode {
   const meta = useFilm((state) => state.meta);
+  const sceneWords = useSceneTextBuilder();
+  const duration = useFilm(selectDuration);
+  const title = useFilm((s) => s.film?.meta?.title ?? '');
   const ready = useFilm((state) => state.stage === 'ready');
   const shape = useExport((state) => state.shape);
   const format = useExport((state) => state.format);
@@ -28,7 +35,15 @@ function OptionsFooter(): ReactNode {
       <Button variant="ghost" onClick={closeExport}>
         {words.CANCEL}
       </Button>
-      <Button variant="primary" disabled={blocked} onClick={() => void startExport()}>
+      <Button
+        variant="primary"
+        disabled={blocked}
+        onClick={() =>
+          void startExport(
+            format === 'zip' || format === 'html' ? () => filmTextFile(title, duration, sceneWords(), TEXT_FILE_WORDS) : undefined,
+          )
+        }
+      >
         {label}
       </Button>
     </>
@@ -40,6 +55,15 @@ function StepFooter({ step }: { step: Exclude<ExportStep, { kind: 'options' }> }
   // Trying again in a page whose parts are gone from the server fails the same way; only a reload helps.
   const stale = useStaleBuild((state) => state.stale);
   switch (step.kind) {
+    case 'warning':
+      return (
+        <>
+          <Button onClick={cancelExport}>{uiText('Discard')}</Button>
+          <Button variant="primary" onClick={step.approve}>
+            {uiText('Save anyway')}
+          </Button>
+        </>
+      );
     case 'running':
       return <Button onClick={cancelExport}>{words.CANCEL}</Button>;
     case 'done': {

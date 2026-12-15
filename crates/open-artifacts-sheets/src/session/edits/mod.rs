@@ -50,6 +50,9 @@ pub struct Context<'a> {
     /// sheet it would move are refused (`moveAmongSeveralEdits`) as soon as it is known that they move, before
     /// anything else is looked at.
     pub is_among_several: bool,
+    /// The sheets with deleted rows or columns the load did not bring what they held: deleting one keeps it
+    /// deleted, as its removal could not be taken back whole.
+    pub sheets_with_lines_not_loaded: Option<&'a hashbrown::HashSet<String>>,
 }
 
 impl Context<'_> {
@@ -126,7 +129,6 @@ impl Edit {
     /// out before it is made.
     pub fn measures_values(&self) -> bool {
         matches!(self, Edit::Lines(edit) if edit.measures_values())
-            || matches!(self, Edit::Clipboard(edit) if edit.measures_values())
             || matches!(self, Edit::Defaults(defaults::Edit::SetDefaultValuesAndLimits { .. }))
     }
 
@@ -194,14 +196,13 @@ pub fn read(edit: Json) -> Option<Edit> {
         "addSheet" | "renameSheet" | "moveSheet" | "deleteSheet" | "setLocale" | "setTimeZone" => {
             Edit::Sheets(sheets::read(edit)?)
         }
-        "pasteCopiedCells" | "pasteValuesOfCopiedCells" | "pasteCellsOfAnotherProgram" | "pasteValuesOfCells"
-        | "moveCells" | "fillCells" => Edit::Clipboard(clipboard::read(edit)?),
+        "pasteCopiedCells" | "pasteValuesOfCopiedCells" | "pasteCellsOfAnotherProgram" | "moveCells" | "fillCells" => Edit::Clipboard(clipboard::read(edit)?),
         "insertPivotTable" | "changePivotTable" => Edit::Pivot(pivot::read(edit)?),
         "formatCells" | "setBorders" | "mergeCells" | "unmergeCells" => Edit::Formats(formats::read(edit)?),
         "setDefaultValuesAndLimits" | "resetCellsToDefaultValues" | "resetSheetsToDefaultValues" => {
             Edit::Defaults(defaults::read(edit)?)
         }
-        "writeFromInteractive" | "resetInteractive" | "saveDefaultsOfInteractive" => Edit::Interactive(interactive::read(edit)?),
+        "writeFromInteractive" | "saveDefaultsOfInteractive" => Edit::Interactive(interactive::read(edit)?),
         "saveNamedView" | "removeNamedView" | "setDefaultNamedView" => Edit::NamedViews(named_views::read(edit)?),
         "saveNamedRange" | "removeNamedRange" => Edit::NamedRanges(named_ranges::read(edit)?),
         "saveProtection" | "removeProtection" => Edit::Protections(protections::read(edit)?),
@@ -212,7 +213,8 @@ pub fn read(edit: Json) -> Option<Edit> {
         "sortRows" | "sortCells" | "moveColumnsOfCells" | "declareCellTable" | "changeCellTable" | "removeCellTable"
         | "importTableAsNewSheet" | "importTableIntoSheet" | "duplicateSheet" => Edit::Tables(tables::read(edit)?),
         "addConditionalFormats" | "changeConditionalFormat" | "moveConditionalFormat" | "removeConditionalFormat"
-        | "makeDropdown" | "addDropdownOption" | "setDropdownOptions" | "movePlacedView" | "resizePlacedView"
+        | "makeDropdown" | "addDropdownOption" | "setDropdownOptions" | "setWhetherDropdownAllowsSeveral"
+        | "addOptionToCell" | "removeOptionFromCell" | "movePlacedView" | "resizePlacedView"
         | "deletePlacedView" | "copyPlacedView" | "addPlacedView" | "replaceWidgetNodeOfPlacedView"
         | "adoptTimeZone" => Edit::Objects(objects::read(edit)?),
         "addConnectedTable" | "setCallOfConnectedTable" | "addColumnToConnectedTable" | "changeColumnOfConnectedTable"
@@ -296,7 +298,7 @@ pub fn make(workbook: &crate::workbook::Workbook, edit: Edit, context: &Context)
         Ok(()) => None,
     };
     // An edit of cells, of formats or of the clipboard, or another `connected::is_made_as_read` names, is made on the
-    // workbook as it is read, with the rows of its connected tables; deleting or hiding rows of one finds its rows there and changes nothing. An edit
+    // workbook as it is read, with the rows of its connected tables; deleting, hiding or moving rows of one finds its rows there and changes nothing. An edit
     // of cells refused on a connected table's sheet is refused once it is made, when it changes something; an edit of
     // formats or sizing rows, once its cells or rows are found.
     let stored = workbook;

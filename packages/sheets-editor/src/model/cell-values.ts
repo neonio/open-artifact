@@ -69,6 +69,7 @@ export function cellInputText(cell: CellContents | null, decimalSign: DecimalSig
     case 'text':
       return quotePrefix + cell.input.value;
     case 'dropdownOption':
+    case 'dropdownOptions':
       return quotePrefix + dropdownOptionLabel(cell);
     case 'user':
     case 'users':
@@ -87,13 +88,15 @@ export function formulaTextOf({ formulaText }: Pick<CellContents, 'formulaText'>
 }
 export function cellInputKey(cell: CellContents | null): string {
   if (cell?.input.kind === 'dropdownOption') return cell.input.optionId + cell.input.label;
+  if (cell?.input.kind === 'dropdownOptions') return JSON.stringify(cell.input.options);
   if (cell?.input.kind === 'richText') return JSON.stringify(cell.input.paragraphs);
   let users = usersOfCell(cell);
   return users.length === 0 ? cellInputText(cell, 'point') : JSON.stringify(users);
 }
 export function cellTextAsTyped(cell: CellOnShow | null, decimalSign: DecimalSignName): string {
-  if (cell !== null && 'input' in cell && cell.input.kind === 'dropdownOption') return textAsTypedInput(dropdownOptionLabel(cell), decimalSign);
-  return cell === null || 'input' in cell ? cellInputText(cell, decimalSign) : valueAsTypedText(cell.value, decimalSign);
+  if (cell === null) return '';
+  if (!( 'input' in cell)) return valueAsTypedText(cell.value, decimalSign);
+  return cell.input.kind === 'dropdownOption' || cell.input.kind === 'dropdownOptions' ? textAsTypedInput(dropdownOptionLabel(cell), decimalSign) : cellInputText(cell, decimalSign);
 }
 export function valueAsTypedText(value: ValueContents, decimalSign: DecimalSignName): string {
   switch (value.kind) {
@@ -119,6 +122,10 @@ export function cellValueOf(cell: ShownCell | null): ValueContents | null {
   return cell.value ?? null;
 }
 export const NO_CELL_USERS: Person[] = [];
+
+/** Whether a cell holds people, or several options of its dropdown, drawn as chips. */
+export const isPeopleOrOptionsInput = (cell: CellContents | null): boolean =>
+  cell !== null && 'input' in cell && (cell.input.kind === 'users' || cell.input.kind === 'dropdownOptions');
 export const levelInList = (list: ListLine): number | null => (list.kind === 'none' ? null : list.level);
 export const NO_LIST_LINES: LineOfAList[] = [];
 export const listLinesOfCellCache = new WeakMap<CellContents, LineOfAList[]>();

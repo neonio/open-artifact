@@ -7,6 +7,7 @@
  * screen); while the artboard plays it turns into Edit (Stop for a viewer).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { BoardEntry } from '@openartifactsai/design-core';
 import type { ScaleOption } from '../services/export.ts';
 
@@ -35,14 +36,15 @@ export interface BoardExportItem {
   separatorBefore?: boolean;
 }
 
-const NO_ARTBOARDS = 'Nothing to export on this page — loose pieces aren’t pages.';
-const SELECT_TWO = 'Select two or more artboards to export only those.';
+const NO_ARTBOARDS = uiText('Nothing to export on this page \u2014 loose pieces aren\u2019t pages.');
 
 /**
  * The Export menu of one artboard: PNG 1× and 2× (with their sizes), PDF and
  * HTML of it (a Flow artboard's PDF on paper pages, `paper`); then every
- * artboard of its page as a PDF or PNGs, the selected artboards as a PDF, and
- * the entire project. A disabled row says why in `reason`.
+ * artboard of its page as a PDF or PNGs, the selected artboards as a PDF
+ * (only while two or more are selected), and the entire project. Each row
+ * names what it holds and says the format in its description; a disabled row
+ * says why in `reason`.
  */
 export function boardExportItems(input: { png: readonly ScaleOption[]; paper: 'a4' | 'letter' | null; pageArtboards: number; selectedArtboards: number }): BoardExportItem[] {
   const png = (id: 'png1' | 'png2', scale: number): BoardExportItem => {
@@ -51,33 +53,34 @@ export function boardExportItems(input: { png: readonly ScaleOption[]; paper: 'a
     return {
       id,
       label: `PNG ${scale}×`,
-      ...(size ? { description: option!.fits ? size : `${size} — too large` } : {}),
+      ...(size ? { description: option!.fits ? size : uiFormat`${size} \u2014 too large` } : {}),
       ...(option && !option.fits ? { disabled: true } : {}),
     };
   };
+  const paperName = input.paper === 'a4' ? 'A4' : uiText('Letter');
   const n = input.pageArtboards;
   const picked = input.selectedArtboards;
-  return [
+  const none = n === 0 ? { disabled: true, reason: NO_ARTBOARDS } : {};
+  const items: BoardExportItem[] = [
     png('png1', 1),
     png('png2', 2),
-    { id: 'pdf', label: 'PDF (.pdf)', description: input.paper ? `Paginated onto ${input.paper === 'a4' ? 'A4' : 'Letter'} pages` : 'One page at this artboard’s size' },
-    { id: 'html', label: 'HTML (.zip)', description: 'Web page with its images and code' },
+    { id: 'pdf', label: 'PDF', description: input.paper ? uiFormat`Paginated onto ${paperName} pages (.pdf)` : uiText('One page at this artboard\u2019s size (.pdf)') },
+    { id: 'html', label: 'HTML', description: uiText('Web page with its images and code (.zip)') },
     {
       id: 'allPdf',
-      label: 'All artboards (.pdf)',
-      ...(n === 0 ? { disabled: true, reason: NO_ARTBOARDS } : { description: n === 1 ? '1 artboard, one PDF page' : `All ${n} artboards in order of canvas position` }),
+      label: uiText('All artboards'),
+      description: n === 0 ? '.pdf' : n === 1 ? (input.paper ? uiFormat`1 artboard, paginated onto ${paperName} pages (.pdf)` : uiText('1 artboard, one page (.pdf)')) : uiFormat`All ${n} artboards in order of canvas position (.pdf)`,
+      ...none,
       separatorBefore: true,
     },
     {
       id: 'allPng',
-      label: 'All artboards (.png)',
-      ...(n === 0 ? { disabled: true, reason: NO_ARTBOARDS } : { description: n === 1 ? '1 artboard on this page, in a .zip' : `All ${n} artboards on this page, in a .zip` }),
+      label: uiText('All artboards'),
+      description: n === 0 ? uiText('.png in a .zip') : n === 1 ? uiText('1 artboard on this page (.png in a .zip)') : uiFormat`All ${n} artboards on this page (.png in a .zip)`,
+      ...none,
     },
-    {
-      id: 'selectedPdf',
-      label: 'Selected artboards (.pdf)',
-      ...(picked >= 2 ? { description: `${picked} artboards in order of canvas position` } : { disabled: true, reason: SELECT_TWO }),
-    },
-    { id: 'project', label: 'Entire project (.zip)', description: 'The project’s source files and uploads' },
   ];
+  if (picked >= 2) items.push({ id: 'selectedPdf', label: uiText('Selected artboards'), description: uiFormat`${picked} artboards in order of canvas position (.pdf)` });
+  items.push({ id: 'project', label: uiText('Entire project'), description: uiText('The project\u2019s source files and uploads (.zip)'), separatorBefore: true });
+  return items;
 }

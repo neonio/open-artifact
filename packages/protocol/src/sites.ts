@@ -579,7 +579,7 @@ export interface SiteView {
   preset?: boolean;
   /** The agent may share to it (`sharing.sites.<name>.agentMayPublish`). */
   agentMayPublish?: boolean;
-  /** How many artifacts of this computer are shared there now. */
+  /** Artifacts published from this computer, including private synced copies. On this network, artifacts with an active link. */
   shared: number;
   /** A device approval waiting for the person. */
   signIn?: { sync: SyncMode; user_code: string; verification_uri: string; verification_uri_complete: string; expires_at: string };
@@ -703,8 +703,10 @@ export const SITE_UNKNOWN = 'site_unknown';
 export interface ShareTarget {
   site: string;
   sync: SyncMode;
-  /** The link to give people (`local`: the first address on the network); `null` when `local` has no link on. */
+  /** A snapshot link, or a live viewer invitation when available, else the site address (`null` on this network). */
   url: string | null;
+  /** Access beyond the owner, independent of syncing. `null`: unconfirmed. Older daemons omit it. */
+  shared?: boolean | null;
   access: GeneralAccess;
   /** `link` access: the widest role a link gives. */
   role?: ShareRole;
@@ -751,8 +753,8 @@ export interface ShareTarget {
   locked?: { code: 'upgrade_required'; message: string; fix: string; url?: string; snapshot: boolean };
 }
 
-/** What a list shows of an artifact's share on a site (`ArtifactView.shares`). */
-export type ShareTargetSummary = Pick<ShareTarget, 'site' | 'sync' | 'url' | 'access' | 'role' | 'state' | 'visibility'>;
+/** What a list shows of an artifact's share on a site (`ArtifactView.shares`). Live URLs are addresses, never invitations. */
+export type ShareTargetSummary = Pick<ShareTarget, 'site' | 'sync' | 'url' | 'shared' | 'access' | 'role' | 'state' | 'visibility'>;
 
 /** `live` on an added site: what the Link has of it. */
 export interface ShareLiveDetail {
@@ -975,7 +977,7 @@ export interface ShareListed {
  * `shares`, `shares.stop` and `shares.refresh`, so what was shared before can always be seen and stopped.
  */
 export const SHARES_ROUTES = {
-  /** `GET ?id=` → {@link SharesView}. */
+  /** `GET ?id=[&fresh=1]` → {@link SharesView}. `fresh` bypasses the live site's cached sharing data. */
   get: 'shares',
   /** `GET ?id=&site=[&sync=]` → {@link ShareFacts}. */
   facts: 'shares.facts',

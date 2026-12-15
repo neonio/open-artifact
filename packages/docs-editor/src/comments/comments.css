@@ -10,3 +10,23 @@
 .doc-text .doc-comment-block.doc-comment-block-active {
   background: var(--doc-comment-active);
 }
+
+/* While a marked comment's picture is taken, what is not the doc's content leaves the copy. */
+[data-doc-capturing] .doc-comment-anchor,
+[data-doc-capturing] .doc-comment-cell,
+[data-doc-capturing] .doc-comment-block,
+[data-doc-capturing] .doc-peer-selection,
+[data-doc-capturing] .doc-peer-block {
+  background: transparent !important;
+  /* The words' underline: its colour goes, its width stays, so the text keeps its place. */
+  border-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  text-decoration: none !important;
+}
+
+[data-doc-capturing] .doc-peer-caret,
+[data-doc-capturing] .doc-peer-label,
+[data-doc-capturing] .selectedCell::after {
+  display: none !important;
+}

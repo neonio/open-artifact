@@ -1,15 +1,16 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
 import { cn } from '@openartifactsai/ui';
-import { moveTitleTime, titleKeyStep, titleRunBounds, titleSpan, type HandTitle, type TitleEdge, type TitlePart, type TitleTimes } from '@openartifactsai/motion-core';
+import { moveTitleTime, titleKeyStep, titleRunBounds, titleSpan, titlesOnScene, type HandTitle, type TitleEdge, type TitlePart, type TitleTimes } from '@openartifactsai/motion-core';
 import { seekTo } from '../engine/actions.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
-import type { LaneContext } from '../timeline/lanes.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
+import type { LaneContext, RowBox } from '../timeline/lanes.ts';
 import { timeToX } from '../timeline/timeline-math.ts';
 import { formatPlaybackTime } from '../transport/time-format.ts';
 import { pickTitle, previewTitle, setTitle } from './actions.ts';
 import { useAllTitles, useTitleParts, useTitles } from './store.ts';
 import * as words from './words.ts';
+import { holdLocked, nameWithStates, refuseIfLocked } from '../objects/actions.ts';
 
 export const TITLE_LANE_HEIGHT = 22;
 /** A press drags a chip or grip once the pointer went this far across (CSS pixels). */
@@ -33,14 +34,14 @@ const tenths =(seconds: number): number => Math.round(seconds * 10) / 10;
 /**
  * The titles under the scene cards, each where and as long as it shows. A chip picks its title (and moves the
  * playhead to it); dragging it, or Shift and an arrow, moves it, into another scene too. The picked one has grips
- * for its start and end.
+ * for its start and end. With `place`, each chip sits in the row box it gives (on rows another lane draws).
  */
-export function TitleLane({ context }: { context: LaneContext }): ReactElement | null {
+export function TitleLane({ context, place }: { context: LaneContext; place?: (id: string) => RowBox | null }): ReactElement | null {
   const all = useAllTitles();
   const parts = useTitleParts();
   const picked = useTitles((s) => s.picked);
   const playing = usePlayback((s) => s.playing);
-  const locked = useWorking((s) => s.activity === 'working' || s.readOnlyReason !== null);
+  const locked = useWorking((s) => s.activity === 'working' || !editingShown(s));
   const seeks = !playing;
   const chips = useRef<(HTMLButtonElement | null)[]>([]);
   const drag = useRef<Drag | null>(null);
@@ -56,8 +57,9 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
   }, [locked]);
 
   const items = all.flatMap((title) => {
-    const span = titleSpan(title, parts);
-    return span === null ? [] : [{ title, span }];
+    const span = titleSpan(title, parts, titlesOnScene(all, title));
+    const box = place === undefined ? undefined : place(title.id);
+    return span === null || box === null ? [] : [{ title, span, box }];
   });
   items.sort((a, b) => a.span.at - b.span.at);
   if (items.length === 0 || !(context.total > 0)) return null;
@@ -72,7 +74,7 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
   };
 
   const grab = (event: PointerEvent<HTMLElement>, title: HandTitle, grip: TitleEdge): void => {
-    if (event.button !== 0 || locked) return;
+    if (event.button !== 0 || locked || holdLocked(event, title)) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = { id: title.id, from: title, grip, x0: event.clientX, pointer: event.pointerId, moving: false, to: null };
   };
@@ -117,7 +119,7 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
     if (event.shiftKey) {
       if (shove === undefined) return;
       event.preventDefault();
-      if (locked) return;
+      if (locked || refuseIfLocked(title)) return;
       const moved = shovedTitle(title, shove);
       if (moved === null) return;
       const shown = titleSpan(moved, parts);
@@ -144,14 +146,14 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
     const step = titleKeyStep(event.key, event.shiftKey);
     if (step === null) return;
     event.preventDefault();
-    if (locked) return;
+    if (locked || refuseIfLocked(title)) return;
     const moved = moveTitleTime(title, parts, grip, step);
     if (moved !== null) setTitle(title.id, { scene: moved.scene, from: moved.from ?? null, to: moved.to ?? null }, undefined, true);
   };
 
   return (
-    <div role="group" aria-label={words.TITLES} data-title-lane="" data-locked={locked || undefined} className="absolute inset-0">
-      {items.map(({ title, span }, index) => {
+    <div role="group" aria-label={words.TITLES} data-title-lane="" data-locked={locked || undefined} className={cn('absolute inset-0', place !== undefined && 'pointer-events-none')}>
+      {items.map(({ title, span, box }, index) => {
         const on = picked === title.id || (dragging && drag.current?.id === title.id);
         const bounds = titleRunBounds(parts, span.part);
         const grip = (edge: TitleEdge): ReactElement => (
@@ -183,21 +185,22 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
           />
         );
         return (
-          <div key={title.id} data-title-chip={title.id} data-on={on ? '' : undefined} className="absolute inset-y-0.5" style={{ left: x(span.at), width: Math.max(4, x(span.end) - x(span.at)) }}>
+          <div key={title.id} data-title-chip={title.id} data-on={on ? '' : undefined} data-hidden={title.hidden === true ? '' : undefined} data-locked={title.locked === true ? '' : undefined} className={box === undefined ? 'absolute inset-y-0.5' : 'pointer-events-auto absolute'} style={{ left: x(span.at), width: Math.max(4, x(span.end) - x(span.at)), ...(box === undefined ? {} : { top: box.top + 2, height: box.height - 4 }) }}>
             <button
               ref={(node) => {
                 chips.current[index] = node;
               }}
               type="button"
               tabIndex={index === roving ? 0 : -1}
-              aria-label={words.titleTimes(title.text, formatPlaybackTime(span.at), formatPlaybackTime(span.end))}
+              aria-label={nameWithStates(words.titleTimes(title.text, formatPlaybackTime(span.at), formatPlaybackTime(span.end)), title)}
               aria-current={on || undefined}
               aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight"
               className={cn(
                 'absolute inset-0 touch-none select-none overflow-hidden rounded-md border bg-chrome px-1.5 text-left text-[11px] leading-none text-chrome-fg outline-none',
                 'focus-visible:ring-2 focus-visible:ring-chrome-focus',
                 on ? 'border-chrome-accent' : 'border-chrome-line',
-                locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
+                title.hidden === true && 'border-dashed',
+                locked || title.locked === true ? 'cursor-default' : 'cursor-grab active:cursor-grabbing',
               )}
               onFocus={() => setFocusAt(index)}
               onBlur={(event) => {
@@ -225,8 +228,8 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
                 {title.text}
               </span>
             </button>
-            {on ? grip('start') : null}
-            {on ? grip('end') : null}
+            {on && title.locked !== true ? grip('start') : null}
+            {on && title.locked !== true ? grip('end') : null}
           </div>
         );
       })}
@@ -236,5 +239,5 @@ export function TitleLane({ context }: { context: LaneContext }): ReactElement |
 
 /** Whether a lane would show anything: there are titles the film still places. */
 export function laneHasTitles(titles: readonly HandTitle[], parts: readonly TitlePart[]): boolean {
-  return titles.some((title) => titleSpan(title, parts) !== null);
+  return titles.some((title) => titleSpan(title, parts, titlesOnScene(titles, title)) !== null);
 }

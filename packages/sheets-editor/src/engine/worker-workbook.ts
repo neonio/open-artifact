@@ -1,30 +1,27 @@
 import type {
-  CellTable,
-  ColumnId,
-  ConditionalFormatAsIf,
-  DropdownToPointAt,
   Edit,
   EditOfAnother,
   EngineRecordedEdit,
-  Filter,
   IdRun,
-  PivotKeeps,
-  PivotTableSource,
-  PivotWrittenValue,
   ReadXlsxFileRequest,
   Refused,
-  RuleInIds,
   SheetId,
   StreamedEdit,
-  TableInIds,
-  TableIntoSheet,
   TableOfASheet,
-  TableWithColumns,
   XlsxFileAnswer,
 } from '@openartifactsai/sheets-core';
 import { rememberLatestCausesOfError } from './cause-of-error-cache.ts';
 import { createLocaleReaders, applyCoreReadout } from './core-reads.ts';
-import { createWorkbookAccessor, type CellId, type RowsToSort, type SheetRead, type WorkbookRead, type WorkbookReads, type WorkbookServices } from '../model/workbook.ts';
+import {
+  checkedEngineAnswer,
+  createWorkbookAccessor,
+  isQuestionAskedInTurns,
+  type CellId,
+  type SheetRead,
+  type WorkbookRead,
+  type WorkbookReads,
+  type WorkbookServices,
+} from '../model/workbook.ts';
 import {
   callSyncListeners,
   syncListenerAdder,
@@ -67,42 +64,19 @@ export interface WorkbookSavingState {
 /** The file asked for, as the workbook writes it. */
 export type XlsxFileAsked = Omit<ReadXlsxFileRequest, 'kind'>;
 
+/** A question to the engine that the workbook's reads pass on. */
+export type EngineQuestion = Parameters<WorkbookServices['ask']>[0];
+
 /** What a question of each kind carries, beside its kind; each kind is a service of the workbook's reads. */
 export interface WorkbookQuestionFields {
   writtenCopy: { oneCorner: CellId; otherCorner: CellId; rowsOutOfView: IdRun[] };
-  dropdownOptionsToOffer: { oneCorner: CellId; otherCorner: CellId };
-  cellsThatADropdownWouldClear: { oneCorner: CellId; otherCorner: CellId; dropdown: DropdownToPointAt };
-  cellsOfTheDropdownAt: { cellId: CellId };
-  defaultValueAndLimitsOf: { cellId: CellId };
-  whatATableChanges: { rowsId: number; table: Omit<TableIntoSheet, 'rows'> };
-  formatsGivenAsIf: { sheetId: SheetId; asIf: Iterable<ConditionalFormatAsIf> };
-  conditionalFormatSuggestions: { oneCorner: CellId; otherCorner: CellId };
-  tableAtCell: { cellId: CellId };
-  cellTableAt: { cellId: CellId };
-  cellTables: { sheetId: SheetId };
-  cellTableDeclaredAs: { sheetId: SheetId; cellTable: CellTable };
-  conditionalFormatsAsAgentIsTold: { oneCorner: CellId; otherCorner: CellId };
-  conditionalFormatsInIds: { sheetId: SheetId; written: unknown };
-  conditionalFormatsByAddress: { sheetId: SheetId; rules: Iterable<RuleInIds> };
-  proposedFormulaValue: { cellId: CellId; text: string };
-  filteredRows: { table: TableInIds; filter: Filter };
-  valuesOfFilteredColumn: { table: TableInIds; filter: Filter | null; c: ColumnId };
-  rowsInSortedOrder: { toSort: RowsToSort };
-  tablesOfSheet: { sheetId: SheetId };
-  pivotTableAt: { cellId: CellId };
-  valuesToFilterPivotTableBy: {
-    source: PivotTableSource;
-    c: ColumnId;
-    keeps: PivotKeeps;
-    listed: Iterable<PivotWrittenValue | null>;
-  };
   causeOfError: { cellId: CellId; cellNow: string };
 }
 export type QuestionKind = keyof WorkbookQuestionFields;
 export type QuestionOf<K extends QuestionKind> = { kind: K } & WorkbookQuestionFields[K];
-/** A question the page asks the workbook on the worker. */
-export type WorkbookQuestion = { [K in QuestionKind]: QuestionOf<K> }[QuestionKind];
-/** A copy is written on the worker; every other question is a service of the workbook's reads. */
+/** A question the page asks the workbook on the worker: a copy to write, the cause of an error, or one to the engine. */
+export type WorkbookQuestion = { [K in QuestionKind]: QuestionOf<K> }[QuestionKind] | EngineQuestion;
+/** A copy is written on the worker; the cause of an error is a service of the workbook's reads. */
 export type AnswerOfQuestion<K extends QuestionKind> = K extends 'writtenCopy'
   ? CopyAnswered | null
   : K extends keyof WorkbookServices
@@ -115,13 +89,6 @@ export type StoreAnswer =
   | { kind: 'loadOps'; loaded: LoadOutcome }
   | { kind: 'loadSliceOfTableFile'; slice: TableFileSlice }
   | { kind: 'askRevision'; revision: number | 'notSent' | null };
-
-/** The rows of a table to import, sent once and known by `rowsId` in the questions about it. */
-export interface RowsOfATable {
-  kind: 'rowsOfATable';
-  rowsId: number;
-  rows: TableIntoSheet['rows'];
-}
 
 export interface OpenMessage {
   kind: 'open';
@@ -140,9 +107,8 @@ export type MessageToHost =
   | { kind: 'queueEditsThatTakeBack'; builtOnRevision: number; edits: EngineRecordedEdit[] }
   | { kind: 'seeRowsInOwnOrder'; sheetId: SheetId; rows: readonly IdRun[] | null }
   | { kind: 'writeXlsxFile'; asked: XlsxFileAsked }
-  | { kind: 'readTableAt'; cellId: CellId }
   | { kind: 'followTablesOf'; sheetIds: readonly SheetId[] }
-  | RowsOfATable
+  | { kind: 'readTablesOfEverySheet'; sheetIds: SheetId[] }
   | { kind: 'ask'; question: WorkbookQuestion }
   | { kind: 'storeAnswered'; questionNumber: number; answer: StoreAnswer }
   | { kind: 'editStreamed'; revision: number; applied: StreamedEdit }
@@ -181,9 +147,10 @@ export interface OpenedWorkbook {
   queueEditsThatTakeBack(builtOnRevision: number, edits: EngineRecordedEdit[], answer: (outcome: TakeBackOutcome) => void): void;
   seeRowsInOwnOrder(sheetId: SheetId, rows: readonly IdRun[] | null, answer: () => void): void;
   xlsxFile(asked: XlsxFileAsked, answer: (file: XlsxFileAnswer | 'threw' | null) => void): void;
-  tableAt(cellId: CellId, answer: (table: TableWithColumns | null) => void): void;
   /** Keeps the tables of these sheets read as they change: the sheet in view, or the sheets an interactive reads. */
   followTablesOf(sheetIds: readonly SheetId[]): void;
+  /** Reads the tables of every sheet once, then calls `then`. */
+  readTablesOfEverySheet(then: () => void): void;
   tablesRead(): TablesRead;
   onTablesRead(listener: () => void): () => void;
   refusalOfEveryEdit(): RefusalOfEveryEdit | 'earlierVersionShown' | null;
@@ -284,15 +251,8 @@ export function asSameThreadWorkbook(workbook: SyncedWorkbook): OpenedWorkbook {
         answer(file);
       }
     },
-    tableAt(cellId, answer) {
-      let table: TableWithColumns | null = null;
-      try {
-        table = workbook.tableAt(cellId);
-      } finally {
-        answer(table);
-      }
-    },
     followTablesOf() {},
+    readTablesOfEverySheet: (then) => then(),
     tablesRead: () => NO_TABLES_READ,
     onTablesRead: () => () => {},
     questionsMissedCount: () => 0,
@@ -322,7 +282,7 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
   let hasEditsInFlight = () => editAnswers.length > 0 || undoAnswers.length > 0 || takeBackAnswers.length > 0;
   let ownRowOrderAnswers: (() => void)[] = [];
   let xlsxAnswers: ((file: XlsxFileAnswer | 'threw' | null) => void)[] = [];
-  let tableAnswers: ((table: TableWithColumns | null) => void)[] = [];
+  let tableAnswers: (() => void)[] = [];
   let answers = new Map<string, QuestionAnswered | undefined>();
   let keepAnswers = (isKept: (answer: QuestionAnswered) => boolean) => {
     let kept = [...answers].filter(([, answer]) => answer === undefined || isKept(answer));
@@ -354,8 +314,7 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
     let answer = answers.get(key);
     if (answer !== undefined) return answer;
     if (hasEnded) return null;
-    questionsMissed += 1;
-    if (!answers.has(key)) {
+    if (((questionsMissed += 1), !answers.has(key))) {
       answers.set(key, undefined);
       questionsAwaited += 1;
       send({
@@ -384,8 +343,6 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
     return answer?.about === 'causeOfError' && answer.answer?.isLatest === true ? answer.answer.said : 'yetToCome';
   });
   let localeUtilities = createLocaleReaders(utilities);
-  let tableRowsIds = new WeakMap<TableIntoSheet['rows'], number>();
-  let tableRowsCount = 0;
   let isStoreClosed = false;
   let guardStore = <T>(run: () => T): T => {
     try {
@@ -419,162 +376,9 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
       timeZoneNamed: guarded(localeUtilities.timeZoneNamed),
       locales: guarded(localeUtilities.locales),
       cellsToCopy: () => null,
-      dropdownOptionsToOffer(oneCorner, otherCorner) {
-        let answer = answerTo({
-          kind: 'dropdownOptionsToOffer',
-          oneCorner,
-          otherCorner,});
-        return answer?.about === 'dropdownOptionsToOffer' ? answer.answer : null;
-      },
-      cellsThatADropdownWouldClear(oneCorner, otherCorner, dropdown) {
-        let answer = answerTo({
-          kind: 'cellsThatADropdownWouldClear',
-          oneCorner,
-          otherCorner,
-          dropdown,});
-        return answer?.about === 'cellsThatADropdownWouldClear' ? answer.answer : null;
-      },
-      cellsOfTheDropdownAt(cellId) {
-        let answer = answerTo({
-          kind: 'cellsOfTheDropdownAt',
-          cellId,});
-        return answer?.about === 'cellsOfTheDropdownAt' ? answer.answer : null;
-      },
-      defaultValueAndLimitsOf(cellId) {
-        let answer = answerTo({
-          kind: 'defaultValueAndLimitsOf',
-          cellId,
-        });
-        return answer?.about === 'defaultValueAndLimitsOf' ? answer.answer : null;
-      },
-      whatATableChanges({ rows, ...table }) {
-        let rowsId = tableRowsIds.get(rows);
-        if (rowsId === undefined) {
-          rowsId = tableRowsCount += 1;
-          tableRowsIds.set(rows, rowsId);
-          send({
-            kind: 'rowsOfATable',
-            rowsId,
-            rows,
-          });
-        }
-        let answer = answerTo({
-          kind: 'whatATableChanges',
-          rowsId,
-          table,});
-        return answer?.about === 'whatATableChanges' ? answer.answer : null;
-      },
-      formatsGivenAsIf(sheetId, asIf) {
-        let answer = answerTo({
-          kind: 'formatsGivenAsIf',
-          sheetId,
-          asIf,});
-        return answer?.about === 'formatsGivenAsIf' ? answer.answer : null;
-      },
-      conditionalFormatSuggestions(oneCorner, otherCorner) {
-        let answer = answerTo({
-          kind: 'conditionalFormatSuggestions',
-          oneCorner,
-          otherCorner,});
-        return answer?.about === 'conditionalFormatSuggestions' ? answer.answer : null;
-      },
-      tableAtCell(cellId) {
-        let answer = answerTo({
-          kind: 'tableAtCell',
-          cellId,});
-        return answer?.about === 'tableAtCell' ? answer.answer : null;
-      },
-      cellTableAt(cellId) {
-        let answer = answerTo({
-          kind: 'cellTableAt',
-          cellId,});
-        return answer?.about === 'cellTableAt' ? answer.answer : null;
-      },
-      cellTables(sheetId) {
-        let answer = answerTo({
-          kind: 'cellTables',
-          sheetId,});
-        return answer?.about === 'cellTables' ? answer.answer : null;
-      },
-      cellTableDeclaredAs(sheetId, cellTable) {
-        let answer = answerTo({
-          kind: 'cellTableDeclaredAs',
-          sheetId,
-          cellTable,});
-        return answer?.about === 'cellTableDeclaredAs' ? answer.answer : null;
-      },
-      conditionalFormatsAsAgentIsTold(oneCorner, otherCorner) {
-        let answer = answerTo({
-          kind: 'conditionalFormatsAsAgentIsTold',
-          oneCorner,
-          otherCorner,});
-        return answer?.about === 'conditionalFormatsAsAgentIsTold' ? answer.answer : null;
-      },
-      conditionalFormatsInIds(sheetId, written) {
-        let answer = answerTo({
-          kind: 'conditionalFormatsInIds',
-          sheetId,
-          written,});
-        return answer?.about === 'conditionalFormatsInIds' ? answer.answer : null;
-      },
-      conditionalFormatsByAddress(sheetId, rules) {
-        let answer = answerTo({
-          kind: 'conditionalFormatsByAddress',
-          sheetId,
-          rules,});
-        return answer?.about === 'conditionalFormatsByAddress' ? answer.answer : null;
-      },
-      proposedFormulaValue(cellId, text) {
-        let answer = answerTo({
-          kind: 'proposedFormulaValue',
-          cellId,
-          text,});
-        return answer?.about === 'proposedFormulaValue' ? answer.answer : null;
-      },
-      filteredRows(table, filter) {
-        let answer = answerTo({
-          kind: 'filteredRows',
-          table,
-          filter,});
-        return answer?.about === 'filteredRows' ? answer.answer : null;
-      },
-      valuesOfFilteredColumn(table, filter, column) {
-        let answer = answerTo({
-          kind: 'valuesOfFilteredColumn',
-          table,
-          filter,
-          c: column,});
-        return answer?.about === 'valuesOfFilteredColumn' ? answer.answer : null;
-      },
-      rowsInSortedOrder(toSort) {
-        let answer = answerTo({
-          kind: 'rowsInSortedOrder',
-          toSort,});
-        return answer?.about === 'rowsInSortedOrder' ? answer.answer : null;
-      },
-      tablesOfSheet(sheetId) {
-        let answer = answerTo({
-          kind: 'tablesOfSheet',
-          sheetId,
-        });
-        return answer?.about === 'tablesOfSheet' ? answer.answer : null;
-      },
-      pivotTableAt(cellId) {
-        let answer = answerTo({
-          kind: 'pivotTableAt',
-          cellId,
-        });
-        return answer?.about === 'pivotTableAt' ? answer.answer : null;
-      },
-      valuesToFilterPivotTableBy(source, column, keeps, listed) {
-        let answer = answerTo({
-          kind: 'valuesToFilterPivotTableBy',
-          source,
-          c: column,
-          keeps,
-          listed,
-        });
-        return answer?.about === 'valuesToFilterPivotTableBy' ? answer.answer : null;
+      ask(question) {
+        let answer = answerTo(question);
+        return answer?.about === 'question' && answer.answer !== null ? checkedEngineAnswer(question, answer.answer) : null;
       },
       causeOfError,
     });
@@ -616,16 +420,15 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
     let key = questionKey(answered.question);
     let wasAwaited = answers.has(key) && answers.get(key) === undefined;
     if (answered.about === 'writtenCopy' && key !== cellsToCopyKey) return;
-    answers.set(key, answered);
-    if (answered.about === 'causeOfError') return callSyncListeners(causeOfErrorListeners, answered.question.cellId);
+    if ((answers.set(key, answered), answered.about === 'causeOfError'))
+      return callSyncListeners(causeOfErrorListeners, answered.question.cellId);
     if (answered.about === 'writtenCopy') return callSyncListeners(cellsToCopyListeners);
     if (!wasAwaited) return;
-    questionsAwaited -= 1;
-    if (questionsAwaited > 0) return;
+    if (((questionsAwaited -= 1), questionsAwaited > 0)) return;
     try {
       callSyncListeners(answersListeners);
     } finally {
-      if (questionsAwaited === 0) keepAnswers((answer) => !isTableQuestion(answer));
+      if (questionsAwaited === 0) keepAnswers((answer) => !isQuestionToKeep(answer));
     }
   }
   function answerEdit<Outcome>(answersAwaited: ((outcome: Outcome) => void)[], outcome: Outcome) {
@@ -643,7 +446,7 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
         readsBefore = reads;
         reads = readsFrom(reading);
         tablesRead = tablesReadKeeper.afterReading(reads.sheetAsItStands);
-        keepAnswers((answer) => questionsAwaited > 0 && isTableQuestion(answer));
+        keepAnswers((answer) => questionsAwaited > 0 && isQuestionToKeep(answer));
         return;
       }
       case 'revisionHeldChanged':
@@ -691,18 +494,18 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
       case 'takeBackAnswered':
         return answerEdit(takeBackAnswers, happening.outcome);
       case 'ownRowOrderSeen':
-        keepAnswers((answer) => !isTableQuestion(answer));
+        keepAnswers((answer) => !isQuestionToKeep(answer));
         return ownRowOrderAnswers.shift()?.();
       case 'xlsxFileWritten':
         return xlsxAnswers.shift()?.(happening.file);
-      case 'tableRead':
-        return tableAnswers.shift()?.(happening.table);
       case 'tablesOfSheetRead': {
         if (reads === null) return;
         tablesRead = tablesReadKeeper.afterTablesRead(happening.sheetId, happening.tables, reads.sheetAsItStands);
         areTablesReadChanged = true;
         return;
       }
+      case 'tablesOfEverySheetRead':
+        return tableAnswers.shift()?.();
       case 'answered':
         return takeAnswer(happening);
       case 'storeAsked':
@@ -720,8 +523,7 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
       } catch (error: unknown) {
         options.reportThrown(error);
       }
-    readsBefore = null;
-    if (!areTablesReadChanged) return;
+    if (((readsBefore = null), !areTablesReadChanged)) return;
     areTablesReadChanged = false;
     try {
       callSyncListeners(tablesReadListeners);
@@ -797,8 +599,7 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
       ),
       ...tableAnswers.map(
         (): Happening => ({
-          kind: 'tableRead',
-          table: null,
+          kind: 'tablesOfEverySheetRead',
         }),
       ),
     ]);
@@ -883,18 +684,21 @@ export function openWorkbookOnWorker(options: WorkerWorkbookOptions): Promise<Op
                 asked,
               });
             },
-            tableAt(cellId, answer) {
-              if (hasEnded) return answer(null);
-              tableAnswers.push(answer);
-              return send({
-                kind: 'readTableAt',
-                cellId,
-              });
-            },
             followTablesOf(sheetIds) {
               if (sheetIds.join() === sheetIdsFollowed) return;
               sheetIdsFollowed = sheetIds.join();
               send({ kind: 'followTablesOf', sheetIds });
+            },
+            readTablesOfEverySheet(then) {
+              if (hasEnded) return then();
+              tableAnswers.push(then);
+              let sheetIds = readsNow()
+                .listSheets()
+                .map(({ sheetId }) => sheetId);
+              return send({
+                kind: 'readTablesOfEverySheet',
+                sheetIds,
+              });
             },
             tablesRead: () => tablesRead,
             onTablesRead: syncListenerAdder(tablesReadListeners),
@@ -1016,13 +820,7 @@ export const copyAsAnswered = ({ contents, values, textWithNumbersWhole, whatThe
   whatTheLookThrew,
 });
 export const questionKey = (question: WorkbookQuestion) => JSON.stringify(question);
-export const isTableQuestion = ({ about }: { about: QuestionKind }) =>
-  about === 'tableAtCell' ||
-  about === 'cellTableAt' ||
-  about === 'cellTables' ||
-  about === 'cellTableDeclaredAs' ||
-  about === 'filteredRows' ||
-  about === 'rowsInSortedOrder' ||
-  about === 'valuesOfFilteredColumn' ||
-  about === 'tablesOfSheet' ||
-  about === 'valuesToFilterPivotTableBy';
+
+/** An answer to an engine question asked in turns (of tables, filters and sorts), which a reading keeps. */
+export const isQuestionToKeep = (answered: QuestionAnswered): boolean =>
+  answered.about === 'question' && isQuestionAskedInTurns(answered.question);

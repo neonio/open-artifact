@@ -1,8 +1,12 @@
 #!/usr/bin/env node
-/** Root Desktop launcher: fresh local runtime, Vite React Refresh, and supervised Electron restarts. */
+/**
+ * Root Desktop launcher: fresh local runtime, Vite React Refresh, runtime updates that restart only the daemon, and
+ * Electron restarts only when asked (`r` and Enter), since a restart brings the app to the front.
+ */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { legacyEnvName } from '../packages/harness-kit/src/legacy.ts';
@@ -69,20 +73,31 @@ export function desktopRunsChange(path) {
 }
 
 /**
- * What a change rebuilds: with `--shared-home`, a runtime change after the first build rebuilds Desktop only (the
- * daemon your agents use never runs this checkout's runtime), so other edits do not cost a full runtime build. A change
- * to the command line's own source (`commandLine`, {@link desktopRunsChange}) still rebuilds the runtime Desktop
- * carries, since Desktop runs that command line itself.
+ * Whether Desktop's own bundle (`apps/desktop/build.ts`: the main process and preloads) compiles `path` in from its
+ * source, besides the runtime: harness-kit, protocol and the agent-plugin contract of the daemon. Such a change needs
+ * an app restart as well to reach Desktop.
  */
-export function sharedRuntimeChange(kind, { sharedHome, runtimeBuilt, commandLine = false }) {
-  if (kind !== 'runtime' || !sharedHome || !runtimeBuilt) return kind;
+export function desktopBundles(path) {
+  return /^packages\/(harness-kit|protocol)\/src\/|^packages\/daemon\/src\/agent-apps\/contract\.ts$/.test(path.split(sep).join('/'));
+}
+
+/**
+ * Whether a runtime change rebuilds the runtime: with `--shared-home`, not after the first build (the daemon your agents
+ * use never runs this checkout's runtime), so other edits do not cost a full runtime build; but a change to the command
+ * line's own source (`commandLine`, {@link desktopRunsChange}) does, since Desktop runs that command line itself.
+ */
+export function sharedRuntimeChange({ sharedHome, runtimeBuilt, commandLine = false }) {
+  if (!sharedHome || !runtimeBuilt) return true;
   if (commandLine) {
     log('Shared home: the command line Desktop runs (Agent plugins, runtime status) changed; rebuilding the runtime it carries, not the daemon your agents use.');
-    return 'runtime';
+    return true;
   }
-  log('Shared home: runtime changes do not reach the daemon your agents use; rebuilding Desktop only.');
-  return 'desktop';
+  log('Shared home: runtime changes do not reach the daemon your agents use; nothing to rebuild.');
+  return false;
 }
+
+/** A line typed in the launcher's terminal that asks for a restart now. */
+export const isRestartCommand = (line) => /^\s*(r|rs|restart)\s*$/i.test(line);
 
 /** Keep an older checkout local even if this development profile once downloaded a newer runtime. */
 export function pinDevelopmentRuntime(home, version) {
@@ -98,7 +113,8 @@ export async function runDesktop(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(
       'Usage: npm run desktop -- [--home <dir>] [--port <n>] [--shared-home] [Electron app options]\n\n' +
-        'Defaults: <repo>/.desktop-dev, port 4890. React/CSS updates in place; main/preload/runtime changes rebuild and restart.\n' +
+        'Defaults: <repo>/.desktop-dev, port 4890. React/CSS update in place. Runtime changes (daemon, Shell, editors, types)\n' +
+        'rebuild and restart the daemon only; open tabs reload. Main/preload changes wait for a restart: type r and Enter.\n' +
         '--shared-home: your own library (~/.agents/open-artifacts) and the daemon your agents use; it is never stopped,\n' +
         'replaced or pinned, so runtime changes reach only a non-shared profile.',
     );
@@ -112,15 +128,23 @@ export async function runDesktop(argv) {
   const finish = (code = 0) => { complete(code); abort.abort(); };
   let vite;
   let electron;
+  let terminal;
   let stopDaemon;
   let worker = Promise.resolve();
-  let pending = null;
+  // What changed since the last update ran: runtime inputs, Desktop's own bundle, a restart asked for in the terminal.
+  let pending = { runtime: false, desktop: false, restart: false };
+  // Runtime sources changed since the last runtime build.
   let runtimeDirty = true;
   let runtimeBuilt = false;
+  // A built runtime that is not in apps/desktop/resources/runtime yet (a tab with unsaved work held it).
+  let runtimeStaged = false;
+  // Main/preload sources changed since the running app was built: applied only by a restart.
+  let desktopDirty = true;
   // The command line's own source changed since the runtime was last built (see `desktopRunsChange`).
   let commandLine = false;
   let timer;
   let stopping = false;
+  let requests = 0;
 
   function run(command, args, cwd = ROOT, extraEnv = {}) {
     abort.signal.throwIfAborted();
@@ -163,7 +187,8 @@ export async function runDesktop(argv) {
       delete env[legacyEnvName(name)];
     }
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(binary, [APP, ...profile.args], { env, stdio: ['inherit', 'inherit', 'inherit', 'ipc'] });
+    // The terminal's input is the launcher's (a typed `r` restarts), not the app's.
+    const child = spawn(binary, [APP, ...profile.args], { env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     const instance = { child, expected: false, ended: false, quitting: null, exited: null, ready: null };
     instance.exited = new Promise((done) => {
       const ended = (code) => {
@@ -201,6 +226,46 @@ export async function runDesktop(argv) {
     });
   }
 
+  /** Asks the running app (`desktop:dev:runtime:*`, main.ts) and waits for its answer. */
+  async function request(instance, type) {
+    await instance.ready;
+    const id = ++requests;
+    return new Promise((done, fail) => {
+      const child = instance.child;
+      const clean = () => { child.off('message', message); child.off('exit', exited); };
+      const message = (value) => {
+        if (value?.type !== 'desktop:dev:reply' || value.id !== id) return;
+        clean();
+        if (value.error) fail(new Error(`Desktop: ${value.error}`));
+        else done(value.value);
+      };
+      const exited = () => { clean(); fail(new Error('Electron exited')); };
+      child.on('message', message);
+      child.once('exit', exited);
+      child.send({ type, id }, (error) => { if (error) { clean(); fail(error); } });
+    });
+  }
+
+  /**
+   * Puts the built runtime in while the app keeps running: the app stops its daemon, the runtime is copied in, the app
+   * starts the daemon again and its tabs load again. A tab with unsaved work holds it, asking nothing.
+   */
+  async function swapRuntime() {
+    if ((await request(electron, 'desktop:dev:runtime:stop')) === 'held') {
+      log('A tab has unsaved work, so the new runtime waits: save it, then edit again or type r and Enter.');
+      return false;
+    }
+    try {
+      await node('scripts/build-runtime.ts', APP);
+      pinDevelopmentRuntime(profile.home, JSON.parse(readFileSync(join(ROOT, 'packages/daemon/package.json'), 'utf8')).version);
+      runtimeStaged = false;
+    } finally {
+      // When the copy failed, the app tries the runtime folder as it is; the copy is tried again on the next edit.
+      await request(electron, 'desktop:dev:runtime:start').catch((error) => log(error.message));
+    }
+    return true;
+  }
+
   async function stop() {
     if (stopping || abort.signal.aborted) return;
     stopping = true;
@@ -215,46 +280,73 @@ export async function runDesktop(argv) {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
-  async function rebuild(kind) {
+  /**
+   * Brings the app up to date with what changed, without restarting it unless asked (`restart`, the terminal's `r`): a
+   * restart brings the app to the front, which an edit made elsewhere must not do. Runtime changes are rebuilt and put
+   * in with only the daemon restarted (the tabs load again); main/preload changes wait for a restart.
+   */
+  async function update({ runtime, desktop, restart }) {
     // A shared home's daemon never runs this checkout's runtime: after the first build, its inputs only matter to
-    // Desktop's own bundle (which compiles harness-kit, protocol and library-page from their sources), and to the
-    // command line Desktop runs itself, which is rebuilt when its own source changed.
-    kind = sharedRuntimeChange(kind, { sharedHome: profile.sharedHome, runtimeBuilt, commandLine });
-    if (kind === 'runtime') runtimeDirty = true;
-    kind = runtimeDirty ? 'runtime' : kind;
-    log(`Building ${kind === 'runtime' ? 'the local runtime and Desktop' : 'Desktop'}…`);
-    if (kind === 'runtime') {
+    // Desktop's own bundle (`desktopBundles`), and to the command line Desktop runs itself, rebuilt when its source changed.
+    if (runtime && sharedRuntimeChange({ sharedHome: profile.sharedHome, runtimeBuilt, commandLine })) runtimeDirty = true;
+    if (desktop) desktopDirty = true;
+    if (runtimeDirty) {
+      log('Building the local runtime…');
       await node('scripts/build.mjs');
       await node('scripts/build-skill.mjs');
+      runtimeDirty = false;
+      runtimeBuilt = true;
+      runtimeStaged = true;
+      commandLine = false;
     }
-    await node('build.ts', APP);
-    if (electron) {
+    let built = false;
+    const buildDesktop = async () => {
+      if (!desktopDirty || built) return;
+      log('Building Desktop…');
+      await node('build.ts', APP);
+      built = true;
+    };
+    if (electron && restart) {
+      // Built before quitting, so a build error leaves the running app as it is.
+      await buildDesktop();
       electron.expected = true;
       if (!(await quit(electron))) {
         electron.expected = false;
-        log('Restart cancelled; save your work and edit again to retry.');
+        log('Restart cancelled; save your work and type r and Enter to retry.');
         return;
       }
       electron = null;
     }
-    if (kind === 'runtime') {
-      // A shared home's daemon serves the person's agents: it is neither stopped nor pinned to this checkout.
-      if (!profile.sharedHome) await stopDaemon({ home: profile.home });
-      await node('scripts/build-runtime.ts', APP);
-      if (!profile.sharedHome) pinDevelopmentRuntime(profile.home, JSON.parse(readFileSync(join(ROOT, 'packages/daemon/package.json'), 'utf8')).version);
-      runtimeDirty = false;
-      runtimeBuilt = true;
-      commandLine = false;
+    if (!electron) {
+      await buildDesktop();
+      desktopDirty = false;
+      if (runtimeStaged) {
+        // A shared home's daemon serves the person's agents: it is neither stopped nor pinned to this checkout.
+        if (!profile.sharedHome) await stopDaemon({ home: profile.home });
+        await node('scripts/build-runtime.ts', APP);
+        if (!profile.sharedHome) pinDevelopmentRuntime(profile.home, JSON.parse(readFileSync(join(ROOT, 'packages/daemon/package.json'), 'utf8')).version);
+        runtimeStaged = false;
+      }
+      await launch();
+      log('Ready. React/CSS: hot update; runtime: daemon restart, tabs reload; main/preload: type r and Enter to restart. Ctrl+C to stop.');
+      return;
     }
-    await launch();
-    log('Ready. React/CSS: hot update; main/preload: restart; runtime: rebuild and restart. Ctrl+C to stop.');
+    if (runtimeStaged) {
+      if (profile.sharedHome) {
+        // Only the command line Desktop runs uses this folder; the shared daemon is not this checkout's.
+        await node('scripts/build-runtime.ts', APP);
+        runtimeStaged = false;
+        log('Runtime updated: the command line Desktop runs uses it from now on.');
+      } else if (await swapRuntime()) log('Runtime updated: the daemon restarted with it and the open tabs reloaded; the app kept running.');
+    }
+    if (desktopDirty) log('Main process or preload changed: type r and Enter here to rebuild and restart Desktop (it comes to the front).');
   }
 
   async function drain() {
-    while (pending && !abort.signal.aborted) {
-      const kind = pending;
-      pending = null;
-      try { await rebuild(kind); }
+    while ((pending.runtime || pending.desktop || pending.restart) && !abort.signal.aborted) {
+      const changes = pending;
+      pending = { runtime: false, desktop: false, restart: false };
+      try { await update(changes); }
       catch (error) { if (!abort.signal.aborted) log(`${error.message}\nFix the error and save again to retry.`); }
     }
   }
@@ -296,13 +388,23 @@ export async function runDesktop(argv) {
       if (!kind) return;
       log(`Changed ${path}`);
       if (kind === 'runtime' && desktopRunsChange(path)) commandLine = true;
-      pending = pending === 'runtime' || kind === 'runtime' ? 'runtime' : 'desktop';
+      if (kind === 'runtime') pending.runtime = true;
+      if (kind === 'desktop' || desktopBundles(path)) pending.desktop = true;
       clearTimeout(timer);
       if (initialized) timer = setTimeout(() => { worker = worker.then(drain); }, 250);
     });
-    await rebuild('runtime');
+    // `r` and Enter in this terminal: rebuild what changed and restart the app (the only way it is ever restarted).
+    terminal = createInterface({ input: process.stdin });
+    terminal.on('line', (line) => {
+      if (!isRestartCommand(line) || abort.signal.aborted) return;
+      if (!initialized) return log('Still starting; type r again once it is ready.');
+      pending.restart = true;
+      clearTimeout(timer);
+      worker = worker.then(drain);
+    });
+    await update({ runtime: false, desktop: false, restart: false });
     initialized = true;
-    if (pending) worker = worker.then(drain);
+    if (pending.runtime || pending.desktop) worker = worker.then(drain);
     process.exitCode = await finished;
   } catch (error) {
     if (abort.signal.aborted) process.exitCode = await finished;
@@ -310,6 +412,8 @@ export async function runDesktop(argv) {
   } finally {
     abort.abort();
     clearTimeout(timer);
+    terminal?.close();
+    process.stdin.pause();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     try {

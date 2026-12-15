@@ -127,7 +127,15 @@ export function insetLineRects(lines: readonly Rect[], inset: number): Box[] {
 }
 
 /** Where a card's grip sits in the layer: on its left edge, 14px down (kept in view when the card's top scrolled off). */
-export function cardGripAt(card: Rect, room: Box): { left: number; top: number } {
-  const drop = Math.max(14, Math.min(card.height - 38, room.top - card.top + 10));
-  return { left: card.left - room.left - 7, top: card.top - room.top + drop };
+export function cardGripAt(card: Rect, room: Box, neighbours: readonly Rect[] = [], heading?: Rect): { left: number; top: number; width: number } {
+  let edge = room.left;
+  for (const box of neighbours) {
+    if (box.width && box.right <= card.left + 1 && box.top < card.bottom && box.bottom > card.top) edge = Math.max(edge, box.right);
+  }
+  const gap = card.left - edge;
+  const width = gap >= 26 ? 22 : 12;
+  const left = card.left - room.left + (gap >= width + 4 ? -width - 4 : 2);
+  const baseline = heading ? Math.round(heading.top - card.top + Math.min(28, heading.height) / 2 - 12) : 3;
+  const top = Math.max(baseline >= 3 && baseline <= 32 ? baseline : 3, Math.min(room.top - card.top + 10, card.height - 36));
+  return { left, top: card.top - room.top + top, width };
 }

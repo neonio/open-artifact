@@ -1,5 +1,7 @@
 /** What edit mode says about keys and clicks (pure: no DOM). */
 
+import { uiFormat } from '../i18n/locale.ts';
+
 export const LINK_HINT_MAX = 56;
 
 const modName = (apple: boolean): string => (apple ? '⌘' : 'Ctrl');
@@ -7,10 +9,10 @@ const modName = (apple: boolean): string => (apple ? '⌘' : 'Ctrl');
 /** The tip over a control or link on the page: ⌘/Ctrl-click uses it, goes there, or opens its address. */
 export function describeClickThrough(href: string | null, apple: boolean): string {
   const key = modName(apple);
-  if (href === null) return `${key}-click to use`;
-  if (href === '' || href.startsWith('#')) return `${key}-click to go there`;
+  if (href === null) return uiFormat`${key}-click to use`;
+  if (href === '' || href.startsWith('#')) return uiFormat`${key}-click to go there`;
   const shown = href.replace(/^https?:\/\//, '');
-  return `${key}-click to open: ${shown.length > LINK_HINT_MAX ? `${shown.slice(0, LINK_HINT_MAX - 1)}…` : shown}`;
+  return uiFormat`${key}-click to open: ${shown.length > LINK_HINT_MAX ? `${shown.slice(0, LINK_HINT_MAX - 1)}\u2026` : shown}`;
 }
 
 /** How a piece can be worked with from the keyboard. */
@@ -25,11 +27,11 @@ export interface PieceKeys {
 
 /** What the screen reader says of a piece: its name, then the keys that work on it. */
 export function describePieceKeys(name: string, { block, typing, usable }: PieceKeys, apple: boolean): string {
-  if (block) return `${name}, Delete to remove, Shift+F10 for more`;
+  if (block) return uiFormat`${name}, Delete to remove, Shift+F10 for more`;
   const enter = 'Enter';
   const keys = usable ? (apple ? `⌘${enter}` : `Ctrl+${enter}`) : null;
-  if (keys === null) return typing ? `${name}, ${enter} to edit` : name;
-  return typing ? `${name}, ${enter} to edit, ${keys} to use` : `${name}, ${keys} to use`;
+  if (keys === null) return typing ? uiFormat`${name}, ${enter} to edit` : name;
+  return typing ? uiFormat`${name}, ${enter} to edit, ${keys} to use` : uiFormat`${name}, ${keys} to use`;
 }
 
 /** What a key does to the picked piece when no words are being typed in. */

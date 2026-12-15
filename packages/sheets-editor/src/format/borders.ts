@@ -3,15 +3,15 @@ import { cellBlockOfSelection } from '../model/cell-blocks.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { IF_QUEUED_DEFAULTS, queueEdit } from '../model/edit-effects.ts';
 import { NO_COLOR } from '../model/colors.ts';
+import type { CellArea } from '../selection/model.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
-import type { CellArea } from '../selection/model.ts';
 import type { Border, BorderStyle, Edges } from '@openartifactsai/sheets-core';
 /** A choice of the borders menu: the edges to draw a line on, or 'clear' to take every border off. */
 export type BorderChoice = Edges | 'clear';
 /** The line the border pen draws. */
 export type BorderLine = Omit<Extract<Border, { kind: 'line' }>, 'kind'>;
-export function drawBordersOnSelection(state: PageState, workbook: WorkbookReads, edges: BorderChoice, penOverride: Partial<BorderLine> = {}) {
+export function drawBordersOnSelection(state: PageState, workbook: WorkbookReads, edges: BorderChoice) {
   let area = selectedArea(state, workbook);
   let selection = area === null ? null : selectionOfArea(state, workbook, area);
   let cells = selection === null ? null : cellBlockOfSelection(state, workbook, selection);
@@ -47,7 +47,6 @@ export function drawBordersOnSelection(state: PageState, workbook: WorkbookReads
           border: {
             kind: 'line',
             ...state.borderPen,
-            ...penOverride,
           },
         },
         {

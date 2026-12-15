@@ -2,7 +2,7 @@
   "slug": "docs",
   "name": "Docs",
   "title": "Docs (living documents)",
-  "description": "Living documents kept as a folder: doc/doc.json names the doc and its tabs, and each tab's text is blocks and characters with ids (headings, tables of contents, lists and checklists, tables, code, quotes, pictures, dates, @-mentions and dropdowns). Edited in a local page where people type, comment, assign, react and decide on the agent's suggested edits, with tabs and subtabs, find and replace, word counts, links to a selection, version history, imports from Markdown, Word and PDF, and exports to Markdown, Word, PDF and HTML.",
+  "description": "Living documents kept as a folder: doc/doc.json names the doc and its tabs, and each tab's text is blocks and characters with ids (headings, tables of contents, lists and checklists, tables, code, quotes, footnotes, toggles, pictures, videos, charts, diagrams, dates, @-mentions and dropdowns). Pinch to zoom the document from 50% to 200%. Edited in a local page where people type, format selected text on a floating toolbar, resize tables, drag rows and columns to reorder them, comment, assign, react and decide on the agent's suggested edits, with optional model-assisted writing and review, tabs and subtabs, an outline of tabs and headings, find and replace, word counts, links to a selection, version history, imports from Markdown, Word and PDF, and exports to Markdown, plain text, Word, PDF and HTML.",
   "summary": "A living doc: tabs of rich text people and the agent write, comment on and suggest edits to together.",
   "artifactTitle": "Untitled doc",
   "category": "Documents",
@@ -19,5 +19,5 @@
     "actions": true
   },
   "engines": { "openArtifacts": ">=1" },
-  "openArtifacts": { "style": "doc", "store": "doc", "comments": true, "exports": ["md", "docx", "pdf", "html"] }
+  "openArtifacts": { "style": "doc", "store": "doc", "comments": true, "exports": ["md", "docx", "pdf", "html", "text"] }
 }

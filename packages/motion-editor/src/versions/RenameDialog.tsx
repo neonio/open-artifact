@@ -5,16 +5,16 @@ import { MAX_CHAPTER_LABEL_CHARS } from '@openartifactsai/motion-core';
 import { renameVersion } from './actions.ts';
 import * as words from './words.ts';
 
-const useRenaming = create<{ id: string; name: string } | null>()(() => null);
+const useRenaming = create<{ id: string | null; name: string } | null>()(() => null);
 
 /**
  * Opens the dialog once the menu that asked for it has closed: a menu gives the keyboard back to where it was as it
  * goes, which would otherwise take it from the name field the dialog has just focused.
  */
-export const openRename = (id: string, name: string): void => void setTimeout(() => useRenaming.setState({ id, name }, true));
+export const openRename = (id: string | null, name: string): void => void setTimeout(() => useRenaming.setState({ id, name }, true));
 const close = (): void => useRenaming.setState(null, true);
 
-function RenameForm({ id, name }: { id: string; name: string }): ReactElement {
+function RenameForm({ id, name }: { id: string | null; name: string }): ReactElement {
   const [value, setValue] = useState(name);
   const trimmed = value.trim();
   const save = (): void => {
@@ -58,5 +58,5 @@ function RenameForm({ id, name }: { id: string; name: string }): ReactElement {
 /** The dialog that renames a version, while one is being renamed. */
 export function RenameDialog(): ReactElement | null {
   const renaming = useRenaming();
-  return renaming === null ? null : <RenameForm key={renaming.id} id={renaming.id} name={renaming.name} />;
+  return renaming === null ? null : <RenameForm key={renaming.id ?? 'first'} id={renaming.id} name={renaming.name} />;
 }

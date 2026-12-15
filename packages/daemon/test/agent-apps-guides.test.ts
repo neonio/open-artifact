@@ -1,5 +1,5 @@
 /**
- * The apps that can also be set up by hand: Hermes, Devin, Pi, OMP, Orca, ZCode and Doubao Work (DeepSeek Harness in
+ * The apps that can also be set up by hand: Hermes, Devin, Pi, OMP, OpenCode, Orca, ZCode and Doubao Work (DeepSeek Harness in
  * `agent-apps-detect`). What each driver finds in the apps' own files (the fixtures, and links made by the test), the
  * steps of its guide, and `prepare`: assembling the plugin folder Hermes, Devin and ZCode are given for the steps by
  * hand, and writing the ZIP Doubao Work is given to upload. What the engine itself runs for them is in
@@ -299,7 +299,7 @@ test('prepare: devin and zcode get their own folders; the others are not given o
   assert.deepEqual(Object.keys(readLedger(w.ctx).apps).sort(), ['devin', 'zcode']);
   assert.equal(readLedger(w.ctx).apps.devin?.method, 'guide', 'a folder for the steps by hand is not an install');
   assert.equal((await statusOf(w, 'devin')).plugin.state, 'absent');
-  for (const id of ['pi', 'omp', 'orca', 'dsh']) {
+  for (const id of ['pi', 'omp', 'opencode', 'orca', 'dsh']) {
     const result = await runAgentAction(w.ctx, id, 'prepare');
     assert.equal(result.error?.code, 'not_available', id);
   }
@@ -514,6 +514,103 @@ test('pi: the guide installs this version (also over an older one), then removes
   const legacy = world({ programs: ['pi'] });
   legacy.plant('pi/legacy');
   assert.deepEqual(commands(await guideFor(legacy.ctx, 'pi')), ['open-artifacts agents migrate pi', 'pi install npm:pi-open-artifacts@0.25.0', 'pi remove npm:pi-open-artifact']);
+});
+
+// ---- OpenCode
+
+test('opencode: found by its command line or folder; installed (a JSONC config), pinned without its cache, bare name, a local folder', async () => {
+  assert.equal((await statusOf(world(), 'opencode')).app.found, false);
+
+  const empty = world({ programs: ['opencode'] });
+  empty.plant('opencode/no-plugins');
+  const none = await statusOf(empty, 'opencode');
+  assert.deepEqual([none.app.found, none.plugin.state, none.actions], [true, 'absent', ['install', 'guide']]);
+
+  const w = world({ programs: ['opencode'] });
+  w.plant('opencode/installed');
+  const current = await statusOf(w, 'opencode');
+  assert.deepEqual(current.plugin, {
+    state: 'current',
+    version: '0.25.0',
+    path: join(w.userHome, '.cache', 'opencode', 'npm', 'opencode-open-artifacts@0.25.0', '1796870587751', 'node_modules', 'opencode-open-artifacts'),
+    source: 'npm',
+    legacy: null,
+  });
+  assert.deepEqual(current.actions, ['uninstall', 'repair', 'guide']);
+  assert.equal((await statusOf(w, 'opencode', w.withVersion('0.25.1'))).plugin.state, 'outdated');
+  assert.equal((await statusOf(w, 'opencode', w.withVersion('0.24.0'))).plugin.state, 'newer');
+
+  // The cache not there yet (OpenCode installs in the background): the spec says the version.
+  const fresh = world({ programs: ['opencode'] });
+  writeJsonAt(join(fresh.userHome, '.config', 'opencode', 'opencode.json'), { plugins: [{ package: 'opencode-open-artifacts@0.24.0', options: {} }] });
+  assert.deepEqual([(await statusOf(fresh, 'opencode')).plugin.state, (await statusOf(fresh, 'opencode')).plugin.version], ['outdated', '0.24.0']);
+  // A bare name has no version to read until the cache says: broken.
+  writeJsonAt(join(fresh.userHome, '.config', 'opencode', 'opencode.json'), { plugins: ['opencode-open-artifacts'] });
+  const bare = await statusOf(fresh, 'opencode');
+  assert.deepEqual([bare.plugin.state, bare.actions], ['broken', ['repair', 'uninstall', 'guide']]);
+  assert.ok(codes(bare).includes('broken-folder-missing'));
+  // Another package of a similar name, and entries that are not specs, say nothing.
+  writeJsonAt(join(fresh.userHome, '.config', 'opencode', 'opencode.json'), { plugins: [null, 4, {}, 'opencode-open-artifacts-x@1.0.0', 'github:someone/open-artifacts', '@scope/opencode-open-artifacts@1.0.0'] });
+  assert.equal((await statusOf(fresh, 'opencode')).plugin.state, 'absent');
+
+  const local = world({ programs: ['opencode'] });
+  local.plant('opencode/dev');
+  const dev = await statusOf(local, 'opencode');
+  assert.deepEqual([dev.plugin.state, dev.plugin.version, dev.plugin.source, dev.actions], ['dev', '0.26.0', 'directory', ['guide']]);
+  assert.equal(dev.plugin.path, join(local.userHome, '.config', 'opencode', 'local', 'opencode-open-artifacts'));
+});
+
+test('opencode: the config folder is $OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode; the cache $XDG_CACHE_HOME/opencode; the first config file is the one', async () => {
+  const w = world({ programs: ['opencode'] });
+  const target = join(w.userHome, 'elsewhere');
+  writeJsonAt(join(target, 'opencode.json'), { plugins: ['opencode-open-artifacts@0.25.0'] });
+  const moved: AgentsContext = { ...w.ctx, env: { ...w.ctx.env, OPENCODE_CONFIG_DIR: target } };
+  assert.equal((await statusOf(w, 'opencode', moved)).plugin.version, '0.25.0');
+  assert.equal((await statusOf(w, 'opencode')).plugin.state, 'absent');
+
+  const xdg = join(w.userHome, 'xdg');
+  writeJsonAt(join(xdg, 'config', 'opencode', 'opencode.jsonc'), { plugins: ['opencode-open-artifacts@0.25.0'] });
+  writeJsonAt(join(xdg, 'cache', 'opencode', 'npm', 'opencode-open-artifacts@0.25.0', '2', 'node_modules', 'opencode-open-artifacts', 'package.json'), { name: 'opencode-open-artifacts', version: '0.25.0' });
+  const split: AgentsContext = { ...w.ctx, env: { ...w.ctx.env, XDG_CONFIG_HOME: join(xdg, 'config'), XDG_CACHE_HOME: join(xdg, 'cache') } };
+  const status = await statusOf(w, 'opencode', split);
+  assert.deepEqual([status.plugin.state, status.plugin.path], ['current', join(xdg, 'cache', 'opencode', 'npm', 'opencode-open-artifacts@0.25.0', '2', 'node_modules', 'opencode-open-artifacts')]);
+
+  // `opencode.json` is read before `opencode.jsonc`, as `opencode plugin add` and `remove` do.
+  writeJsonAt(join(xdg, 'config', 'opencode', 'opencode.json'), { plugins: [] });
+  assert.equal((await statusOf(w, 'opencode', split)).plugin.state, 'absent');
+});
+
+test('opencode: only OpenCode 2 is offered an install; the note says so, the guide too', async () => {
+  const w = world({ programs: ['opencode'] });
+  const old: AgentsContext = { ...w.ctx, env: { ...w.ctx.env, FAKE_OPENCODE_VERSION: '1.14.2' } };
+  const status = await statusOf(w, 'opencode', old);
+  assert.deepEqual([status.app.found, status.plugin.state, status.actions], [true, 'absent', ['guide']]);
+  assert.deepEqual(status.notes, [{ code: 'opencode-needs-v2', args: { version: '1.14.2' } }]);
+  assert.deepEqual(stepCodes(await guideFor(old, 'opencode')), ['opencode-needs-v2']);
+  const refused = await runAgentAction(old, 'opencode', 'install');
+  assert.equal(refused.error?.code, 'not_available');
+  assert.match(refused.error!.message, /OpenCode 2 is needed/);
+  assert.deepEqual(w.calls.filter((call) => call.args[0] !== '--version'), []);
+  // Two or more, with or without a `v`, and what cannot be read, are not stopped.
+  for (const version of ['2.5.1', '3.0.0']) assert.equal((await statusOf(w, 'opencode', { ...w.ctx, env: { ...w.ctx.env, FAKE_OPENCODE_VERSION: version } })).notes.length, 0, version);
+  const unreadable: AgentsContext = { ...w.ctx, exec: async () => ({ code: 1, stdout: '', stderr: 'boom' }) };
+  assert.deepEqual((await statusOf(w, 'opencode', unreadable)).actions, ['install', 'guide']);
+});
+
+test('opencode: the guide adds this version, takes an older entry out first', async () => {
+  const absent = world({ programs: ['opencode'] });
+  absent.plant('opencode/no-plugins');
+  assert.deepEqual(commands(await guideFor(absent.ctx, 'opencode')), ['open-artifacts agents install opencode', 'opencode plugin add opencode-open-artifacts@0.25.0']);
+  assert.deepEqual(stepCodes(await guideFor(absent.ctx, 'opencode')), ['guide-use-install', 'guide-run', 'opencode-reload']);
+
+  const w = world({ programs: ['opencode'] });
+  w.plant('opencode/installed');
+  assert.deepEqual(commands(await guideFor(w.ctx, 'opencode')), [], 'current: only what to do after');
+  assert.deepEqual(commands(await guideFor(w.withVersion('0.25.1'), 'opencode')), [
+    'open-artifacts agents update opencode',
+    'opencode plugin remove opencode-open-artifacts@0.25.0',
+    'opencode plugin add opencode-open-artifacts@0.25.1',
+  ]);
 });
 
 // ---- OMP
@@ -804,7 +901,7 @@ test('doubao: the guide: a prompt for its agent, make the ZIP and upload it, the
 
 // ---- the list
 
-test('the list carries all seventeen apps in order and reads only; the steps by hand come after the actions', async () => {
+test('the list carries all eighteen apps in order and reads only; the steps by hand come after the actions', async () => {
   const w = world({ programs: ['hermes', 'devin', 'pi'] });
   const report = await listAgents(w.ctx);
   assert.deepEqual(report.apps.map((app) => [app.id, app.method]), [
@@ -819,6 +916,7 @@ test('the list carries all seventeen apps in order and reads only; the steps by 
     ['devin', 'cli'],
     ['pi', 'cli'],
     ['omp', 'cli'],
+    ['opencode', 'cli'],
     ['dsh', 'cli'],
     ['orca', 'cli'],
     ['zcode', 'guide'],
@@ -830,7 +928,7 @@ test('the list carries all seventeen apps in order and reads only; the steps by 
   assert.deepEqual(actions.hermes, ['install', 'guide', 'prepare'], 'the main action is the install');
   assert.deepEqual(actions.devin, ['install', 'guide', 'prepare']);
   assert.deepEqual(actions.pi, ['install', 'guide']);
-  for (const id of ['workbuddy', 'omp', 'dsh', 'orca', 'zcode', 'doubao', 'kimi']) assert.deepEqual(actions[id], ['guide'], `${id} is not here: only its steps`);
+  for (const id of ['workbuddy', 'omp', 'opencode', 'dsh', 'orca', 'zcode', 'doubao', 'kimi']) assert.deepEqual(actions[id], ['guide'], `${id} is not here: only its steps`);
   assert.deepEqual(report.apps.filter((app) => app.actions.includes('prepare')).map((app) => app.id), ['hermes', 'devin']);
   assert.equal(existsSync(w.home), false, 'the Open Artifacts home is not made');
   assert.deepEqual(w.calls, []);

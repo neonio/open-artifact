@@ -45,8 +45,11 @@ export function anchorSpan(anchor: VideoAnchor, clock: AnchorClock): { from: num
       const at = toPlaybackAnchorTime(clock, anchor.t);
       return { from: at, to: at };
     }
-    case 'range':
-      return { from: toPlaybackAnchorTime(clock, anchor.from), to: toPlaybackAnchorTime(clock, anchor.to) };
+    case 'range': {
+      const a = toPlaybackAnchorTime(clock, anchor.from),
+        b = toPlaybackAnchorTime(clock, anchor.to);
+      return { from: Math.min(a, b), to: Math.max(a, b) };
+    }
     default: {
       const never: never = anchor;
       return never;
@@ -59,6 +62,14 @@ export function anchorShowsAt(anchor: VideoAnchor, now: number, clock: AnchorClo
   const span = anchorSpan(anchor, clock);
   if (span === null) return false;
   return anchor.kind === 'point' ? Math.abs(now - span.from) <= window : now >= span.from - 1e-6 && now <= span.to + 1e-6;
+}
+
+/**
+ * Whether an open thread's card closes once the playhead leaves its moment (or its stretch): a comment on the frame
+ * shows only there. A comment on a track opens wherever the playhead is, and the whole film has no moment.
+ */
+export function closesOffMoment(anchor: VideoAnchor): boolean {
+  return anchor.kind !== 'film' && anchor.on === undefined;
 }
 
 /** Where an anchor's pin sits on the frame, in film pixels: a point (a box's top-left corner); a stretch at the top middle. */
@@ -100,7 +111,7 @@ export function boxAnchorAt(a: Point, b: Point, film: FilmSize, t: FilmSeconds):
  * or one less than a pixel from where the pin was.
  */
 export function movedPointAnchor(anchor: VideoAnchor, drop: Point, film: FilmSize): CommentAnchor | null {
-  if (anchor.kind !== 'point' || !(film.width > 0 && film.height > 0)) return null;
+  if (anchor.kind !== 'point' || anchor.on !== undefined || !(film.width > 0 && film.height > 0)) return null;
   if (!(drop.x >= 0 && drop.y >= 0 && drop.x <= film.width && drop.y <= film.height)) return null;
   const dx = drop.x - anchor.x * film.width;
   const dy = drop.y - anchor.y * film.height;
@@ -110,7 +121,8 @@ export function movedPointAnchor(anchor: VideoAnchor, drop: Point, film: FilmSiz
   const within = (value: number, room: number): number => Math.min(Math.max(0, value), Math.max(0, 1 - room));
   const x = within(anchor.x + dx / film.width, w);
   const y = within(anchor.y + dy / film.height, h);
-  return { kind: 'point', t: anchor.t, x, y, ...(anchor.box !== undefined ? { box: anchor.box } : {}) };
+  const kept = { ...(anchor.box !== undefined ? { box: anchor.box } : {}), ...(anchor.ink !== undefined ? { ink: anchor.ink } : {}), ...(anchor.view !== undefined ? { view: anchor.view } : {}) };
+  return { kind: 'point', t: anchor.t, x, y, ...kept };
 }
 
 /** The box a point-with-box anchor outlines, in film pixels. */

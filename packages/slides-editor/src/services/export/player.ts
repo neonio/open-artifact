@@ -2,8 +2,8 @@
  * The presenter built into an HTML export: a small dependency-free script
  * and stylesheet that scale the deck to the window and play it.
  *
- * Keys: → ↓ PageDown Space Enter N advance; ← ↑ PageUp Backspace P go back;
- * Home / End; F toggles full screen. A click (or a swipe) advances too.
+ * Keys: → ↓ PageDown Space Enter advance; ← ↑ PageUp Shift+Space Backspace go back;
+ * Home / End and 1–9 jump, N opens notes when included, F toggles full screen.
  * `#N` in the address opens slide N.
  *
  * Builds play their entrance and exit effects (the slide stylesheet's
@@ -20,6 +20,8 @@
  */
 
 import { createCountPlayer } from '../count-player.ts';
+import { createPageTools } from './page-tools.ts';
+import { createPageMedia } from './page-media.ts';
 
 /** Stacked slides for portrait screens and readers with scripting disabled. */
 export const READER_CSS = `
@@ -48,13 +50,25 @@ body.open-artifacts-idle{cursor:none}
 .open-artifacts-play[hidden]{display:none}
 .open-artifacts-hud{position:fixed;right:16px;bottom:12px;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;background:#000000b0;padding:4px 10px;border-radius:999px;opacity:0;transition:opacity .3s;pointer-events:none;font-variant-numeric:tabular-nums}
 .open-artifacts-hud.open-artifacts-show{opacity:1}
+.open-artifacts-more{position:fixed;right:14px;top:14px;z-index:5;color:#fff;font:14px/1.5 system-ui,sans-serif;cursor:auto}
+.open-artifacts-more summary{list-style:none;width:40px;height:36px;border-radius:18px;background:#16181bcc;display:grid;place-items:center;letter-spacing:2px;cursor:pointer}
+.open-artifacts-more summary::-webkit-details-marker{display:none}
+.open-artifacts-idle .open-artifacts-more:not([open],:hover,:focus-within){opacity:0}
+.open-artifacts-more>div{position:absolute;top:44px;right:0;background:#222427;color:#fafafa;border-radius:12px;box-shadow:0 5px 22px #0003;min-width:min(234px,85vw);max-height:75vh;overflow:auto;padding:5px}
+.open-artifacts-more button{display:flex;gap:14px;justify-content:space-between;align-items:center;width:100%;border:0;background:none;color:inherit;font:inherit;text-align:start;padding:10px;border-radius:8px;cursor:pointer}
+.open-artifacts-more button:hover,.open-artifacts-more button:focus-visible{background:#ffffff1f}
+.open-artifacts-more [role=switch]::after{content:"";border:3px solid #92969d;border-right-width:17px;border-radius:10px;width:13px;height:13px;background:#fff;flex:none}
+.open-artifacts-more [aria-checked=true]::after{border-color:#4495fa;border-right-width:3px;border-left-width:17px}
+.open-artifacts-announcement{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+.open-artifacts-alert{position:fixed;clip-path:none;bottom:14px;left:14px;padding:10px;width:auto;height:auto;max-width:75vw;background:#202124;color:white;white-space:normal;font:14px system-ui;border-radius:10px;z-index:5}
+.open-artifacts-frame:focus{outline:0}
 @media print{
   @page{size:1920px 1080px;margin:0}
   html,body{width:auto;height:auto;overflow:visible;background:#fff}
   .open-artifacts-deck{position:static;transform:none!important;width:auto;height:auto;overflow:visible}
   .open-artifacts-frame{position:relative;display:block!important;break-after:page;page-break-after:always}
   .open-artifacts-frame .open-artifacts-build-hidden{visibility:visible!important}
-  .open-artifacts-hud,.open-artifacts-play{display:none!important}
+  .open-artifacts-more,.open-artifacts-announcement,.open-artifacts-hud,.open-artifacts-play{display:none!important}
 }
 `;
 
@@ -71,6 +85,7 @@ export const PLAYER_SCRIPT = String.raw`
   var reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   var index = 0, done = 0, running = null, autoTimer = 0, scale = 1;
   if (!frames.length) return;
+  var tools = (${createPageTools.toString()})(frames, plan.notes, function () { return index; }, onKey, toggleFullscreen, plan.labels);
 
   var portrait = window.matchMedia('(max-aspect-ratio: 1/1)');
   function fit() {
@@ -89,6 +104,7 @@ export const PLAYER_SCRIPT = String.raw`
   /* Builds ---------------------------------------------------------------- */
 
   function setBuild(el, state, effect) {
+    el.toggleAttribute('data-step-hidden', state === 'hidden' || state === 'out');
     var drop = [];
     each(el.classList, function (name) { if (name.indexOf('open-artifacts-build-') === 0 || name.indexOf('open-artifacts-fx-') === 0) drop.push(name); });
     drop.forEach(function (name) { el.classList.remove(name); });
@@ -102,7 +118,7 @@ export const PLAYER_SCRIPT = String.raw`
   /** Shows slide k as it is after n steps; the last step animates when asked. */
   function applySteps(k, n, animate) {
     var frame = frames[k], slide = plan.slides[k];
-    each(frame.querySelectorAll('[data-fragment]'), function (el) { el.classList.add('open-artifacts-build-hidden'); });
+    each(frame.querySelectorAll('[data-fragment]'), function (el) { setBuild(el, 'hidden'); });
     slide.builds.forEach(function (b) {
       var el = child(frame, b.child);
       if (el) setBuild(el, b.enters ? 'hidden' : 'shown');
@@ -122,6 +138,7 @@ export const PLAYER_SCRIPT = String.raw`
         if (el) setBuild(el, latest ? 'out' : 'hidden', el.getAttribute('data-open-artifacts-out'));
       });
     });
+    if (animate && !portrait.matches) media.enter(frame);
   }
 
   function leadingAuto(k) {
@@ -144,59 +161,7 @@ export const PLAYER_SCRIPT = String.raw`
 
   /* Media ----------------------------------------------------------------- */
 
-  function startClip(holder) {
-    var button = holder.querySelector('.open-artifacts-play');
-    if (button) button.hidden = true;
-    var video = holder.querySelector('video[data-open-artifacts-clip]');
-    if (video) {
-      var playing = video.play();
-      if (playing && playing.catch) playing.catch(function () {
-        video.muted = true;
-        var retry = video.play();
-        if (retry && retry.catch) retry.catch(function () {});
-      });
-      return;
-    }
-    var url = holder.getAttribute('data-open-artifacts-hosted');
-    if (url && !holder.querySelector('.open-artifacts-hosted-player')) {
-      var frame = document.createElement('iframe');
-      frame.className = 'open-artifacts-hosted-player';
-      frame.src = url;
-      frame.title = holder.getAttribute('aria-label') || 'Video';
-      frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
-      // The provider needs the page's origin (YouTube refuses an embed with no Referer).
-      frame.referrerPolicy = 'strict-origin-when-cross-origin';
-      frame.setAttribute('allowfullscreen', '');
-      holder.appendChild(frame);
-    }
-  }
-
-  function enterMedia(frame) {
-    each(frame.querySelectorAll('[data-open-artifacts-media]'), function (holder) {
-      if (holder.getAttribute('data-open-artifacts-start') === 'click') return;
-      var delay = parseFloat(holder.getAttribute('data-open-artifacts-delay') || '0') || 0;
-      holder._openArtifactsTimer = setTimeout(function () { startClip(holder); }, delay * 1000);
-    });
-  }
-
-  function leaveMedia(frame) {
-    each(frame.querySelectorAll('[data-open-artifacts-media]'), function (holder) {
-      clearTimeout(holder._openArtifactsTimer);
-      var video = holder.querySelector('video[data-open-artifacts-clip]');
-      if (video) { try { video.pause(); video.currentTime = 0; } catch (e) {} }
-      var player = holder.querySelector('.open-artifacts-hosted-player');
-      if (player) player.remove();
-      var button = holder.querySelector('.open-artifacts-play');
-      if (button) button.hidden = false;
-    });
-  }
-
-  each(document.querySelectorAll('.open-artifacts-play'), function (button) {
-    button.addEventListener('click', function (event) {
-      event.stopPropagation();
-      startClip(button.closest('[data-open-artifacts-media]'));
-    });
-  });
+  var media = (${createPageMedia.toString()})(plan.labels.video);
 
   /* Transitions ----------------------------------------------------------- */
 
@@ -250,7 +215,7 @@ export const PLAYER_SCRIPT = String.raw`
       var stop = el.dataset.count && countPlayer.countUp(el, JSON.parse(el.dataset.count));
       stopMotion.push(function () { el.style.animation = ''; if (stop) stop(); });
     });
-    enterMedia(frames[index]);
+    media.enter(frames[index]);
     scheduleAuto();
   }
 
@@ -261,12 +226,13 @@ export const PLAYER_SCRIPT = String.raw`
     var from = frames[index], to = frames[k];
     var kind = instant ? null : (dir > 0 ? plan.slides[index].transition : plan.slides[k].transition);
     clearMotion();
-    leaveMedia(from);
+    media.leave(from);
     index = k;
     done = dir < 0 ? plan.slides[k].steps.length : 0;
     if (portrait.matches) to.scrollIntoView({ block: 'start' });
     applySteps(k, done, false);
     show(to);
+    if (from.contains(document.activeElement)) to.focus({preventScroll:true});
     updateHud(true);
     try { history.replaceState(null, '', '#' + (k + 1)); } catch (e) {}
     var ms = kind && plan.durations[kind];
@@ -304,6 +270,8 @@ export const PLAYER_SCRIPT = String.raw`
   function next() {
     if (portrait.matches) { go(index + 1, 1, true); return; }
     finish();
+    // A step forward first starts a clip that waits for a click.
+    if (media.playWaiting(frames[index])) return;
     var steps = plan.slides[index].steps;
     if (done < steps.length) {
       clearTimeout(autoTimer);
@@ -323,6 +291,7 @@ export const PLAYER_SCRIPT = String.raw`
     if (done > lead) {
       do { done--; } while (done > lead && steps[done].auto);
       applySteps(index, done, false);
+      media.enter(frames[index]);
       return;
     }
     go(index - 1, -1);
@@ -343,27 +312,47 @@ export const PLAYER_SCRIPT = String.raw`
     }
   }
 
-  document.addEventListener('keydown', function (event) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+  function onKey(event) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return;
     var key = event.key;
-    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown' || key === ' ' || key === 'Enter' || key === 'n' || key === 'N') next();
-    else if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp' || key === 'Backspace' || key === 'p' || key === 'P') prev();
+    if (key === 'Escape' && tools.dismiss()) { event.preventDefault(); return; }
+    if (event.target.closest && event.target.closest('input,textarea,[contenteditable]')) return;
+    if (event.target.tagName === 'VIDEO' && key.indexOf('Arrow') === 0) return;
+    if ((key === ' ' || key === 'Enter') && event.target.closest && event.target.closest('a,button,video,summary')) return;
+    if (!tools.enabled() && key.length === 1 && key !== ' ') return;
+    var letter = key.toLowerCase();
+    if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp' || key === 'Backspace' || (key === ' ' && event.shiftKey) || letter === 'p') prev();
+    else if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown' || key === ' ' || key === 'Enter' || (letter === 'n' && !plan.notes)) next();
     else if (key === 'Home') go(0, 1, true);
     else if (key === 'End') go(frames.length - 1, 1, true);
-    else if (key === 'f' || key === 'F') toggleFullscreen();
+    else if (/^[1-9]$/.test(key) && Number(key) <= frames.length) go(Number(key) - 1, 1, true);
+    else if ((letter === 'k' || letter === 'm') && !event.repeat && media.shortcut(frames[index], letter)) event.preventDefault();
+    else if (letter === 'f' && !event.repeat) toggleFullscreen();
+    else if (letter === 'n' && plan.notes && !event.repeat) tools.toggleNotes();
     else return;
     event.preventDefault();
-  });
+  }
+  document.addEventListener('keydown', onKey);
 
   document.addEventListener('click', function (event) {
-    if (portrait.matches || event.button !== 0 || event.target.closest('a, button, iframe, video, .open-artifacts-text, .open-artifacts-embed') || String(window.getSelection())) return;
+    if (event.target.closest('.open-artifacts-more') || tools.dismiss()) return;
+    var jump = event.target.closest('a[data-slide-jump]');
+    if (jump && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      var n = Number(jump.getAttribute('data-slide-jump'));
+      if (Number.isInteger(n) && n >= 0 && n < frames.length) {
+        event.preventDefault();
+        if (n !== index) go(n, n > index ? 1 : -1, true);
+      }
+      return;
+    }
+    if (portrait.matches || event.button !== 0 || event.target.closest('a,button,iframe,video,.open-artifacts-embed,.open-artifacts-text,.open-artifacts-textbox,li,td,th') || String(window.getSelection())) return;
     if (event.clientX < window.innerWidth / 2) prev(); else next();
   });
 
   // Trackpad momentum should advance once per gesture.
   var wheelDelta = 0, wheelUsed = false, wheelTimer = 0;
   window.addEventListener('wheel', function (event) {
-    if (portrait.matches || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    if (portrait.matches || event.ctrlKey || event.metaKey || event.target.closest?.('.open-artifacts-more,video') || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     event.preventDefault();
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(function () { wheelDelta = 0; wheelUsed = false; }, 250);
@@ -377,23 +366,27 @@ export const PLAYER_SCRIPT = String.raw`
 
   var touch = null;
   document.addEventListener('touchstart', function (event) {
+    touch = null;
+    if (event.touches.length !== 1 || event.target.closest('a,button,video,iframe,.open-artifacts-more')) return;
     var t = event.changedTouches[0];
-    touch = { x: t.clientX, y: t.clientY };
+    touch = { x: t.clientX, y: t.clientY, time: Date.now() };
   }, { passive: true });
   document.addEventListener('touchend', function (event) {
-    if (!touch || portrait.matches) return;
+    if (!touch || portrait.matches || event.changedTouches.length !== 1 || Date.now() - touch.time > 700) return;
     var t = event.changedTouches[0], dx = t.clientX - touch.x, dy = t.clientY - touch.y;
     touch = null;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
       event.preventDefault();
       if (dx < 0) next(); else prev();
     }
-  });
+  }, { passive:false });
+  document.addEventListener('touchcancel', function () { touch = null; });
 
   var idleTimer = 0;
   function updateHud(flash) {
     if (!hud) return;
     hud.textContent = (index + 1) + ' / ' + frames.length;
+    tools.refresh();
     if (!flash) return;
     hud.classList.add('open-artifacts-show');
     document.body.classList.remove('open-artifacts-idle');
@@ -407,7 +400,8 @@ export const PLAYER_SCRIPT = String.raw`
 
   /** Opens the slide the address names; true when it moved. */
   function fromHash() {
-    var n = parseInt(String(location.hash).replace('#', ''), 10);
+    if (!/^#[1-9]\d*$/.test(location.hash)) return false;
+    var n = Number(location.hash.slice(1));
     if (!(n >= 1 && n <= frames.length && n - 1 !== index)) return false;
     go(n - 1, 1, true);
     return true;
@@ -421,7 +415,7 @@ export const PLAYER_SCRIPT = String.raw`
     document.documentElement.classList.toggle('open-artifacts-reader', portrait.matches);
     fit();
     if (portrait.matches) {
-      leaveMedia(frames[index]);
+      media.leave(frames[index]);
       frames[index].scrollIntoView({ block: 'start' });
     } else {
       window.scrollTo(0, 0);
@@ -439,14 +433,16 @@ export const PLAYER_SCRIPT = String.raw`
         return Math.abs(frame.getBoundingClientRect().top) < Math.abs(frames[best].getBoundingClientRect().top) ? i : best;
       }, 0);
       if (nearest !== index) {
-        hide(frames[index]); leaveMedia(frames[index]);
+        hide(frames[index]); media.leave(frames[index]);
         index = nearest; done = 0; show(frames[index]);
-        history.replaceState(null, '', '#' + (index + 1));
+        try { history.replaceState(null, '', '#' + (index + 1)); } catch (e) {}
         updateHud(true);
       }
     }, 150);
   }, { passive: true });
   portrait.addEventListener('change', layout);
+  window.addEventListener('pagehide', function () { clearTimeout(autoTimer); clearMotion(); });
+  window.addEventListener('pageshow', function (event) { if (event.persisted) layout(); });
   document.documentElement.classList.toggle('open-artifacts-reader', portrait.matches);
   applySteps(0, 0, false);
   updateHud(false);

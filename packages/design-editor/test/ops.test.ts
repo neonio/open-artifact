@@ -46,6 +46,21 @@ describe('applyOp', () => {
     assert.deepEqual(copy.created, [{ tid: 2, path: [0, 1] }]);
   });
 
+  it('leaves repeated and managed links and embedded documents alone, including on replay', () => {
+    const href = 'https://example.org';
+    const first = { tid: 0, path: [0] };
+    const child = { tid: 1, path: [0, 0] };
+    for (const wrapper of ['div data-uneditable', 'sc-for list="items" as="item"']) {
+      const source = board(`<${wrapper}><a href="/one">page</a></${wrapper.split(' ')[0]}>`);
+      assert.equal(applyOp(source, { kind: 'attr', target: child, name: 'href', value: href }), null);
+    }
+    for (const text of ['<a href="/one">page</a>', '<button>Join</button>']) {
+      assert.equal(applyOp(board(`<p>Go ${text}</p>`), { kind: 'linkText', target: first, href }), null);
+    }
+    assert.equal(applyOp(board('<iframe srcdoc="hello"></iframe>'), { kind: 'attr', target: first, name: 'srcdoc', value: 'bye' }), null);
+    assert.ok(applyOp(board('<a href="/one">page</a>'), { kind: 'attr', target: first, name: 'href', value: href }));
+  });
+
   it('links the whole text of an element, keeping the element', () => {
     const source = board('<div><p class="x">Read <b>more</b></p><a href="/a">A</a><p></p></div>');
     const linked = applyOp(source, { kind: 'linkText', target: { tid: 1, path: [0, 0] }, href: 'https://example.com/?a="b"' })!;
@@ -137,6 +152,21 @@ describe('replayOps', () => {
     assert.equal(result.kept.length, 1);
     assert.match(templateOf(result.source), /<p style="color: green">Changed by agent<\/p>/);
   });
+
+  it('reports the edits it dropped, typed words included, and the store hands them on', () => {
+    const typed: BoardOp = { kind: 'richText', target: { tid: 3, path: [0, 2] }, html: 'Our <b>words</b>', words: 'Our words' };
+    const theirs = board('<div><p>One</p><p>Two</p></div>');
+    const result = replayOps(theirs, [typed]);
+    assert.deepEqual(result.lost, [typed]);
+    assert.equal(result.dropped, 1);
+
+    const source = board('<div><p>One</p><p>Two</p><p>Three</p></div>');
+    useDocument.getState().load({ title: 'T', readOnly: false, canvas: { text: '{}', hash: '1' }, boards: { a: { text: source, hash: 'a' } } });
+    useDocument.setState((state) => ({ boards: { ...state.boards, a: { ...state.boards.a!, pending: [typed] } } }));
+    const handed: BoardOp[][] = [];
+    assert.equal(useDocument.getState().remoteBoard('a', theirs, 'b', (ops) => handed.push(ops)), 1);
+    assert.deepEqual(handed, [[typed]]);
+  });
 });
 
 describe('textEditOptions', () => {
@@ -199,19 +229,41 @@ describe('buildOutline', () => {
   });
 });
 
-it('applies a theme to multiple artboards as one undo step and replays it over a remote edit', () => {
-  const source = board('<helmet><style>p{color:#111}</style></helmet><p style="color: #111; background: {{bg}}">Words</p>');
+it('applies a theme to several artboards as one undo step and replays it over a remote edit', async () => {
+  const { readSystemLooks } = await import('../src/lib/theme/system.ts');
+  const both = (light: string, dark: string) => ({ light, dark });
+  const looks = readSystemLooks([
+    {
+      namespace: 'harbor',
+      title: 'Harbor',
+      text: JSON.stringify({
+        color: {
+          themes: [{ id: 'light', name: 'Light' }, { id: 'dark', name: 'Dark' }],
+          tokens: [
+            { name: 'paper', value: both('#ffffff', '#101418') },
+            { name: 'ink', value: both('#111111', '#f4f4f4') },
+            { name: 'brand', value: both('#2255cc', '#7aa2ff') },
+          ],
+        },
+      }),
+    },
+  ]);
+  const source = board('<div style="background: #ffffff; color: #111111; padding: 8px"><p>Words</p><a style="color: #2255cc">More</a></div>');
   const doc = useDocument.getState;
-  doc().load({ title: 'Theme', readOnly: false, canvas: { text: '{}', hash: '1' }, boards: { a: {text: source, hash: 'a'}, b: {text: source, hash: 'b'} } });
-  const look = { id: 'night', name: 'Night', colors: [{ name: 'ink', value: '#fff', variants: ['#111'] }] };
-  assert.equal(doc().editBoards(['a', 'b'], { kind: 'look', look }), 2);
+  doc().load({ title: 'Theme', readOnly: false, canvas: { text: '{}', hash: '1' }, boards: { a: { text: source, hash: 'a' }, b: { text: source, hash: 'b' } } });
+  const op: BoardOp = { kind: 'theme', change: { kind: 'look', look: 'harbor', theme: 'dark' }, looks, holdStatus: false };
+  assert.equal(doc().editBoards(['a', 'b'], op), 2);
   assert.equal(doc().undo.length, 1);
-  assert.match(doc().boards.a!.source!, /p\{color:#fff\}/);
-  assert.match(doc().boards.b!.source!, /color: #fff; background: \{\{bg\}\}/);
+  for (const path of ['a', 'b']) {
+    const themed = doc().boards[path]!.source!;
+    assert.match(themed, /background: #101418; color: #f4f4f4/);
+    assert.match(themed, /color: #7aa2ff/);
+    assert.match(themed, /<!--dc-theme \[\{"look":"harbor\/dark"/);
+  }
   doc().undoLast();
   assert.equal(doc().boards.a!.source, source);
   assert.equal(doc().boards.b!.source, source);
   doc().redoLast();
   doc().remoteBoard('a', source.replace('Words', 'New words'), 'new');
-  assert.match(doc().boards.a!.source!, /color: #fff; background: \{\{bg\}\}">New words/);
+  assert.match(doc().boards.a!.source!, /background: #101418; color: #f4f4f4; padding: 8px"><p>New words/);
 });

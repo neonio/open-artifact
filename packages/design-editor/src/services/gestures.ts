@@ -50,6 +50,14 @@ function worldRects(board: string, tids: number[]): Record<number, Rect[]> {
   return out;
 }
 
+const sameRect = (a: Rect, b: Rect) => Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.w - b.w) < 0.5 && Math.abs(a.h - b.h) < 0.5;
+
+/** Whether `ancestor` holds `element` in the template. */
+function hasAncestorElement(element: HtmlElement, ancestor: HtmlElement): boolean {
+  for (let up = element.parent; up; up = up.parent) if (up === ancestor) return true;
+  return false;
+}
+
 /**
  * Candidates of a marquee in an artboard. `container` limits it to that
  * element's children (looking through elements that render no box, such as
@@ -64,7 +72,15 @@ export function marqueeCandidates(board: string, container: Address | null): Mar
   const all = model.elements.filter((el) => el.tag !== 'helmet' && !hasAncestor(el, 'helmet') && (readOnly || !isElementLocked(el)));
   const rects = worldRects(board, all.map((el) => model.tidOf.get(el)!));
   const candidate = (el: HtmlElement): MarqueeCandidate => ({ tid: model.tidOf.get(el)!, path: elementPath(model, el), rects: rects[model.tidOf.get(el)!] ?? [] });
-  if (!container) return all.map(candidate).filter((c) => c.rects.length);
+  if (!container) {
+    const found = all.map(candidate).filter((c) => c.rects.length);
+    // Components drawn as one element (a wrapper around its only child) are one candidate: the innermost.
+    const same = (a: MarqueeCandidate, b: MarqueeCandidate) => a.rects.length === b.rects.length && a.rects.every((r, i) => sameRect(r, b.rects[i]!));
+    return found.filter((c) => {
+      const el = model.elements[c.tid]!;
+      return el.tag !== 'x-import' || !found.some((other) => other !== c && model.elements[other.tid]!.tag === 'x-import' && hasAncestorElement(model.elements[other.tid]!, el) && same(c, other));
+    });
+  }
   const parent = model.elements[container.tid];
   if (!parent) return [];
   const out: MarqueeCandidate[] = [];

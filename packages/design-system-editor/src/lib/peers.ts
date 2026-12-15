@@ -4,6 +4,8 @@
  * in every editor.
  */
 
+import { uiText } from '../i18n/locale.ts';
+import { parseAnchor, serializeAnchor } from './comment-anchors.ts';
 import type { Peer } from '@openartifactsai/runtime';
 import { AGENT_COLOR, peerColor } from '@openartifactsai/editor-kit';
 
@@ -25,6 +27,7 @@ export interface PeerView {
   color: string;
   /** Read from the peer's `viewContext` (written by its browser; checked and clipped). */
   where: SystemPresence | null;
+  target?: string;
 }
 
 const str = (value: unknown, max = 120): string | null => (typeof value === 'string' && value.length <= max ? value : null);
@@ -37,6 +40,13 @@ export function parseSystemPresence(value: unknown): SystemPresence | null {
   return { section: str(v.section, 40), focus: focus ? str(focus.name) : null };
 }
 
+/** Room data is untrusted. Keep only the supported fields and never build a selector from it. */
+function targetOf(value: unknown): { target?: string } {
+  if (!value || typeof value !== 'object' || !('focus' in value)) return {};
+  const focus = parseAnchor(JSON.stringify(value.focus) ?? '{}');
+  return focus ? { target: serializeAnchor(focus) } : {};
+}
+
 /** Peers other than this page (people first, then agents), at most one entry per id. */
 export function peerViews(peers: readonly Peer[], self: string | null): PeerView[] {
   const seen = new Set<string>();
@@ -44,10 +54,11 @@ export function peerViews(peers: readonly Peer[], self: string | null): PeerView
     .filter((p) => p.id !== self && !seen.has(p.id) && Boolean(seen.add(p.id)))
     .map((p) => ({
       id: p.id,
-      name: (p.name || (p.kind === 'agent' ? 'Agent' : 'Guest')).slice(0, 60),
+      name: (p.name || (p.kind === 'agent' ? uiText('Agent') : uiText('Guest'))).slice(0, 60),
       kind: p.kind,
       color: p.kind === 'agent' ? AGENT_COLOR : peerColor(p.id),
       where: parseSystemPresence(p.state?.viewContext),
+      ...targetOf(p.state?.viewContext),
     }))
     .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'person' ? -1 : 1));
 }

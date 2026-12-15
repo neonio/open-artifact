@@ -1,8 +1,9 @@
 import type { FilmSeconds, PlaySeconds, RetouchedRecord } from '@openartifactsai/motion-core';
-import type { AskedLook, HostToStage, LayerLook, LayersReport } from '../protocol.ts';
+import type { AskedLook, HostToStage, LayersReport } from '../protocol.ts';
 import { filmTime } from './determinism.ts';
 import { film } from './film.ts';
-import { scanLayers } from './layers/scan.ts';
+import { wakePainted } from './fx/painted.ts';
+import { forgetReading, scanLayers } from './layers/scan.ts';
 import { say } from './port.ts';
 import { afterSample, drawOwn, holdStage, onShow, releaseStage, renderAt, renderState, rendersSettle, setShown, syncClips, takeTurn, unretouched } from './render.ts';
 import { ask, lookOn } from './retouch/ask.ts';
@@ -10,6 +11,7 @@ import { kinFor, lostIn, partsFor, setRecord, stageOf, underHideIn } from './ret
 import { laidOut, whenLaidOut } from './stage.ts';
 import { stretchOf } from './stretch.ts';
 import type { Stretch } from './stretch.ts';
+import { untype } from './typing/index.ts';
 
 type LayersAsk = Extract<HostToStage, { type: 'layers' }>;
 type LookAsk = Extract<HostToStage, { type: 'look' }>;
@@ -24,12 +26,20 @@ const momentIn = (s: Stretch, T: number): number => Math.max(s.lo, Math.floor(Ma
 
 /** Takes the record of what a person changed by hand; a fault costs their changes, not the film. */
 export function takeRecord(record: RetouchedRecord | null): void {
+  untype();
+  const copies = copiesKey(record);
   try {
     setRecord(record);
   } catch {
     unretouched();
   }
+  // A copy made or deleted adds or takes away a thing on the picture: the kept reading no longer lists what is there.
+  if (copies !== keptCopies) forgetReading();
+  keptCopies = copies;
 }
+
+let keptCopies = '';
+const copiesKey = (record: RetouchedRecord | null): string => (record?.layers ?? []).filter((layer) => layer.copy !== undefined).map((layer) => layer.id).join(' ');
 
 /**
  * A look that is being tried (a drag on a slider), or the record a load brought. It takes the marks off the one
@@ -69,6 +79,7 @@ const LAYOUT_WAIT_MS = 2000;
 export function readLayers(d: LayersAsk): void {
   layersWanted = d.seq;
   if (d.stop) return;
+  wakePainted();
   takeTurn(async () => {
     let report: LayersReport | null = null;
     if (film.loaded && d.seq === layersWanted && !laidOut()) await whenLaidOut(LAYOUT_WAIT_MS);
@@ -81,7 +92,7 @@ export function readLayers(d: LayersAsk): void {
           {
             stage,
             render: drawNow,
-            look: (el: Element): LayerLook | null => {
+            look: (el: Element) => {
               const s = stretchOf(filmTime());
               const k = lookOn(el, s.lo, s.hi, s.name);
               if (k) k.at = momentIn(s, filmTime()) as FilmSeconds;
@@ -138,7 +149,7 @@ export function lookAt(d: LookAsk): void {
           if (drawn) await drawn.then(undefined, () => undefined);
           else if (renderState.ok && name !== null) {
             away = true;
-            look = ask(name, d.id, s.lo, s.hi, at, (x) => drawOwn(s.base + Math.max(s.lo, Math.min(s.hi - 1 / 240, x))));
+            look = ask(name, d.id, s.lo, s.hi, at, (x) => drawOwn(s.base + Math.max(s.lo, Math.min(s.hi - 1 / 240, x))), d.face === true);
             lost = lostIn(name, s.lo, s.hi);
           }
         } catch (error) {

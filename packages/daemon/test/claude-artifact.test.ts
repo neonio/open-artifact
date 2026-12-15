@@ -18,7 +18,8 @@ import { files as paths } from '../src/paths.ts';
  * link's forms, the page naming its content origin, `/_f/current/` and `_files.json`, what is copied (the `project/`
  * files and the uploads they name by `/_blob/<id>` or a `"blob"` field, an upload without an id of this computer's
  * renamed and its references rewritten, one the origin no longer has left out and named; a page of one file, whose
- * listing refuses, without claude.ai's runtime, and a page whose listing can be read; a note when a page asks for
+ * listing refuses, without claude.ai's runtime, and a page whose listing can be read, each HTML file checked and copied
+ * without the runtime claude.ai serves it with; a note when a page asks for
  * capabilities), what is refused (a Claude doc, spreadsheet, whiteboard or dashboard, each with how to bring it over;
  * another kind; not shared publicly, a redirect elsewhere, another content origin, a size or sha256 the listing does
  * not give, the limits), and the import route's `{ url }` and `Artifact {action: "import"}` making an artifact of the
@@ -42,7 +43,7 @@ interface FakeArtifact {
   files: Record<string, Buffer>;
   /** Uploads at `/_blob/<id>`: their bytes and media type. */
   blobs?: Record<string, { bytes: Buffer; type: string }>;
-  /** `_files.json` lists each file's size and sha256 (as for a signed-in viewer), not paths alone. */
+  /** `_files.json` lists each file's size, sha256 and media type, not paths alone, as claude.ai lists a page's files. */
   detailed?: boolean;
   /** Changes `_files.json`'s answer. */
   listing?: (body: Record<string, unknown>) => Record<string, unknown>;
@@ -86,6 +87,17 @@ const send = (res: ServerResponse, status: number, type: string, body: string | 
 /** What claude.ai's content origin answers `_files.json` with for a page of one file (403). */
 const UNAVAILABLE = '<!doctype html><html lang="en"><meta charset=utf-8><title>Unavailable</title><p>Couldn’t load this artifact.</p><script>parent.postMessage({__frame_denied:true},"*")</script>';
 
+/**
+ * A file of a version as claude.ai serves it: an HTML file with its runtime right after `<head>`, or at its very start
+ * when it has none (its listing counts the file without it), anything else as it is.
+ */
+const withRuntime = (path: string, bytes: Buffer): Buffer => {
+  if (!/\.html?$/i.test(path)) return bytes;
+  const head = /<head\b[^>]*>/i.exec(bytes.toString('latin1'));
+  const at = head ? head.index + head[0].length : 0;
+  return Buffer.concat([bytes.subarray(0, at), Buffer.from(RUNTIME), bytes.subarray(at)]);
+};
+
 /** One artifact's content origin: `/_f/current/`, `/_f/<ver>/_files.json`, `/_f/<ver>/<path>`, `/_blob/<id>`. */
 async function contentOrigin(artifact: FakeArtifact): Promise<string> {
   const server = createServer((req, res) => {
@@ -98,8 +110,8 @@ async function contentOrigin(artifact: FakeArtifact): Promise<string> {
     if (url === `/_f/${artifact.version}/_files.json`) {
       if (artifact.document) return send(res, 403, 'text/html; charset=utf-8', UNAVAILABLE);
       const paths = Object.keys(artifact.files);
-      const files = artifact.detailed ? Object.fromEntries(paths.map((p) => [p, { size: artifact.files[p]!.byteLength, sha256: sha(artifact.files[p]!) }])) : paths;
-      let body: Record<string, unknown> = { ver: artifact.version, files, ...(artifact.detailed ? {} : { narrowed: true }) };
+      const files = artifact.detailed ? Object.fromEntries(paths.map((p) => [p, { sha256: sha(artifact.files[p]!), size: artifact.files[p]!.byteLength, contentType: 'text/plain' }])) : paths;
+      let body: Record<string, unknown> = { ver: artifact.version, files, narrowed: true };
       if (artifact.listing) body = artifact.listing(body);
       return send(res, 200, 'application/json', JSON.stringify(body));
     }
@@ -109,7 +121,7 @@ async function contentOrigin(artifact: FakeArtifact): Promise<string> {
       const path = url.slice(prefix.length).split('/').map(decodeURIComponent).join('/');
       if (path === artifact.redirectFile) return send(res, 302, 'text/plain', 'Found', { location: '/elsewhere' });
       const bytes = artifact.served?.[path] ?? artifact.files[path];
-      return bytes ? send(res, 200, 'application/octet-stream', bytes) : send(res, 403, 'text/plain', 'Forbidden');
+      return bytes ? send(res, 200, 'application/octet-stream', withRuntime(path, bytes)) : send(res, 403, 'text/plain', 'Forbidden');
     }
     const blob = /^\/_blob\/([^/]+)$/.exec(url)?.[1];
     const upload = blob ? artifact.blobs?.[decodeURIComponent(blob)] : undefined;
@@ -722,10 +734,13 @@ describe('a copy of a Claude page', () => {
     assert.equal(files.get('index.html')!.toString(), wrapped.toString().replace(RUNTIME, ''));
   });
 
-  test('only the first runtime block, and only one that opens inside <head>, is left out', () => {
+  test('only the first runtime block, and only one that opens inside <head> or opens the file, is left out', () => {
     const strip = (html: string): string => withoutClaudeRuntime(Buffer.from(html)).toString();
     assert.equal(strip(`<html><head data-x="1">${RUNTIME}<title>t</title></head><body>${RUNTIME}</body></html>`), `<html><head data-x="1"><title>t</title></head><body>${RUNTIME}</body></html>`);
+    assert.equal(strip(`${RUNTIME}<title>t</title>\n<p>${RUNTIME}</p>`), `<title>t</title>\n<p>${RUNTIME}</p>`, 'a file written without a <head>');
     for (const kept of [
+      `<title>t</title>${RUNTIME}<p>x</p>`,
+      ` ${RUNTIME}<title>t</title>`,
       `<html><head></head><body>${RUNTIME}</body></html>`,
       `<html>${RUNTIME}<head></head></html>`,
       '<html><head><!-- frame-runtime --><script>x</script></head></html>',
@@ -742,25 +757,39 @@ describe('a copy of a Claude page', () => {
     await assert.rejects(fetchClaudeCopy(await serve(page(ASKS, 'x', { documentType: 'application/json' }))), (error: any) => error.code === 'download_failed' && /answered application\/json, not a page/.test(error.message));
   });
 
-  test('an untyped artifact whose listing can be read: its files at the copy\'s top, the runtime block left out of index.html', async () => {
-    const a: FakeArtifact = {
-      id: `untypedPage${String(counter++).padStart(5, '0')}`,
-      version: '1-2',
-      files: {
-        'index.html': Buffer.from(`<!doctype html><html><head>${RUNTIME}<title>Board</title><script src="app.js"></script></head><body><img src="images/logo.svg"></body></html>`),
-        'app.js': Buffer.from('const store = await openArtifacts.use("db");\n'),
-        'images/logo.svg': SVG,
-      },
+  test('a page whose listing can be read, as claude.ai lists one: its files at the copy\'s top, each HTML file checked and copied without the runtime it is served with', async () => {
+    const files = {
+      'index.html': Buffer.from('<!doctype html><html><head><meta charset=utf8><title>Board</title></head><body><img src="images/logo.svg"><script src="app.js"></script></body></html>'),
+      'help/about.htm': Buffer.from('<html><head><title>About</title></head><body><p>About</p></body></html>'),
+      // A file written without a <head>: claude.ai puts its runtime at its very start.
+      'help/fragment.html': Buffer.from('<title>Fragment</title>\n<style>body{margin:0}</style>\n<p>Fragment</p>\n'),
+      'app.js': Buffer.from('const store = await openArtifacts.use("db");\n'),
+      'images/logo.svg': SVG,
     };
-    const copy = await fetchClaudeCopy(await serve(a));
-    assert.equal(copy.kind.type, 'page');
-    assert.equal(copy.title, 'Board');
-    const { top, files } = await filesOf(copy.archive);
-    assert.equal(top, 'board');
-    assert.deepEqual([...files.keys()].sort(), ['.artifact.json', 'app.js', 'images/logo.svg', 'index.html']);
-    assert.equal(files.get('index.html')!.toString(), a.files['index.html']!.toString().replace(RUNTIME, ''));
-    assert.deepEqual(files.get('app.js'), a.files['app.js']);
-    assert.deepEqual(copy.notes, [CLAUDE_PAGE_CAPABILITIES_NOTE], 'its script asks openArtifacts for a capability');
+    for (const detailed of [true, false]) {
+      const a: FakeArtifact = { id: `untypedPage${String(counter++).padStart(5, '0')}`, version: '1796773147-a6db', files, detailed };
+      const from = seen.length;
+      const copy = await fetchClaudeCopy(await serve(a));
+      assert.equal(copy.kind.type, 'page');
+      assert.equal(copy.title, 'Board');
+      assert.ok(seen.slice(from).includes(`/_f/${a.version}/index.html`), 'its index.html is read from the listing');
+      const got = await filesOf(copy.archive);
+      assert.equal(got.top, 'board');
+      assert.deepEqual([...got.files.keys()].sort(), ['.artifact.json', 'app.js', 'help/about.htm', 'help/fragment.html', 'images/logo.svg', 'index.html']);
+      // Each HTML file is the one the listing gives, byte for byte: the runtime it was served with is left out.
+      for (const [path, bytes] of Object.entries(files)) assert.deepEqual(got.files.get(path), bytes, `${path} (${detailed ? 'sizes and sha256' : 'paths'} listed)`);
+      assert.equal(copy.bytes, Object.values(files).reduce((sum, bytes) => sum + bytes.byteLength, 0));
+      assert.deepEqual(copy.notes, [CLAUDE_PAGE_CAPABILITIES_NOTE], 'its script asks openArtifacts for a capability');
+    }
+    // An HTML file that, without the runtime, is still not what the listing gives is refused.
+    const changed = Buffer.from(files['index.html'].toString().replace('Board', 'Bored'));
+    const longer: FakeArtifact = { id: `untypedPage${String(counter++).padStart(5, '0')}`, version: '1-2', files, detailed: true, served: { 'index.html': Buffer.concat([changed, Buffer.from(' ')]) } };
+    await assert.rejects(fetchClaudeCopy(await serve(longer)), (error: any) => error.code === 'checksum_mismatch' && /index\.html came with \d+ bytes, not the \d+ its listing gives/.test(error.message));
+    const same: FakeArtifact = { id: `untypedPage${String(counter++).padStart(5, '0')}`, version: '1-2', files, detailed: true, served: { 'index.html': changed } };
+    await assert.rejects(fetchClaudeCopy(await serve(same)), (error: any) => error.code === 'checksum_mismatch' && /sha256/.test(error.message));
+    // An HTML file is read whole, the runtime in it, up to what one file of a copy may be.
+    const big: FakeArtifact = { id: `untypedPage${String(counter++).padStart(5, '0')}`, version: '1-2', files, detailed: true, served: { 'index.html': Buffer.from(`<html><head></head><body>${'x'.repeat(4096)}</body></html>`) } };
+    await assert.rejects(fetchClaudeCopy(await serve(big), { limits: { fileBytes: 1024 } }), (error: any) => error.code === 'too_large');
   });
 });
 

@@ -3,8 +3,8 @@ import type { SheetController } from '../state/controller.ts';
 import type { Figure, FiguresOfNumbers, FiguresOfSelection } from '../state/figures-of-selection.ts';
 import type { SignsOfNumbers } from '../model/workbook.ts';
 import type { MenuOpenChange } from './sheet-tabs/add-sheet.tsx';
-import type { CaretTarget } from '../tables/own-filter-bar-view.tsx';
 import * as React from 'react';
+import { useLayerFocusContext } from './repeated-key-guards.tsx';
 import { ToolbarMenu } from './format-toolbar.tsx';
 import { MenuTriggerButton } from './menu-trigger.tsx';
 import { figureForSelectionLabel, selectionSummaryLabel, figureWithValueLabel } from '../i18n/grid-action-labels.ts';
@@ -37,41 +37,28 @@ export interface FiguresMenuProps {
   onShow: FigureInWords;
   onPicked: (figure: FigureName) => void;
   onMenuOpenChange: MenuOpenChange;
-  whatHasCaretAfter: () => CaretTarget;
 }
-export function FiguresMenu({
-  all,
-  onShow,
-  onPicked,
-  onMenuOpenChange,
-  whatHasCaretAfter,
-}: FiguresMenuProps) {
-  const [isOpen, setIsOpen] = React.useState(false);
-  const buttonRef = React.useRef<HTMLElement>(null);
-  const isOpenRef = React.useRef(false);
+export function FiguresMenu({ all, onShow, onPicked, onMenuOpenChange }: FiguresMenuProps) {
+  let [isOpen, setIsOpen] = React.useState(false);
+  let buttonRef = React.useRef<HTMLElement>(null);
+  let { giveAfterClose } = useLayerFocusContext();
+  let isOpenRef = React.useRef(false);
   React.useLayoutEffect(
     () => () => {
-      const wasOpen = isOpenRef.current;
+      let wasOpen = isOpenRef.current;
       if (wasOpen) onMenuOpenChange(false, null);
-      const { current: button } = buttonRef;
+      let { current: button } = buttonRef;
       if (!wasOpen && button !== button?.ownerDocument.activeElement) return;
-      queueMicrotask(() => {
-        const caretAfter = whatHasCaretAfter();
-        if (caretAfter !== false)
-          caretAfter.focus({
-            preventScroll: true,
-          });
-      });
+      queueMicrotask(giveAfterClose);
     },
-    [onMenuOpenChange, whatHasCaretAfter],
+    [onMenuOpenChange, giveAfterClose],
   );
-  return <ToolbarMenu isOpen={isOpen} button={<MenuTriggerButton ref={buttonRef} variant="ghost" aria-label={figureForSelectionLabel(onShow.words)} chevron="toolbar"><span className="tabular-nums">{onShow.words}</span></MenuTriggerButton>} tooltip={null} onOpenChange={(open: boolean, event: Event | null) => {
+  return <ToolbarMenu isOpen={isOpen} button={<MenuTriggerButton ref={buttonRef} variant="ghost" aria-label={figureForSelectionLabel(onShow.words)} chevron="toolbar"><span className="tabular-nums">{onShow.words}</span></MenuTriggerButton>} tooltip={null} onOpenChange={(open, event) => {
       isOpenRef.current = open;
       setIsOpen(open);
       onMenuOpenChange(open, event);
-    }} whatHasCaretAfter={whatHasCaretAfter} toolbar={buttonRef} side="top"><Menu.Group aria-label={selectionSummaryLabel()}>{all.map(
-        ({ figure, words }) =>
-          <Menu.Item key={figure} checkedRole="radio" checked={figure === onShow.figure} onClick={() => onPicked(figure)}><span className="tabular-nums">{words}</span></Menu.Item>,
+    }} toolbar={buttonRef} side="top"><Menu.Group aria-label={selectionSummaryLabel()}>{all.map(({ figure, words }) =>
+        <Menu.Item key={figure} checkedRole="radio" checked={figure === onShow.figure} onClick={() => onPicked(figure)}><span className="tabular-nums">{words}</span></Menu.Item>,
       )}</Menu.Group></ToolbarMenu>;
 }
 export function useHasRoomForFigures(inPageRef: React.RefObject<HTMLElement | null>) {
@@ -103,7 +90,7 @@ export function FiguresOfSelectionDue({ store }: FiguresOfSelectionDueProps) {
   );
   return null;
 }
-export interface SelectionFiguresProps extends Pick<FiguresMenuProps, 'onMenuOpenChange' | 'whatHasCaretAfter'> {
+export interface SelectionFiguresProps extends Pick<FiguresMenuProps, 'onMenuOpenChange'> {
   kept: FiguresKept;
   signsOfNumbers: SignsOfNumbers;
   store: FiguresOfSelectionDueProps['store'];

@@ -1,6 +1,7 @@
 import type { AgentStatus, SheetCapability } from '@openartifactsai/runtime/capabilities';
 import type { SheetFrame, SheetSendResponse } from '@openartifactsai/runtime/sheet-api';
 import type { CallOfAConnectedTable } from '../model/workbook.ts';
+import type { RefreshAskedBy } from './connected-table-refresh.ts';
 
 /**
  * Why a connected table was not refreshed, as its bar tells it. The host
@@ -44,8 +45,8 @@ export interface TableRefreshAsked {
   call: CallOfAConnectedTable;
   callDigest: string;
   viewerId: string | null;
-  /** The person confirmed the call just now. */
-  isConfirmedNow: boolean;
+  /** Who asked: the person's Run press confirms the call just now; one the agent asked for is always confirmed first. */
+  askedBy: RefreshAskedBy;
 }
 export interface TableRefreshes {
   refresh: (asked: TableRefreshAsked) => Promise<TableRefreshAnswer>;
@@ -167,12 +168,12 @@ export function createTableRefreshes({
     });
   }
   async function refresh(asked: TableRefreshAsked): Promise<TableRefreshAnswer> {
-    let { sheetId, callDigest, isConfirmedNow } = asked,
+    let { sheetId, callDigest, askedBy } = asked,
       server = sheet();
     if (server === null) return refreshRefusal('notServed');
-    if (isConfirmedNow) rememberCallConfirmed(asked, findStorage);
+    if (askedBy === 'pressOfRun') rememberCallConfirmed(asked, findStorage);
     // Whether the tools only read cannot be told here, so the call is confirmed as one that may change things.
-    else if (!isCallConfirmed(asked, findStorage)) return { kind: 'toBeConfirmed', isMarkedReadOnly: false };
+    else if (askedBy === 'agent' || !isCallConfirmed(asked, findStorage)) return { kind: 'toBeConfirmed', isMarkedReadOnly: false };
     let rows = waitForRows(sheetId, callDigest),
       answer: SheetSendResponse | null = await server.send({ kind: 'refreshConnectedTable', sheetId, callDigest }).catch(() => null);
     if (answer?.kind !== 'refreshAsked') waiting.get(sheetId)?.settle(answer?.kind === 'refused' ? refusalOfSend(answer.refusal) : refreshRefusal('notJustNow'));

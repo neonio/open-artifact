@@ -315,7 +315,7 @@ import type { FrameBoot } from '../wire.ts';
     boxes?: [string, number, number][];
     /** Scrolled elements without one, above the fragment's target: how many steps up, its tag, top, left. */
     above?: [number, string, number, number][];
-    focus?: { id: string; control?: ControlMark; value?: string; sel?: [number, number] };
+    focus?: { id: string; control?: ControlMark; value?: string; draftBase?: number; inactive?: true; sel?: [number, number] };
   }
   /** A focused control described by what the person sees of it, for an id the page generates anew on each load. */
   interface ControlMark {
@@ -353,6 +353,12 @@ import type { FrameBoot } from '../wire.ts';
     el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
   const isTextField = (el: unknown): el is HTMLInputElement | HTMLTextAreaElement =>
     el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.test(el.type));
+
+  // Keep a person's draft across edits, without treating a value the old page supplied as a draft.
+  const edited = new WeakSet<Element>();
+  const draftBase = (el: HTMLInputElement | HTMLTextAreaElement): number => hash(JSON.stringify([el.type, el.name, el.defaultValue]));
+  // A draft restored in the background won't be the active element if another file change arrives.
+  let backgroundDraft: HTMLInputElement | HTMLTextAreaElement | null = null;
 
   const SECRET_WORD = /^(?:pass(?:word|wd|code|phrase)?|pwd|secret|token|apikey|cv[vc]|ssn|iban|pin|(?:card|cc|account|acct|routing)(?:number|num|no))\d*$/;
   const SECRET_PAIR = /^(?:api key|(?:card|cc|account|acct|routing) (?:number|num|no))\d*$/;
@@ -464,9 +470,11 @@ import type { FrameBoot } from '../wire.ts';
       if ((top || left) && (!up.id || up === document.body) && !isWindowScroller(up) && scrolls(up, top, left)) above.push([steps, up.localName, top, left]);
     }
     if (above.length) state.above = above;
-    const active = document.hasFocus() ? document.activeElement : null;
-    if (active instanceof HTMLElement && active.id && active !== document.body && !isSecret(active)) {
+    const focused = document.hasFocus();
+    const active = !focused && document.activeElement === document.body && backgroundDraft?.isConnected ? backgroundDraft : document.activeElement;
+    if (active instanceof HTMLElement && active.id && active !== document.body && (focused || edited.has(active)) && !isSecret(active)) {
       const focus: NonNullable<ReloadState['focus']> = { id: active.id };
+      if (!focused) focus.inactive = true;
       if (MADE_UP_ID.test(active.id)) {
         try {
           focus.control = markOf(active);
@@ -474,7 +482,10 @@ import type { FrameBoot } from '../wire.ts';
           // described without it: focus only by id
         }
       }
-      if (isTextField(active) && active.value.length <= MAX_FIELD) focus.value = active.value;
+      if (isTextField(active) && active.value.length <= MAX_FIELD) {
+        focus.value = active.value;
+        if (edited.has(active)) focus.draftBase = draftBase(active);
+      }
       try {
         const field = active as HTMLInputElement;
         if (typeof field.selectionStart === 'number' && typeof field.selectionEnd === 'number') focus.sel = [field.selectionStart, field.selectionEnd];
@@ -537,12 +548,19 @@ import type { FrameBoot } from '../wire.ts';
 
   function restoreFocus(state: ReloadState): void {
     const active = document.activeElement;
-    if (!document.hasFocus() || (active && active !== document.body)) return;
     const el = focusTargetOf(state);
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    const sel = state.focus?.sel;
-    if (sel && isTextField(el) && (state.focus?.value === undefined || el.value === state.focus.value)) {
+    if (!el || !state.focus || (active && active !== document.body && active !== el)) return;
+    const { value, draftBase: base, sel, inactive } = state.focus;
+    if (!inactive && document.hasFocus() && active !== el) el.focus({ preventScroll: true });
+    if (!isTextField(el) || isSecret(el)) return;
+    // The new page wins if it changed the field's default, or set a value itself. Restore before replaying
+    // later keystrokes so they continue at the saved selection in the draft.
+    if (typeof value === 'string' && base !== undefined && !el.readOnly && !el.disabled && asMarkupHasIt(el) && draftBase(el) === base) {
+      el.value = value;
+      edited.add(el);
+      if (!document.hasFocus()) backgroundDraft = el;
+    }
+    if (sel && (value === undefined || el.value === value)) {
       try {
         el.setSelectionRange(sel[0], sel[1]);
       } catch {
@@ -611,7 +629,7 @@ import type { FrameBoot } from '../wire.ts';
       return;
     }
     if (event.defaultPrevented || stopped.has(target) || !(typed || input.key === 'Backspace' || input.key === 'Delete')) return;
-    if (document.activeElement !== target) target.focus({ preventScroll: true });
+    if (document.hasFocus() && document.activeElement !== target) target.focus({ preventScroll: true });
     let from = target.selectionStart ?? target.value.length;
     let to = target.selectionEnd ?? target.value.length;
     if (!typed && from === to) {
@@ -715,11 +733,19 @@ import type { FrameBoot } from '../wire.ts';
   });
 
   if (!nested) {
+    addEventListener('input', (ev) => {
+      if ((ev.isTrusted || replayed.has(ev)) && isTextField(ev.target)) edited.add(ev.target);
+    }, true);
     const state = takeReload();
     if (state) {
       // The person acting on the new page first takes over: nothing is put back after that.
       let personActed = false;
-      for (const type of ['keydown', 'pointerdown']) addEventListener(type, (ev) => (personActed ||= ev.isTrusted), { capture: true, passive: true });
+      for (const type of ['keydown', 'pointerdown']) addEventListener(type, (ev) => {
+        if (ev.isTrusted) {
+          personActed = true;
+          backgroundDraft = null;
+        }
+      }, { capture: true, passive: true });
       const done = new WeakSet<Element>();
       void parsed.then(() => {
         let frames = 0;
@@ -731,8 +757,9 @@ import type { FrameBoot } from '../wire.ts';
         };
         step();
       });
-      void loaded.then(() =>
-        nextFrame(() => {
+      // Hidden tabs may not get an animation frame until the person comes back.
+      void loaded.then(() => {
+        const restore = (): void => {
           if (personActed) {
             unstore(INPUT_KEY);
             return;
@@ -749,19 +776,77 @@ import type { FrameBoot } from '../wire.ts';
               // one input that cannot play does not stop the rest
             }
           }
-        }),
-      );
+        };
+        if (document.hidden) restore();
+        else nextFrame(restore);
+      });
     }
+  }
+
+  // ---- the page's fragment, mirrored on the shell's address ------------------------------------------------------------
+
+  /**
+   * The artifact's first page names the view it shows in its fragment (`#costs-emea`): it tells the shell each time that
+   * changes, so the address there (and a link copied from it) opens the same view, and it goes to the view the shell
+   * asks for (`__frame_anchor_goto`) when the address changes there.
+   */
+  const ANCHOR = /^[A-Za-z0-9._~-]{1,128}$/;
+  if (!nested && pagePath === '') {
+    const anchorNow = (): string => {
+      const fragment = location.hash.slice(1);
+      return ANCHOR.test(fragment) ? fragment : '';
+    };
+    let reported: string | undefined;
+    const reportAnchor = (): void => {
+      const fragment = anchorNow();
+      const element = fragment !== '' && document.getElementById(fragment) !== null;
+      const said = `${fragment} ${element}`;
+      if (said === reported) return;
+      reported = said;
+      post({ __frame_anchor: true, fragment, ...(element ? { element: true } : {}) });
+    };
+    addEventListener('hashchange', reportAnchor);
+    addEventListener('popstate', reportAnchor);
+    void parsed.then(reportAnchor);
+    // A page that routes with replaceState or pushState changes its fragment without a hashchange.
+    for (const method of ['pushState', 'replaceState'] as const) {
+      try {
+        const original = History.prototype[method];
+        history[method] = function (this: History, ...args: Parameters<History['pushState']>): void {
+          try {
+            original.apply(this, args);
+          } finally {
+            reportAnchor();
+          }
+        };
+      } catch {
+        // a page that froze history
+      }
+    }
+    fromShell.set('__frame_anchor_goto', (m) => {
+      const goto = isRecord(m.__frame_anchor_goto) ? m.__frame_anchor_goto : null;
+      const fragment = typeof goto?.fragment === 'string' && ANCHOR.test(goto.fragment) ? goto.fragment : null;
+      reported = undefined;
+      if (fragment !== null && fragment !== anchorNow()) {
+        try {
+          location.replace(new URL(`#${fragment}`, location.href).href);
+        } catch {
+          // an address this page cannot take
+        }
+      }
+      reportAnchor();
+    });
   }
 
   // ---- links, forms and files ----------------------------------------------------------------------------------------
 
   /** The artifact's pages are served under `/_f/<version>/`. */
   const VERSIONED = /^\/_f\/[^/]{1,128}\//;
-  const pageRoot = ((): URL | null => {
+  /** Read each time: a page that takes a change of its files in place (`hot.accept`) moves to the new version. */
+  const pageRoot = (): URL | null => {
     const m = VERSIONED.exec(location.pathname);
     return m ? new URL(m[0], location.origin) : null;
-  })();
+  };
   const isChromium = ((): boolean => {
     try {
       const brands = (navigator as Navigator & { userAgentData?: { brands?: { brand: string }[] } }).userAgentData?.brands;
@@ -877,9 +962,10 @@ import type { FrameBoot } from '../wire.ts';
 
   /** Opens another page of the artifact in this frame; what cannot open here is told to the shell. */
   function openInArtifact(url: URL): void {
-    if (!pageRoot) return;
+    const root = pageRoot();
+    if (!root) return;
     const fromRoot = !url.pathname.startsWith('/_');
-    const to = fromRoot ? new URL(`.${url.pathname}${url.search}${url.hash}`, pageRoot) : url;
+    const to = fromRoot ? new URL(`.${url.pathname}${url.search}${url.hash}`, root) : url;
     const toPath = to.pathname.replace(VERSIONED, '').replace(/(^|\/)index\.html$/, '$1');
     const samePage = to.search === '' && VERSIONED.test(to.pathname) && toPath === pagePath;
     if (samePage && (fromRoot || to.hash !== '')) location.assign(new URL(to.hash || '#', location.href).href);
@@ -904,7 +990,7 @@ import type { FrameBoot } from '../wire.ts';
    * artifact, and a link that would open a new tab opens its page here.
    */
   function onArtifactLink(ev: MouseEvent): void {
-    if (prevented(ev) || !pageRoot || nested) return;
+    if (prevented(ev) || !pageRoot() || nested) return;
     const el = linkOf(ev);
     const href = el && hrefOf(el)?.trim();
     if (!el || !href) return;

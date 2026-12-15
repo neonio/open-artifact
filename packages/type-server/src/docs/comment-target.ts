@@ -205,12 +205,12 @@ function suggestionTarget(doc: DocState, tab: string, id: string): CommentTarget
     const text = lines.join('\n').trim() || 'A suggestion';
     return {
       tab,
-      anchor: JSON.stringify({ tab, range: [a.block.inline![a.index]!.id, b.block.inline![b.index]!.id] }),
+      anchor: JSON.stringify({ tab, range: [a.block.inline![a.index]!.id, b.block.inline![b.index]!.id], talk: { suggestion: id } }),
       label: quoteLabel(text),
       detail: `On a suggestion to ${kind} “${text.slice(0, DETAIL_MAX)}”`,
       location: { tab, block: a.block.id, suggestion: id },
     };
   }
   const block = firstBlock!;
-  return { tab, anchor: JSON.stringify({ tab, block: block.id }), label: 'A suggested block', detail: `On a suggestion to ${kind} a block`, location: { tab, block: block.id, suggestion: id } };
+  return { tab, anchor: JSON.stringify({ tab, block: block.id, talk: { suggestion: id } }), label: 'A suggested block', detail: `On a suggestion to ${kind} a block`, location: { tab, block: block.id, suggestion: id } };
 }

@@ -23,6 +23,7 @@ type AgentRequest =
  * 2. An artifact an agent's session made and owns, opened in the app and edited there, still has that owner.
  * 3. An agent writes to a Docs artifact open in the app, through the agent's own path (the `Artifact` tool's `call`
  *    of the type's `update`): the tab shows the new words without being loaded again.
+ * 4. Two open Docs tabs show their own words, even when each editor runs in a separate process.
  *
  * Throwaway profile, free port that is not 4800; the agent app is closed before the daemon is stopped by the pid its
  * own daemon.json names.
@@ -196,5 +197,17 @@ describe('acceptance: the app beside an agent app', () => {
     assert.equal(await view.evaluate('window.__marker'), 'same page', 'the Shell was loaded again');
     assert.equal(await view.inFrame(inDocs, 'window.__frameMarker'), 'same frame', 'the editor was loaded again');
     assert.equal(app.lines.filter((l) => l.includes(`tab ${made.id}: loaded`)).length, loads, 'the tab was loaded again');
+  });
+
+  it('4. two open Docs tabs each show their own words', T, async () => {
+    const openDoc = async (title: string, words: string) => {
+      const { id } = await agentDoc(title, words);
+      assert.equal((await app.open(id)).ok, true);
+      return app.view(id);
+    };
+    const first = await openDoc('First tab', 'A red kite.');
+    const second = await openDoc('Second tab', 'A blue boat.');
+    assert.ok(await until(async () => (await docText(second))?.includes('A blue boat.'), 30_000));
+    assert.ok(await until(async () => (await docText(first))?.includes('A red kite.'), 30_000));
   });
 });

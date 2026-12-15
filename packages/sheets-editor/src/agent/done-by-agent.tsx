@@ -1,17 +1,19 @@
-import { Surface } from '../kit/surface.tsx';
 import { useReducedMotion } from '../kit/platform.ts';
+import { BarSurface } from '../format/conditional/ask-agent-about-rule.tsx';
 import { useUiWindow } from '../kit/theme.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
 import { pointInZoomedElement } from '../grid/zoom.ts';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
 import { Fragment } from 'react/jsx-runtime';
 import { RidingRowsDrawing, boxInBody } from '../grid/grid-drawing.tsx';
 import { cornerStyleOnTables } from './agent-at-work.tsx';
 import { agentUpdatedCellsText } from '../i18n/agent-turn-labels.ts';
 import { MODIFIER_KEYS } from '../state/escape.ts';
 import { CELLS_AREA_SELECTOR } from '../ui/leave-cells-hint.tsx';
-import { PRESS_READY_DELAY_MS } from '../ui/list-under-cell.tsx';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
+import { Icon } from '../kit/icon.tsx';
+import { GRIP_LINES_ICON } from '../editor/formula-bar-remount.ts';
 import type { GridView } from '../grid/grid-view.ts';
 import type { GridPoint } from '../grid/geometry.ts';
 import type { ColumnGripOfTable } from '../selection/move-table-columns.ts';
@@ -56,7 +58,6 @@ interface PersonAct extends Pick<Event, 'type'> {
 export type UndoOfferOnCard = Pick<UndoOfferShown, 'key' | 'title' | 'undoLabel'>;
 interface UndoAgentTurnSurfaceProps {
   ref?: React.Ref<HTMLDivElement>;
-  isHiddenFromReaders: boolean;
   offer: UndoOfferOnCard;
   isLeaving: boolean;
   isBeingTaken: boolean;
@@ -133,6 +134,7 @@ export function useColumnGripCalled({ drawn, gridRef, zoom }: ColumnGripCalledAr
 }
 export function ColumnGrips({ grid, calledFor }: ColumnGripsProps) {
   let { headingsOfColumns, body } = grid;
+  let isPolishOn = React.useContext(InFormatMenuContext);
   return <>{headingsOfColumns.map((heading) => {
       let isCalled = heading.key === calledFor;
       let { left, top } = gripPlaceOfHeading(heading);
@@ -143,12 +145,12 @@ export function ColumnGrips({ grid, calledFor }: ColumnGripsProps) {
         width: heading.width,
         height: to - from,
       };
-      return (<React.Fragment key={heading.key}><div aria-hidden className="sheet-grip-of-column" data-is-called={isCalled ? '' : undefined} {...(isCalled && {
+      return (<React.Fragment key={heading.key}><div aria-hidden className="sheet-grip-of-column" data-is-called={isCalled ? '' : undefined} data-has-lines={isPolishOn || undefined} {...(isCalled && {
                 [GRIP_OF_HEADING_ATTRIBUTE]: heading.key,
               })} style={{
                 left: body.left + left,
                 top: body.top + top,
-              }} /><div aria-hidden className="sheet-extent-of-column" style={{
+              }}>{isPolishOn && DONE_BY_AGENT_ARROW_ICON}</div><div aria-hidden className="sheet-extent-of-column" style={{
                 ...boxInBody(extentBox, body),
                 ...cornerStyleOnTables(extentBox, grid),
               }} /></React.Fragment>);
@@ -201,6 +203,7 @@ export function ColumnsRiding({
 }: ColumnsRidingProps) {
   useColumnsMovedAnimation(columnsRiding, gridRef);
   let lingeringRiding = useLingeringValue(columnsRiding);
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let copyRef = React.useRef<HTMLDivElement | null>(null);
   let pointerXRef = React.useRef<number | null>(null);
   let bodyLeft = body.left;
@@ -217,8 +220,7 @@ export function ColumnsRiding({
     copy.style.translate = `${left - columnsRiding.room.left}px 0`;
   }, [bodyLeft, columnsRiding]);
   React.useLayoutEffect(placeCopy, [placeCopy]);
-  let placeCopyRef = React.useRef(placeCopy);
-  React.useLayoutEffect(() => void (placeCopyRef.current = placeCopy), [placeCopy]);
+  let placeCopyRef = React.useEffectEvent(placeCopy);
   let ridingKey = columnsRiding?.key ?? null;
   React.useEffect(() => {
     let grid = gridRef.current;
@@ -227,7 +229,7 @@ export function ColumnsRiding({
     pointerXRef.current = null;
     let onPointerMove = (event: PointerEvent) => {
       pointerXRef.current = pointInZoomedElement(grid, zoom, event).x;
-      placeCopyRef.current();
+      placeCopyRef();
     };
     view.addEventListener('pointermove', onPointerMove, true);
     return () => view.removeEventListener('pointermove', onPointerMove, true);
@@ -261,15 +263,15 @@ export function ColumnsRiding({
                 left: -bodyBox.left,
                 top: -bodyBox.top,
                 width: bodyBox.left + room.width,
-              }}><RidingRowsDrawing rows={rows} borderLines={borderLines} body={bodyBox} density={density} /></div></div><div className="sheet-grip-of-column" data-is-called="" data-is-held="" style={{
+              }}><RidingRowsDrawing rows={rows} borderLines={borderLines} body={bodyBox} density={density} /></div></div><div className="sheet-grip-of-column" data-is-called="" data-is-held="" data-has-lines={isPolishOn || undefined} style={{
               left: room.width / 2 - COLUMN_GRIP_WIDTH / 2,
               top: -COLUMN_GRIP_HEIGHT / 2,
-            }} /></div></div>;
+            }}>{isPolishOn && DONE_BY_AGENT_ARROW_ICON}</div></div></div>;
 }
 export function DoneByAgentCard({ done }: DoneByAgentCardProps) {
   let lingeringDone = useLingeringValue(done);
   if (lingeringDone === null) return null;
-  return <Surface aria-hidden elevation="panel" className="sheet-done-by-agent" data-is-leaving={lingeringDone.isLeaving || undefined}><span className="text-secondary">{agentUpdatedCellsText(lingeringDone.shown)}</span></Surface>;
+  return <BarSurface aria-hidden elevation="panel" className="sheet-done-by-agent" data-bar-over="" data-is-leaving={lingeringDone.isLeaving || undefined}><span className="text-secondary">{agentUpdatedCellsText(lingeringDone.shown)}</span></BarSurface>;
 }
 export function watchPersonActs(doc: Document, onAct: (isActing: boolean, isKeyInCells: boolean) => void): () => void {
   let lastPointerAt: string | null = null;
@@ -302,17 +304,6 @@ export function watchPersonActs(doc: Document, onAct: (isActing: boolean, isKeyI
     doc.defaultView?.removeEventListener('blur', onGone);
   };
 }
-export function takePressesAfterDelay(element: Element, view: Window): () => void {
-  element.removeAttribute('data-takes-presses');
-  let timer: number | undefined;
-  let frame = view.requestAnimationFrame(() => {
-    timer = view.setTimeout(() => element.setAttribute('data-takes-presses', ''), PRESS_READY_DELAY_MS);
-  });
-  return () => {
-    view.cancelAnimationFrame(frame);
-    view.clearTimeout(timer);
-  };
-}
 export function UndoAgentTurnCard({ offer, ...cardProps }: UndoAgentTurnCardProps) {
   let lingeringOffer = useLingeringValue(offer);
   if (lingeringOffer === null) return null;
@@ -320,7 +311,6 @@ export function UndoAgentTurnCard({ offer, ...cardProps }: UndoAgentTurnCardProp
 }
 export function UndoAgentTurnSurface({
   ref,
-  isHiddenFromReaders,
   offer,
   isLeaving,
   isBeingTaken,
@@ -358,16 +348,18 @@ export function UndoAgentTurnSurface({
     if (isLeaving) tellIfCaretGone();
     return tellIfCaretGone;
   }, [isLeaving]);
-  return <Surface ref={ref} elevation="panel" className="sheet-done-by-agent" aria-hidden={isHiddenFromReaders || void 0} data-has-undo data-is-leaving={isLeaving || undefined} onKeyDown={onKeyDown} onPointerEnter={() => setIsPointerIn(true)} onPointerLeave={() => {
+  return <BarSurface ref={ref} elevation="panel" className="sheet-done-by-agent" data-bar-over="" data-has-undo data-is-leaving={isLeaving || undefined} onKeyDown={onKeyDown} onPointerEnter={() => setIsPointerIn(true)} onPointerLeave={() => {
       setIsPointerIn(false);
       onLeftAlone();
     }} onFocus={() => setIsFocusIn(true)} onBlur={() => {
       setIsFocusIn(false);
       onLeftAlone();
-    }}><div className="contents" inert={isLeaving}><span id={titleId} className="text-secondary">{title}</span><Button ref={undoButtonRef} variant="ghost" size="sm" aria-label={undoLabel} aria-describedby={titleId} busy={isBeingTaken} onClick={({ currentTarget }) => {
-            if (currentTarget.closest('[data-takes-presses]') !== null) onTaken();
-          }}>{sheetMessages.undo()}</Button></div></Surface>;
+    }}><div className="contents" inert={isLeaving}><span id={titleId} className="text-secondary">{title}</span><Button ref={undoButtonRef} variant="ghost" size="sm" aria-label={undoLabel} aria-describedby={titleId} busy={isBeingTaken} onClick={onTaken}>{sheetMessages.undo()}</Button></div></BarSurface>;
 }
+
+export let DONE_BY_AGENT_ARROW_ICON = <Icon customIcon={GRIP_LINES_ICON} size="sm" rotate={90} style={{
+    fontSize: 16,
+  }} />;
 export const CARD_LINGER_MS = 200;
 export const lingeringShown = <Value,>(lingered: Value | null, current: Value | null): Lingering<Value> | null =>
   current !== null

@@ -1,3 +1,4 @@
+import { uiFormat } from '../i18n/locale.ts';
 import type { DashboardContent, Dataset, DatasetRun, FailureStatus, Parameters, ToolCall } from '@openartifactsai/data-core';
 import {
   MAX_ERROR_MESSAGE_CHARACTERS,
@@ -75,7 +76,7 @@ export function escapedJsonByteSize(value: unknown): number {
 
 /** The first `max` names, then "and N more". */
 export function limitReportedNames(names: readonly string[], max: number): string[] {
-  return names.length <= max ? [...names] : [...names.slice(0, max), `and ${String(names.length - max)} more`];
+  return names.length <= max ? [...names] : [...names.slice(0, max), uiFormat`and ${String(names.length - max)} more`];
 }
 
 /** At most 100 runs, failures first in the count (the order is kept). */

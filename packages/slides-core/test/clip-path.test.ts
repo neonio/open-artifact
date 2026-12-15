@@ -12,7 +12,7 @@ describe('polygon clip paths', () => {
 
   for (const [name, polygon] of Object.entries(shapes)) {
     it(`round-trips a ${name} on panels and pictures`, () => {
-      const source = `<section id="shape"><div style="clip-path:${polygon}"></div><img style="clip-path:${polygon}"></section>`;
+      const source = `<section id="shape"><div style="clip-path:${polygon}"></div><img alt="" style="clip-path:${polygon}"></section>`;
       const first = compileSlide(source, { id: 'shape', lints: false });
       assert.deepEqual(first.diagnostics, []);
       assert.deepEqual(first.slide.children.map((node) => node.style['clip-path']), [polygon, polygon]);

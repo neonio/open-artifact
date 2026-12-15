@@ -2,6 +2,9 @@ import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { PagePoint } from '../comments/page-comments.ts';
 import type { ErrorExplained, PageState } from './initial-state.ts';
 import type { LinkCardAsked } from './event-reducer.ts';
+import type { PageTransition } from './transitions.ts';
+import type { FieldStep } from '../keys/key-acts.ts';
+import type { CellFoundBy } from '../grid/geometry.ts';
 import { readCellLink } from '../links/cell-links.ts';
 import { cellWithFormulaShown } from '../grid/formulas-shown.ts';
 import {
@@ -24,6 +27,8 @@ import { isModalOpen } from '../ui/find.ts';
 import { cardBeingShown } from './list-cards.ts';
 import type { ReadsWithTextMeasurer } from './controller.ts';
 import { firstEditableFormulaCell, isConnectedFormulaCell } from '../editor/connected-formula-edit.ts';
+import { chooseOfferInDropdown, optionsOfActiveCell, closeDropdownList } from '../chips/dropdowns.ts';
+import { removePersonFromCell, peopleChipsOfListCell } from '../chips/people-list.ts';
 export function cellLinkShown({ areFormulasShown }: Pick<PageState, 'areFormulasShown'>, reads: WorkbookReads, cellId: CellId) {
   let [cell, format] = [reads.cellOf(cellId), reads.formatOf(cellId)];
   return readCellLink(areFormulasShown ? cellWithFormulaShown(cell, format) : cell, format);
@@ -317,6 +322,73 @@ export function errorOfCellForExplanation(reads: WorkbookReads, cell: CellId): E
   let explained = explainCellError(reads, firstEditableFormulaCell(reads, cell));
   return explained?.tell?.cause === 'readIfEnteredAgain' && isConnectedFormulaCell(reads, cell) ? { ...explained, tell: null } : explained;
 }
+
+/** The chip of the active cell's field the caret went to, while that chip is still in the cell. */
+export function chipGoneToInCell(state: PageState, reads: WorkbookReads): string | null {
+  let chipGoneTo = (state.peopleList ?? state.dropdown)?.chipGoneTo ?? null;
+  return chipGoneTo !== null && chipIdsOfCell(state, reads)?.includes(chipGoneTo) === !0 ? chipGoneTo : null;
+}
+
+/** Where a key steps the caret among the chips of the field: to another chip (null for the caret after them all), or out of the cell sideways. */
+export function chipStepByKey(state: PageState, reads: WorkbookReads, step: FieldStep): { columnDelta: number } | { chip: string | null } {
+  let chips = chipIdsOfCell(state, reads) ?? [],
+    chipGoneTo = chipGoneToInCell(state, reads),
+    at = chipGoneTo === null ? chips.length : chips.indexOf(chipGoneTo);
+  if (step === 'after' && at === chips.length)
+    return {
+      columnDelta: 1,
+    };
+  if (step === 'before' && at === 0)
+    return {
+      columnDelta: -1,
+    };
+  let stepTo = {
+    before: at - 1,
+    after: at + 1,
+    first: 0,
+    caret: chips.length,
+  }[step];
+  return {
+    chip: chips[stepTo] ?? null,
+  };
+}
+
+/** The open list with the caret gone to a chip of its field, or back to the end with null. */
+export function withChipGoneTo(state: PageState, chipGoneTo: string | null): PageState {
+  let { peopleList, dropdown } = state;
+  if (peopleList !== null)
+    return {
+      ...state,
+      peopleList: {
+        ...peopleList,
+        chipGoneTo,
+        wentTo: null,
+      },
+    };
+  if (dropdown === null) return state;
+  return {
+    ...state,
+    dropdown: {
+      ...dropdown,
+      chipGoneTo,
+      highlighted: null,
+    },
+  };
+}
+
+/** Takes a chip out of the active cell's field: the one given, else the one the caret went to, else the last; the caret goes on to a chip beside it. */
+export function removeChipGoneTo(state: PageState, reads: WorkbookReads, chipId: string | null, foundBy: CellFoundBy): PageTransition {
+  let chips = chipIdsOfCell(state, reads) ?? [],
+    chipGoneTo = chipGoneToInCell(state, reads),
+    removed = chipId ?? chipGoneTo,
+    at = removed === null ? chips.length - 1 : chips.indexOf(removed),
+    goesOnTo = (chipId === null && chipGoneTo !== null ? (chips[at - 1] ?? chips[at + 1]) : void 0) ?? null;
+  return (state.peopleList === null ? chooseOfferInDropdown : removePersonFromCell)(state, reads, {
+    at,
+    goesOnTo,
+    foundBy,
+  });
+}
 export const NOTHING_EXPLAINED_UNDER_CELL: ExplainedUnderCell = {
   pointedAt: null,
   isHiddenForSelection: false,
@@ -376,6 +448,17 @@ export const withoutMarkedLink = (state: PageState): PageState =>
           areKeysNewOnCard: false,
         },
       };
+
+/** The ids of the chips in the active cell's field: its people, or the options it holds several of; null when it has no such field. */
+export const chipIdsOfCell = (state: PageState, reads: WorkbookReads): string[] | null =>
+  peopleChipsOfListCell(state, reads)?.map(({ userId }) => userId) ??
+  optionsOfActiveCell(state, reads)?.map(({ optionId }) => optionId) ??
+  null;
+
+export const closeChipLists = (state: PageState): PageState => ({
+  ...closeDropdownList(state),
+  peopleList: null,
+});
 export const keepIfSameJson = <T,>(next: T, before: T): T =>
   JSON.stringify(next) === JSON.stringify(before) ? before : next;
 /** A link of a cell's text under the pointer, where it is drawn and how the cells were scrolled then. */

@@ -5,6 +5,13 @@
 //! whose labels the values already there are matched with (as the cells show them, capitals aside); what matches
 //! none is cleared. A dropdown no cell is given any more is taken away, and the cells that held its options keep
 //! their labels as text.
+//!
+//! A dropdown may allow a cell several of its options (`allowsSeveral`): such a cell holds them
+//! (`dropdownOptions`, two or more, at most 40) and reads as their labels joined by `, `, so their labels hold no
+//! comma (`dropdownOptionHoldsComma`). Options are added to a cell and taken from it one by one (`addOptionToCell`,
+//! `removeOptionFromCell`); a cell left with one holds it alone, with none it is emptied. Allowing several cuts each
+//! label with commas into the options it names (new ones for pieces no other option is labelled as); no longer
+//! allowing it leaves each cell the first of its options.
 
 use hashbrown::{HashMap, HashSet};
 
@@ -20,7 +27,8 @@ use crate::workbook::grid::CellForm;
 use crate::workbook::formats::{sorted_runs, Leaf};
 use crate::workbook::layout::{merged_boxes, written, CellIds};
 use crate::workbook::load::{CellToSet, CellsToFormat, Op};
-use crate::workbook::objects::{Color, DropdownOption, DropdownToSet};
+use crate::typing::option_ids;
+use crate::workbook::objects::{options_named, Color, DropdownOption, DropdownToSet, PickedOption, MOST_OPTIONS_IN_A_CELL};
 use crate::workbook::{Cell, Input, Sheet, Workbook};
 
 /// Cells of a sheet in some rows, from one column to another.
@@ -144,14 +152,12 @@ pub(crate) fn lines(sheet: &Sheet, (row, column): (usize, usize)) -> (LineId, Li
     (sheet.rows.line(row).expect("a live position"), sheet.columns.line(column).expect("a live position"))
 }
 
-/// The sheet's cells not deleted that hold one of these options, by row and then column.
+/// The sheet's cells not deleted that hold one of these options (alone or among others), by row and then column.
 fn holding<'a>(sheet: &'a Sheet, options: &HashSet<&str>) -> Vec<((usize, usize), &'a Cell)> {
     let mut found: Vec<((usize, usize), &Cell)> = sheet
         .cells
         .iter()
-        .filter(|(_, cell)| {
-            matches!(&cell.input, Input::DropdownOption { option_id, .. } if options.contains(option_id.as_str()))
-        })
+        .filter(|(_, cell)| option_ids(&cell.input).any(|id| options.contains(id)))
         .filter_map(|((r, c), cell)| Some(((sheet.rows.position(*r)?, sheet.columns.position(*c)?), cell)))
         .collect();
     found.sort_by_key(|(at, _)| *at);
@@ -167,6 +173,7 @@ pub(crate) fn shown_text(workbook: &Workbook, sheet: &Sheet, at: (LineId, LineId
         Input::DropdownOption { option_id, label } => {
             return Some(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).clone())
         }
+        Input::DropdownOptions { options } => return Some(sheet.picked_text(options)),
         Input::Number { value } => crate::value::Value::Number(*value),
         Input::Text { value } => crate::value::Value::Text(value.as_str().into()),
         Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => return cell.input.reads_as_text(),
@@ -179,17 +186,17 @@ pub(crate) fn shown_text(workbook: &Workbook, sheet: &Sheet, at: (LineId, LineId
     }
 }
 
-/// What a cell given a dropdown with these options comes to hold: the option its value matches, or nothing.
+/// What a cell given a dropdown with these options comes to hold: the option its value matches (the options it names
+/// between commas, when the dropdown allows several), or nothing.
 fn matched(
     workbook: &Workbook,
     sheet: &Sheet,
     at: (LineId, LineId),
     cell: &Cell,
     options: &[DropdownOption],
+    several: bool,
 ) -> Option<Input> {
-    let text = shown_text(workbook, sheet, at, cell)?.to_lowercase();
-    let option = options.iter().find(|o| o.label.to_lowercase() == text)?;
-    Some(Input::DropdownOption { option_id: option.option_id.clone(), label: option.label.clone() })
+    options_named(options, several, &shown_text(workbook, sheet, at, cell)?)
 }
 
 /// What giving a block of cells a dropdown with these labels would clear: the formulas, and the other values that
@@ -200,6 +207,7 @@ pub(crate) fn would_clear(
     (rows, columns): (&[usize], &[usize]),
     labels: &[&str],
     held: Option<&str>,
+    several: bool,
 ) -> (usize, usize) {
     let options: Vec<DropdownOption> = labels
         .iter()
@@ -219,7 +227,7 @@ pub(crate) fn would_clear(
             }
             if matches!(cell.input, Input::Formula { .. }) {
                 formulas += 1;
-            } else if matched(workbook, sheet, at, cell, &options).is_none() {
+            } else if matched(workbook, sheet, at, cell, &options, several).is_none() {
                 others += 1;
             }
         }
@@ -235,7 +243,7 @@ fn unused_after<'a>(sheet: &'a Sheet, given: &HashSet<(LineId, LineId)>) -> Vec<
         .filter(|(leaf, at, _)| *leaf == Leaf::CellControl && !given.contains(at))
         .filter_map(|(_, _, v)| v.get("dropdownId")?.as_str())
         .collect();
-    sheet.dropdowns.values().map(|(id, _)| id).filter(|id| !used.contains(id.as_str())).collect()
+    sheet.dropdowns.values().map(|(id, ..)| id).filter(|id| !used.contains(id.as_str())).collect()
 }
 
 /// Cells as they are given a format: the columns with the same rows make one block, its rows and columns as
@@ -268,13 +276,15 @@ struct Giving<'a> {
     sheet_id: &'a str,
     dropdown_id: String,
     options: Vec<DropdownOption>,
+    /// Whether the new dropdown allows several options in a cell.
+    allows_several: bool,
     /// The cells given the dropdown, by position, row by row.
     cells: Vec<(usize, usize)>,
 }
 
 impl Giving<'_> {
     fn ops(self, mut set: Vec<((usize, usize), Option<Input>)>) -> Made {
-        let Giving { workbook, sheet, sheet_id, dropdown_id, options, cells } = self;
+        let Giving { workbook, sheet, sheet_id, dropdown_id, options, allows_several, cells } = self;
         let given: Vec<(LineId, LineId)> = cells.iter().map(|&at| lines(sheet, at)).collect();
         let format = json!({"cellControl": {"kind": "dropdown", "dropdownId": dropdown_id}});
         let formats = blocks_by_rows(&workbook.bases, &given)
@@ -284,15 +294,17 @@ impl Giving<'_> {
         let mut ops = vec![
             Op::SetDropdowns {
                 sheet_id: sheet_id.to_owned(),
-                dropdowns: vec![DropdownToSet { dropdown_id, options: Some(options) }],
+                dropdowns: vec![DropdownToSet { dropdown_id, options: Some(options), allows_several }],
             },
             Op::SetCellFormats { sheet_id: sheet_id.to_owned(), formats },
         ];
         let given: HashSet<(LineId, LineId)> = given.into_iter().collect();
         let unused = unused_after(sheet, &given);
         if !unused.is_empty() {
-            let dropdowns =
-                unused.iter().map(|id| DropdownToSet { dropdown_id: (*id).clone(), options: None }).collect();
+            let dropdowns = unused
+                .iter()
+                .map(|id| DropdownToSet { dropdown_id: (*id).clone(), options: None, allows_several: false })
+                .collect();
             ops.push(Op::SetDropdowns { sheet_id: sheet_id.to_owned(), dropdowns });
             // The cells that held their options (but those set already, and those a merged range hides) keep the
             // labels as text.
@@ -307,8 +319,14 @@ impl Giving<'_> {
                 if already.contains(&at) || given.contains(&lines(sheet, at)) || hidden(at) {
                     continue;
                 }
-                let Input::DropdownOption { option_id, .. } = &cell.input else { continue };
-                let label = sheet.dropdown_option(option_id).expect("an option of the sheet's").label.clone();
+                let label = match &cell.input {
+                    Input::DropdownOption { option_id, .. } => {
+                        sheet.dropdown_option(option_id).expect("an option of the sheet's").label.clone()
+                    }
+                    // Several options keep the text they read as.
+                    Input::DropdownOptions { options } => sheet.picked_text(options),
+                    _ => continue,
+                };
                 set.push((at, Some(Input::Text { value: label })));
             }
         }
@@ -351,7 +369,7 @@ pub fn make_dropdown(
         .filter_map(|&at| {
             let lines = lines(sheet, at);
             let cell = sheet.cells.get(&lines)?;
-            Some((at, matched(workbook, sheet, lines, cell, &options)))
+            Some((at, matched(workbook, sheet, lines, cell, &options, false)))
         })
         .collect();
     let giving = Giving {
@@ -360,9 +378,33 @@ pub fn make_dropdown(
         sheet_id: &cells.sheet_id,
         dropdown_id: format!("ddn_{code}.0"),
         options,
+        allows_several: false,
         cells: block,
     };
     Ok(giving.ops(set))
+}
+
+/// The input of options of a dropdown a cell holds, in the dropdown's order: none, one alone, or several.
+fn input_of(options: &[DropdownOption], held: impl Fn(&str) -> bool) -> Option<Input> {
+    let mut held: Vec<&DropdownOption> = options.iter().filter(|o| held(&o.option_id)).collect();
+    match held.len() {
+        0 => None,
+        1 => {
+            let o = held.remove(0);
+            Some(Input::DropdownOption { option_id: o.option_id.clone(), label: o.label.clone() })
+        }
+        _ => Some(Input::DropdownOptions {
+            options: held
+                .into_iter()
+                .map(|o| PickedOption { option_id: o.option_id.clone(), label: o.label.clone() })
+                .collect(),
+        }),
+    }
+}
+
+/// The ids of the options an input holds, if any.
+fn held_ids(input: Option<&Input>) -> Vec<&str> {
+    input.map(|input| option_ids(input).collect()).unwrap_or_default()
 }
 
 pub fn add_option(
@@ -371,6 +413,7 @@ pub fn add_option(
     cell: CellIds,
     label: String,
     color: Color,
+    keeps_what_cell_holds: bool,
     code: &str,
 ) -> Result<Made, Refused> {
     // An empty label before all else, even the sheet.
@@ -381,19 +424,23 @@ pub fn add_option(
     let at = live_cell(workbook, sheet, &cell)?;
     let lines = lines(sheet, at);
     let dropdown = dropdown_of(sheet, lines).and_then(|id| sheet.dropdowns.get(id));
-    let Some((dropdown_id, options)) = dropdown else { return Err(Refused::Because("unknownDropdown")) };
+    let Some((dropdown_id, options, several)) = dropdown else { return Err(Refused::Because("unknownDropdown")) };
+    // In a dropdown that allows several, the option may be added to those the cell holds.
+    let keeps = keeps_what_cell_holds && *several;
+    let held = if keeps { held_ids(sheet.cells.get(&lines).map(|cell| &cell.input)) } else { Vec::new() };
     let CellIds { r, c } = cell_ids(workbook, sheet, at);
-    let set_cell = |option: &DropdownOption| {
-        let input = Input::DropdownOption { option_id: option.option_id.clone(), label: option.label.clone() };
-        let cells = vec![CellToSet { r: r.clone(), c: c.clone(), input: Some(input) }];
+    let set_cell = |option: &DropdownOption, all: &[DropdownOption]| {
+        let input = input_of(all, |id| id == option.option_id || held.contains(&id));
+        let cells = vec![CellToSet { r: r.clone(), c: c.clone(), input }];
         Op::SetCells { sheet_id: sheet_id.clone(), cells, form: CellForm::Auto }
     };
     // A label the dropdown has (capitals aside) is that option.
     let lower = label.to_lowercase();
     if let Some(option) = options.iter().find(|o| o.label.to_lowercase() == lower) {
-        let holds = |cell: &Cell| {
-            matches!(&cell.input, Input::DropdownOption { option_id, label }
-                if *option_id == option.option_id && *label == option.label)
+        let holds = |cell: &Cell| match keeps {
+            true => held.contains(&option.option_id.as_str()),
+            false => matches!(&cell.input, Input::DropdownOption { option_id, label }
+                if *option_id == option.option_id && *label == option.label),
         };
         if sheet.cells.get(&lines).is_some_and(holds) {
             return Ok(Made::nothing());
@@ -403,14 +450,199 @@ pub fn add_option(
     if hidden_by_merges(workbook, sheet)(at) {
         return Err(Refused::Because("cellCoveredByMergedRange"));
     }
+    if keeps && held.len() >= MOST_OPTIONS_IN_A_CELL {
+        return Err(Refused::Because("tooManyOptionsInCell"));
+    }
     if let Some(option) = options.iter().find(|o| o.label.to_lowercase() == lower) {
-        return Ok(Made::ops(vec![set_cell(option)]));
+        return Ok(Made::ops(vec![set_cell(option, options)]));
     }
     let option = DropdownOption { option_id: format!("opt_{code}.0"), label, color: color.0 };
     let mut all = options.clone();
     all.push(option.clone());
-    let dropdowns = vec![DropdownToSet { dropdown_id: dropdown_id.clone(), options: Some(all) }];
-    let ops = vec![Op::SetDropdowns { sheet_id: sheet_id.clone(), dropdowns }, set_cell(&option)];
+    let set = set_cell(&option, &all);
+    let dropdowns = vec![DropdownToSet { dropdown_id: dropdown_id.clone(), options: Some(all), allows_several: *several }];
+    let ops = vec![Op::SetDropdowns { sheet_id: sheet_id.clone(), dropdowns }, set];
+    Ok(Made { ops, place: Some(around(&sheet_id, [(at.0, at.0, at.1, at.1)].iter())) })
+}
+
+/// Whether a cell given a dropdown that allows several may hold several of its options: allowing it cuts
+/// each label with commas into the options its pieces name, spaces around them and empty ones aside (an option the
+/// dropdown has by that label, capitals aside, else a new one in the place of the label cut, with its color), and
+/// cells holding a label cut hold the options it names; not allowing it any more leaves each cell holding several
+/// the first of them, in the dropdown's order.
+pub fn set_allows_several(
+    workbook: &Workbook,
+    sheet_id: String,
+    dropdown_id: String,
+    allows_several: bool,
+    code: &str,
+) -> Result<Made, Refused> {
+    let sheet = sheet_of(workbook, &sheet_id)?;
+    let Some((id, options, several)) = sheet.dropdowns.get(&dropdown_id) else {
+        return Err(Refused::Because("unknownDropdown"));
+    };
+    if *several == allows_several {
+        return Ok(Made::nothing());
+    }
+    let hidden = hidden_by_merges(workbook, sheet);
+    let mut set: Vec<((usize, usize), Option<Input>)> = Vec::new();
+    let new = match allows_several {
+        true => {
+            let mut by_label: HashMap<String, String> = options
+                .iter()
+                .filter(|o| !o.label.contains(','))
+                .map(|o| (o.label.to_lowercase(), o.option_id.clone()))
+                .collect();
+            // Each label cut: the ids of the options it names.
+            let mut cut: HashMap<&str, Vec<String>> = HashMap::new();
+            let mut all: Vec<DropdownOption> = Vec::with_capacity(options.len());
+            let mut k = 0;
+            for option in options {
+                if !option.label.contains(',') {
+                    all.push(option.clone());
+                    continue;
+                }
+                let mut named = Vec::new();
+                for piece in option.label.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    let id = by_label.entry(piece.to_lowercase()).or_insert_with(|| {
+                        let option_id = format!("opt_{code}.{k}");
+                        k += 1;
+                        all.push(DropdownOption {
+                            option_id: option_id.clone(),
+                            label: piece.to_owned(),
+                            color: option.color.clone(),
+                        });
+                        option_id
+                    });
+                    named.push(id.clone());
+                }
+                // A label of commas and spaces alone names nothing.
+                if named.is_empty() {
+                    return Err(Refused::Because("dropdownOptionLabelEmpty"));
+                }
+                cut.insert(option.option_id.as_str(), named);
+            }
+            if all.len() > MOST_OPTIONS_IN_A_DROPDOWN {
+                return Err(Refused::Because("tooManyDropdownOptions"));
+            }
+            let gone: HashSet<&str> = cut.keys().copied().collect();
+            for (at, cell) in holding(sheet, &gone) {
+                if hidden(at) {
+                    continue;
+                }
+                let ids: HashSet<&str> = option_ids(&cell.input)
+                    .flat_map(|id| match cut.get(id) {
+                        Some(named) => named.iter().map(String::as_str).collect(),
+                        None => vec![id],
+                    })
+                    .collect();
+                set.push((at, input_of(&all, |id| ids.contains(id))));
+            }
+            all
+        }
+        false => {
+            let of_it: HashSet<&str> = options.iter().map(|o| o.option_id.as_str()).collect();
+            for (at, cell) in holding(sheet, &of_it) {
+                let Input::DropdownOptions { options: held } = &cell.input else { continue };
+                if hidden(at) {
+                    continue;
+                }
+                let first = options.iter().find(|o| held.iter().any(|h| h.option_id == o.option_id));
+                let first = first.expect("an option of the dropdown");
+                set.push((at, Some(Input::DropdownOption { option_id: first.option_id.clone(), label: first.label.clone() })));
+            }
+            options.clone()
+        }
+    };
+    let dropdowns = vec![DropdownToSet { dropdown_id: id.clone(), options: Some(new), allows_several }];
+    let mut ops = vec![Op::SetDropdowns { sheet_id: sheet_id.clone(), dropdowns }];
+    let boxes: Vec<_> = set.iter().map(|&((r, c), _)| (r, r, c, c)).collect();
+    let place = around(&sheet_id, boxes.iter());
+    if !set.is_empty() {
+        let cells = set
+            .into_iter()
+            .map(|(at, input)| {
+                let CellIds { r, c } = cell_ids(workbook, sheet, at);
+                CellToSet { r, c, input }
+            })
+            .collect();
+        ops.push(Op::SetCells { sheet_id: sheet_id.clone(), cells, form: CellForm::Auto });
+    }
+    Ok(Made { ops, place: Some(place) })
+}
+
+/// An option added to those a cell holds (`addOptionToCell`): the cell's dropdown must allow several
+/// (`dropdownAllowsOneOption`) and have the option; an empty cell, or one holding something else, holds it alone.
+/// A cell holds at most 40 options (`tooManyOptionsInCell`).
+pub fn add_option_to_cell(workbook: &Workbook, sheet_id: String, cell: CellIds, option_id: String) -> Result<Made, Refused> {
+    let sheet = sheet_of(workbook, &sheet_id)?;
+    let at = live_cell(workbook, sheet, &cell)?;
+    let lines = lines(sheet, at);
+    let dropdown = dropdown_of(sheet, lines).and_then(|id| sheet.dropdowns.get(id));
+    let Some((_, options, several)) = dropdown else { return Err(Refused::Because("unknownDropdown")) };
+    if !several {
+        return Err(Refused::Because("dropdownAllowsOneOption"));
+    }
+    if !options.iter().any(|o| o.option_id == option_id) {
+        return Err(Refused::Because("unknownDropdownOption"));
+    }
+    let held = held_ids(sheet.cells.get(&lines).map(|cell| &cell.input));
+    if held.contains(&option_id.as_str()) {
+        return Ok(Made::nothing());
+    }
+    if hidden_by_merges(workbook, sheet)(at) {
+        return Err(Refused::Because("cellCoveredByMergedRange"));
+    }
+    if held.len() >= MOST_OPTIONS_IN_A_CELL {
+        return Err(Refused::Because("tooManyOptionsInCell"));
+    }
+    let input = input_of(options, |id| id == option_id || held.contains(&id));
+    let CellIds { r, c } = cell_ids(workbook, sheet, at);
+    let cells = vec![CellToSet { r, c, input }];
+    let ops = vec![Op::SetCells { sheet_id: sheet_id.clone(), cells, form: CellForm::Auto }];
+    Ok(Made { ops, place: Some(around(&sheet_id, [(at.0, at.0, at.1, at.1)].iter())) })
+}
+
+/// An option taken from those a cell holds (`removeOptionFromCell`): one it does not hold changes nothing;
+/// the cell holds the rest, one alone, or nothing.
+pub fn remove_option_from_cell(
+    workbook: &Workbook,
+    sheet_id: String,
+    cell: CellIds,
+    option_id: String,
+) -> Result<Made, Refused> {
+    let sheet = sheet_of(workbook, &sheet_id)?;
+    let at = live_cell(workbook, sheet, &cell)?;
+    let lines = lines(sheet, at);
+    let now = sheet.cells.get(&lines).map(|cell| &cell.input);
+    if !held_ids(now).contains(&option_id.as_str()) {
+        return Ok(Made::nothing());
+    }
+    let input = match now {
+        Some(Input::DropdownOptions { options }) => {
+            let rest: Vec<PickedOption> = options.iter().filter(|o| o.option_id != option_id).cloned().collect();
+            let picked = sheet.picked_in_order(&rest);
+            let mut rest: Vec<PickedOption> = picked
+                .iter()
+                .map(|p| PickedOption { option_id: p.option_id.to_owned(), label: p.label.to_owned() })
+                .collect();
+            match rest.len() {
+                0 => None,
+                1 => {
+                    let PickedOption { option_id, label } = rest.remove(0);
+                    Some(Input::DropdownOption { option_id, label })
+                }
+                _ => Some(Input::DropdownOptions { options: rest }),
+            }
+        }
+        _ => None,
+    };
+    if input.is_some() && hidden_by_merges(workbook, sheet)(at) {
+        return Err(Refused::Because("cellCoveredByMergedRange"));
+    }
+    let CellIds { r, c } = cell_ids(workbook, sheet, at);
+    let cells = vec![CellToSet { r, c, input }];
+    let ops = vec![Op::SetCells { sheet_id: sheet_id.clone(), cells, form: CellForm::Auto }];
     Ok(Made { ops, place: Some(around(&sheet_id, [(at.0, at.0, at.1, at.1)].iter())) })
 }
 
@@ -431,7 +663,9 @@ pub fn set_options(
             Some(block(workbook, sheet, rows, one_column, other_column)?)
         }
     };
-    let Some((_, old)) = sheet.dropdowns.get(&dropdown_id) else { return Err(Refused::Because("unknownDropdown")) };
+    let Some((_, old, several)) = sheet.dropdowns.get(&dropdown_id) else {
+        return Err(Refused::Because("unknownDropdown"));
+    };
     if options.iter().any(|o| o.label.is_empty()) {
         return Err(Refused::Because("dropdownOptionLabelEmpty"));
     }
@@ -447,8 +681,15 @@ pub fn set_options(
     let given: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
     let labels: Vec<&str> = given.iter().map(String::as_str).collect();
     check_capitals(&labels)?;
+    // A dropdown that allows several has no label with a comma: weighed before whether anything changes,
+    // but for cells in rows none of which is given the dropdown.
+    let commas = || match *several && labels.iter().any(|l| l.contains(',')) {
+        true => Err(Refused::Because("dropdownOptionHoldsComma")),
+        false => Ok(()),
+    };
     match applies_to {
         AppliesTo::EveryCell {} => {
+            commas()?;
             // New options are numbered among themselves.
             let mut k = 0;
             let new: Vec<DropdownOption> = options
@@ -466,24 +707,30 @@ pub fn set_options(
             }
             check_limits(&labels)?;
             // The cells that held the options left out are cleared (those renamed keep what they hold, and so do
-            // those a merged range hides).
+            // those a merged range hides); a cell holding several keeps the rest of them.
             let kept: HashSet<&str> = new.iter().map(|o| o.option_id.as_str()).collect();
             let gone: HashSet<&str> =
                 old.iter().map(|o| o.option_id.as_str()).filter(|id| !kept.contains(id)).collect();
             let hidden = hidden_by_merges(workbook, sheet);
-            let cleared: Vec<(usize, usize)> =
-                holding(sheet, &gone).into_iter().map(|(at, _)| at).filter(|&at| !hidden(at)).collect();
+            let cleared: Vec<((usize, usize), Option<Input>)> = holding(sheet, &gone)
+                .into_iter()
+                .filter(|&(at, _)| !hidden(at))
+                .map(|(at, cell)| {
+                    let held = held_ids(Some(&cell.input));
+                    (at, input_of(&new, |id| held.contains(&id) && !gone.contains(id)))
+                })
+                .collect();
             drop((kept, gone));
-            let dropdowns = vec![DropdownToSet { dropdown_id, options: Some(new) }];
+            let dropdowns = vec![DropdownToSet { dropdown_id, options: Some(new), allows_several: *several }];
             let mut ops = vec![Op::SetDropdowns { sheet_id: sheet_id.clone(), dropdowns }];
-            let boxes: Vec<_> = cleared.iter().map(|&(r, c)| (r, r, c, c)).collect();
+            let boxes: Vec<_> = cleared.iter().map(|&((r, c), _)| (r, r, c, c)).collect();
             let place = around(&sheet_id, boxes.iter());
             if !cleared.is_empty() {
                 let cells = cleared
                     .into_iter()
-                    .map(|at| {
+                    .map(|(at, input)| {
                         let CellIds { r, c } = cell_ids(workbook, sheet, at);
-                        CellToSet { r, c, input: None }
+                        CellToSet { r, c, input }
                     })
                     .collect();
                 ops.push(Op::SetCells { sheet_id: sheet_id.clone(), cells, form: CellForm::Auto });
@@ -501,6 +748,7 @@ pub fn set_options(
             if cells.is_empty() {
                 return Ok(Made::nothing());
             }
+            commas()?;
             check_limits(&labels)?;
             let new: Vec<DropdownOption> = options
                 .iter()
@@ -524,15 +772,14 @@ pub fn set_options(
                 .filter(|&&at| !hidden(at))
                 .filter_map(|&at| {
                     let cell = sheet.cells.get(&lines(sheet, at))?;
-                    let Input::DropdownOption { option_id, .. } = &cell.input else { return None };
-                    if !old.iter().any(|o| o.option_id == *option_id) {
+                    let held = held_ids(Some(&cell.input));
+                    if held.is_empty() || !held.iter().all(|&id| old.iter().any(|o| o.option_id == id)) {
                         return None;
                     }
-                    let input = renamed.get(option_id.as_str()).map(|n| Input::DropdownOption {
-                        option_id: n.option_id.clone(),
-                        label: n.label.clone(),
-                    });
-                    Some((at, input))
+                    // Several options become the new ones they were given as, the rest left out.
+                    let now: Vec<&str> =
+                        held.iter().filter_map(|&id| renamed.get(id)).map(|n| n.option_id.as_str()).collect();
+                    Some((at, input_of(&new, |id| now.contains(&id))))
                 })
                 .collect();
             drop(renamed);
@@ -542,6 +789,7 @@ pub fn set_options(
                 sheet_id: &sheet_id,
                 dropdown_id: format!("ddn_{code}.0"),
                 options: new,
+                allows_several: *several,
                 cells,
             };
             Ok(giving.ops(set))

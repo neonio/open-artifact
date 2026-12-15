@@ -131,7 +131,7 @@ export function OverlayScrollbarThumb({
     setIsDragged(false);
     onHeld(false);
   };
-  return <div role="presentation" data-along={along} data-is-shown={isShown} data-dragged={isDragged ? '' : undefined} className={`absolute cursor-default touch-none rounded-full bg-alpha-3 transition-opacity duration-150 select-none hover:bg-alpha-4 data-dragged:bg-alpha-4 motion-reduce:transition-none forced-colors:border-3 ${isShown ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`} style={style} onMouseDown={(event) => event.preventDefault()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => {
+  return <div role="presentation" data-is-overlay-scrollbar="" data-along={along} data-is-shown={isShown} data-dragged={isDragged ? '' : undefined} className={`absolute cursor-default touch-none rounded-full bg-alpha-3 transition-opacity duration-150 select-none hover:bg-alpha-4 data-dragged:bg-alpha-4 motion-reduce:transition-none forced-colors:border-3 ${isShown ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`} style={style} onMouseDown={(event) => event.preventDefault()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => {
       const isUnwantedTouch = !isForFingersToo && event.pointerType === 'touch';
       if (event.button !== 0 || event.ctrlKey || isUnwantedTouch) return;
       event.preventDefault();
@@ -216,6 +216,21 @@ export function OverlayScrollbar() {
           });
         }} />)}</div>;
 }
+
+/** Scrolls by the given amounts from where the scroller is now. */
+export function scrollByDelta(scroller: Element, { top, left, behavior }: ScrollToOptions) {
+  scroller.scrollTo({
+    ...(top !== void 0 && {
+      top: scroller.scrollTop + top,
+    }),
+    ...(left !== void 0 && {
+      left: scroller.scrollLeft + left,
+    }),
+    ...(behavior !== void 0 && {
+      behavior,
+    }),
+  });
+}
 export const HIDDEN_SCROLLBAR_CLASSES = '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 export const OVERLAY_SCROLLBAR_WIDTH_PX = 6;
 export const OVERLAY_SCROLLBAR_INSET_PX = 2;
@@ -227,3 +242,10 @@ export const parseCssNumberOrZero = (cssValue: string) => {
 };
 export const isSameThumb = (thumb: OverlayThumb | null, otherThumb: OverlayThumb | null) =>
   thumb?.top === otherThumb?.top && thumb?.height === otherThumb?.height && thumb?.fromEnd === otherThumb?.fromEnd;
+
+/** How far to scroll down (or up, when negative) so a box shows within the view with the margins around it. */
+export const scrollDeltaToShow = (
+  box: Pick<DOMRect, 'top' | 'bottom'>,
+  view: Pick<DOMRect, 'top' | 'bottom'>,
+  margins: { top: number; bottom: number },
+): number => Math.min(Math.max(0, box.bottom + margins.bottom - view.bottom), box.top - margins.top - view.top);

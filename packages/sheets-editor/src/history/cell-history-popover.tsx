@@ -1,5 +1,6 @@
 import { SegmentedControl, type Segment } from '../kit/segmented-control.tsx';
 import { Popover, type PopoverPopupProps } from '../kit/popover.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Avatar } from '../kit/avatar.tsx';
 import { PERSON_AVATAR_LOOK } from '../chips/person-avatar-look.ts';
 import { Skeleton, SkeletonGroup } from '../kit/skeleton.tsx';
@@ -373,7 +374,6 @@ interface CellHistoryPopoverProps {
   history: ShownCellHistory | null;
   anchor: PopoverPopupProps['anchor'];
   decimalSign: DecimalSignName;
-  whatHasCaretAfter: PopoverPopupProps['finalFocus'];
   onScopeChosen: (scope: CellHistoryScope) => void;
   onTryAgain: () => void;
   /** Asked when the history has been behind the sheet long enough to be read again. */
@@ -384,14 +384,13 @@ export const CellHistoryPopover = React.memo(function ({
   history,
   anchor,
   decimalSign,
-  whatHasCaretAfter,
   onScopeChosen,
   onTryAgain,
   onLookAgain,
   onShut,
 }: CellHistoryPopoverProps) {
-  let behindAtChangeCount = history?.behindAtChangeCount ?? null;
-  let behindSinceRef = React.useRef<number | null>(null);
+  let behindAtChangeCount = history?.behindAtChangeCount ?? null,
+    behindSinceRef = React.useRef<number | null>(null);
   React.useEffect(() => {
     if (behindAtChangeCount === null) {
       behindSinceRef.current = null;
@@ -403,14 +402,14 @@ export const CellHistoryPopover = React.memo(function ({
   }, [behindAtChangeCount, onLookAgain]);
   let [shownHistory, setShownHistory] = React.useState(history);
   if (history !== null && history !== shownHistory) setShownHistory(history);
-  let collisionPad = useBottomInsetWhileOpen(history !== null, false);
-  return <Popover.Root modal open={history !== null} onOpenChange={(isOpen) => {
+  let collisionPad = useBottomInsetWhileOpen(history !== null, !1);
+  return <Popover.Root modal={!0} open={history !== null} onOpenChange={(isOpen) => {
       if (!isOpen) onShut();
-    }}><Popover.Popup {...{
+    }}><Layers.Card mode="takes" {...{
         [CELL_HISTORY_CARD_ATTRIBUTE]: '',
-      }} anchor={anchor} align="start" collisionPadding={popupCollisionPadding(collisionPad)} className="flex max-h-[min(360px,var(--available-height))] w-120 max-w-[var(--available-width)] flex-col gap-md [@media(max-height:560px)]:w-80 [[data-presentation=sheet]_&]:w-full!" finalFocus={whatHasCaretAfter} onKeyDown={(event) => {
+      }} anchor={anchor} align="start" collisionPadding={popupCollisionPadding(collisionPad)} className="flex max-h-[min(360px,var(--available-height))] w-120 max-w-[var(--available-width)] flex-col gap-md [@media(max-height:560px)]:w-80 [[data-presentation=sheet]_&]:w-full!" isDialog={!0} onKeyDown={(event) => {
         if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
       }}>{shownHistory !== null &&
-        (<><div className="flex min-w-0 items-center justify-between gap-sm"><Popover.Title className="min-w-0 text-body-semibold">{cellHistoryMessages.title()}</Popover.Title><Popover.Close render={<Button variant="ghost" size="sm" iconOnly icon={<Icon name="X" size="sm" />} aria-label={cellHistoryMessages.close()} tooltip={false} className="shrink-0 text-secondary" />} /></div>{shownHistory.canRowBeRead &&
-              <CellHistoryScopeSwitch history={shownHistory} onScopeChosen={onScopeChosen} />}<CellHistoryList history={shownHistory} decimalSign={decimalSign} onTryAgain={onTryAgain} /></>)}</Popover.Popup></Popover.Root>;
+        (<><div className="flex min-w-0 items-center justify-between gap-sm"><Popover.Title className="min-w-0 text-body-semibold">{cellHistoryMessages.title()}</Popover.Title><Popover.Close render={<Button variant="ghost" size="sm" iconOnly={!0} icon={<Icon name="X" size="sm" />} aria-label={cellHistoryMessages.close()} tooltip={!1} className="shrink-0 text-secondary" />} /></div>{shownHistory.canRowBeRead &&
+              <CellHistoryScopeSwitch history={shownHistory} onScopeChosen={onScopeChosen} />}<CellHistoryList history={shownHistory} decimalSign={decimalSign} onTryAgain={onTryAgain} /></>)}</Layers.Card></Popover.Root>;
 });

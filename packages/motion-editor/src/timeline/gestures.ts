@@ -5,15 +5,28 @@
  */
 
 import { useEffect, type RefObject } from 'react';
-import { EDGE_REACH_PX, EDGE_SLOP_PX, REVEAL_MARGIN_PX, boxNeedsReveal, edgeScrollStep, keepView, mostZoom, pannedBy, revealed, useTimelineView, zoomViewBy, type TimelineView } from './view.ts';
+import { watchTrackpadZoom } from '@openartifactsai/editor-kit';
+import { usePlayback } from '../stores/playback.ts';
+import { EDGE_REACH_PX, EDGE_SLOP_PX, REVEAL_MARGIN_PX, anchorShare, boxNeedsReveal, edgeScrollStep, keepView, pannedBy, revealed, useTimelineView, wheelZoom, zoomViewBy, type TimelineView } from './view.ts';
 
-/** Safari's `gesturechange`, which carries the pinch's scale (not in the DOM typings). */
-interface PinchEvent extends UIEvent {
-  scale?: number;
-  clientX?: number;
+/** Zoom about the pointer across the timeline and its overview. On the separate zoom control use the playhead,
+ * as its buttons do. */
+export function useTimelinePinches(area: RefObject<HTMLElement | null>, total: number, windowRef?: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const element = area.current;
+    if (!element || !(total > 0)) return;
+    return watchTrackpadZoom(element, element,
+      event => wheelZoom(event.deltaY, event.ctrlKey && !event.metaKey),
+      (factor, x) => {
+        const { zoom, offset, set } = useTimelineView.getState();
+        const view = keepView({ zoom, offset }, total);
+        const box = windowRef?.current?.getBoundingClientRect();
+        const anchor = box?.width ? (x - box.left) / box.width : anchorShare(view, total, usePlayback.getState().time);
+        set(zoomViewBy(view, total, factor, anchor));
+      },
+    );
+  }, [area, total, windowRef]);
 }
-
-const pinchOf = (event: Event): PinchEvent | null => (event instanceof UIEvent ? event : null);
 
 interface Hold {
   id: number;
@@ -61,27 +74,14 @@ export function useTimelineGestures(windowRef: RefObject<HTMLElement | null>, ra
       const now = view();
       if (next.zoom !== now.zoom || next.offset !== now.offset) useTimelineView.getState().set(next);
     };
-    /** Where `x` falls across the window, 0 at its left side and 1 at its right; its middle when `x` is not given. */
-    const shareAt = (x: number | undefined): number => {
-      const { left, width } = element.getBoundingClientRect();
-      if (x === undefined || !(width > 0)) return 0.5;
-      const share = (x - left) / width;
-      return share < 0 ? 0 : share > 1 ? 1 : share;
-    };
-
-    let pinched = 1;
-    const pinchStart = (event: Event): void => {
-      if (mostZoom(total) <= 1) return;
+    // A sideways turn, or Shift and the wheel, scrolls only the rows.
+    const pan = (event: WheelEvent): void => {
+      if (event.ctrlKey || event.metaKey) return;
+      const current = view();
+      const sideways = event.shiftKey ? event.deltaY : event.deltaX;
+      if (current.zoom <= 1 || Math.abs(sideways) < Math.abs(event.shiftKey ? 0 : event.deltaY) || sideways === 0) return;
       event.preventDefault();
-      pinched = 1;
-    };
-    const pinch = (event: Event): void => {
-      const gesture = pinchOf(event);
-      const scale = gesture?.scale;
-      if (gesture === null || typeof scale !== 'number' || !(scale > 0) || mostZoom(total) <= 1) return;
-      event.preventDefault();
-      show(zoomViewBy(view(), total, scale / pinched, shareAt(gesture.clientX)));
-      pinched = scale;
+      show(pannedBy(current, total, (sideways / Math.max(1, element.clientWidth)) * (total / current.zoom)));
     };
 
     /** The seconds under each side of a box on screen, read off the rail (the whole film's length end to end). */
@@ -163,9 +163,7 @@ export function useTimelineGestures(windowRef: RefObject<HTMLElement | null>, ra
       held.target.dispatchEvent(passedOn(event, event.type, event.clientX + held.shift));
     };
 
-    const active = { passive: false };
-    element.addEventListener('gesturestart', pinchStart, active);
-    element.addEventListener('gesturechange', pinch, active);
+    element.addEventListener('wheel', pan, { passive: false });
     element.addEventListener('focusin', reveal);
     element.addEventListener('pointerdown', press, true);
     element.addEventListener('gotpointercapture', captured, true);
@@ -175,8 +173,7 @@ export function useTimelineGestures(windowRef: RefObject<HTMLElement | null>, ra
     element.addEventListener('lostpointercapture', release, true);
     return () => {
       letGo();
-      element.removeEventListener('gesturestart', pinchStart);
-      element.removeEventListener('gesturechange', pinch);
+      element.removeEventListener('wheel', pan);
       element.removeEventListener('focusin', reveal);
       element.removeEventListener('pointerdown', press, true);
       element.removeEventListener('gotpointercapture', captured, true);

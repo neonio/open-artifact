@@ -6,6 +6,7 @@
  * page looks again every {@link FIT_SETTLE_MS}. In full screen the form stays as it is.
  */
 
+import { videoFlags } from '../host/flags.ts';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { create } from 'zustand';
 import { TIMELINE_SETTINGS, TOOLBAR_SETTINGS } from '@openartifactsai/motion-core';
@@ -53,17 +54,29 @@ export function wantedForm(input: { player: number; rem: number; known: Partial<
   return fits ? form : 'plain';
 }
 
-export const useStripForm = create<{ form: StripForm }>()(() => ({ form: 'full' }));
+/**
+ * How tall the laid rows may grow under the strip before they scroll: what the stage can give up while it keeps half the
+ * height the plain timeline would leave it, less the sound rows under them. `null`: not known, so no limit.
+ */
+export function rowsRoom({ player, strip, plain, rem, sound }: { player: number; strip: FormRoom | undefined; plain: FormRoom | undefined; rem: number; sound: number }): number | null {
+  if (strip === undefined || player <= 0) return null;
+  const stage = player - strip.top - strip.bar;
+  const plainStage = Math.max(0, player - (plain?.top ?? strip.top) - (plain?.bar ?? PLAIN_BAR_REM * rem));
+  return Math.floor(stage - KEEP_SHARE * plainStage - sound);
+}
 
-/** The tools float under the stage (with the play row over the timeline): the setting is on and the strip is shown. */
+/** The form shown, and the room the laid rows have under it (see {@link rowsRoom}). */
+export const useStripForm = create<{ form: StripForm; rowsRoom: number | null }>()(() => ({ form: 'full', rowsRoom: null }));
+
+/** Name cards need no extra space for a filmstrip, even in a short window. */
 export function useFloatingTools(): boolean {
   const form = useStripForm((s) => s.form);
-  return TOOLBAR_SETTINGS.floating && form !== 'plain';
+  return TOOLBAR_SETTINGS.floating && (TIMELINE_SETTINGS.cards === 'names' || form !== 'plain');
 }
 
 /** The filmstrip is shown: tall pictures on the cards, the ruler and the height handle. */
 export function useFilmStrip(): boolean {
-  return useFloatingTools() && TIMELINE_SETTINGS.strip;
+  return useFloatingTools() && TIMELINE_SETTINGS.cards === 'thumbs' && videoFlags().timelineRows;
 }
 
 const rootFontPx = (): number => Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -87,6 +100,8 @@ export function timelineInUse(doc: Document = document): boolean {
 
 /** Rows that come and go with what is in the film, left out of a strip's measured bar so they do not count against it. */
 const ROWS_LEFT_OUT = '[data-timeline-lane^="laid-"], [data-timeline-lane="voiceover"]';
+/** The rows under the laid rows, which keep their height when those are capped. */
+const ROWS_UNDER = '[data-timeline-lane^="laid-"]:not([data-timeline-lane="laid-rows"]), [data-timeline-lane="voiceover"]';
 
 /**
  * Keeps {@link useStripForm} up to date for the page `root` (the whole player column) with the stage area `stage` in
@@ -97,7 +112,7 @@ export function useStripFit(root: RefObject<HTMLElement | null>, stage: RefObjec
   const [player, setPlayer] = useState(0);
   const [rem, setRem] = useState(16);
   const [, remeasured] = useState(0);
-  const known = useRef<{ rem: number; rooms: Partial<Record<StripForm, FormRoom>> }>({ rem: 16, rooms: {} });
+  const known = useRef<{ rem: number; rooms: Partial<Record<StripForm, FormRoom>>; under: number }>({ rem: 16, rooms: {}, under: 0 });
   useEffect(() => {
     const element = root.current;
     if (element === null) return;
@@ -110,8 +125,12 @@ export function useStripFit(root: RefObject<HTMLElement | null>, stage: RefObjec
     measure();
     return () => observer.disconnect();
   }, [root]);
-  if (known.current.rem !== rem) known.current = { rem, rooms: {} };
+  if (known.current.rem !== rem) known.current = { rem, rooms: {}, under: 0 };
   const wanted = !on || fullscreen ? shown : wantedForm({ player, rem, known: known.current.rooms, shown });
+  const room = on && !fullscreen && shown !== 'plain' ? rowsRoom({ player, strip: known.current.rooms[shown], plain: known.current.rooms.plain, rem, sound: known.current.under }) : null;
+  useEffect(() => {
+    if (useStripForm.getState().rowsRoom !== room) useStripForm.setState({ rowsRoom: room });
+  }, [room]);
   useEffect(() => {
     if (!on || wanted === shown) return;
     if (!timelineInUse()) {
@@ -133,11 +152,13 @@ export function useStripFit(root: RefObject<HTMLElement | null>, stage: RefObjec
       if (page === null || area === null || page.clientHeight <= 0) return;
       const top = area.offsetTop;
       const left = page.clientHeight - top - area.offsetHeight;
-      const rows = shown === 'plain' ? 0 : [...page.querySelectorAll<HTMLElement>(ROWS_LEFT_OUT)].reduce((sum, row) => sum + row.offsetHeight, 0);
-      const bar = Math.max(0, left - rows - (shown === 'plain' ? 0 : grown));
+      const height = (selector: string): number => (shown === 'plain' ? 0 : [...page.querySelectorAll<HTMLElement>(selector)].reduce((sum, row) => sum + row.offsetHeight, 0));
+      const bar = Math.max(0, left - height(ROWS_LEFT_OUT) - (shown === 'plain' ? 0 : grown));
+      const under = height(ROWS_UNDER);
       const was = known.current.rooms[shown];
-      if (was !== undefined && Math.abs(was.top - top) < 1 && Math.abs(was.bar - bar) < 1) return;
+      if (was !== undefined && Math.abs(was.top - top) < 1 && Math.abs(was.bar - bar) < 1 && Math.abs(known.current.under - under) < 1) return;
       known.current.rooms[shown] = { top, bar };
+      if (shown !== 'plain') known.current.under = under;
       remeasured((count) => count + 1);
     }, FIT_SETTLE_MS);
     return () => clearTimeout(timer);

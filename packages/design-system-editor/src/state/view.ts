@@ -4,13 +4,14 @@
  */
 
 import { create } from 'zustand';
+import type { TextLocation } from '../lib/search.ts';
 
 /** Left-nav sections. Extra token families use `family:<key>`. */
 export type SectionId = 'overview' | 'colors' | 'typography' | 'spacing' | 'radius' | 'shadow' | 'components' | 'assets' | 'files' | `family:${string}`;
 
 /** Something the viewer pointed at, for "Send to agent" and the view context. */
 export interface Focus {
-  kind: 'token' | 'style' | 'component' | 'asset' | 'section' | 'file' | 'cover';
+  kind: 'token' | 'style' | 'component' | 'asset' | 'section' | 'file' | 'cover' | 'page';
   name: string;
   /** The family of a token (`color`, `spacing`…). */
   family?: string;
@@ -22,6 +23,8 @@ export interface ViewState {
   search: string;
   /** An anchor to scroll to once the section renders. */
   anchor: string | null;
+  passage?: TextLocation;
+  shortcuts: boolean;
   composer: boolean;
   /** Text prefilled into the composer. */
   draft: string;
@@ -30,7 +33,7 @@ export interface ViewState {
   /** The file open in the Files section. */
   file: string | null;
 
-  go(section: SectionId, anchor?: string | null): void;
+  go(section: SectionId, anchor?: string | null, passage?: TextLocation): void;
   setFocus(focus: Focus | null): void;
   setSearch(search: string): void;
   clearAnchor(): void;
@@ -45,13 +48,14 @@ export const useView = create<ViewState>()((set) => ({
   focus: null,
   search: '',
   anchor: null,
+  shortcuts: false,
   composer: false,
   draft: '',
   theme: null,
   file: null,
 
-  go(section, anchor = null) {
-    set({ section, anchor: anchor ?? `ds-page-${section}`, search: '' });
+  go(section, anchor = null, passage) {
+    set({ section, passage, anchor: anchor ?? `ds-page-${section}`, search: '' });
   },
   setFocus(focus) {
     set({ focus });
@@ -60,7 +64,7 @@ export const useView = create<ViewState>()((set) => ({
     set({ search });
   },
   clearAnchor() {
-    set({ anchor: null });
+    set({ anchor: null, passage: undefined });
   },
   openComposer(draft = '') {
     set({ composer: true, draft });
@@ -72,7 +76,7 @@ export const useView = create<ViewState>()((set) => ({
     set({ theme });
   },
   openFile(file) {
-    set({ section: 'files', file, search: '', anchor: null, focus: file ? { kind: 'file', name: file } : null });
+    set({ section: 'files', file, search: '', anchor: null, passage: undefined, focus: file ? { kind: 'file', name: file } : null });
   },
 }));
 
@@ -100,5 +104,7 @@ export function focusTarget(focus: Focus): { section: SectionId; anchor: string 
       return { section: 'files', anchor: null };
     case 'cover':
       return { section: 'overview', anchor: null };
+    case 'page':
+      return { section: focus.name as SectionId, anchor: null };
   }
 }

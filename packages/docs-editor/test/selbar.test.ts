@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { readFormat } from '../src/editor/format.ts';
 import { schema } from '../src/editor/schema.ts';
 import { formatChord } from '../src/selbar/chords.ts';
 import { docHeadings, findPlace, headingHref, matchTargets, parseDocHref, tabHref } from '../src/selbar/fragments.ts';
@@ -10,10 +12,33 @@ const { nodes } = schema;
 const heading = (level: number, text: string, bid: string) => nodes.paragraph!.create({ heading: level, bid }, text ? schema.text(text) : null);
 const para = (text: string, bid: string) => nodes.paragraph!.create({ bid }, schema.text(text));
 
+describe('selection colours', () => {
+  const red = schema.marks.textColor!.create({ color: 'red' });
+  const yellow = schema.marks.highlight!.create();
+  const doc = nodes.doc!.create(null, nodes.paragraph!.create(null, [
+    schema.text('A', [red, yellow]),
+    schema.text('B', [red]),
+    schema.text('C'),
+  ]));
+  const colors = (from: number, to: number) => {
+    const { textColor, highlightColor } = readFormat(EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }));
+    return [textColor, highlightColor];
+  };
+
+  it('distinguishes the default, a shared colour and mixed colours independently for each swatch', () => {
+    assert.deepEqual(colors(1, 2), ['red', 'yellow']);
+    assert.deepEqual(colors(1, 3), ['red', undefined]);
+    assert.deepEqual(colors(2, 4), [undefined, null]);
+    assert.deepEqual(colors(3, 4), [null, null]);
+  });
+});
+
 describe('chords', () => {
   it('shows chords for the platform', () => {
     assert.equal(formatChord('Mod-Alt-m', true), '⌘⌥M');
     assert.equal(formatChord('Mod-Alt-m', false), 'Ctrl+Alt+M');
+    assert.equal(formatChord('Shift-Tab', true), '⇧⇥');
+    assert.equal(formatChord('Tab', false), 'Tab');
     assert.equal(formatChord('Mod-Shift-8', false), 'Ctrl+Shift+8');
     assert.equal(formatChord('Mod-]', true), '⌘]');
     assert.equal(formatChord('Mod-Alt-Enter', true), '⌘⌥↵');
@@ -28,6 +53,13 @@ describe('placement', () => {
   });
   it('flips below when there is no room above', () => {
     assert.deepEqual(placeBeside({ left: 400, right: 600, top: 20, bottom: 40 }, size, bounds), { left: 400, top: 48, below: true });
+  });
+  it('avoids the page cards without wasting the space between them', () => {
+    const cards = [{ left: 12, right: 44, top: 12, bottom: 44 }, { left: 760, right: 988, top: 12, bottom: 44 }];
+    const heading = { left: 52, right: 294, top: 65, bottom: 90 };
+    const toolbar = { width: 566, height: 36 };
+    assert.deepEqual(placeBeside(heading, toolbar, bounds, 10, cards), { left: 0, top: 100, below: true });
+    assert.deepEqual(placeBeside({ ...heading, left: 350, right: 450 }, toolbar, bounds, 10, cards), { left: 117, top: 19, below: false });
   });
   it('stays inside the bounds sideways', () => {
     assert.equal(placeBeside({ left: 0, right: 20, top: 300, bottom: 320 }, size, bounds)?.left, 0);

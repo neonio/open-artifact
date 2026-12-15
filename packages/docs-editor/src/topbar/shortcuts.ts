@@ -39,6 +39,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { label: 'Italic', keys: ['Mod-i'] },
       { label: 'Underline', keys: ['Mod-u'] },
       { label: 'Strikethrough', keys: ['Mod-Shift-s', 'Mod-Shift-x'] },
+      { label: 'Superscript', keys: ['Mod-.'] },
+      { label: 'Increase font size', keys: ['Mod-Shift-.'] },
+      { label: 'Decrease font size', keys: ['Mod-Shift-,'] },
       { label: 'Code', keys: ['Mod-e'] },
       { label: 'Link', keys: ['Mod-k'] },
       { label: 'Open the link', where: 'on a link', keys: ['Alt-Enter'] },
@@ -59,6 +62,10 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { label: 'Bulleted list', keys: ['Mod-Shift-8'] },
       { label: 'Checklist', keys: ['Mod-Shift-9'] },
       { label: 'Check or uncheck the item', where: 'on a checklist line', keys: ['Mod-Enter'] },
+      { label: 'Align left', keys: ['Mod-Shift-l'] },
+      { label: 'Align center', keys: ['Mod-Shift-e'] },
+      { label: 'Align right', keys: ['Mod-Shift-r'] },
+      { label: 'Justify', keys: ['Mod-Shift-j'] },
       { label: 'Quote', keys: ['Mod-Shift-b'] },
       { label: 'Code block', keys: ['Mod-Alt-c'] },
       { label: 'Leave the code block', where: 'in a code block', keys: ['Mod-Enter'] },
@@ -69,6 +76,8 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { label: 'New line below the placeholder', where: 'on a selected placeholder', keys: ['Enter'] },
       { label: 'Indent', where: 'on a list line', keys: ['Tab', 'Mod-]'] },
       { label: 'Outdent', where: 'on a list line', keys: ['Shift-Tab', 'Mod-['] },
+      { label: 'Indent', where: 'in a paragraph or heading', keys: ['Tab', 'Mod-]'] },
+      { label: 'Outdent', where: 'in a paragraph or heading', keys: ['Shift-Tab', 'Mod-['] },
       { label: 'Next cell', where: 'in a table cell', keys: ['Tab'] },
       { label: 'Previous cell', where: 'in a table cell', keys: ['Shift-Tab'] },
       { label: 'Repeat the last table insert', where: 'in a table cell', keys: ['Mod-y'] },
@@ -78,6 +87,9 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     title: 'Insert',
     rows: [
+      { label: 'Footnote', keys: ['Mod-Alt-f'] },
+      { label: 'Go to the selected footnote’s note', keys: ['Enter'] },
+      { label: 'Go back to the footnote’s number', where: 'in its note', keys: ['Mod-Alt-f'] },
       { label: 'Insert a block — table, code block, checkbox, date…', keys: ['/'], typed: true },
       { label: 'Mention a person, a date or a tab', keys: ['@'], typed: true },
       { label: 'Emoji, by name', keys: [':'], typed: true },
@@ -86,7 +98,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     title: 'Comments',
     rows: [
-      { label: 'Comment on the selection, or open the comment at the cursor', keys: ['Mod-Alt-m'] },
+      { label: 'Start a comment, or open the comment at the cursor', keys: ['Mod-Alt-m'] },
       { label: 'Hide or show comments', keys: ['Alt-Shift-c'] },
       { label: 'Open the comment', where: 'on a comment', keys: ['Enter', 'Space'] },
       { label: 'Close the comment', where: 'in an open comment', keys: ['Escape'] },
@@ -117,6 +129,10 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { label: 'Select the version', keys: ['Enter', 'Space'] },
       { label: 'Restore the selected version', keys: ['Enter'] },
       { label: 'Close the version preview', keys: ['Escape'] },
+      { label: 'Next or previous suggestion card', keys: ['ArrowDown', 'ArrowUp'] },
+      { label: 'First or last suggestion card', keys: ['Home', 'End'] },
+      { label: "Show the focused suggestion card's change in the version", keys: ['Enter', 'Space'] },
+      { label: 'Leave the suggestion card', keys: ['Escape'] },
     ],
   },
   {
@@ -143,10 +159,27 @@ const SHARED_KEYS: Record<string, string> = { Escape: 'Esc', Tab: 'Tab', ArrowUp
 const APPLE_KEYS: Record<string, string> = { ...SHARED_KEYS, Mod: '⌘', Alt: '⌥', Shift: '⇧', Ctrl: '⌃', Enter: '↵', Backspace: '⌫' };
 const OTHER_KEYS: Record<string, string> = { ...SHARED_KEYS, Mod: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Ctrl: 'Ctrl', Enter: 'Enter', Backspace: 'Backspace' };
 
+/** The page's zoom keys: in the sheet while they zoom the page, not the browser. */
+export const ZOOM_ROWS: readonly ShortcutRow[] = [
+  { label: 'Zoom in', keys: ['Mod-='] },
+  { label: 'Zoom out', keys: ['Mod--'] },
+  { label: 'Reset zoom', keys: ['Mod-0'] },
+];
+
+/** The sheet's groups; `zoomKeys`: the zoom keys zoom the page, so they are listed after Find and replace. Pure. */
+export function shortcutGroups(zoomKeys: boolean): readonly ShortcutGroup[] {
+  if (!zoomKeys) return SHORTCUT_GROUPS;
+  return SHORTCUT_GROUPS.map(group => {
+    const at = group.rows.findIndex(row => row.label === 'Find and replace');
+    return at < 0 ? group : { ...group, rows: [...group.rows.slice(0, at + 1), ...ZOOM_ROWS, ...group.rows.slice(at + 1)] };
+  });
+}
+
 /** "Mod-Alt-1" as the platform writes it: "⌘⌥1" on Apple platforms, "Ctrl+Alt+1" elsewhere. */
 export function keyLabel(chord: string, apple: boolean): string {
   if (chord.length === 1) return chord.toUpperCase() === chord.toLowerCase() ? chord : chord.toUpperCase();
-  const parts = chord.split('-');
+  // "Mod--" is Mod and the minus key.
+  const parts = chord.endsWith('--') ? [...chord.slice(0, -2).split('-'), '-'] : chord.split('-');
   const names = apple ? APPLE_KEYS : OTHER_KEYS;
   const words = parts.map(part => names[part] ?? (part.length === 1 ? part.toUpperCase() : part));
   return words.join(apple ? '' : '+');

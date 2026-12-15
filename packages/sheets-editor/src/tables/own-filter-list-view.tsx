@@ -1,8 +1,10 @@
 import { FieldRoot } from '../kit/field.tsx';
 import { TextInput } from '../kit/text-input.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
 import { CheckboxMark } from '../kit/checkbox.tsx';
 import { Combobox } from '../kit/combobox.tsx';
 import { Popover } from '../kit/popover.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Button } from '../kit/button.tsx';
 import { Icon } from '../kit/icon.tsx';
 import type { SortDirection } from '@openartifactsai/sheets-core';
@@ -11,11 +13,9 @@ import type { PopoverPopupProps } from '../kit/popover.tsx';
 import type { OwnFilterListAct } from '../state/event-reducer.ts';
 import type { FilterValueDrawn, OwnFilterConditionHeld } from '../state/initial-state.ts';
 import type { OwnFilterConditionDrawn, OwnFilterListDrawn } from './own-filter-list.ts';
-import type { CaretTarget } from './own-filter-bar-view.tsx';
 import type { AskListRow } from '../ui/ask-list/ask-or-pick-list.tsx';
 import * as React from 'react';
 import { inputsOfFilterChoice, isIsoDateText } from './own-filter-conditions.ts';
-import { Fragment } from 'react/jsx-runtime';
 import { PaneSelect } from '../ui/side-pane/side-pane.tsx';
 import { controlWithChoiceLabel, CONDITIONAL_FORMATTING_WORDS, ruleColumnName } from '../messages/conditional-format.ts';
 import {
@@ -34,19 +34,20 @@ import {
 } from './filter-messages.ts';
 import { SheetDateInput } from '../chips/date-input.tsx';
 import { isElementFocused } from './own-filter-bar-view.tsx';
-import { joinMessageParts } from '../i18n/messages.ts';
+import { joinMessageParts, withBaseMessageLocale } from '../i18n/messages.ts';
 import { WordsWithColumnNames } from '../ui/card-rows.tsx';
 import { ARROW_STOP_ATTRIBUTES, labelWithCount, AskOrPickList, askListFoundSaid } from '../ui/ask-list/ask-or-pick-list.tsx';
 import { MAX_FILTER_CONDITIONS } from './filter-model.ts';
 import { CellChip } from '../grid/cell-drawing.tsx';
 import { sortByColumnLabel, sortDirectionWords, filterViewChoiceLabel, rowCountWords, sortAndFilterMessages } from './sort-filter-labels.ts';
+import { presetsInBothLocales } from '../chips/dropdown-presets.ts';
+import { foldWordForMatch, widthOfWords } from '../formulas/word-tokens.ts';
 import { MOST_CHARACTERS_OF_WORDS } from '../words/vocabulary.ts';
 import { TABLE_CARD_WIDTH } from './hung-card-place.ts';
 import { usePopupGivenUpOnBlur } from '../ui/popup-given-up-on-blur.ts';
 import { usePopupFieldFocus } from '../ui/popup-field-focus.ts';
 import { isOnPhone, useTouchBelowSm } from '../app/media-queries.ts';
 import { useBottomInsetWhileOpen, popupCollisionPadding } from '../shell/bottom-insets.ts';
-import { wrapTabFocusInBar } from '../ui/dom-events.ts';
 import { SearchMatchesAnnouncer } from '../ui/search-announcer.tsx';
 export type OwnFilterListActs = (act: OwnFilterListAct) => void;
 export type OwnFilterListSorts = (direction: SortDirection) => void;
@@ -81,13 +82,11 @@ export interface OwnFilterListPopoverProps {
   anchor: PopoverPopupProps['anchor'];
   clearAtFoot: number;
   onDrawn: ((popup: HTMLElement | null) => void) | null;
-  whatHasCaretAfter: () => CaretTarget;
   onAct: OwnFilterListActs;
   onSort: OwnFilterListSorts | null;
   onShut: () => void;
-  onActedWithin: () => void;
   onGone: () => void;
-  onBack: ((isByKey: boolean) => void) | null;
+  onBack: (() => void) | null;
 }
 export type OwnFilterListProps = OwnFilterListPopoverProps;
 /** A row the first found row of the list is read from. */
@@ -100,16 +99,11 @@ export interface FoundListRow extends FoundRowSaid {
   id: string;
   drawn: React.ReactNode;
   underHeading?: string;
+  /** Words that find the row, in the page's language and in the base one. */
+  foundBy?: string[];
   atEnd?: React.ReactNode;
   isChecked?: boolean;
   isOutOfUse?: boolean;
-}
-/** Where the caret goes once the own filter list is shut. */
-export interface CaretAfterFilterList {
-  isOtherCardOpen: boolean;
-  opener: HTMLElement | null;
-  isLeftByPress: boolean;
-  otherwise: () => CaretTarget;
 }
 export function OwnFilterConditionEditor({
   condition,
@@ -144,7 +138,7 @@ export function OwnFilterConditionEditor({
   return <div ref={(element) => {
       editorRef.current = element;
       box(element);
-    }} className="flex shrink-0 items-start ps-md"><div className="-ms-[var(--ui-gap-xs)] flex min-w-0 flex-1 flex-wrap items-center gap-x-xs"><div className="flex max-w-full flex-none"><PaneSelect isFlush isSamePickTold name={controlWithChoiceLabel(CONDITIONAL_FORMATTING_WORDS.condition(), filterChoiceLabel(held.choice, isOfDays))} value={held.choice} items={choicesShown.map(
+    }} className="flex shrink-0 items-start ps-2.5"><div className="-ms-[var(--ui-pad-xs)] flex min-w-0 flex-1 flex-wrap items-center gap-x-xs"><div className="flex max-w-full flex-none"><PaneSelect isFlush isSamePickTold name={controlWithChoiceLabel(CONDITIONAL_FORMATTING_WORDS.condition(), filterChoiceLabel(held.choice, isOfDays))} value={held.choice} items={choicesShown.map(
                 (choice) => ({
                   value: choice,
                   label: filterChoiceLabel(choice, isOfDays),
@@ -183,8 +177,7 @@ export function OwnFilterConditionEditor({
                               ...held,
                               [fieldName]: currentTarget.value,
                             })} onKeyDown={(keyEvent) => {
-                            let isComposing = keyEvent.nativeEvent.isComposing || keyEvent.keyCode === 229;
-                            if (keyEvent.key !== 'Enter' || isComposing) return;
+                            if (keyEvent.key !== 'Enter' || isAddressComposing(keyEvent.nativeEvent)) return;
                             setTimesEntered(timesEntered + 1);
                             if (!areFieldsFilled) return;
                             keyEvent.preventDefault();
@@ -238,14 +231,14 @@ export function OwnFilterConditionControls({ list, onAct }: OwnFilterConditionCo
     focusAddWhenShownRef.current = false;
   }, []);
   let renderRemoveButton = (label: string, action: OwnFilterListAct) =>
-    <span className="flex h-control flex-none items-center ps-xs pe-md pointer-coarse:h-10"><Button ref={removeButtonRef} variant="ghost" size="xs" iconOnly icon="X" flush="end" aria-label={label} className="text-secondary" onClick={({ currentTarget }) => {
+    <span className="flex h-control flex-none items-center ps-xs pe-2.5 pointer-coarse:h-10"><Button ref={removeButtonRef} variant="ghost" size="xs" iconOnly icon="X" flush="end" aria-label={label} className="text-secondary" onClick={({ currentTarget }) => {
           pressedRemoveRef.current = currentTarget;
           onAct(action);
         }} /></span>;
   let { conditions, join } = list;
   return <>{list.otherLines.map(({ lineIndex, line }) => {
         let lineWords = describeFilterLineAlternatives(line);
-        return (<div key={lineIndex} className="flex shrink-0 items-center ps-md"><span className="min-w-0 flex-1 truncate text-body" title={joinMessageParts(lineWords)}><WordsWithColumnNames words={lineWords} /></span>{renderRemoveButton(removeFilterLineLabel(joinMessageParts(lineWords)), {
+        return (<div key={lineIndex} className="flex shrink-0 items-center ps-2.5"><span className="min-w-0 flex-1 truncate text-body" title={joinMessageParts(lineWords)}><WordsWithColumnNames words={lineWords} /></span>{renderRemoveButton(removeFilterLineLabel(joinMessageParts(lineWords)), {
                 kind: 'removeLine',
                 lineIndex,
               })}</div>);
@@ -260,7 +253,7 @@ export function OwnFilterConditionControls({ list, onAct }: OwnFilterConditionCo
           },
         );
         return (<React.Fragment key={conditionKey}>{conditionIndex > 0 &&
-                (<div className="flex shrink-0 ps-md"><Button variant="ghost" size="xs" flush="start" className="pointer-coarse:h-10" aria-label={conditionJoinHint(join)} onClick={() =>
+                (<div className="flex shrink-0 ps-2.5"><Button variant="ghost" size="xs" flush="start" className="pointer-coarse:h-10" aria-label={conditionJoinHint(join)} onClick={() =>
                       onAct({
                         kind: 'joinConditions',
                         by: join === 'and' ? 'or' : 'and',
@@ -309,33 +302,39 @@ export function filterValueRow(filterValue: FilterValueDrawn) {
     inFull: label,
   };
 }
-export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onSort }: OwnFilterListBodyProps) {
-  let [typedWords, setTypedWords] = React.useState('');
-  let pointedRowRef = React.useRef<string | null>(null);
-  let isTouchBelowSm = useTouchBelowSmAtOpen();
-  let isSearching = typedWords.trim() !== '';
-  let { answer, values } = list;
-  let hasConditionControls = list.choices.length > 0 || list.conditions.length > 0 || list.otherLines.length > 0;
-  let sortRows =
+export function OwnFilterListBody({ list, isColumnNamedAbove = !1, onAct, onSort }: OwnFilterListBodyProps) {
+  let [typedWords, setTypedWords] = React.useState(''),
+    pointedRowRef = React.useRef<string | null>(null),
+    isTouchBelowSm = useTouchBelowSmAtOpen(),
+    isSearching = typedWords.trim() !== '',
+    { answer, values } = list,
+    hasConditionControls = list.choices.length > 0 || list.conditions.length > 0 || list.otherLines.length > 0,
+    sortRows =
     list.sort === null || onSort === null
       ? []
       : FILTER_LIST_SORT_DIRECTIONS.map((direction) => {
-          let sortKeys = list.sort?.keys ?? null;
-          let sortWords = sortByColumnLabel({
-            column: list.column,
-            direction,
-            holds: sortKeys,
-          });
+          let sortKeys = list.sort?.keys ?? null,
+            sortWordsNow = () =>
+            sortByColumnLabel({
+              column: list.column,
+              direction,
+              holds: sortKeys,
+            }),
+            sortWords = sortWordsNow();
           return {
             id: direction,
             words: sortWords,
             underHeading: sortDirectionWords(sortKeys, direction),
+            foundBy: [
+              ...presetsInBothLocales(() => [sortDirectionWords(sortKeys, direction), filterMessages.sorts()]),
+              withBaseMessageLocale(sortWordsNow),
+            ],
             drawn: sortWords,
             isChecked: list.sort?.inForce === direction,
             isOutOfUse: !list.canSortNow,
           };
-        });
-  let readyRows = list.ready.map(({ what, label, records }) => {
+        }),
+    readyRows = list.ready.map(({ what, label, records }) => {
     let readyWords =
       what === 'mine'
         ? filterViewChoiceLabel({
@@ -346,8 +345,8 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
               kind: what,
               label: label ?? '',
             })
-          : readyFilterLabel(what);
-    let count = rowCountWords(records);
+          : readyFilterLabel(what),
+      count = rowCountWords(records);
     return {
       id: what,
       words: readyWords,
@@ -355,19 +354,17 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
       atEnd: tabularCount(count),
       count,
     };
-  });
-  let searchedFor = typedWords.trim().toLowerCase();
-  let readyMatches = (answer === null ? readyRows : []).filter(
-    ({ words }) => words.toLowerCase().includes(searchedFor),
-  );
-  let sortMatches = sortRows.filter(
-    ({ words, underHeading }) =>
-      searchedFor.length >= MIN_CHARACTERS_TO_MATCH_SORTS &&
-      [underHeading, words].some((candidate) => candidate.toLowerCase().startsWith(searchedFor)),
-  );
-  let foundRows: FoundListRow[] = [...readyMatches, ...sortMatches];
-  let answerWords = answer === null ? null : describeFilterLineAlternatives(answer.line);
-  let answerRow =
+  }),
+    searchedFor = foldWordForMatch(typedWords),
+    readyMatches = (answer === null ? readyRows : []).filter(({ words }) => foldWordForMatch(words).includes(searchedFor)),
+    sortMatches = sortRows.filter(
+    ({ foundBy }) =>
+      widthOfWords(searchedFor) >= MIN_CHARACTERS_TO_MATCH_SORTS &&
+      foundBy.some((candidate) => foldWordForMatch(candidate).startsWith(searchedFor)),
+  ),
+    foundRows: FoundListRow[] = [...readyMatches, ...sortMatches],
+    answerWords = answer === null ? null : describeFilterLineAlternatives(answer.line),
+    answerRow =
     answer === null || answerWords === null
       ? null
       : withTwoLineDrawing(
@@ -377,8 +374,8 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
           },
           <WordsWithColumnNames words={answerWords} />,
           <span className="min-h-[1lh] text-footnote text-muted">{answer.records === null ? '' : tabularCount(rowCountWords(answer.records))}</span>,
-        );
-  let valueRows: AskListRow[] =
+        ),
+    valueRows: AskListRow[] =
     values === null || values.length === 0
       ? []
       : [
@@ -396,12 +393,12 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
                 {
                   id: MORE_VALUES_ROW_ID,
                   drawn: filterMessages.moreValuesLeftOut(),
-                  isOutOfUse: true,
+                  isOutOfUse: !0,
                 },
               ]
             : []),
-        ];
-  let sections = (isSearching ? [answerRow === null ? [] : [answerRow], foundRows, valueRows] : [readyRows, valueRows]).flatMap(
+        ],
+    sections = (isSearching ? [answerRow === null ? [] : [answerRow], foundRows, valueRows] : [readyRows, valueRows]).flatMap(
     (rows, sectionIndex) =>
       rows.length === 0
         ? []
@@ -412,13 +409,13 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
                 rows === readyRows
                   ? sortAndFilterMessages.suggested()
                   : rows === valueRows
-                    ? labelWithCount(filterMessages.values(), list.records === null ? null : rowsInViewOfAllText(list.records), false)
+                    ? labelWithCount(filterMessages.values(), list.records === null ? null : rowsInViewOfAllText(list.records), !1)
                     : null,
               rows,
             },
           ],
-  );
-  let [settledWords, setSettledWords] = React.useState<string | null>(null);
+  ),
+    [settledWords, setSettledWords] = React.useState<string | null>(null);
   React.useEffect(() => {
     let timer = setTimeout(() => setSettledWords(typedWords), TYPED_WORDS_SETTLE_MS);
     return () => clearTimeout(timer);
@@ -428,28 +425,23 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
       ? filterMessages.valuesNotListed()
       : isSearching && sections.length === 0 && (!list.areWordsOnTheirWay || settledWords === typedWords)
         ? filterMessages.noMatches()
-        : null;
-  let answerSaid =
+        : null,
+    answerSaid =
     answer === null || answerWords === null
-      ? undefined
+      ? void 0
       : {
           words: joinMessageParts(answerWords),
           ...(answer.records !== null && {
             count: rowCountWords(answer.records),
           }),
-        };
-  let firstFound = !isSearching
-    ? null
-    : (answerSaid ?? foundRows.find(({ isOutOfUse }) => isOutOfUse !== true) ?? null);
-  let readyRowOf = (rowId: string | null) =>
-    rowId === FILTER_ANSWER_ROW_ID ? 'answer' : (list.ready.find(({ what }) => what === rowId)?.what ?? null);
-  let takeRow = (rowId: string) => {
-    let [rowKind, valueIndex] = rowId.split(' ');
-    let [sortDirection, readyRow] = [
-      FILTER_LIST_SORT_DIRECTIONS.find((direction) => direction === rowId),
-      readyRowOf(rowId),
-    ];
-    if (sortDirection !== undefined) return onSort?.(sortDirection);
+        },
+    firstFound = !isSearching ? null : (answerSaid ?? foundRows.find(({ isOutOfUse }) => isOutOfUse !== !0) ?? null),
+    readyRowOf = (rowId: string | null) =>
+    rowId === FILTER_ANSWER_ROW_ID ? 'answer' : (list.ready.find(({ what }) => what === rowId)?.what ?? null),
+    takeRow = (rowId: string) => {
+    let [rowKind, valueIndex] = rowId.split(' '),
+      [sortDirection, readyRow] = [FILTER_LIST_SORT_DIRECTIONS.find((direction) => direction === rowId), readyRowOf(rowId)];
+    if (sortDirection !== void 0) return onSort?.(sortDirection);
     if (readyRow !== null)
       return onAct({
         kind: 'take',
@@ -464,11 +456,11 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
           kind: 'tick',
           index: Number(valueIndex),
         })
-      : undefined;
+      : void 0;
   };
-  return <AskOrPickList nameOfField={filterByColumnLabel(list.column)} nameOfList={sortAndFilterMessages.waysToSortAndFilter()} placeholder={isColumnNamedAbove ? filterMessages.searchOrFilter() : searchOrFilterColumnLabel(list.column)} text={typedWords} mostCharacters={MOST_CHARACTERS_OF_WORDS} stands="atRest" isAgentAtWork={false} said={isSearching ? null : listNote} foundSaid={isSearching ? filterListFoundSaid(firstFound, listNote) : askListFoundSaid(null)} note={listNote === null
+  return <AskOrPickList nameOfField={filterByColumnLabel(list.column)} nameOfList={sortAndFilterMessages.waysToSortAndFilter()} placeholder={isColumnNamedAbove ? filterMessages.searchOrFilter() : searchOrFilterColumnLabel(list.column)} text={typedWords} mostCharacters={MOST_CHARACTERS_OF_WORDS} stands="atRest" isAgentAtWork={!1} said={isSearching ? null : listNote} foundSaid={isSearching ? filterListFoundSaid(firstFound, listNote) : askListFoundSaid(null)} note={listNote === null
         ? null
-        : <p className="px-md py-1.5 text-body text-secondary">{listNote}</p>} sections={sections} doesFirstRowAnswer={firstFound !== null} overList={isSearching
+        : <p className="px-2.5 py-1.5 text-body text-secondary">{listNote}</p>} sections={sections} doesFirstRowAnswer={firstFound !== null} overList={isSearching
       ? []
       : [
           ...(sortRows.length === 0
@@ -478,7 +470,7 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
                   id: 'sorts',
                   heading: labelWithCount(
                     filterMessages.sorts(),
-                    list.sort?.isForOneself === true ? filterMessages.forYouOnly() : filterMessages.forEveryone(),
+                    list.sort?.isForOneself === !0 ? null : filterMessages.forEveryone(),
                   ),
                   controls: sortRows.map(
                     ({ id: sortDirection, underHeading, isChecked }) =>
@@ -491,7 +483,7 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
             ? [
                 {
                   id: 'conditions',
-                  heading: labelWithCount(filterMessages.filters(), filterMessages.forYouOnly()),
+                  heading: filterMessages.filters(),
                   controls: <OwnFilterConditionControls list={list} onAct={onAct} />,
                 },
               ]
@@ -505,18 +497,18 @@ export function OwnFilterListBody({ list, isColumnNamedAbove = false, onAct, onS
       : {
           atMost: '520px',
         }} isUnderTitle={isColumnNamedAbove} width={TABLE_CARD_WIDTH} onTextChange={(words: string) => {
-      pointedRowRef.current = null;
-      setTypedWords(words);
-      onAct({
-        kind: 'type',
-        words,
-        blank: filterMessages.blankAsAValue(),
-      });
+      (pointedRowRef.current = null),
+        setTypedWords(words),
+        onAct({
+          kind: 'type',
+          words,
+          blank: filterMessages.blankAsAValue(),
+        });
     }} onRowPointedAt={(rowId: string | null) => {
       let readyRow = readyRowOf(rowId);
       if (readyRow === pointedRowRef.current) return;
-      pointedRowRef.current = readyRow;
-      onAct({
+      (pointedRowRef.current = readyRow),
+        onAct({
         kind: 'pointAt',
         row: readyRow,
       });
@@ -531,49 +523,44 @@ export function OwnFilterListPopover({
   anchor,
   clearAtFoot,
   onDrawn,
-  whatHasCaretAfter,
   onAct,
   onSort,
   onShut,
-  onActedWithin,
   onGone,
   onBack,
 }: OwnFilterListPopoverProps) {
   let [listShown, setListShown] = React.useState(list);
   if (list !== null && list !== listShown) setListShown(list);
-  let popupRef = React.useRef<HTMLElement | null>(null);
-  let goBack = React.useCallback(({ detail }: Pick<React.MouseEvent, 'detail'>) => onBack?.(detail === 0), [onBack]);
-  let { isGivenUp, holdPopup, noteFocus } = usePopupGivenUpOnBlur(list !== null, onShut);
-  let isOpen = list !== null && !isGivenUp;
-  let focusOnOpen = usePopupFieldFocus({
-    isOpen,
-    popup: popupRef,
-    shut: onShut,
-  });
-  let initialFocus = React.useCallback(() => (isOnPhone() ? popupRef.current : focusOnOpen()), [focusOnOpen]);
-  let popupElementRef = React.useCallback(
-    (popup: HTMLElement | null) => {
-      popupRef.current = popup;
-      holdPopup(popup);
-      onDrawn?.(popup);
-    },
-    [holdPopup, onDrawn],
-  );
-  let roomUnderKeyboard = useBottomInsetWhileOpen(list !== null, false);
-  React.useLayoutEffect(() => {
+  let popupRef = React.useRef<HTMLElement | null>(null),
+    { isGivenUp, holdPopup, noteFocus } = usePopupGivenUpOnBlur(list !== null, onShut),
+    isOpen = list !== null && !isGivenUp,
+    focusOnOpen = usePopupFieldFocus(popupRef),
+    initialFocus = React.useCallback(() => (isOnPhone() ? popupRef.current : focusOnOpen()), [focusOnOpen]),
+    popupElementRef = React.useCallback(
+      (popup: HTMLElement | null) => {
+        (popupRef.current = popup), holdPopup(popup), onDrawn?.(popup);
+      },
+      [holdPopup, onDrawn],
+    ),
+    roomUnderKeyboard = useBottomInsetWhileOpen(list !== null, !1);
+  return (React.useLayoutEffect(() => {
     if (isOpen && popupRef.current !== null) onDrawn?.(popupRef.current);
-  }, [isOpen, onDrawn]);
-  return <Popover.Root open={isOpen} onOpenChange={(open, { event: openEvent, reason }) => {
+  }, [isOpen, onDrawn]),
+  <Popover.Root open={isOpen} onOpenChange={(open, { event: openEvent, reason }) => {
       let isOnFilterOpener = openEvent.target instanceof Element && openEvent.target.closest(FILTER_OPENER_SELECTOR) !== null;
       if (!open && !(reason === 'outside-press' && isOnFilterOpener)) onShut();
     }} onOpenChangeComplete={(open) => {
       if (!open) onGone();
-    }}><Popover.Popup ref={popupElementRef} anchor={anchor} side="bottom" align="start" padding="none" {...(onBack !== null && {
+    }}><Layers.Card mode="takes" ref={popupElementRef} anchor={anchor} side="bottom" align="start" padding="none" {...(onBack !== null && {
         className: 'flex flex-col',
-      })} collisionPadding={popupCollisionPadding(Math.max(roomUnderKeyboard, clearAtFoot))} collisionAvoidance={FILTER_LIST_COLLISION_AVOIDANCE} aria-label={listShown === null || onBack !== null ? undefined : filterByColumnLabel(listShown.column)} initialFocus={initialFocus} sheetHeight="tall" finalFocus={whatHasCaretAfter} onFocus={noteFocus} onKeyDown={wrapTabFocusInBar} onPointerDownCapture={onActedWithin} onKeyDownCapture={onActedWithin}>{listShown !== null &&
+      })} collisionPadding={popupCollisionPadding(Math.max(roomUnderKeyboard, clearAtFoot))} collisionAvoidance={FILTER_LIST_COLLISION_AVOIDANCE} aria-label={listShown === null || onBack !== null ? void 0 : filterByColumnLabel(listShown.column)} initialFocus={initialFocus} sheetHeight="tall" finalFocus={(caretAfter) =>
+        caretAfter({
+          isAfterChoiceToo: !0,
+          isDialog: !0,
+        })} onFocus={noteFocus}>{listShown !== null &&
           onBack !== null &&
-          <Popover.Header showClose={false} onBack={goBack} backLabel={filterMessages.backToSortAndFilter()}>{ruleColumnName(listShown.column)}</Popover.Header>}{listShown !== null &&
-          <OwnFilterListBody key={`${listShown.tableKey} ${listShown.c}`} list={listShown} isColumnNamedAbove={onBack !== null} onAct={onAct} onSort={onSort} />}</Popover.Popup></Popover.Root>;
+          <Popover.Header showClose={!1} onBack={onBack} backLabel={filterMessages.backToSortAndFilter()}>{ruleColumnName(listShown.column)}</Popover.Header>}{listShown !== null &&
+          <OwnFilterListBody key={`${listShown.tableKey} ${listShown.c}`} list={listShown} isColumnNamedAbove={onBack !== null} onAct={onAct} onSort={onSort} />}</Layers.Card></Popover.Root>);
 }
 export const useTouchBelowSmAtOpen = () => React.useState(useTouchBelowSm())[0];
 export const filterValueLabel = ({ text, isChecked }: Pick<FilterValueDrawn, 'text' | 'isChecked'>) =>
@@ -625,11 +612,7 @@ export const withTwoLineDrawing = (row: { id: string; inFull: string }, words: R
   drawn: <span className="flex min-w-0 flex-1 flex-col"><span className="line-clamp-2 min-w-0 wrap-anywhere">{words}</span>{atEnd}</span>,
 });
 export const FILTER_OPENER_SELECTOR =
-  '.sheet-own-filter-button, .sheet-records-name, .sheet-own-filter-bar :is([aria-haspopup="dialog"], .sheet-own-filter-line-remove)';
-export const whatHasCaretAfterFilterList = (caretReturn: CaretAfterFilterList): CaretTarget => {
-  if (caretReturn.isOtherCardOpen) return false;
-  return caretReturn.opener !== null && !caretReturn.isLeftByPress ? caretReturn.opener : caretReturn.otherwise();
-};
+  '.sheet-own-filter-button, .sheet-records-name, .sheet-own-filter-bar :is([aria-haspopup="dialog"]:not([data-opens-sort-card]), .sheet-own-filter-line-remove)';
 export const OwnFilterList = React.memo(function (props: OwnFilterListProps) {
   let listKey = props.list === null ? null : `${props.list.tableKey} ${props.list.c}`;
   let [shownKey, setShownKey] = React.useState(listKey);
@@ -637,6 +620,16 @@ export const OwnFilterList = React.memo(function (props: OwnFilterListProps) {
   if (listKey !== shownKey) {
     setShownKey(listKey);
     if (listKey !== null && shownKey !== null) setTimesSwitched(timesSwitched + 1);
+  }
+  return <OwnFilterListPopover key={timesSwitched} {...props} />;
+});
+
+export const OwnFilterListView = React.memo(function (props: OwnFilterListProps) {
+  let listKey = props.list === null ? null : `${props.list.tableKey} ${props.list.c}`,
+    [shownKey, setShownKey] = React.useState(listKey),
+    [timesSwitched, setTimesSwitched] = React.useState(0);
+  if (listKey !== shownKey) {
+    if ((setShownKey(listKey), listKey !== null && shownKey !== null)) setTimesSwitched(timesSwitched + 1);
   }
   return <OwnFilterListPopover key={timesSwitched} {...props} />;
 });

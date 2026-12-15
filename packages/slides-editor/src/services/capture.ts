@@ -17,6 +17,7 @@
  *   (HTML).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { createElement, createRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -79,6 +80,7 @@ export interface CaptureContext {
   onFallback?: () => void;
   /** Called for each picture that could not be read. */
   onMissingPicture?: (src: string) => void;
+  onMissingTextPicture?: (reason: 'missing' | 'format') => void;
   /** Called with the font families still loading when a slide had to be drawn without them. */
   onLateFonts?: (families: string[]) => void;
 }
@@ -112,7 +114,7 @@ function refit(root: HTMLElement, slide: Slide): void {
 }
 
 /** Renders a slide offscreen and waits until it is fully drawn. */
-export async function mountSlide(slide: Slide, context: Pick<CaptureContext, 'resolveSrc' | 'faces' | 'onMissingEmbed' | 'onLateFonts'>, captureEmbeds = true): Promise<MountedSlide> {
+export async function mountSlide(slide: Slide, context: Pick<CaptureContext, 'resolveSrc' | 'faces' | 'onMissingEmbed' | 'onMissingTextPicture' | 'onLateFonts'> & { assets?: AssetCache }, captureEmbeds = true): Promise<MountedSlide> {
   installSlideStyles();
   syncDeckFonts(context.faces, context.resolveSrc);
   const host = document.createElement('div');
@@ -141,11 +143,28 @@ export async function mountSlide(slide: Slide, context: Pick<CaptureContext, 're
   const root = ref.current;
   if (!root) {
     dispose();
-    throw new Error('The slide could not be drawn.');
+    throw new Error(uiText('The slide could not be drawn.'));
   }
   if (captureEmbeds) {
     if ((await embedStillsReady(root)).includes(false)) context.onMissingEmbed?.();
   }
+  // The browser can serialize the clip into the background shorthand.
+  await Promise.all(Array.from(root.querySelectorAll<HTMLElement>('[style*="url("]'), async (element) => {
+    const css = element.style;
+    if (css.backgroundClip !== 'text') return;
+    if (!context.assets) return;
+    const src = /^url\(["']?([^"')]+)["']?\)/.exec(css.backgroundImage)?.[1];
+    if (!src) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'missing'>((resolve) => { timer = setTimeout(() => resolve('missing'), IMAGE_TIMEOUT); });
+    const result = await Promise.race([context.assets.textPicture(src), deadline]).finally(() => clearTimeout(timer));
+    if (result === 'ok') return;
+    // Only the off-screen export is changed. Never leave transparent text over a missing file.
+    css.removeProperty('background');
+    css.removeProperty('background-clip');
+    css.removeProperty('-webkit-text-fill-color');
+    context.onMissingTextPicture?.(result);
+  }));
   await picturesReady(root, IMAGE_TIMEOUT);
   const late = await fontsReady(document, FONT_TIMEOUT);
   if (late.length) context.onLateFonts?.(late);
@@ -245,7 +264,7 @@ async function plainSvg(mounted: MountedSlide, context: CaptureContext, options:
 }
 
 /** Loads an SVG document as an image. */
-const loadSvg = (svg: string): Promise<HTMLImageElement> => loadSvgImage(svg, { error: 'The slide could not be drawn.', decoding: 'sync' });
+const loadSvg = (svg: string): Promise<HTMLImageElement> => loadSvgImage(svg, { error: uiText('The slide could not be drawn.'), decoding: 'sync' });
 
 /** The canvas a slide is redrawn on while its pictures decode: small, the slide's shape. */
 const SETTLE_CANVAS = { width: 96, height: 54 };
@@ -347,7 +366,7 @@ export async function slidePicture(mounted: MountedSlide, context: CaptureContex
   }
   context.onFallback?.();
   const picture = await draw(await loadSvg(await plainSvg(mounted, context, options)), area, scale, options);
-  if (!picture) throw new Error('The browser would not draw this slide.');
+  if (!picture) throw new Error(uiText('The browser would not draw this slide.'));
   return picture;
 }
 

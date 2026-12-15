@@ -56,10 +56,14 @@ function CellPicture({ cell }: { cell: Cell }) {
   }
   const { artifact } = cell;
   const url = artifact.thumbnail === null ? null : api.thumbnailUrl(artifact.id, artifact.thumbnail);
+  const dark = artifact.thumbnail !== null && artifact.darkThumbnail ? api.thumbnailUrl(artifact.id, artifact.thumbnail, 'dark') : null;
   return (
     <span className="oa-folder-cell" data-kind="artifact" style={typeStyle(artifact.type)}>
       {url !== null && !broken ? (
-        <img src={url} alt="" draggable={false} loading="lazy" onError={() => setBroken(true)} />
+        <picture>
+          {dark && <source media="(prefers-color-scheme: dark)" srcSet={dark} />}
+          <img src={url} alt="" draggable={false} loading="lazy" onError={() => setBroken(true)} />
+        </picture>
       ) : (
         <span className="oa-folder-cell-glyph">
           <TypeIcon type={artifact.type} size={16} />
@@ -697,11 +701,18 @@ export function MovePanel({ what, t, onMove, onNew }: { what: MoveSubject; t: Tr
   );
 }
 
-/** Move to as a dialog: a folder's Move to…, and an artifact's on a narrow page. */
-export function MoveDialog({ what, t, returnFocus, onClose, onMove }: { what: MoveSubject; t: Translate; returnFocus: HTMLElement | null; onClose(): void; onMove(to: string | null): void }) {
-  const folders = usePage((s) => s.folders);
-  const artifacts = usePage((s) => s.artifacts);
-  const limits = usePage((s) => s.limits);
+/** Move to from the library or an open artifact, using the location and choices seen when the dialog opened. */
+export function MoveDialog({ what, folders, artifacts, limits, busy = false, t, returnFocus, onClose, onMove }: {
+  what: MoveSubject;
+  folders: readonly PageFolder[];
+  artifacts: readonly PageArtifact[];
+  limits: FolderLimits;
+  busy?: boolean;
+  t: Translate;
+  returnFocus: HTMLElement | null;
+  onClose(): void;
+  onMove(to: string | null): void;
+}) {
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [active, setActive] = useState(-1);
@@ -725,10 +736,12 @@ export function MoveDialog({ what, t, returnFocus, onClose, onMove }: { what: Mo
   };
   const optionId = (i: number) => `${id}-o${i}`;
   return (
-    <Dialog label={t('folder.moveTitle', { name })} onClose={onClose} returnFocus={returnFocus} testId="folder-move-dialog">
+    <Dialog label={t('folder.moveTitle', { name })} onClose={() => !busy && onClose()} returnFocus={returnFocus} testId="folder-move-dialog">
       <form
+        inert={busy}
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy) return;
           if (chosen === undefined) {
             setError(t('folder.chooseFirst'));
             input.current?.focus();
@@ -813,10 +826,10 @@ export function MoveDialog({ what, t, returnFocus, onClose, onMove }: { what: Mo
           </p>
         )}
         <div className="oa-dialog-actions">
-          <button type="button" className="oa-btn" onClick={onClose}>
+          <button type="button" className="oa-btn" disabled={busy} onClick={onClose}>
             {t('dialog.cancel')}
           </button>
-          <button type="submit" className="oa-btn" data-primary="true">
+          <button type="submit" className="oa-btn" data-primary="true" disabled={busy}>
             {t('folder.move')}
           </button>
         </div>

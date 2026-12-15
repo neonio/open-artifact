@@ -163,3 +163,70 @@ export function orderElementsForReading(elements: readonly BoardElement[], measu
   });
   return result;
 }
+
+/**
+ * The order a copy's words are written in when it holds sections: each
+ * section (in reading order) is followed by what lies in it, in the
+ * smallest section around it, with sections inside nesting the same way;
+ * an arrow goes with the section of the item it starts from. Items in no
+ * section come right before the first section they are above (or beside on
+ * its left), else after every section. Without sections nothing moves.
+ */
+export function orderCopyForReading(elements: readonly BoardElement[], measures?: ElementMeasures): BoardElement[] {
+  const sections = orderElementsForReading(elements.filter((element) => element.type === 'container'), measures).filter((element) => element.type === 'container');
+  if (sections.length === 0) return [...elements];
+  const boxes = new Map<ElementId, Box>();
+  for (const element of elements) {
+    const box = element.type === 'arrow' ? undefined : elementLayoutBox(element, measures);
+    if (box !== undefined) boxes.set(element.id, box);
+  }
+  for (const element of elements) {
+    if (element.type !== 'arrow') continue;
+    const { from, to } = arrowDirectedEnds(element);
+    const box = typeof from === 'string' ? boxes.get(from) : typeof to === 'string' ? boxes.get(to) : { x: from[0], y: from[1], w: 0, h: 0 };
+    if (box !== undefined) boxes.set(element.id, box);
+  }
+  const parentOf = new Map<ElementId, ElementId>();
+  const done = new Set<ElementId>();
+  const area = (id: ElementId): number => (boxes.get(id)?.w ?? 0) * (boxes.get(id)?.h ?? 0);
+  for (const section of [...sections].sort((a, b) => area(b.id) - area(a.id))) {
+    done.add(section.id);
+    const frame = boxes.get(section.id);
+    if (frame === undefined) continue;
+    const held = new Set(elementsWithinBox(frame, elements, measures, section.id).filter((id) => !done.has(id)));
+    const startsHere = (arrow: ArrowElement): boolean => {
+      const ends = arrowDirectedEnds(arrow);
+      const attached = [ends.from, ends.to].find((end): end is ElementId => typeof end === 'string');
+      if (attached !== undefined || typeof ends.from === 'string') return attached !== undefined && held.has(attached);
+      const [x, y] = ends.from;
+      return x >= frame.x && x <= frame.x + frame.w && y >= frame.y && y <= frame.y + frame.h;
+    };
+    for (const arrow of elements) if (arrow.type === 'arrow' && startsHere(arrow)) held.add(arrow.id);
+    held.forEach((id) => parentOf.set(id, section.id));
+  }
+  const isAhead = (item: BoardElement, section: BoardElement): boolean => {
+    const box = boxes.get(item.id);
+    const frame = boxes.get(section.id);
+    if (box === undefined || frame === undefined) return false;
+    return box.y < frame.y || (box.y < frame.y + frame.h && box.x + box.w / 2 < frame.x);
+  };
+  const within = (parent: ElementId | undefined): BoardElement[] => {
+    const inner = sections.filter((section) => parentOf.get(section.id) === parent);
+    const ahead = inner.map((): BoardElement[] => []);
+    ahead.push([]);
+    const last: BoardElement[] = [];
+    for (const element of elements) {
+      if (element.type === 'container' || parentOf.get(element.id) !== parent) continue;
+      const slot = parent === undefined ? inner.findIndex((section) => isAhead(element, section)) : 0;
+      (slot < 0 ? last : ahead[slot]!).push(element);
+    }
+    const read: BoardElement[] = [];
+    ahead.forEach((items, index) => {
+      read.push(...items);
+      const section = inner[index];
+      if (section !== undefined) read.push(section, ...within(section.id));
+    });
+    return [...read, ...last];
+  };
+  return within(undefined);
+}

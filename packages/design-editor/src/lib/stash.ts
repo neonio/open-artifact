@@ -6,6 +6,7 @@
  * Storage, age and JSON comparison are `@openartifactsai/editor-kit`'s.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { normalizeJson, stashFresh, storedJson, type StoredJson } from '@openartifactsai/editor-kit';
 
 export { STASH_KEEP_MS } from '@openartifactsai/editor-kit';
@@ -72,8 +73,8 @@ export function stashDiff(stash: Stash, loaded: { canvasText: string; boards: Re
 /** The question offered for a stash: "Restore your unsaved changes to X?". */
 export function stashPrompt(diff: StashDiff, title: string, boardTitle: (path: string) => string): string {
   const names = diff.boards.map(boardTitle);
-  const what = names.length === 1 && !diff.canvas ? names[0]! : names.length === 0 ? title || 'this design' : names.length <= 2 && !diff.canvas ? names.join(' and ') : title || `${names.length} artboards`;
-  return `Restore your unsaved changes to ${what}?`;
+  const what = names.length === 1 && !diff.canvas ? names[0]! : names.length === 0 ? title || 'this design' : names.length <= 2 && !diff.canvas ? names.join(' and ') : title || uiFormat`${names.length} artboards`;
+  return uiFormat`Restore your unsaved changes to ${what}?`;
 }
 
 /** Where stashes are kept: `localStorage` under one key, every access guarded. */

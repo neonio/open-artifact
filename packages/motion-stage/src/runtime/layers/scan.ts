@@ -147,7 +147,7 @@ export async function scanLayers(d: LayersAsk, sys: ScanSys, gone: () => boolean
     level = level.reduce<Layer[]>((next, l) => {
       const most = Math.min(MOST, Math.max(0, MOST_TOLD - total));
       const pick = [0, 1, 2].reduce<Layer[]>((some, r) => some.concat(l.kids.filter((k) => rank(k) === r)), []).filter((k, i) => i < most || pinned(k) || met.has(k.id));
-      const kids = l.kids.filter((k) => pick.includes(k));
+      const kids = l.kids.filter((k) => !l.it.twin && pick.includes(k));
       shows.set(l, kids);
       for (const k of kids)
         if (!met.has(k.id)) {
@@ -190,8 +190,8 @@ export async function scanLayers(d: LayersAsk, sys: ScanSys, gone: () => boolean
       const only = l.parts[0];
       const words = b && l.kind === 'text' && l.parts.length === 1 && only ? wordsBox(only.el) : null;
       let kids = (shows.get(l) ?? []).map(told);
-      let sole = l.sole ? told(l.sole) : null;
-      const whole = !!l.svg && entire(l, false);
+      let sole = l.sole && !l.it.twin ? told(l.sole) : null;
+      const whole = !!l.svg && !l.it.twin && entire(l, false);
       // A lone shape the row can never stand for has a row while a person's change is laid on it, the way to take that back.
       if (sole && l.svg && !whole) {
         if (l.sole && pinned(l.sole) && !entire(l, true)) kids = [sole];
@@ -203,6 +203,7 @@ export async function scanLayers(d: LayersAsk, sys: ScanSys, gone: () => boolean
         kind: l.kind,
         round: l.round,
         name: l.name,
+        ...(l.coded ? { coded: true } : {}),
         hidden: held ? 'held' : l.it.own && !l.pack ? 'own' : false,
         under: held ? stretch + ':' + held.key : null,
         own: l.it.own && !l.pack,

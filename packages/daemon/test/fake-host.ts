@@ -176,6 +176,10 @@ export class FakeHost {
   readonly sharing = new Map<string, FakeSharing>();
   /** Every `link.share` change, in order. */
   readonly shareChanges: Array<Record<string, unknown>> = [];
+  /** Independent counts of bulk library and individual Share panel reads. */
+  summaryReads = 0;
+  shareReads = 0;
+  folderShareReads = 0;
   /** `OA_PUBLIC_ACCESS`: `public` may be set. */
   publicAccess = true;
   /** `OA_LINK_MAX_ROLE`: the widest role a link may give. */
@@ -303,11 +307,11 @@ export class FakeHost {
   private sharingOf(id: string): FakeSharing {
     let sharing = this.sharing.get(id);
     if (!sharing) {
-      // A newly published artifact starts restricted, its links made and off.
+      // A newly published artifact starts restricted, with its links prepared but unusable.
       sharing = { access: 'restricted', links: {}, members: [], guests: [], settings: { viewersCanExport: true, editorsCanAskAgent: true } };
       this.sharing.set(id, sharing);
     }
-    for (const role of ROLES) sharing.links[role] ??= { on: false, token: randomBytes(8).toString('hex') };
+    for (const role of ROLES) sharing.links[role] ??= { on: !this.siteFolders.has(id), token: randomBytes(8).toString('hex') };
     return sharing;
   }
 
@@ -320,11 +324,12 @@ export class FakeHost {
       links[role] = { on: link.on, url: `${this.url}/s/${link.token}` };
     }
     const linksOn = sharing.access !== 'restricted';
+    const shared = sharing.members.length > 0 || sharing.access === 'public' || (linksOn && Object.values(links).some((link) => link.on));
     return {
       lan: false,
       links,
       guests: sharing.guests.map(({ link, ...guest }) => ({ ...guest, active: !!sharing.links[link]?.on && linksOn })),
-      cloud: { url: `${this.url}/${this.siteFolders.has(id) ? 'f' : 'a'}/${id}`, access: sharing.access, owner: { id: this.user.id, name: this.user.name }, members: sharing.members.map((m) => ({ ...m })), canManage: true, settings: { ...sharing.settings } },
+      cloud: { url: `${this.url}/${this.siteFolders.has(id) ? 'f' : 'a'}/${id}`, access: sharing.access, shared, owner: { id: this.user.id, name: this.user.name }, members: sharing.members.map((m) => ({ ...m })), canManage: true, settings: { ...sharing.settings } },
     };
   }
 
@@ -464,6 +469,10 @@ export class FakeHost {
         if (access?.general === 'link' || access?.general === 'restricted') {
           const sharing = this.sharingOf(folder.id);
           sharing.access = access.general;
+          // A newly shared folder opens only the requested role, just like the site's folder route.
+          if (access.general === 'link') {
+            for (const role of ROLES) sharing.links[role]!.on = role === (access.role ?? 'viewer');
+          }
         }
       }
       // `remove`: filed here before, in the folder no longer; each still in it goes to the top level.
@@ -502,7 +511,10 @@ export class FakeHost {
       const v = this.shareView(folder.id) as unknown as { links: unknown; cloud: Record<string, unknown> };
       return { id: folder.id, name: folder.name, links: v.links, cloud: { ...v.cloud }, inherited: [] };
     };
-    if (req.method === 'GET') return json(200, view());
+    if (req.method === 'GET') {
+      this.folderShareReads++;
+      return json(200, view());
+    }
     const ask = body();
     if (ask.access === 'public') return fail(400, 'invalid_argument', 'A folder is restricted or link.');
     try {
@@ -605,6 +617,16 @@ export class FakeHost {
       case 'folders.stop':
       case 'folder.share':
         return this.folderRoute(route, req, url, bearer, body, json, fail);
+      case 'artifacts': {
+        const flags = url.searchParams.get('sharing') === '1' && this.share && this.scopes.get(bearer)?.includes('share');
+        if (flags) this.summaryReads++;
+        const artifacts = [...this.artifacts.values()].map(({ id, type, title }) => {
+          const state = this.sharing.get(id);
+          const shared = !!state && (state.members.length > 0 || state.access === 'public' || (state.access === 'link' && Object.values(state.links).some((link) => link.on)));
+          return { id, type, title, url: `${this.url}/a/${id}`, ...(flags ? { shared } : {}) };
+        });
+        return json(200, { artifacts });
+      }
       case 'share': {
         if (!this.share) return fail(404, 'not_found', `${route}: no such route`);
         if (!(this.scopes.get(bearer) ?? []).includes('share')) {
@@ -612,6 +634,7 @@ export class FakeHost {
         }
         if (this.shareDelayMs) await new Promise((done) => setTimeout(done, this.shareDelayMs));
         if (req.method === 'GET') {
+          this.shareReads++;
           const id = url.searchParams.get('id') ?? '';
           if (!this.artifacts.has(id)) return fail(404, 'not_found', 'No such artifact.');
           return json(200, this.shareView(id));
@@ -660,6 +683,14 @@ export class FakeHost {
         artifact.title = titleOf(artifact) ?? artifact.title;
         this.artifacts.set(id, artifact);
         return json(201, { id, url: `${this.url}/a/${id}`, type: artifact.type, title: artifact.title, files: this.manifestFiles(artifact) } satisfies LinkArtifact);
+      }
+      case 'rename': {
+        const ask = body() as { id: string; title: string; expectedTitle?: string };
+        const artifact = this.artifacts.get(ask.id);
+        if (!artifact) return fail(404, 'not_found', 'No such artifact.');
+        if (ask.expectedTitle !== artifact.title) return fail(409, 'conflict', 'The title changed on the site.');
+        artifact.title = ask.title;
+        return json(200, { title: artifact.title });
       }
       case 'manifest': {
         const artifact = this.artifacts.get(url.searchParams.get('id') ?? '');

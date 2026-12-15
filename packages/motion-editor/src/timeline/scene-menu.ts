@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import { create } from 'zustand';
 import type { PartSpan } from './timeline-math.ts';
 
-export const SCENE_MENU_ORDER = { name: 10, length: 20, speed: 30 } as const;
+export const SCENE_MENU_ORDER = { properties: 5, name: 10, length: 20, speed: 30 } as const;
 
 export interface SceneMenuContext {
   span: PartSpan;

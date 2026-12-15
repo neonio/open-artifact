@@ -14,14 +14,32 @@ export interface PropertySectionProps extends Omit<React.HTMLAttributes<HTMLElem
   title?: React.ReactNode;
   /** Buttons at the end of the title row. */
   actions?: React.ReactNode;
+  /** Rows reach the section's edges, with no inline padding of their own. */
+  flush?: boolean;
+  /** The width of the rows' label column, in px. */
+  labelWidth?: number;
+  /** The rows' labels wrap to more lines rather than being cut short; a row's own `labelWrap` wins. */
+  labelWrap?: boolean;
   className?: string;
 }
+
+/** A section's style with the label column's width, which the rows read. */
+const withLabelWidth = (
+  style: React.CSSProperties | undefined,
+  labelWidth: number,
+): React.CSSProperties & { '--cmp-property-label-width': number } => ({
+  ...style,
+  '--cmp-property-label-width': labelWidth,
+});
+
+/** Whether the rows of the section around wrap their labels. */
+const LabelWrapContext = React.createContext(false);
 
 const isShown = (node: React.ReactNode): boolean => node !== undefined && node !== null && node !== false;
 
 /** A titled group of property rows, divided from the section before it. */
 export const PropertySection = React.forwardRef<HTMLElement, PropertySectionProps>(function PropertySection(
-  { title, actions, className, children, ...props },
+  { title, actions, flush = false, labelWidth, labelWrap = false, className, style, children, ...props },
   ref,
 ) {
   const hasTitle = isShown(title);
@@ -31,9 +49,11 @@ export const PropertySection = React.forwardRef<HTMLElement, PropertySectionProp
       ref={ref}
       data-ui="PropertySection"
       {...props}
+      style={labelWidth === undefined ? style : withLabelWidth(style, labelWidth)}
       className={cn(
         'flex min-w-0 shrink-0 flex-col border-divider [&:not(:first-child)]:border-t',
         !hasTitle && '[&:not(:first-child)]:pt-2',
+        flush && '[--cmp-property-pad-start:0px] [--cmp-property-pad-end:0px]',
         'has-[[data-ui-part=property-row-trailing]]:[--cmp-property-trailing:var(--ui-h-control)]',
         className,
       )}
@@ -48,7 +68,11 @@ export const PropertySection = React.forwardRef<HTMLElement, PropertySectionProp
           )}
         </div>
       )}
-      {hasChildren && <div className="flex min-w-0 flex-col pb-2">{children}</div>}
+      {hasChildren && (
+        <LabelWrapContext.Provider value={labelWrap}>
+          <div className="flex min-w-0 flex-col pb-2">{children}</div>
+        </LabelWrapContext.Provider>
+      )}
     </section>
   );
 });
@@ -59,6 +83,8 @@ export interface PropertyRowProps extends Omit<React.HTMLAttributes<HTMLDivEleme
   /** A small control after the row's control, such as an icon button. */
   trailing?: React.ReactNode;
   disabled?: boolean;
+  /** The label wraps to more lines rather than being cut short; by default as the section says. */
+  labelWrap?: boolean;
   className?: string;
 }
 
@@ -70,9 +96,11 @@ const TEXT_ENTRY_SELECTOR =
 
 /** One labelled property: a label column, the control, and an optional trailing control. */
 export const PropertyRow = React.forwardRef<HTMLDivElement, PropertyRowProps>(function PropertyRow(
-  { label, trailing, disabled = false, className, children, onPointerDown, onClick, onKeyDownCapture, ...props },
+  { label, trailing, disabled = false, labelWrap, className, children, onPointerDown, onClick, onKeyDownCapture, ...props },
   ref,
 ) {
+  const doesSectionWrapLabels = React.useContext(LabelWrapContext);
+  const isLabelWrapped = labelWrap ?? doesSectionWrapLabels;
   const hasLabel = isShown(label);
   const hasTrailing = isShown(trailing);
   const controlsRef = React.useRef<HTMLDivElement | null>(null);
@@ -135,7 +163,14 @@ export const PropertyRow = React.forwardRef<HTMLDivElement, PropertyRowProps>(fu
     >
       {hasLabel && (
         <div className={cn('flex min-w-0 items-center', disabled && 'opacity-disabled')}>
-          <BaseField.Label className="min-w-0 truncate text-footnote font-normal text-secondary select-none">{label}</BaseField.Label>
+          <BaseField.Label
+            className={cn(
+              'min-w-0 text-footnote font-normal text-secondary select-none',
+              isLabelWrapped ? 'line-clamp-2 break-words' : 'truncate',
+            )}
+          >
+            {label}
+          </BaseField.Label>
         </div>
       )}
       <div

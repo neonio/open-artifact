@@ -201,3 +201,38 @@ describe('a tab kept in step with the type server', () => {
     await a.stop();
   });
 });
+
+describe('words of typing another page’s deletion dropped', () => {
+  let doc: DocServer;
+  before(async () => {
+    doc = await startDocServer('# Guide\n\nKeep this.\n\nDelete me later.\n\nAlso keep.');
+  });
+  after(() => doc.stop());
+
+  it('are told as they were typed, not letter by letter, and whole', async () => {
+    const told: string[] = [];
+    const open = async (label: string, options: Omit<PageOptions, 'onShadow'> = {}) => {
+      const client = { page: undefined as unknown as PageNode };
+      const page = await doc.open(label, { ...options, onShadow: shadow => (client.page = docToPage(shadow)) });
+      client.page = docToPage(page.sync.shadow);
+      return Object.assign(client, page);
+    };
+    const a = await open('page-a', { frames: false, onUnsaved: words => told.push(words) });
+    const b = await open('page-b');
+    const typed = ' My new sentence here, with a few more words to go past the notice’s length. Still going.';
+    // A types one letter at a time into the third paragraph, each letter its own edit, while B deletes that paragraph.
+    let length = [...texts(a.sync.shadow)[2]!].length;
+    b.page.content!.splice(2, 1);
+    b.sync.editPage(b.page);
+    await doc.settle(b);
+    for (const letter of typed) {
+      typeAt(a.page, 2, length++, letter);
+      a.sync.editPage(a.page);
+    }
+    await doc.settle(a);
+    assert.deepEqual(await doc.serverTexts(), ['Guide', 'Keep this.', 'Also keep.']);
+    assert.equal(told.length, 1, JSON.stringify(told));
+    assert.equal(told[0], typed.trim());
+    await Promise.all([a.stop(), b.stop()]);
+  });
+});

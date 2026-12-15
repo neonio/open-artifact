@@ -5,9 +5,9 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { ArrowElement, ArrowGeometry, NoteElement, StickerElement, TextElement } from '@openartifactsai/whiteboard-core';
+import { arrowEndNeighbor, type ArrowElement, type ArrowGeometry, type NoteElement, type StickerElement, type TextElement } from '@openartifactsai/whiteboard-core';
 import { boardPngFilename, EXPORT_MAX_SCALE, PNG_FILENAME_MAX_CHARS, EXPORT_PADDING, EXPORT_TITLE_BAR_PX, exportFrameFor, framedElements } from '../src/export/frame.ts';
-import { arrowEndNeighbor, arrowPathData, rectPathData, stickerOutlinePadding, stickerOutlineShadows, tableHeadColors, TABLE_HEAD_FILLS } from '../src/export/look.ts';
+import { arrowPathData, rectPathData, stickerOutlinePadding, stickerOutlineShadows, tableHeadColors, TABLE_HEAD_FILLS, TABLE_PLAIN_HEAD_INKS } from '../src/export/look.ts';
 
 const note = (id: string, x = 0, y = 0): NoteElement => ({ type: 'note', id, x, y, w: 180, h: 180, color: 'yellow', text: 'Hi', tilt: 0 });
 const sticker = (id: string, size: number): StickerElement => ({ type: 'sticker', id, x: 0, y: 0, w: size, h: size, glyph: '⭐' });
@@ -108,10 +108,18 @@ describe('tableHeadColors', () => {
     assert.equal(tableHeadColors({ color: 'white' }, 'dark').fill, TABLE_HEAD_FILLS.dark);
   });
 
-  it('tints colored headers toward the paper', () => {
-    const { fill, ink } = tableHeadColors({ color: 'blue' }, 'light');
+  it('gives white headers gray text unless the table has an ink', () => {
+    assert.equal(tableHeadColors({ color: 'white' }, 'light').ink, TABLE_PLAIN_HEAD_INKS.light);
+    assert.equal(tableHeadColors({ color: 'white' }, 'dark').ink, TABLE_PLAIN_HEAD_INKS.dark);
+    assert.notEqual(tableHeadColors({ color: 'white', ink: 'blue' }, 'light').ink, TABLE_PLAIN_HEAD_INKS.light);
+  });
+
+  it("draws palette headers in the table's shade, and tints a header of one's own color toward the paper", () => {
+    assert.equal(tableHeadColors({ color: 'blue' }, 'light').fill, '#cce3fd');
+    assert.equal(tableHeadColors({ color: 'blue' }, 'dark').fill, '#063167');
+    const { fill, ink } = tableHeadColors({ color: '#3366cc' }, 'light');
     assert.match(fill, /^#[0-9a-f]{6}$/);
-    assert.notEqual(fill, TABLE_HEAD_FILLS.light);
+    assert.notEqual(fill, '#3366cc');
     assert.match(ink, /^#/);
   });
 });

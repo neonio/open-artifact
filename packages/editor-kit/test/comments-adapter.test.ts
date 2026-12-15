@@ -27,8 +27,9 @@ function fakeCapability(initial: CommentThread[]) {
     list: async () => initial,
     create: async (input: { anchor: string; detail?: string; text: string }) => (calls.push(`create ${input.anchor} ${input.detail ?? '-'} ${input.text}`), thread('new', input.anchor)),
     reply: async (id: string, text: string) => (calls.push(`reply ${id} ${text}`), thread(id, 'x')),
-    setResolved: async (id: string) => thread(id, 'x'),
-    move: async (id: string, anchor: string) => thread(id, anchor),
+    setResolved: async (id: string) => (calls.push(`resolve ${id}`), thread(id, 'x')),
+    move: async (id: string, anchor: string) => (calls.push(`move ${id}`), thread(id, anchor)),
+    edit: async (id: string) => (calls.push(`edit ${id}`), thread(id, 'x')),
     remove: async (id: string) => void calls.push(`remove ${id}`),
     sendToAgent: async (id: string) => (calls.push(`send ${id}`), thread(id, 'x')),
     onChange: (fn: (threads: CommentThread[]) => void) => {
@@ -94,21 +95,116 @@ describe('comments adapter hooks', () => {
     assert.deepEqual(fake.calls, [`create A - ${fits}`]);
   });
 
+  it('keeps the saved comment once without reopening a card closed during the write', async () => {
+    const comments = createComments(adapter());
+    const fake = fakeCapability([]);
+    await comments.start(fake.capability);
+    const state = comments.store.getState;
+    state().setDraft('A');
+    state().setDraftText('On the title');
+    const posted = comments.create('A', 'On the title');
+    assert.deepEqual(state().writing, ['new']);
+    // The host can announce the thread before it answers the write.
+    fake.change([thread('new', 'A')]);
+    state().setDraft(null);
+    assert.equal(await posted, true);
+    assert.deepEqual(state().threads.map(t => t.id), ['new']);
+    assert.equal(state().active, null);
+    assert.deepEqual(state().writing, []);
+  });
+
+  it('leaves a later draft alone even on the same spot and still hands off the posted comment', async () => {
+    const comments = createComments(adapter());
+    const fake = fakeCapability([]);
+    await comments.start(fake.capability);
+    const state = comments.store.getState;
+    state().setDraft('A');
+    state().setDraftText('Wider');
+    state().setSendNew(true);
+    const posted = comments.create('A', 'Wider', { send: true });
+    state().setDraft(null);
+    state().setDraft('A');
+    state().setDraftText('Wider');
+    state().setSendNew(true);
+    assert.equal(await posted, true);
+    assert.deepEqual(fake.calls, ['create A - Wider', 'send new']);
+    assert.equal(state().active, null);
+    assert.equal(state().draft, 'A');
+    assert.equal(state().draftText, 'Wider');
+    assert.equal(state().sendNew, true);
+  });
+
+  it('keeps the thread opened after posting and opens a new post normally when left alone', async () => {
+    const comments = createComments(adapter());
+    const fake = fakeCapability([thread('old', 'B')]);
+    await comments.start(fake.capability);
+    const state = comments.store.getState;
+    state().setDraft('A');
+    const posted = comments.create('A', 'First');
+    state().setActive('old');
+    assert.equal(await posted, true);
+    assert.equal(state().active, 'old');
+
+    state().setDraft('C');
+    state().setDraftText('Second');
+    const next = comments.create('C', 'Second');
+    fake.change([thread('old', 'B'), thread('new', 'C')]);
+    assert.equal(await next, true);
+    assert.equal(state().active, 'new');
+    assert.equal(state().draft, null);
+    assert.equal(state().draftText, '');
+  });
+
   it('deletes only for those the adapter allows', async () => {
     let may = false;
     const comments = createComments(adapter({ canRemove: () => may }));
-    const fake = fakeCapability([thread('t1', 'A')]);
+    const t = thread('t1', 'A');
+    const fake = fakeCapability([t]);
     await comments.start(fake.capability);
-    assert.equal(comments.canRemove(), false);
+    assert.equal(comments.canRemove(t), false);
     await comments.remove('t1');
     assert.deepEqual(fake.calls, []);
     may = true;
     await comments.remove('t1');
     assert.deepEqual(fake.calls, ['remove t1']);
-    // Without the hook, whoever may comment may delete.
-    const open = createComments(adapter());
-    await open.start(fakeCapability([]).capability);
-    assert.equal(open.canRemove(), true);
+    // Permission to comment alone does not grant deletion, even on one's own message.
+    const limited = createComments(adapter({ viewerName: () => 'Ana' }));
+    await limited.start(fake.capability);
+    assert.equal(limited.canRemove(t), false);
+    await limited.remove(t.id, t.messages[0]!.id);
+    assert.deepEqual(fake.calls, ['remove t1']);
+  });
+
+  it('checks the current thread before resolving, moving, deleting or editing', async () => {
+    const own = thread('mine', 'A');
+    const other = thread('other', 'B');
+    const mayManage = (t: CommentThread) => t.id === own.id;
+    const comments = createComments(adapter({ viewerName: () => 'Ana', canRemove: mayManage, canResolve: mayManage, canEdit: () => false }));
+    const fake = fakeCapability([own, other]);
+    await comments.start(fake.capability);
+    assert.equal(comments.canEdit(own.messages[0]!.author), false);
+    assert.equal(await comments.edit(own.id, own.messages[0]!.id, 'changed'), false);
+    assert.equal(comments.canResolve(other), false);
+    assert.equal(comments.canRemove(other), false);
+    await comments.resolve(other.id, true);
+    assert.equal(await comments.move(other.id, 'C'), false);
+    await comments.remove(other.id);
+    assert.deepEqual(fake.calls, []);
+    await comments.resolve(own.id, true);
+    assert.equal(await comments.move(own.id, 'C'), true);
+    await comments.remove(own.id);
+    assert.deepEqual(fake.calls, ['resolve mine', 'move mine', 'remove mine']);
+  });
+
+  it('keeps a reply to a resolved thread when the viewer may not reopen it', async () => {
+    const closed: CommentThread = { ...thread('other', 'B'), status: 'resolved' };
+    const comments = createComments(adapter({ canResolve: () => false }));
+    const fake = fakeCapability([closed]);
+    fake.capability.reply = async () => closed;
+    await comments.start(fake.capability);
+    assert.equal(await comments.reply(closed.id, 'ok'), true);
+    assert.deepEqual(fake.calls, []);
+    assert.equal(comments.store.getState().threads[0]!.status, 'resolved');
   });
 
   it('hands threads to the agent through the adapter when it has a way', async () => {
@@ -151,5 +247,24 @@ describe('comments adapter hooks', () => {
     comments.stop();
     fake.change([]);
     assert.equal(comments.store.getState().threads.length, 1, 'changes after stop are ignored');
+  });
+
+  it('starts threads the editor’s own way when the adapter has one, marks and their words included', async () => {
+    const posted: Array<{ anchor: string; text: string; detail?: string; marks?: number }> = [];
+    const comments = createComments(
+      adapter({
+        create: async (anchor, text, options) => {
+          posted.push({ anchor, text, ...(options?.detail ? { detail: options.detail } : {}), ...(options?.annotation ? { marks: options.annotation.marks.length } : {}) });
+          return anchor !== 'refused';
+        },
+      }),
+    );
+    const fake = fakeCapability([]);
+    await comments.start(fake.capability);
+    const annotation = { version: 1 as const, space: { kind: 'doc', unit: 'px' }, frame: { x: 0, y: 0, w: 10, h: 10 }, marks: [{ kind: 'rect' as const, color: '#e5484d', width: 4, x1: 0, y1: 0, x2: 10, y2: 10 }] };
+    assert.equal(await comments.create('A', '', { annotation, detail: '1. red box' }), true);
+    assert.equal(await comments.create('refused', 'hi'), false);
+    assert.deepEqual(posted, [{ anchor: 'A', text: '', detail: '1. red box', marks: 1 }, { anchor: 'refused', text: 'hi' }]);
+    assert.deepEqual(fake.calls, [], 'the capability is not written to by the kit');
   });
 });

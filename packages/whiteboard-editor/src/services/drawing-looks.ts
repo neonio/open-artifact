@@ -1,6 +1,5 @@
 /**
- * The look service: paints the textured drawing looks (marker, watercolor,
- * paper) and keeps what it painted.
+ * The look service paints and caches draft, marker, watercolor and cut paper.
  *
  * Paintings run in the look worker (on the page when workers are missing),
  * one at a time, only when a view asks for a drawing in view. The paint
@@ -9,11 +8,14 @@
  * by frame. Each painting is an object URL kept by source, look, scheme and
  * pixel size; a source keeps visible paintings and its two latest idle paintings per look. All of
  * them are freed when no drawing on the board uses that source in that
- * look and no view still shows them. Until a painting is ready, views draw
- * the plain drawing, or the painting they showed before the drawing changed.
+ * look and no view still shows them. Until a painting is ready, views can
+ * show the SVG preview or the last painting.
  */
 
 import { decodeSvgDataUrl, imageDrawingLook, unknownSvgParts, type BoardElement, type ColorScheme, type ElementId } from '@openartifactsai/whiteboard-core';
+import { drawnImagePenFor, drawnPenScheme } from '../export/drawn-svg.ts';
+import { paintsDrawingEdits } from '../export/drawing-edits.ts';
+import { layerUnderKey, layerUnders } from '../lib/drawing-paint.ts';
 import { drawingLookScale, drawingSourceId, isRasterLook, LOOK_SETTLE_MS, lookPaintKey, lookPaintSize, type RasterLook } from '../lib/drawing-looks.ts';
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
@@ -260,7 +262,7 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
 
 /** Painted looks for one picture, and how to let them go. */
 export interface ExportLooks {
-  /** Object URL of each painted drawing, by element id. */
+  /** Object URL of each painted drawing, by element id (and of what shows where a layer was rubbed out, by `layerUnderKey`). */
   looks: Map<ElementId, string>;
   release(): void;
 }
@@ -279,12 +281,15 @@ export async function paintLooksForExport(elements: readonly BoardElement[], sch
     if (element.type !== 'image') continue;
     const look = imageDrawingLook(element);
     if (look === undefined || !isRasterLook(look)) continue;
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const request: LookRequest = { src: element.src, look, scheme, w: element.w, h: element.h, scale: drawingLookScale(scale, 1) };
-    await within(requestDrawingLook(request), Math.min(EXPORT_LOOK_BUDGET_MS, left));
-    const painting = paintings.get(lookRequestKey(request).key);
-    if (painting !== undefined) looks.set(element.id, URL.createObjectURL(painting.blob));
+    const unders = paintsDrawingEdits(element) ? layerUnders(element).map((under) => ({ key: layerUnderKey(element.id, under.layer), src: under.src })) : [];
+    for (const { key, src } of [{ key: element.id, src: element.src }, ...unders]) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      const request: LookRequest = { src, look, scheme: drawnPenScheme(drawnImagePenFor(element, elements, scheme)), w: element.w, h: element.h, scale: drawingLookScale(scale, 1) };
+      await within(requestDrawingLook(request), Math.min(EXPORT_LOOK_BUDGET_MS, left));
+      const painting = paintings.get(lookRequestKey(request).key);
+      if (painting !== undefined) looks.set(key, URL.createObjectURL(painting.blob));
+    }
   }
   return {
     looks,

@@ -6,7 +6,7 @@
  * Tracked paths: every file under `project/` (`project/canvas.json`) and,
  * for a db-backed type, every document (`db/elements/n1`, kept as two-space
  * JSON) but those the type leaves out ({@link DocFilter}: live state such as
- * the whiteboard's agent claims, shared timer and per-person ideas, which
+ * the whiteboard's agent claims, shared timer and per-person data, which
  * would only add noise and must never be brought back). The server records:
  *
  * - a page's publish or db write, as the viewer's ({@link recordFiles} /
@@ -341,7 +341,7 @@ export class HistoryHost {
         const sha = this.history.stateAt(n)?.get(path);
         const bytes = sha ? this.history.read(sha) : null;
         if (!sha || !bytes) throw new HttpError(404, 'not_found', `${path} did not exist after version ${n}.`);
-        send(res, 200, bytes, path.startsWith(DOC_PREFIX) ? 'application/json; charset=utf-8' : mimeOf(path), { [SHA_HEADER]: sha, 'cache-control': 'no-store' });
+        send(res, 200, bytes, path.startsWith(DOC_PREFIX) ? 'application/json; charset=utf-8' : mimeOf(path, bytes), { [SHA_HEADER]: sha, 'cache-control': 'no-store' });
         return true;
       }
       case API.historyDiff: {

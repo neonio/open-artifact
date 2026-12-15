@@ -1,8 +1,10 @@
+import { videoFlags } from '../host/flags.ts';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { EyeOff, RotateCcw } from 'lucide-react';
 import { ChromeButton, ToolButton } from '@openartifactsai/editor-kit/react';
 import { announce } from '@openartifactsai/editor-kit';
-import { CommitInput, ScrubNumberField, Section, SelectInput, type Option } from '@openartifactsai/ui';
+import { CommitInput, ScrubNumberField, SelectInput, type Option } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
 import { numberLimitMessage } from '@openartifactsai/ui/number-entry';
 import {
   ENTER_CHOICES,
@@ -21,6 +23,7 @@ import {
   type EnterChoice,
 } from '@openartifactsai/motion-core';
 import { ClipRows } from '../clips/ClipRows.tsx';
+import { TakeCaptionRows } from '../captions/TakeCaptions.tsx';
 import { TrimRows } from '../recut/TrimRows.tsx';
 import { hideScene, sceneEntrance, setSceneEnter, setSceneLength, setSceneName, setSceneSpeed } from '../recut/actions.ts';
 import { roundTenths, sceneLengthBounds, stableSceneKey } from '../recut/bounds.ts';
@@ -125,7 +128,7 @@ export function SceneSection({ parts, index, off }: { parts: readonly ClockPart[
   const byHand = partRecut(recut ?? EMPTY_RECUT_RECORD, parts, index);
   const key = stableSceneKey(part, index);
   return (
-    <Section title={words.SCENE}>
+    <FoldSection fold="scene" title={words.SCENE}>
       <PanelRow label={words.NAME}>
         <CommitInput
           key={key}
@@ -139,6 +142,7 @@ export function SceneSection({ parts, index, off }: { parts: readonly ClockPart[
         <Reset label={words.RESET_NAME} shown={byHand.name !== null} off={off} onReset={() => setSceneName(index, null)} />
       </PanelRow>
       <PanelRow label={words.LENGTH}>
+        <span className="contents" data-scene-length="">
         <ScrubNumberField
           key={key}
           aria-label={words.LENGTH}
@@ -153,16 +157,18 @@ export function SceneSection({ parts, index, off }: { parts: readonly ClockPart[
           disabled={off}
           onCommit={(seconds) => void setSceneLength(index, seconds)}
         />
+        </span>
         <Reset label={words.RESET_LENGTH} shown={byHand.dur !== null} off={off} onReset={() => void setSceneLength(index, null)} />
       </PanelRow>
       <PanelRow label={words.SPEED}>
         <SpeedField key={key} index={index} filmDur={part.filmDur} playDur={part.playDur} lengths={bounds} off={off} />
         <span className="size-8 shrink-0" />
       </PanelRow>
-      <TransitionPicker index={index} off={off} />
-      <ClipRows sceneId={part.key} number={index + 1} off={off} />
+      {videoFlags().transitions && <TransitionPicker index={index} off={off} />}
+      {videoFlags().trimClips && <ClipRows sceneId={part.key} number={index + 1} off={off} />}
+      {videoFlags().clipCaptions && <TakeCaptionRows off={off} />}
       <TrimRows index={index} off={off} />
-      {SCENE_SETTINGS.hide && part.key !== null && parts.length > 1 ? (
+      {videoFlags().hideScenes && part.key !== null && parts.length > 1 ? (
         <div className="flex px-3 pt-1">
           <ChromeButton disabled={off} onClick={() => hideScene(index)}>
             <EyeOff className="size-4" />
@@ -170,7 +176,7 @@ export function SceneSection({ parts, index, off }: { parts: readonly ClockPart[
           </ChromeButton>
         </div>
       ) : null}
-    </Section>
+    </FoldSection>
   );
 }
 

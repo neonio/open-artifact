@@ -15,14 +15,17 @@
  * (`project/design-system.json`, `README.md`, `tokens.json`, `components/`, `assets/`, …): {@link CLAUDE_COPIES}. Of
  * these only the `project/` files are copied (the rest is Claude's own editor).
  *
- * A page Claude made without a type becomes a page here ({@link CLAUDE_PAGE}). Such a page is one self-contained file:
- * its `_files.json` refuses (403) once `/_f/current/` has redirected, and `/_f/<ver>/` serves the document, with
- * claude.ai's runtime injected right after `<head>` between `<!-- frame-runtime -->` and `<!-- /frame-runtime -->`.
- * That block is left out ({@link withoutClaudeRuntime}) and the rest, as claude.ai serves it (a page written as a
- * fragment keeps the head claude.ai wraps it in), is the copy's `index.html`. An untyped artifact whose listing can be
- * read (an `index.html`, no `SKILL.md`, no `artifact-type/`) has its listed files copied at the copy's top; no such
- * artifact has been seen on claude.ai, so this is kept simple. A page's capabilities are declared on claude.ai, apart
- * from what its link serves, and its data stays there: a page that asks for capabilities gets a note saying so.
+ * claude.ai serves every HTML file of a version with its runtime injected right after `<head>` (at the very start of a
+ * file written without one), between `<!-- frame-runtime -->` and `<!-- /frame-runtime -->`; `_files.json` gives the
+ * size and sha256 of the file without it. That block is left out of each HTML file read ({@link withoutClaudeRuntime}) before the file is checked.
+ *
+ * A page Claude made without a type becomes a page here ({@link CLAUDE_PAGE}). Most such pages are one self-contained
+ * file: its `_files.json` refuses (403) once `/_f/current/` has redirected, and `/_f/<ver>/` serves the document, which
+ * without the runtime, as claude.ai serves it (a page written as a fragment keeps the head claude.ai wraps it in), is
+ * the copy's `index.html`. An untyped artifact whose listing can be read (an `index.html`, no `SKILL.md`, no
+ * `artifact-type/`; a page Claude built with its scripts beside it, such as `index.html` and `app.js`) has its listed
+ * files copied at the copy's top. A page's capabilities are declared on claude.ai, apart from what its link serves, and
+ * its data stays there: a page that asks for capabilities gets a note saying so.
  *
  * Anything else is refused (`unsupported`), saying what it is. A Claude doc, a spreadsheet (Sheets), a whiteboard and a
  * dashboard are shared as Claude's own editor only (told apart by its `SKILL.md`: {@link claudeKindOf}), their
@@ -174,9 +177,11 @@ const JSON_FILE = /\.json$/i;
 const SCRIPT_FILE = /\.(?:html?|m?js)$/i;
 const USES_CAPABILITIES = /\b(?:claude|openArtifacts?)\s*\??\.\s*use\s*\(/;
 
-/** Where claude.ai's runtime begins and ends in the document it serves of a page. */
+/** Where claude.ai's runtime begins and ends in an HTML file it serves. */
 const RUNTIME_OPEN = '<!-- frame-runtime -->';
 const RUNTIME_CLOSE = '<!-- /frame-runtime -->';
+/** The files claude.ai serves with its runtime in them, by their path. */
+const HTML_FILE = /\.html?$/i;
 
 /** The upload of an artifact of this computer: 32 lowercase hex digits. */
 const OWN_BLOB_ID = /^[0-9a-f]{32}$/;
@@ -398,16 +403,16 @@ async function notCopied(link: ClaudeArtifactLink, base: string, listed: readonl
 }
 
 /**
- * A page's document as claude.ai serves it, without the runtime claude.ai injects into it: exactly the first block from
- * `<!-- frame-runtime -->` to `<!-- /frame-runtime -->`, when both are there and the first is inside `<head>`. Anything
- * else is left as it is.
+ * An HTML file as claude.ai serves it, without the runtime claude.ai injects into it: exactly the first block from
+ * `<!-- frame-runtime -->` to `<!-- /frame-runtime -->`, when both are there and the first is inside `<head>` or opens
+ * the file (where claude.ai puts it in a file written without a `<head>`). Anything else is left as it is.
  */
 export function withoutClaudeRuntime(page: Buffer): Buffer {
   const open = page.indexOf(RUNTIME_OPEN);
   if (open === -1) return page;
   const close = page.indexOf(RUNTIME_CLOSE, open + RUNTIME_OPEN.length);
   const before = page.subarray(0, open).toString('latin1');
-  if (close === -1 || !/<head\b[^>]*>/i.test(before) || /<\/head\s*>/i.test(before)) return page;
+  if (close === -1 || (open > 0 && (!/<head\b[^>]*>/i.test(before) || /<\/head\s*>/i.test(before)))) return page;
   return Buffer.concat([page.subarray(0, open), page.subarray(close + RUNTIME_CLOSE.length)]);
 }
 
@@ -420,7 +425,11 @@ async function documentOf(base: string, link: ClaudeArtifactLink, max: number, m
   return got.bytes;
 }
 
-/** One file from the content origin, at most `max` bytes, checked against its size and sha256 when they are known. */
+/**
+ * One file from the content origin, at most `max` bytes, checked against its size and sha256 when they are known. An
+ * HTML file is checked without claude.ai's runtime ({@link withoutClaudeRuntime}), which its listing does not count, and
+ * is given without it.
+ */
 async function fileOf(url: string, listed: { path: string; size?: number; sha256?: string }, max: number, ms: number, stop: AbortSignal): Promise<{ bytes: Buffer; type: string } | null> {
   const d = deadline(ms, stop);
   const response = await request(url, d, '*/*');
@@ -430,12 +439,15 @@ async function fileOf(url: string, listed: { path: string; size?: number; sha256
     if (response.status === 403 || response.status === 404 || response.status === 410) return null;
     throw new OpenArtifactsError('download_failed', `${url} answered ${response.status}${response.status >= 300 && response.status < 400 ? ', a redirect, which a copy does not follow' : ''}.`, { status: 502 });
   }
-  const limit = listed.size ?? max;
-  const bytes = await bodyOf(response, url, d, limit, () =>
-    listed.size === undefined
+  // An HTML file comes with the runtime in it, so its listed size does not bound what is read.
+  const html = HTML_FILE.test(listed.path);
+  const bounded = listed.size !== undefined && !html;
+  const served = await bodyOf(response, url, d, bounded ? listed.size! : max, () =>
+    !bounded
       ? new OpenArtifactsError('too_large', `${listed.path} is more than one file of a copy may be (${max} bytes).`, { status: 413 })
       : new OpenArtifactsError('checksum_mismatch', `${listed.path} came with more than the ${listed.size} bytes its listing gives.`, { status: 502 }),
   );
+  const bytes = html ? withoutClaudeRuntime(served) : served;
   if (listed.size !== undefined && bytes.byteLength !== listed.size) {
     throw new OpenArtifactsError('checksum_mismatch', `${listed.path} came with ${bytes.byteLength} bytes, not the ${listed.size} its listing gives.`, { status: 502 });
   }
@@ -498,7 +510,7 @@ export async function fetchClaudeCopy(source: string, o: ClaudeCopyOptions = {})
   if (!listed) {
     const page = await documentOf(base, link, limits.fileBytes, fileMs);
     count(page.byteLength);
-    data.set(CLAUDE_PAGE.index, withoutClaudeRuntime(page));
+    data.set(CLAUDE_PAGE.index, page);
   } else {
     const paths = new Set(listed.map((entry) => entry.path));
     const found = CLAUDE_COPIES.find((each) => paths.has(each.index)) ?? (!typed(paths) && paths.has(CLAUDE_PAGE.index) ? CLAUDE_PAGE : undefined);
@@ -523,7 +535,6 @@ export async function fetchClaudeCopy(source: string, o: ClaudeCopyOptions = {})
       count(got.bytes.byteLength);
       data.set(entry.path, got.bytes);
     });
-    if (kind === CLAUDE_PAGE) data.set(CLAUDE_PAGE.index, withoutClaudeRuntime(data.get(CLAUDE_PAGE.index)!));
   }
 
   // The uploads its files name, read from the content origin.

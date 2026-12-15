@@ -295,7 +295,7 @@ export const cellControlInsertChoices = ({
   {
     what: 'dropdown',
     ...CELL_CONTROL_ICONS.dropdown,
-    label: dropdownPaneMessages.dropdown(),
+    label: CELL_KIND_LABELS.dropdown(),
     fits: takesDropdown,
     ...(isOneRangeNeeded && {
       whyNotNow: oneRangeNeededText('dropdown'),
@@ -304,7 +304,7 @@ export const cellControlInsertChoices = ({
   {
     what: 'person',
     ...CELL_CONTROL_ICONS.person,
-    label: sheetMessages.personCells(),
+    label: CELL_KIND_LABELS.person(),
     fits: true,
     ...(isDropdown && {
       whyNotNow: sheetMessages.noPersonInDropdown(),
@@ -313,19 +313,26 @@ export const cellControlInsertChoices = ({
   {
     what: 'date',
     ...CELL_CONTROL_ICONS.date,
-    label: sheetMessages.dateCells(),
+    label: CELL_KIND_LABELS.date(),
     fits: formatsThatFit.includes('date'),
   },
   {
     what: 'checkbox',
     ...CELL_CONTROL_ICONS.checkbox,
-    label: sheetMessages.checkboxCells(),
+    label: CELL_KIND_LABELS.checkbox(),
     fits: formatsThatFit.includes('checkbox'),
   },
 ];
 export const CELL_CONTROLS_IN_MENU_ORDER: CellControlInPlaceOfFormat[] = ['checkbox', 'dropdown', 'person'];
 export const cellControlsInMenuOrder = (choices: CellControlInsertChoice[]): CellControlInsertChoice[] =>
   CELL_CONTROLS_IN_MENU_ORDER.flatMap((control) => choices.filter((choice) => choice.what === control));
+
+export let CELL_KIND_LABELS = {
+  dropdown: dropdownPaneMessages.dropdown,
+  person: sheetMessages.personCells,
+  date: sheetMessages.dateCells,
+  checkbox: sheetMessages.checkboxCells,
+};
 export const NUMBER_FORMAT_ICONS: Record<NumberFormatName, IconOfChoice> = {
   general: {
     icon: 'Numbers',

@@ -27,7 +27,7 @@ use crate::workbook::layout::{
 use crate::workbook::load::{CellToSet, CellsToFormat, Op};
 use crate::workbook::objects::{
     CellCondition, CellTable, CellTableToSet, ConditionalFormatPatch, ConditionalFormatToSet,
-    DropdownOption, DropdownToSet, NamedViewToSet, NumberOperand, Placement, PlacementToSet,
+    DropdownOption, DropdownToSet, NamedViewToSet, NumberOperand, PickedOption, Placement, PlacementToSet,
     RowsOfACellTable, ShownByAPlacement, TestedCell, View, ViewToSet,
 };
 use crate::workbook::{Input, Sheet, Workbook};
@@ -339,7 +339,7 @@ pub(super) fn duplicate(
     let mut dropdown_ids: HashMap<&str, String> = HashMap::new();
     let mut option_ids: HashMap<&str, (String, &str)> = HashMap::new();
     let mut m = 0;
-    for (k, (id, options)) in s.dropdowns.values().enumerate() {
+    for (k, (id, options, _)) in s.dropdowns.values().enumerate() {
         dropdown_ids.insert(id, format!("ddn_{code}.{k}"));
         for o in options {
             option_ids.insert(&o.option_id, (format!("opt_{code}.{m}"), id));
@@ -362,16 +362,16 @@ pub(super) fn duplicate(
         .collect();
     cells.sort_by_key(|x| x.0);
     for (.., input) in &cells {
-        if let Input::DropdownOption { option_id, .. } = input {
-            let (_, dropdown) = option_ids.get(option_id.as_str()).ok_or(Refused::Because("idNotWellFormed"))?;
+        for option_id in crate::typing::option_ids(input) {
+            let (_, dropdown) = option_ids.get(option_id).ok_or(Refused::Because("idNotWellFormed"))?;
             used.push(dropdown);
         }
     }
     let dropdowns: Vec<DropdownToSet> = s
         .dropdowns
         .values()
-        .filter(|(id, _)| used.contains(&id.as_str()))
-        .map(|(id, options)| DropdownToSet {
+        .filter(|(id, ..)| used.contains(&id.as_str()))
+        .map(|(id, options, allows_several)| DropdownToSet {
             dropdown_id: dropdown_ids[id.as_str()].clone(),
             options: Some(
                 options
@@ -379,6 +379,7 @@ pub(super) fn duplicate(
                     .map(|o| DropdownOption { option_id: option_ids[o.option_id.as_str()].0.clone(), ..o.clone() })
                     .collect(),
             ),
+            allows_several: *allows_several,
         })
         .collect();
     if !dropdowns.is_empty() {
@@ -650,6 +651,12 @@ pub(super) fn duplicate(
                 Input::DropdownOption { option_id, label } => {
                     Input::DropdownOption { option_id: option_ids[option_id.as_str()].0.clone(), label: label.clone() }
                 }
+                Input::DropdownOptions { options } => Input::DropdownOptions {
+                    options: options
+                        .iter()
+                        .map(|o| PickedOption { option_id: option_ids[o.option_id.as_str()].0.clone(), label: o.label.clone() })
+                        .collect(),
+                },
                 input => input.clone(),
             };
             CellToSet { r: rows.line(r), c: columns.line(c), input: Some(input) }

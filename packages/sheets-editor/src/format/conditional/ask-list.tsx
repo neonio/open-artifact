@@ -1,5 +1,4 @@
-import { ContextMenu } from '../../kit/context-menu.tsx';
-import { AgentMark, usePreloadWorkingMark } from '../../kit/agent-mark.tsx';
+import { usePreloadWorkingMark } from '../../kit/agent-mark.tsx';
 import { Tooltip } from '../../kit/tooltip.tsx';
 import { Icon } from '../../kit/icon.tsx';
 import type { AskFieldStands } from '../../agent/agent-rows.tsx';
@@ -28,15 +27,15 @@ import {
 import { RuleSample, SeveralRulesSample } from './rule-samples.tsx';
 import { WordsWithColumnNames } from '../../ui/card-rows.tsx';
 import { joinMessageParts } from '../../i18n/messages.ts';
-import { DrawnAndSaid, AgentWritingRow } from '../../agent/agent-rows.tsx';
-import { enterToGoToChatLabel, goToChatInsteadWords, GoToChatInstead } from './ask-box.tsx';
+import { DrawnAndSaid, AgentRowsBar } from '../../agent/agent-rows.tsx';
+import { withAskInChatPrompt, askInChatLabel } from '../custom-format-row.tsx';
 import { isAskTakenToChat } from './ask-agent-about-rule.tsx';
 import { AskOrPickList } from '../../ui/ask-list/ask-or-pick-list.tsx';
 import { isoDayOfDate } from '../../chips/calendar.ts';
 import { TypedSearchAnnouncer } from '../../ui/search-announcer.tsx';
 import { SIDE_PANE_DEFAULT_WIDTH } from '../../ui/side-pane/side-pane.tsx';
 /** What a row of the ask list does when taken: ask the agent, take the rules read at once, or act in the pane. */
-export type AskListRowAction = 'ask' | 'takeRead' | RulesPaneAction;
+export type AskListRowAction = 'ask' | 'askInChat' | 'takeRead' | RulesPaneAction;
 /** What the status words of the ask list are worked out from, besides the pane. */
 interface AskListStatus {
   hasFailed: boolean;
@@ -46,11 +45,6 @@ interface AskListStatus {
 }
 interface OfferedRuleLineProps {
   rule: RuleDescription;
-}
-interface RuleOfferMenuItemProps {
-  offer: ShownRulesWithEach;
-  isUnderEnter: boolean;
-  onKept: () => void;
 }
 interface ConditionalAskCardProps {
   pane: ConditionalFormatsView;
@@ -63,6 +57,7 @@ export function conditionalAskListHeight(rowCount: number, extraPx = 0): string 
 }
 export function askListRowAction(rowId: string, suggestions: ShownSuggestion[]): AskListRowAction | null {
   if (rowId === WRITE_RULE_ROW_ID) return 'ask';
+  if (rowId === askListRow) return 'askInChat';
   if (rowId === READ_AT_ONCE_ROW_ID) return 'takeRead';
   if (rowId === ANSWER_ROW_ID)
     return {
@@ -82,7 +77,6 @@ export function suggestionRow(suggestion: ShownSuggestion, easesIn = false) {
   return {
     id: suggestionRowId(suggestion),
     easesIn,
-    isOfAgent: suggestion.isFromAgent,
     mark: <RuleSample rules={suggestion.toSay} isSwatch />,
     drawn: <WordsWithColumnNames words={what} />,
     atEnd: <span className="block max-w-28 truncate">{cells}</span>,
@@ -119,17 +113,6 @@ export function offerRow({ toSay, each }: Pick<ShownRulesWithEach, 'toSay' | 'ea
     inFull: joinWithCommas([joinMessageParts(what), where]),
   };
 }
-export function RuleOfferMenuItem(props: RuleOfferMenuItemProps) {
-  let { offer, isUnderEnter, onKept } = props;
-  let { mark, drawn } = offerRow(offer);
-  return <><ContextMenu.Item icon={<>{mark}</>} {...(isUnderEnter && {
-          className: 'sheet-row-under-enter',
-        })} onClick={onKept}><span className="block w-0 min-w-full whitespace-normal">{drawn}</span></ContextMenu.Item>{offer.toSay.kind === 'several' &&
-        (<span aria-hidden className="flex flex-col px-md text-body text-primary">{offer.each.map(
-            (rule, index) =>
-              <OfferedRuleLine key={index} rule={rule} />,
-          )}</span>)}</>;
-}
 export function moreFromAgentWords(moreFromAgent: ConditionalFormatsOfPane['moreFromAgent']): string | null {
   if (moreFromAgent === 'isLookedFor') return CONDITIONAL_FORMATTING_WORDS.agentLooksForMore();
   if (moreFromAgent === 'couldNotBeLookedFor') return CONDITIONAL_FORMATTING_WORDS.agentCouldNotLookForMore();
@@ -141,7 +124,7 @@ export function askListStatusWords(
 ): string | null {
   if (agent === 'writes') return CONDITIONAL_FORMATTING_WORDS.writingRules();
   if (offer !== null) return rulesReadyHint(offer.each.length);
-  if (hasFailed) return isForChat ? goToChatInsteadWords(chatInsteadForRules()) : CONDITIONAL_FORMATTING_WORDS.rulesNotWritten();
+  if (hasFailed) return isForChat ? withAskInChatPrompt(CONDITIONAL_FORMATTING_WORDS.rulesAloneCantDoIt()) : CONDITIONAL_FORMATTING_WORDS.rulesNotWritten();
   return moreFromAgentWords(moreFromAgent) ?? (countOfAgents > 0 ? moreSuggestionsWords(countOfAgents) : null);
 }
 export function foundRuleWords(rule: RuleDescription | null, isNotComposing: boolean) {
@@ -195,15 +178,18 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
   let isLookingForMore = pane.moreFromAgent === 'isLookedFor';
   let showsKinds = !isTyped && suggestionsShown.length === 0;
   let ruleCount = pane.rules.length;
-  let firstRowId = hasOffer ? ANSWER_ROW_ID : readAtOnce !== null ? READ_AT_ONCE_ROW_ID : WRITE_RULE_ROW_ID;
+  let firstRowId = isForChat ? askListRow : hasOffer ? ANSWER_ROW_ID : readAtOnce !== null ? READ_AT_ONCE_ROW_ID : WRITE_RULE_ROW_ID;
   let writeRow = {
     id: WRITE_RULE_ROW_ID,
-    mark: inMarkColumn(
-      <AgentMark size={14} />,
-    ),
+    mark: <Icon name="Edit" size="md" />,
     drawn: CONDITIONAL_FORMATTING_WORDS.writeRules(),
   };
-  let highlightRow = askListRow(
+  let toChatRow = {
+    id: askListRow,
+    mark: <Icon name="Chats" size="md" />,
+    drawn: askInChatLabel(),
+  };
+  let highlightRow = askListRowView(
     'highlight',
     <Icon name="TextHighlight" size="md" />,
     CONDITIONAL_FORMATTING_WORDS.addHighlightRule(),
@@ -244,14 +230,14 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
             rows: [writeRow],
           },
         ]),
-    ...(pane.offer === null && readAtOnce === null && !isForChat && (isTyped || suggestionsShown.length > 0)
+    ...(pane.offer === null && readAtOnce === null && (isTyped || suggestionsShown.length > 0)
       ? [
           {
             id: 'suggested',
             heading: isTyped
               ? null
               : <span className="flex h-4 items-center">{CONDITIONAL_FORMATTING_WORDS.suggested()}</span>,
-            rows: isTyped ? [writeRow] : [],
+            rows: isTyped ? [isForChat ? toChatRow : writeRow] : [],
             lateRows: suggestionsShown
               .slice(0, 1)
               .filter((suggestion) => !wasShownAtOpen(suggestion))
@@ -270,7 +256,7 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
             rows: [
               highlightRow,
               {
-                ...askListRow(
+                ...askListRowView(
                   'colorScale',
                   <Icon name="ColorScale" size="md" />,
                   CONDITIONAL_FORMATTING_WORDS.addColorScaleRule(),
@@ -288,14 +274,14 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
         ...(showsKinds
           ? []
           : [
-              askListRow(
+              askListRowView(
                 'highlight',
                 <Icon name="Add" size="md" />,
                 CONDITIONAL_FORMATTING_WORDS.createRule(),
               ),
             ]),
         {
-          ...askListRow(
+          ...askListRowView(
             'showRules',
             <Icon name="ConditionalFormat" size="md" />,
             CONDITIONAL_FORMATTING_WORDS.showRules(),
@@ -324,7 +310,7 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
     onAct({
       kind: 'stepBack',
     });
-  let askList = <AskOrPickList nameOfField={CONDITIONAL_FORMATTING_WORDS.askAgentToMakeARule()} nameOfList={CONDITIONAL_FORMATTING_WORDS.waysToAddARule()} placeholder={CONDITIONAL_FORMATTING_WORDS.askAgentToMakeARule()} text={typed} mostCharacters={MAX_ASK_WORDS_LENGTH} stands={stands} hasAnswer={hasOffer} isAgentAtWork={stands === 'whileAgentWrites' || isLookingForMore} said={tooLongNote ?? askListStatusWords(pane, {
+  let askList = <AskOrPickList nameOfField={CONDITIONAL_FORMATTING_WORDS.askAgentToMakeARule()} nameOfList={CONDITIONAL_FORMATTING_WORDS.waysToAddARule()} placeholder={CONDITIONAL_FORMATTING_WORDS.askAgentToMakeARule()} text={typed} mostCharacters={MAX_ASK_WORDS_LENGTH} stands={stands} isAgentAtWork={stands === 'whileAgentWrites' || isLookingForMore} said={tooLongNote ?? askListStatusWords(pane, {
       hasFailed: hasFailedForTyped,
       isForChat,
       countOfAgents: isTyped ? 0 : suggestionsShown.filter(({ isFromAgent }) => isFromAgent).length,
@@ -332,14 +318,14 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
       ? <div className="px-md py-1 text-footnote text-danger">{tooLongNote}</div>
       : hasFailedForTyped
       ? (<div className="px-md py-1 text-footnote text-secondary">{isForChat
-            ? <GoToChatInstead {...chatInsteadForRules()} onTaken={askInChat} />
+            ? CONDITIONAL_FORMATTING_WORDS.rulesAloneCantDoIt()
             : CONDITIONAL_FORMATTING_WORDS.rulesNotWritten()}</div>)
       : null} sections={sections} {...(stands === 'whileAgentWrites' && {
-      inPlaceOfList: (<AgentWritingRow words={{
+      inPlaceOfList: (<AgentRowsBar words={{
           writes: CONDITIONAL_FORMATTING_WORDS.writingRules(),
           stop: CONDITIONAL_FORMATTING_WORDS.stop(),
         }} isAmongRowsOfList onStopped={stepBack} />),
-    })} doesFirstRowAnswer={isTyped && !isForChat} foot={null} wordsOfFoot={{
+    })} doesFirstRowAnswer={isTyped} foot={null} wordsOfFoot={{
       keep: CONDITIONAL_FORMATTING_WORDS.keep(),
       discard: CONDITIONAL_FORMATTING_WORDS.discard(),
       stop: CONDITIONAL_FORMATTING_WORDS.stop(),
@@ -376,6 +362,7 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
     }} onRowTaken={(rowId: string) => {
       let action = askListRowAction(rowId, pane.suggestions);
       if (action === 'ask') return askAgent();
+      if (action === 'askInChat') return askInChat();
       if (action === 'takeRead') {
         if (isRefusedAsTooLong()) return;
         setAskedWords(typed);
@@ -393,7 +380,7 @@ export function ConditionalAskCard({ pane, onAct, onAskedInChat }: ConditionalAs
           kind: 'discardOffer',
         });
       return onAct(action);
-    }} onEntered={isForChat ? askInChat : askAgent} onKept={() =>
+    }} onEntered={askAgent} onKept={() =>
       onAct({
         kind: 'keepOffer',
       })} onSteppedBack={stepBack} />;
@@ -430,9 +417,9 @@ export const rulesOfSuggestionRow = (rowId: string | null, suggestions: ShownSug
   suggestions.find((suggestion) => suggestionRowId(suggestion) === rowId)?.rules ?? null;
 export const isConditionalAskActionTaken = ({ kind }: Pick<RulesPaneAction, 'kind'>): boolean =>
   kind === 'takeSuggestion' || kind === 'takeReadAtOnce' || kind === 'keepOffer' || kind === 'startRule' || kind === 'showInPane';
-export const inMarkColumn = (children: React.ReactNode) =>
-  <span className="flex w-5 flex-none justify-center">{children}</span>;
-export const askListRow = (id: string, mark: React.ReactNode, drawn: string) => ({
+/** The row that takes what was typed to the chat. */
+export const askListRow = 'toChat';
+export const askListRowView = (id: string, mark: React.ReactNode, drawn: string) => ({
   id,
   mark,
   drawn,
@@ -440,7 +427,3 @@ export const askListRow = (id: string, mark: React.ReactNode, drawn: string) => 
 export const ANSWER_ROW_ID = 'answer';
 export const READ_AT_ONCE_ROW_ID = 'readAtOnce';
 export const REST_AFTER_WORDS_MS = 500;
-export const chatInsteadForRules = () => ({
-  whyNotHere: CONDITIONAL_FORMATTING_WORDS.rulesAloneCantDoIt(),
-  goThere: enterToGoToChatLabel(),
-});

@@ -4,8 +4,8 @@
 
 `import` turns a file someone gave you into something people can edit and comment on, without you retyping it. Use
 it when they hand you a `.md`, `.txt`, `.docx` or `.pdf` and want it as a doc or as a tab of one; to write a new doc
-*from* what a file says, read the file and make the doc as usual. People do the same from the page: **Import file…**
-in the tabs menu.
+*from* what a file says, read the file and make the doc as usual. People can drop a file onto the page or choose
+**⋯ → Import file…** beside any tab.
 
 `open-artifacts import <root> <file> [--name n]` answers `{ok, format, tabs, bytes, images, notes, created?}`:
 `tabs` are the tabs it made (`id`, `name`), `images` how many pictures came along, `created` the new doc when the
@@ -16,7 +16,9 @@ its blank tab replaced. Files up to 64 MB.
 
 The file's pictures come along and are kept in the folder, under `_blobs/`. In the outline one is `<media
 blob='blob/<id>' …/>`, and in markdown `![description](blob/<id>)`, which you can move with the text or write again
-elsewhere in the doc.
+elsewhere in the doc. A video the person added in the page (an MP4 or WebM up to 20 MB) is the same `media` with
+`mime='video/mp4'` or `'video/webm'`; `![description](blob/<id>)` of an MP4 or WebM file you uploaded puts in a video
+that plays in the page.
 
 | Format | Comes across | Stays behind |
 |---|---|---|
@@ -37,10 +39,12 @@ elsewhere in the doc.
 ## Exporting
 
 In the editor, the owner opens **Share → Export** to save a file. In a doc of several tabs, Word and PDF then
-ask whether to take the open tab or all of them, and Markdown and HTML take the open tab; the page's own Export
+ask whether to take the open tab or all of them, and Markdown, HTML and plain text take the open tab; the page's own Export
 menu asks for every format. PDF offers A4 and US Letter. The same panel includes the whole-folder archive.
+To print the open tab, choose **More → Print** on the bottom toolbar. In read-only desktop views without
+that toolbar, **Zoom → Print** is available when the owner allows printing.
 
-`open-artifacts export <root> [--format markdown|docx|pdf|html] [--tab t] [--paper a4|letter] [--out file]`:
+`open-artifacts export <root> [--format markdown|docx|pdf|html|text] [--tab t] [--paper a4|letter] [--out file]`:
 
 - **Markdown** (the default): the doc on stdout, each tab under a `<!-- tab: name -->` line when there are
   several, chips as their words (a date, `@name`, the option's name, a tab link as a link), a pending section as
@@ -48,7 +52,14 @@ menu asks for every format. PDF offers A4 and US Letter. The same panel includes
 - **Word** (`docx`), **PDF** (`pdf`) and a **page to print** (`html`), to send, attach or print: `{ok, out, format,
   bytes, pages?, notes?}`. `--out`'s extension also says which; with no `--out` the file goes into the folder's
   `exports/`, named after the doc. Several tabs are one file, each tab on its own page; `--tab` takes one. The
-  paper defaults to this computer's region. Pictures go in; links inside the doc jump to their heading or tab.
+  paper defaults to this computer's region. Pictures go in; links inside the doc jump to their heading or tab. A
+  video can't play in a file: Word, PDF, the print page and plain text show `[video: its file name]` where it stood.
+- Published charts and diagrams appear in HTML, PDF and Word. Word uses SVG and also supplies a PNG for older
+  readers when a local browser is available. Markdown and plain text retain the title and caption. Drafts and
+  proposed additions stay out. See `reference/charts.md` to inspect a picture before publishing.
+- **Plain text** (`text`, a `.txt` file): the words only, with no styles or pictures. A list item starts with its
+  bullet, number or box, a table row is its cells with a tab between, and a footnote is `[n]` with its note under
+  the tab's words.
 - `notes` (`{code, what, count}` each) counts what stayed out, such as unwritten `pending` sections: tell the
   person.
 - A PDF is printed by the Chrome on this computer (or Chromium, Edge, Brave; `OPEN_ARTIFACTS_CHROME` names another

@@ -12,16 +12,17 @@
  * load them itself.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { blobToDataUrl, browserDrawing, captureHtml, cleanSvg, cssUrls, documentFonts, elementOutline, elementSvg, needsBrowserPaint, outlineReach, rasterize, SVG_NS } from '@openartifactsai/export-kit';
 import { canWriteClipboard, writeClipboard } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
+import { elementsFor } from '@openartifactsai/dc';
 import { useView, type ElementSelection } from '../state/view.ts';
 import { frameOf } from './frames.ts';
 import { maybeSession } from './session.ts';
 
 export type CaptureFormat = 'png' | 'svg' | 'html';
 
-const TID_ATTRIBUTE = 'data-dc-tpl';
 const MAX_HTML = 8 * 1024 * 1024;
 
 /** Drawing a whole artboard and its standalone HTML live in export-kit (the Data editor's PDF uses them too). */
@@ -48,7 +49,8 @@ export function canCopyAs(): boolean {
 export function liveElementOf(board: string, item: ElementSelection, { descend = true, svg = true } = {}): Element | null {
   const doc = frameOf(board)?.contentDocument;
   if (!doc) return null;
-  const instances = doc.querySelectorAll(`[${TID_ATTRIBUTE}="${item.tid}"]`);
+  // A component drawn without a box is found by its root.
+  const instances = elementsFor<Element>(doc, item.tid);
   let element: Element | null = instances[item.instance] ?? instances[0] ?? null;
   if (!element) return null;
   if (descend) while (element && element.ownerDocument.defaultView!.getComputedStyle(element).display === 'contents') element = element.firstElementChild;
@@ -89,7 +91,7 @@ function outlineRoom(element: Element): number {
 }
 
 /** The element as SVG markup and its size (its outline included); with `fontCss`, carrying those fonts (a drawing that is rasterized). */
-async function captureSvg(element: Element, fontCss?: string): Promise<{ svg: string; width: number; height: number }> {
+async function captureSvg(element: Element, fontCss?: string) {
   return withoutTransform(element, async () => {
     const rect = element.getBoundingClientRect();
     const room = outlineRoom(element);
@@ -100,7 +102,9 @@ async function captureSvg(element: Element, fontCss?: string): Promise<{ svg: st
     root.setAttribute('width', String(Math.round(area.width * 100) / 100));
     root.setAttribute('height', String(Math.round(area.height * 100) / 100));
     for (const node of [...root.childNodes]) if (node.nodeType === Node.COMMENT_NODE) node.remove();
-    return { svg: new XMLSerializer().serializeToString(doc), width: area.width, height: area.height };
+    const missing = [...root.getElementsByTagNameNS(SVG_NS, 'image')].filter(image =>
+      !image.getAttribute('href') && !image.getAttribute('xlink:href')).length;
+    return { svg: new XMLSerializer().serializeToString(doc), width: area.width, height: area.height, missing };
   });
 }
 
@@ -117,7 +121,7 @@ async function selectionPng(element: Element): Promise<Blob> {
     } catch { /* Fall back to native SVG shapes when foreignObject is unavailable. */ }
   }
   const { svg, width, height } = await captureSvg(element, fonts.css);
-  if (width < 1 || height < 1) throw new Error('The element has no size.');
+  if (width < 1 || height < 1) throw new Error(uiText('The element has no size.'));
   return rasterize(svg, width, height);
 }
 
@@ -163,26 +167,27 @@ let busy = false;
 /** Copies the single selected element in a format. */
 export async function copyAs(format: CaptureFormat): Promise<void> {
   if (busy) {
-    toast.add({ title: 'Still copying…' });
+    toast.add({ title: uiText('Still copying\u2026') });
     return;
   }
   const element = selectedLiveElement();
   if (!element) {
-    toast.add({ title: `Select just one element to copy it as ${format.toUpperCase()}` });
+    toast.add({ title: uiFormat`Select just one element to copy it as ${format.toUpperCase()}` });
     return;
   }
   if (!canCopyAs()) {
-    toast.add({ title: 'This browser cannot copy images or markup to the clipboard.' });
+    toast.add({ title: uiText('This browser cannot copy images or markup to the clipboard.') });
     return;
   }
   busy = true;
   // Start the clipboard write on the press; the content can finish later. Where
   // the browser keeps the clipboard from the framed editor, the Shell writes it.
+  let missing = 0;
   const content: Promise<Blob | string> = format === 'png' ? selectionPng(element)
-    : format === 'svg' ? captureSvg(element).then(({ svg }) => svg)
-      : captureHtml(element).then((html) => {
-        if (!html.trim()) throw new Error('The element is empty.');
-        if (html.length > MAX_HTML) throw new Error('The element is too large to copy as HTML.');
+    : format === 'svg' ? captureSvg(element).then(result => { missing = result.missing; return result.svg; })
+      : captureHtml(element, 'clipboard', count => { missing = count; }).then((html) => {
+        if (!html.trim()) throw new Error(uiText('The element is empty.'));
+        if (html.length > MAX_HTML) throw new Error(uiText('This selection is too large to copy as HTML. Right-click a smaller element inside it and copy that instead.'));
         return html;
       });
   const as = (type: string): Promise<Blob> => {
@@ -195,11 +200,15 @@ export async function copyAs(format: CaptureFormat): Promise<void> {
       : { 'text/html': as('text/html'), 'text/plain': as('text/plain') };
   try {
     await writeClipboard(items, maybeSession()?.shell);
-    toast.add({ title: `Copied as ${format.toUpperCase()}` });
+    const title = uiFormat`Copied as ${format.toUpperCase()}`;
+    const description = !missing ? undefined : format === 'svg'
+      ? missing === 1 ? uiText('One image couldn\u2019t be copied into the SVG and is left empty.') : uiFormat`${missing} images couldn\u2019t be copied into the SVG and are left empty.`
+      : missing === 1 ? uiText('One image couldn\u2019t be copied and is missing from the copy.') : uiFormat`${missing} images couldn\u2019t be copied and are missing from the copy.`;
+    toast.add({ title, description });
   } catch (error) {
     // Say what went wrong with the content, rather than how the clipboard took it.
     const reason = await content.then(() => error, (failure: unknown) => failure);
-    toast.add({ title: `Couldn’t copy as ${format.toUpperCase()}`, description: reason instanceof Error ? reason.message : String(reason) });
+    toast.add({ title: uiFormat`Couldn\u2019t copy as ${format.toUpperCase()}`, description: reason instanceof Error ? reason.message : String(reason) });
   } finally {
     busy = false;
   }

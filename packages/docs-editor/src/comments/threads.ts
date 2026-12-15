@@ -57,14 +57,6 @@ export function reactionCount(thread: CommentThread): number {
 /** Whether a message can be changed by the viewer. */
 export const canEditMessage = (message: CommentMessage, me: string | null, canComment: boolean): boolean => canComment && isOwn(message.author, me);
 
-/** Whether a message can be deleted by the viewer: their own, or anyone's for those who may remove comments. */
-export const canDeleteMessage = (message: CommentMessage, me: string | null, canComment: boolean, canRemove: boolean): boolean =>
-  canRemove || (canComment && isOwn(message.author, me));
-
-/** Whether a whole thread can be deleted: by those who may remove comments, or by its author while it is all theirs. */
-export const canDeleteThread = (thread: CommentThread, me: string | null, canComment: boolean, canRemove: boolean): boolean =>
-  canRemove || (canComment && thread.messages.length > 0 && thread.messages.every(message => isOwn(message.author, me)));
-
 /** Threads in the order the list shows them: open first, then by when they started (newest first). */
 export function byRecent(a: CommentThread, b: CommentThread): number {
   const at = (thread: CommentThread) => Date.parse(thread.messages[0]?.at ?? '') || 0;

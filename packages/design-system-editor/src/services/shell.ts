@@ -8,6 +8,7 @@
 import { agentChrome, chromeReporter } from '@openartifactsai/editor-kit';
 import type { ChromeReport } from '@openartifactsai/runtime';
 import { useFiles, type SaveState } from '../state/files.ts';
+import { useTransfer } from './transfer.ts';
 import { session } from './session.ts';
 import { useAgent } from './agent.ts';
 import { collabChromeReport, handleCollabCommand, subscribeCollab } from './collab.ts';
@@ -25,7 +26,7 @@ function savedOf(save: SaveState, conflicted = false): NonNullable<ChromeReport[
     case 'dirty':
       return conflicted ? 'unsaved' : 'saving';
     case 'offline':
-      return 'reconnecting';
+      return useTransfer.getState().paused ? 'unsaved' : 'reconnecting';
     case 'readonly':
       return 'readonly';
   }
@@ -47,6 +48,7 @@ export function startShellBridge(): void {
   });
   report();
   useAgent.subscribe(report);
+  useTransfer.subscribe(report);
   useFiles.subscribe(report);
   subscribeCollab(report);
   // The sync service merges remote changes live.

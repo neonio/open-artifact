@@ -20,6 +20,7 @@ import {
   type PeerNames,
   TYPE_PUBLISHER_HEADER,
   type LinkArtifact,
+  type LinkArtifactsResult,
   LINK_FOLDER_ROUTES,
   type FolderShareRequest,
   type FolderShareView,
@@ -31,6 +32,8 @@ import {
   type LinkFilesResult,
   type LinkHello,
   type LinkManifest,
+  type LinkRenameRequest,
+  type LinkRenameResult,
   type LinkToken,
   type LinkTokenError,
   type LinkTokenRequest,
@@ -637,9 +640,21 @@ export class LinkClient {
     return this.json<LinkHello>(LINK_ROUTES.hello);
   }
 
+  /** One catalog read, no file manifests or invitations. Older sites and tokens omit the flags. */
+  async sharingSummary(): Promise<Map<string, boolean>> {
+    const { artifacts } = await this.json<LinkArtifactsResult>(LINK_ROUTES.artifacts, { query: { sharing: '1' }, timeoutMs: 5_000 });
+    const flags = new Map<string, boolean>();
+    for (const item of artifacts) if (typeof item.shared === 'boolean') flags.set(item.id, item.shared);
+    return flags;
+  }
+
   /** `link.import`: the artifact's zip, under its own id. */
-  import(zip: Uint8Array, meta: { id: string; type: string; title: string }): Promise<LinkArtifact> {
+  import(zip: Uint8Array, meta: { id: string; type: string; title: string; manualTitle?: '1' }): Promise<LinkArtifact> {
     return this.json<LinkArtifact>(LINK_ROUTES.import, { method: 'POST', query: meta, body: { bytes: zip, type: 'application/zip' }, timeoutMs: 300_000 });
+  }
+
+  rename(request: LinkRenameRequest): Promise<LinkRenameResult> {
+    return this.json<LinkRenameResult>(LINK_ROUTES.rename, { method: 'POST', json: request });
   }
 
   manifest(id: string): Promise<LinkManifest> {

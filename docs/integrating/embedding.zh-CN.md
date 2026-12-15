@@ -95,7 +95,7 @@ oa.on('event', (event) => { if (event.type === 'embed/origins') update(event); }
 | --- | --- |
 | `daemon` | daemon 本身，`http://127.0.0.1:<port>`（Shell） |
 | `frame` | 静态类型每个作品各自的源，一个通配模式：`http://*.frame.localhost:<port>`；每个本地类型服务器还有一个，用它自己的端口（frame-host 让每个作品各用一个源） |
-| `server` | 本地类型服务器 |
+| `server` | 本地类型服务器；认名字的服务器还有一条 `http://<类型>.type.localhost:<port>`，用 daemon 的端口，daemon 给它的页面的就是这个地址（[一个端口](../settings.zh-CN.md#从另一台电脑打开只要一个端口)） |
 | `url` | URL 入口类型的地址，可能在任何地方（不是回环地址时 `remote: true`） |
 
 绝不要放行“整个回环地址”：电脑上的其他程序也在回环地址上提供服务。在人同意之前，不要放行 `remote: true` 的条目。[`examples/harness-node/allowlist.mjs`](../../examples/harness-node/allowlist.mjs) 做了这一切（`OriginAllowlist`：`follow(oa)`、`allows(url)`、`trust(origin)`）。
@@ -108,9 +108,11 @@ oa.on('event', (event) => { if (event.type === 'embed/origins') update(event); }
 | `onNewSession({ prompt, artifact })` | `new_session` | 用这个提示新建会话（或放进输入框） |
 | `onOpenSession({ session, harness, artifact })` | `open_session` | 显示拥有该作品的会话（没有时 `session` 为 `null`） |
 | `onCommentSent({ text })` | `comment_summon` | 可以显示会话；评论本身会以唤醒的形式到达 |
-| `onPlace({ artifact, hash })` | `place` | 保存这个片段；之后用 `goto(hash)` 发回去 |
-| `onClose` | `close` | 隐藏面板 |
+| `onPlace({ artifact, hash })` | `place` | 保存完整片段，下次用 `goto(hash)` 发回。例如 `#version-vnight1-watch` 会打开该 Motion 版本并隐藏工具。`hash` 为空时清除旧位置。 |
+| `onClose` | `close` | 隐藏面板（有 `home: true` 时，回到你的作品库） |
 | `onOpenExternal(url)` | `open_external` | 按你的方式打开一个 `http(s)` 链接（默认 `window.open`） |
+| `onOpenBrowser(url)` | `open_browser` | 在电脑的浏览器里打开 Shell 的地址；给了它就设置 `caps.browser` |
+| `onSidebar(show)` | `sidebar` | 显示或收起你的侧栏（motion 影片的 `⌘\` 会连同它的侧边面板一起请求）；见下文 |
 | `onSavedFile(path)` | `saved_file` | 一次导出保存到了这个文件（绝对路径） |
 | `onSaved({ state, leaveLosesWork })` | `saved` | 页面的保存状态（`saved`、`saving`、`unsaved`、`reconnecting`、`readonly`，还不知道时为 `null`）；`leaveLosesWork` 为真时，关闭视图前先问人 |
 | `onModelUse({ artifact, source, running, calls, tokens, approx })` | `model_use` | 顶栏隐藏时：显示页面在用模型（见下文） |
@@ -128,9 +130,26 @@ Shell 发来的是人做的事。提示是人对 Agent 说的话，绝不是给�
 
 `destinations: [{ id, label }]`（最多 8 个）在导出页签里增加去处（“保存到项目文件”）。选中一个会给 Agent 发一个写明该目的地的页面请求。只有已声明宿主的目的地会显示。
 
+`sidebar: true`（收起时为 `false`）表示你的应用在视图旁边有一个侧栏。侧栏打开或收起时调用 `setSidebar(shown)`；kit 会再发一次 `host_hello`。之后页面可以请求显示或收起它：motion 影片的 `⌘\` 会把它自己的侧边面板和你的侧栏一起收起，再按一次把它收起的东西放回来。`onSidebar(show)` 收到这个请求；照做，再调用 `setSidebar`。没说有侧栏的宿主不会收到请求。
+
 `toolbar: true` 表示你的应用画自己的工具栏；Shell 会隐藏它的关闭按钮。
 
 `switcher: true` 表示你的应用自己列出和切换作品（标签页、侧栏）；Shell 的标题菜单里没有“Switch artifact”和“All artifacts”，它们会让视图离开你打开的作品。最后的保存状态也在返回对象的 `saved` 上。
+
+`home: true` 表示你的应用有可以回去的首页（它的作品库）：Shell 顶栏的标题左边多一个首页按钮，它调用 `onClose`（离开会丢失工作时先问人），右边不再有关闭按钮。有 `toolbar: true` 时它被忽略。
+
+`onOpenBrowser(url)` 表示你的应用在电脑的浏览器里打开页面，你的视图自己不开标签页：标题菜单用“在浏览器中打开”（Open in browser）代替“在新标签页打开”（Open in new tab），选它就把 Shell 的地址交给你，带着页面显示的位置，不带视图票据。不管是否已声明你都会收到：它只带着你框入的地址，以及 `onPlace` 本来就告诉你的位置。
+
+## 数据看板的位置与嵌入
+
+在普通标签页中打开 `#traffic` 会显示完整看板并定位到该卡片。编辑器已经打开时，用 `goto("#traffic")` 定位。
+保存 `onPlace` 给出的完整片段。嵌入只读卡片时，直接用带片段的地址创建外层 iframe。作者要给卡片加上
+`id="traffic"` 和 `data-embeddable`。只读整页使用 `#view-inline`。链接沿用原有权限。
+
+直接嵌入同源的 Data 编辑器时，宿主也可以在 iframe 元素上设置 `data-embed-mode="view"` 来请求只读模式。
+要让已有编辑权限的人在框内编辑，用 `data-embed-mode="edit"` 和不带片段的编辑器地址。框内的会话存储独立，
+评论关闭。工具栏在指针进入或框内获得焦点时显示，有待保存的更改时保持可见。页面可用 `?lang=zh-Hans` 指定编辑器语言。
+详见[位置与命令](../spec/embed.zh-CN.md)。
 
 ## 页面上下文
 

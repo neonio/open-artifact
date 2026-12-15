@@ -20,7 +20,7 @@ import type {
   SiteView,
   SyncMode,
 } from '@openartifactsai/protocol';
-import { folderSyncModesOf } from '@openartifactsai/protocol';
+import { folderSyncModesOf, viewerInvite } from '@openartifactsai/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SettingsApi } from '../api.ts';
 import { usePageEnv } from '../env.tsx';
@@ -32,7 +32,6 @@ import {
   folderSiteCards,
   leftOutReason,
   linkRoleChange,
-  linkRoleOf,
   liveAccessChoices,
   liveRoleChoices,
   parseEmails,
@@ -85,7 +84,7 @@ function useNameOf(t: Translate): (id: string) => string {
 }
 
 /** Who can open a live folder: the general access choices and, past restricted, the role its link gives. */
-function AccessPickers({ t, site, access, role, disabled, onAccess, onRole }: { t: Translate; site: SiteView; access: FolderGeneralAccess; role: ShareRole; disabled?: boolean; onAccess(next: FolderGeneralAccess): void; onRole(next: ShareRole): void }) {
+function AccessPickers({ t, site, access, role, disabled, onAccess, onRole }: { t: Translate; site: SiteView; access: FolderGeneralAccess; role?: ShareRole; disabled?: boolean; onAccess(next: FolderGeneralAccess): void; onRole?(next: ShareRole): void }) {
   const accesses = liveAccessChoices(site);
   const roles = liveRoleChoices(site);
   const upgrade = site.caps.upgrade?.url && [...accesses, ...roles].some((choice) => choice.standing === 'upgrade') ? site.caps.upgrade.url : '';
@@ -101,7 +100,7 @@ function AccessPickers({ t, site, access, role, disabled, onAccess, onRole }: { 
           onChange={(next) => onAccess(next as FolderGeneralAccess)}
         />
       </SettingsRow>
-      {access !== 'restricted' && roles.length > 1 && (
+      {access !== 'restricted' && role && onRole && roles.length > 1 && (
         <SettingsRow label={t('fs.linkRole')} labelId={`oa-fs-role-${site.id}`}>
           <SettingsSelect
             aria-labelledby={`oa-fs-role-${site.id}`}
@@ -135,6 +134,8 @@ function AccessPickers({ t, site, access, role, disabled, onAccess, onRole }: { 
 function LiveSharing({ t, site, view, busy, onChange }: { t: Translate; site: SiteView; view: LiveView | undefined; busy: boolean; onChange(sharing: SharingChange): void }) {
   const [text, setText] = useState('');
   const [invalid, setInvalid] = useState('');
+  const [newRole, setNewRole] = useState<ShareRole>('viewer');
+  const copyUrl = usePage((s) => s.copyUrl);
   const cloud = view?.sharing?.cloud;
   if (!view || view.manage !== 'here' || !cloud) {
     return (
@@ -148,7 +149,6 @@ function LiveSharing({ t, site, view, busy, onChange }: { t: Translate; site: Si
     );
   }
   const sharing = view.sharing as FolderShareView;
-  const role = linkRoleOf(sharing);
   const add = () => {
     const parsed = parseEmails(text);
     if (parsed.invalid.length) {
@@ -158,13 +158,45 @@ function LiveSharing({ t, site, view, busy, onChange }: { t: Translate; site: Si
     if (!parsed.emails.length) return;
     setInvalid('');
     setText('');
-    onChange({ members: Object.fromEntries(parsed.emails.map((address) => [`email:${address}`, 'viewer' as ShareRole])) });
+    onChange({ members: Object.fromEntries(parsed.emails.map((address) => [`email:${address}`, newRole])) });
+    setNewRole('viewer');
   };
-  const members = cloud.members.filter((member) => member.kind === 'email' || member.kind === 'user');
+  const members = cloud.members;
+  const allowEmail = sharesByEmail(site, sharing);
+  // The link ceiling applies to invitations. Named members use the site's member roles.
+  const options = (['viewer', 'commenter', 'editor'] as const).map((value) => ({ value, label: t(`fs.role.${value}`) }));
   return (
-    <div data-testid="folder-share-live" data-access={cloud.access} data-role={role}>
-      <AccessPickers t={t} site={site} access={cloud.access} role={role} disabled={busy} onAccess={(access) => onChange({ access })} onRole={(next) => onChange(linkRoleChange(site, next))} />
-      {sharesByEmail(site, sharing) && (
+    <div data-testid="folder-share-live" data-access={cloud.access}>
+      <AccessPickers
+        t={t}
+        site={site}
+        access={cloud.access}
+        disabled={busy}
+        onAccess={(access) => onChange(access === 'link' ? { access, ...linkRoleChange(site, 'viewer') } : { access })}
+      />
+      {cloud.access === 'link' && (
+        <>
+          <p className="oa-set-hint">{t('fs.inviteHint')}</p>
+          {liveRoleChoices(site).map(({ value: level, standing }) => {
+            const link = sharing.links[level];
+            if (!link || standing !== 'available') return null;
+            const labelId = `oa-fs-link-${site.id}-${level}`;
+            const url = link.on && link.url;
+            return (
+              <SettingsRow key={level} label={t(`fs.role.${level}`)} labelId={labelId}>
+                {url && level !== 'viewer' && (
+                  <SettingsButton disabled={busy} data-testid={`folder-share-invite-${level}`} onClick={() => void copyUrl(url)}>
+                    {t('fs.copyRole', { role: t(`fs.role.${level}`) })}
+                  </SettingsButton>
+                )}
+                <SettingsSwitch checked={link.on} disabled={busy} aria-labelledby={labelId} data-testid={`folder-share-link-${level}`}
+                  onChange={(on) => onChange({ links: { [level]: on } })} />
+              </SettingsRow>
+            );
+          })}
+        </>
+      )}
+      {(allowEmail || members.length > 0) && (
         <SettingsRow
           label={t('fs.people')}
           detail={
@@ -177,6 +209,17 @@ function LiveSharing({ t, site, view, busy, onChange }: { t: Translate; site: Si
                     <li key={member.id} data-member={member.id}>
                       <span className="oa-fs-reason-title">{member.label}</span>
                       {member.pending && <span className="oa-set-muted"> · {t('fs.peoplePending')}</span>}{' '}
+                      {(member.kind === 'domain' || member.kind === 'group') && <span className="oa-set-muted"> · {t(`fs.${member.kind}`)}</span>}
+                      {member.inactive ? <span className="oa-set-muted"> · {t('fs.inactive')}</span> : (
+                        <SettingsSelect
+                          aria-label={t('fs.memberRole', { name: member.label })}
+                          data-testid="folder-share-member-role"
+                          value={member.role}
+                          disabled={busy}
+                          options={options}
+                          onChange={(next) => onChange({ members: { [member.id]: next as ShareRole } })}
+                        />
+                      )}
                       <button type="button" className="oa-fs-link-btn" data-testid="folder-share-people-remove" disabled={busy} onClick={() => onChange({ members: { [member.id]: null } })}>
                         {t('fs.peopleRemove')}
                       </button>
@@ -184,31 +227,41 @@ function LiveSharing({ t, site, view, busy, onChange }: { t: Translate; site: Si
                   ))}
                 </ul>
               )}
-              <form
-                className="oa-fs-people-add"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  add();
-                }}
-              >
-                <input
-                  className="oa-set-input"
-                  type="text"
-                  inputMode="email"
-                  data-testid="folder-share-people-field"
-                  placeholder={t('fs.peoplePlaceholder')}
-                  aria-label={t('fs.peoplePlaceholder')}
-                  value={text}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setText(event.target.value);
-                    setInvalid('');
+              {allowEmail && (
+                <form
+                  className="oa-fs-people-add"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    add();
                   }}
-                />
-                <SettingsButton type="submit" data-testid="folder-share-people-add" disabled={busy || !text.trim()}>
-                  {t('fs.peopleAdd')}
-                </SettingsButton>
-              </form>
+                >
+                  <input
+                    className="oa-set-input"
+                    type="text"
+                    inputMode="email"
+                    data-testid="folder-share-people-field"
+                    placeholder={t('fs.peoplePlaceholder')}
+                    aria-label={t('fs.peoplePlaceholder')}
+                    value={text}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setText(event.target.value);
+                      setInvalid('');
+                    }}
+                  />
+                  <SettingsSelect
+                    aria-label={t('fs.newRole')}
+                    data-testid="folder-share-new-role"
+                    disabled={busy}
+                    options={options}
+                    value={newRole}
+                    onChange={(next) => setNewRole(next as ShareRole)}
+                  />
+                  <SettingsButton type="submit" data-testid="folder-share-people-add" disabled={busy || !text.trim()}>
+                    {t('fs.peopleAdd')}
+                  </SettingsButton>
+                </form>
+              )}
               {invalid && (
                 <SettingsNote tone="danger" data-testid="folder-share-people-error">
                   {invalid}
@@ -328,6 +381,7 @@ function ConfirmDialog({ t, folder, site, onClose, onShare }: { t: Translate; fo
           options={modes.map((mode) => ({ value: mode, label: t(mode === 'live' ? 'fs.live' : 'fs.snapshot') }))}
           onChange={(next) => {
             setFacts(null);
+            setAuto(false);
             setSync(next);
           }}
         />
@@ -401,6 +455,9 @@ function ConfirmDialog({ t, folder, site, onClose, onShare }: { t: Translate; fo
               <p data-testid="folder-share-who">{t('fs.liveWho', { site: site.name })}</p>
               <div className="oa-set-card oa-fs-options" data-testid="folder-share-live-options">
                 <AccessPickers t={t} site={site} access={chosen} role={role} onAccess={setAccess} onRole={setRole} />
+                <SettingsRow label={t('fs.auto')} labelId="oa-fs-live-auto" hint={t('fs.liveAutoHint')}>
+                  <SettingsSwitch checked={auto} aria-labelledby="oa-fs-live-auto" data-testid="folder-share-auto" onChange={setAuto} />
+                </SettingsRow>
               </div>
             </>
           ) : (
@@ -461,7 +518,7 @@ function ConfirmDialog({ t, folder, site, onClose, onShare }: { t: Translate; fo
           data-primary="true"
           data-testid="folder-share-confirm"
           disabled={!ready}
-          onClick={() => onShare(live ? { sync: 'live', access: chosen, ...(chosen !== 'restricted' ? { role } : {}) } : { sync: 'snapshot', allow_copy: copies, auto })}
+          onClick={() => onShare(live ? { sync: 'live', auto, access: chosen, ...(chosen !== 'restricted' ? { role } : {}) } : { sync: 'snapshot', allow_copy: copies, auto })}
         >
           {t('fs.confirm')}
         </button>
@@ -568,6 +625,10 @@ function SiteCard({
   }
   const { share } = state;
   const isLive = share.sync === 'live';
+  // Keep the ordinary address and Stop available when a site's current invitations cannot be verified.
+  const available = site.enabled && site.state === 'ready';
+  const sharing = isLive && available && live?.manage === 'here' ? live.sharing : null;
+  const invite = sharing ? viewerInvite(sharing.cloud.access, sharing.links) : null;
   const failures = failureLines(t, state.failed, nameOf);
   const behindWhat = behindText(t, state.behindBy);
   const sent = whenText(share.updated_at, lang, t, now);
@@ -586,9 +647,14 @@ function SiteCard({
           </div>
         }
       >
+        {invite && (
+          <SettingsButton variant="primary" data-testid="folder-share-viewer-invite" disabled={busy !== null} onClick={() => void copyUrl(invite)}>
+            {t('fs.copyViewer')}
+          </SettingsButton>
+        )}
         <SettingsButton data-testid="folder-share-copy" onClick={() => void copyUrl(share.url)}>
           <Icon d={ICON.link} size={14} />
-          {t('fs.copy')}
+          {t(isLive ? 'fs.copyAddress' : 'fs.copy')}
         </SettingsButton>
         <a className="oa-set-btn" href={share.url} target="_blank" rel="noopener noreferrer" data-testid="folder-share-open">
           <Icon d={ICON.external} size={12} />
@@ -633,12 +699,10 @@ function SiteCard({
           {busy === 'update' ? t('fs.updating') : t('fs.update')}
         </SettingsButton>
       </SettingsRow>
-      {isLive && <LiveSharing t={t} site={site} view={live} busy={busy !== null} onChange={(sharing) => onSettings({ sharing })} />}
-      {!isLive && (
-        <SettingsRow label={t('fs.auto')} labelId={`${labelId}-auto`} hint={t('fs.autoHint')}>
-          <SettingsSwitch checked={share.auto} disabled={busy !== null} aria-labelledby={`${labelId}-auto`} data-testid="folder-share-auto-switch" onChange={(on) => onSettings({ auto: on })} />
-        </SettingsRow>
-      )}
+      {isLive && <LiveSharing t={t} site={site} view={available ? live : undefined} busy={busy !== null} onChange={(sharing) => onSettings({ sharing })} />}
+      <SettingsRow label={t('fs.auto')} labelId={`${labelId}-auto`} hint={t(isLive ? 'fs.liveAutoHint' : 'fs.autoHint')}>
+        <SettingsSwitch checked={share.auto} disabled={busy !== null} aria-labelledby={`${labelId}-auto`} data-testid="folder-share-auto-switch" onChange={(on) => onSettings({ auto: on })} />
+      </SettingsRow>
       {!isLive && site.caps.snapshot?.copy !== false && (
         <SettingsRow label={t('fs.copies')} labelId={`${labelId}-copies`} hint={t('fs.copiesHint')}>
           <SettingsSwitch checked={share.allow_copy} disabled={busy !== null} aria-labelledby={`${labelId}-copies`} data-testid="folder-share-copies-switch" onChange={(on) => onSettings({ allow_copy: on })} />

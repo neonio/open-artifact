@@ -4,6 +4,7 @@
  * does and says, and which rows the in-page speaker view has room for.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { NOTES_BLOCKED, NOTES_DOCKED } from './present-start.ts';
 
 /** Time after the last pointer move before the controls hide, ms. */
@@ -80,19 +81,19 @@ export function notesBlocked(screenStarted: boolean, atStart: boolean): { notes:
 
 /** The speaker-notes toggle's label. */
 export function notesToggleLabel(state: { notes: NotesPlace; fullscreen: boolean; coarse: boolean; blockedBefore: boolean }): string {
-  if (state.notes === 'window') return 'Close speaker notes window';
-  if (state.notes === 'panel') return 'Hide speaker notes';
-  return state.fullscreen && !state.coarse && !state.blockedBefore ? 'Show speaker notes (leaves full screen—click the slide to return)' : 'Show speaker notes';
+  if (state.notes === 'window') return uiText('Close speaker notes window');
+  if (state.notes === 'panel') return uiText('Hide speaker notes');
+  return state.fullscreen && !state.coarse && !state.blockedBefore ? uiText('Show speaker notes (if full screen ends, click the slide to return)') : uiText('Show speaker notes');
 }
 
 /** The full-screen button's label (`denied`: the browser refused full screen). */
 export function fullscreenLabel(state: { fullscreen: boolean; denied: boolean }): string {
-  if (state.fullscreen) return 'Exit full screen (F)';
-  return state.denied ? 'Full screen isn’t available here' : 'Full screen (F)';
+  if (state.fullscreen) return uiText('Exit full screen (F)');
+  return state.denied ? uiText('Full screen isn\u2019t available here') : uiText('Full screen (F)');
 }
 
 /** The Exit button's label. */
-export const EXIT_LABEL = 'Exit (Esc)';
+export const EXIT_LABEL = uiText('Exit (Esc)');
 
 /** Below this height the in-page speaker view drops the slide thumbnails, px. */
 export const SPEAKER_THUMBS_MIN_HEIGHT = 440;

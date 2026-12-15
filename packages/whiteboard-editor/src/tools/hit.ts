@@ -12,6 +12,7 @@ import {
   ARROW_END_SNAP_PX,
   boxSideMidpoint,
   boxSideTowardPoint,
+  canHostSticker,
   containerTitleBandHeightAt,
   containerTitleBounds,
   containerTitleScaleForZoom,
@@ -37,6 +38,7 @@ import { visibleRect, type Point, type Rect } from '../lib/camera.ts';
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { currentMeasures } from '../state/measures.ts';
+import { useSelection } from '../state/selection.ts';
 import { SIDE_DOT_OFFSET_PX } from './place.ts';
 
 /** What hit tests look at. */
@@ -51,7 +53,16 @@ export interface HitContext {
   zoom: number;
   /** The visible board area. */
   view: Rect;
+  /** What is selected (a selected highlight is pressed itself). */
+  selected?: ReadonlySet<ElementId>;
 }
+
+/**
+ * What a press on a highlight takes: `host` the item under it unless the
+ * highlight is selected, `through` the item under it always, `top` the
+ * highlight itself.
+ */
+export type HighlightPress = 'host' | 'through' | 'top';
 
 /** A hit context over the live board, measures and camera. */
 export function hitContext(): HitContext {
@@ -63,12 +74,41 @@ export function hitContext(): HitContext {
     measures: currentMeasures(),
     zoom: camera.zoom,
     view: visibleRect(camera, width || Infinity, height || Infinity),
+    selected: new Set(useSelection.getState().ids),
   };
 }
 
-/** The topmost element at a point (see core `topElementAt`). */
-export function hitElementAt(context: HitContext, point: Point, pointerType: string): BoardElement | undefined {
-  return topElementAt(context.elements, point.x, point.y, hitSlop(pointerType, context.zoom), context.measures, context.byId, context.zoom);
+/**
+ * The topmost element at a point (see core `topElementAt`); a highlight on
+ * an item gives way to the item, as `highlights` says.
+ */
+export function hitElementAt(context: HitContext, point: Point, pointerType: string, highlights: HighlightPress = 'host'): BoardElement | undefined {
+  const slop = hitSlop(pointerType, context.zoom);
+  const passes = (element: BoardElement | undefined): boolean =>
+    element?.type === 'stroke' && element.brush === 'highlighter' && (highlights === 'through' || context.selected?.has(element.id) !== true);
+  const top = topElementAt(context.elements, point.x, point.y, slop, context.measures, context.byId, context.zoom);
+  if (highlights === 'top' || !passes(top)) return top;
+  const under = topElementAt(
+    context.elements.filter((element) => !passes(element)),
+    point.x,
+    point.y,
+    slop,
+    context.measures,
+    context.byId,
+    context.zoom,
+  );
+  return under !== undefined && canHostSticker(under) ? under : top;
+}
+
+/**
+ * What a second press on an item selected alone (and in no group) picks:
+ * a highlight drawn over it at the point, else the item.
+ */
+export function secondPressPick(context: HitContext, pressed: BoardElement, point: Point, pointerType: string): BoardElement {
+  const selected = context.selected;
+  if (selected === undefined || selected.size !== 1 || !selected.has(pressed.id) || pressed.groups !== undefined) return pressed;
+  const top = hitElementAt(context, point, pointerType, 'top');
+  return top?.type === 'stroke' && top.brush === 'highlighter' ? top : pressed;
 }
 
 /**

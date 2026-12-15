@@ -10,6 +10,8 @@ import { toast } from '@openartifactsai/ui';
 import { topUndo, undo, undoneEntry, useUndo, type UndoEntry } from '../engine/undo.ts';
 import { agentName, useWorking } from '../stores/working.ts';
 import { UNDO_WHILE_WORKING } from '../clips/words.ts';
+import { whenReady } from './when-ready.ts';
+import { filmBehind } from './film-behind.ts';
 
 export interface ToolbarNote {
   /** What the note is about; a later note with the same key takes its place. */
@@ -60,7 +62,8 @@ export function showToolbarNote(note: ToolbarNote): void {
     return;
   }
   const action = note.action;
-  toast.add({ title: note.text, ...(action === undefined ? {} : { actionProps: { children: action, onClick: () => void undoNoteStep(shown) } }) });
+  const ready = (): boolean => !filmBehind() && useWorking.getState().activity !== 'working';
+  toast.add({ title: note.text, ...(action === undefined ? {} : { actionProps: { children: action, onClick: () => void whenReady(ready, () => void undoNoteStep(shown)) } }) });
 }
 
 /** The editing tools are on the page until the returned function runs. */

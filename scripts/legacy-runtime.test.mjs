@@ -166,14 +166,18 @@ describe('deprecating the old names', () => {
   it('publish-npm --deprecate-legacy --dry-run plans every package build-npm stages, offline', () => {
     const names = execFileSync(process.execPath, [join(REPO, 'scripts', 'build-npm.mjs'), '--names'], { encoding: 'utf8' }).split('\n').filter(Boolean);
     assert.ok(names.includes('@openartifactsai/cli') && names.includes('@openartifactsai/protocol') && names.includes('dsh-open-artifacts'));
+    // opencode-open-artifacts came after the rename: no old name, nothing to deprecate.
+    assert.ok(names.includes('opencode-open-artifacts'));
+    const renamed = names.filter((name) => name !== 'opencode-open-artifacts');
     // No registry answers here: a dry run must not ask one.
     const env = { ...process.env, npm_config_registry: 'http://127.0.0.1:9/', GITHUB_ACTIONS: '' };
     const out = execFileSync(process.execPath, [join(REPO, 'scripts', 'publish-npm.mjs'), '--deprecate-legacy', '--dry-run'], { env, encoding: 'utf8' });
     const lines = out.split('\n').filter((line) => line.startsWith('npm deprecate: ') && line.endsWith('(dry run)'));
-    assert.equal(lines.length, names.length);
+    assert.equal(lines.length, renamed.length);
+    assert.ok(!lines.some((line) => line.includes('opencode-open-artifact')));
     assert.ok(lines.includes(`npm deprecate: @open-artifact/cli@<${BRIDGE_VERSION} "Open Artifact is now Open Artifacts: use @openartifactsai/cli (the open-artifacts command) instead." (dry run)`));
     assert.ok(lines.includes('npm deprecate: @open-artifact/harness-kit@* "Open Artifact is now Open Artifacts: use @openartifactsai/harness-kit instead." (dry run)'));
     assert.ok(lines.includes('npm deprecate: dsh-open-artifact@* "Open Artifact is now Open Artifacts: use dsh-open-artifacts instead." (dry run)'));
-    assert.match(out, new RegExp(`npm deprecate: ${names.length} packages to deprecate`));
+    assert.match(out, new RegExp(`npm deprecate: ${renamed.length} packages to deprecate`));
   });
 });

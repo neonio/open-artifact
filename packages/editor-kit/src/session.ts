@@ -7,11 +7,19 @@
  * {@link connectHost}. Pure (no DOM until called).
  */
 
-import { connectShell, createPageProvider, installRuntime, type CapabilityMap, type CapabilityName, type ShellConnection, type Viewer } from '@openartifactsai/runtime';
+import { ArtifactError, connectShell, createPageProvider, installRuntime, type CapabilityMap, type CapabilityName, type ShellConnection, type Viewer } from '@openartifactsai/runtime';
 import { roleAbilities, type RoleAbilities } from './roles.ts';
 
 /** The viewer a host that names no one gets: reads only. */
 export const GUEST_VIEWER: Readonly<Viewer> = Object.freeze({ id: 'viewer', name: 'Viewer', role: 'viewer' });
+
+async function refuseSiteExport(): Promise<never> {
+  throw new ArtifactError('not_granted', 'The site could not confirm export permission. Reload the page to try again.');
+}
+
+const unavailableDownloads: CapabilityMap['downloads'] = Object.freeze({
+  browser: true, allowed: false, check: refuseSiteExport, save: refuseSiteExport,
+});
 
 /** The named capabilities; a missing one is `null`. */
 export type HostCapabilities<N extends CapabilityName> = { [K in N]: CapabilityMap[K] | null };
@@ -34,8 +42,13 @@ export async function connectHost<const N extends Exclude<CapabilityName, 'user'
   const runtime = installRuntime(createPageProvider());
   const [user, ...granted] = await Promise.all([runtime.use('user'), ...names.map((name) => runtime.use(name))]);
   const caps = Object.fromEntries(names.map((name, i) => [name, granted[i] ?? null])) as HostCapabilities<N>;
-  const viewer: Viewer = (await user?.me()) ?? { ...GUEST_VIEWER };
-  const abilities = hostAbilities(viewer.role, (caps as Partial<Record<CapabilityName, unknown>>).downloads as CapabilityMap['downloads'] | null | undefined);
+  const person: Viewer = (await user?.me()) ?? { ...GUEST_VIEWER };
+  const viewer = typeof window === 'undefined' ? person : viewerInCard(person, window.parent !== window, window.location?.search ?? '');
+  // Only a site sets viewer.kind. If its Shell timed out, null or the local fallback would let
+  // the editor start a browser download without the site's check. Keep both check and save closed.
+  const requested = caps as Partial<HostCapabilities<CapabilityName>>;
+  if (viewer.kind !== undefined && 'downloads' in requested && !requested.downloads?.browser) requested.downloads = unavailableDownloads;
+  const abilities = hostAbilities(viewer.role, requested.downloads);
   return { caps, viewer, abilities, shell: shell === undefined ? connectShell() : shell };
 }
 
@@ -55,6 +68,14 @@ export function hostAbilities(role: Viewer['role'], downloads: Pick<CapabilityMa
  */
 export function mayExportHere(role: Viewer['role'], downloads: Pick<CapabilityMap['downloads'], 'browser'> | null | undefined): boolean {
   return role === 'owner' || downloads?.browser === true;
+}
+
+/**
+ * A linked artifact can be presented without editing controls. The setting can
+ * only reduce the editor's abilities. The host still authorizes every write.
+ */
+export function viewerInCard(viewer: Viewer, framed: boolean, search: string): Viewer {
+  return framed && new URLSearchParams(search).get('open_artifacts_card') === 'read' ? { ...viewer, role: 'viewer' } : viewer;
 }
 
 /** Holds an editor's session once it started. */

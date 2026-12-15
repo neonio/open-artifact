@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { TOAST_BODY_FLOOR_PX, toastBodyLimit } from '../src/toast-fit.ts';
+import { TOAST_BODY_FLOOR_PX, TOAST_TOP_GAP_PX, toastBodyLimit, toastRoom } from '../src/toast-fit.ts';
 
 describe('toast height limit', () => {
   it('leaves the column alone while it fits', () => {
@@ -46,5 +46,10 @@ describe('toast height limit', () => {
   it('never holds text below the floor, even when the column cannot fit', () => {
     const many = Array.from({ length: 12 }, () => ({ chrome: 24, content: 400 }));
     assert.equal(toastBodyLimit(many, 300, 8), TOAST_BODY_FLOOR_PX);
+  });
+
+  it('has the room above the column, or the room the page placing it gives', () => {
+    assert.equal(toastRoom('', 784), 784 - TOAST_TOP_GAP_PX);
+    assert.equal(toastRoom('412px', 784), 412);
   });
 });

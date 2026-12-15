@@ -1,9 +1,10 @@
-import type { SharedCellFormat } from '@openartifactsai/sheets-core';
+import type { Color, SharedCellFormat } from '@openartifactsai/sheets-core';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { CellArea } from './model.ts';
 import { selectionOfArea, activeAnchorCell, areaOfPosition, unionOfAreas, selectedArea } from './model.ts';
 import { areasOverlap } from '../model/workbook.ts';
+import { colorsEqual } from '../model/colors.ts';
 import { allRangesOf } from './several-ranges.ts';
 import { isSelectionOneCell } from './keyboard.ts';
 export function sharedFormatOfAreas(selection: PageState, reads: WorkbookReads, areas: readonly CellArea[]): SharedCellFormat | null {
@@ -47,6 +48,14 @@ export function formatOfSelectionWithEntries(selection: PageState, reads: Workbo
     numberFormat,
     alignment,
   };
+}
+
+/** Two fill colors the ranges selected show apart, when they show more than one. */
+export function sharedFillOfRanges(selection: PageState, reads: WorkbookReads): [Color, Color] | null {
+  let fillColors = formatAreasOfAllRanges(selection, reads).flatMap((area) => reads.fillsIn(selection.sheetId, area)),
+    [firstColor] = fillColors,
+    otherColor = firstColor === void 0 ? void 0 : fillColors.find((fillColor) => !colorsEqual(fillColor, firstColor));
+  return firstColor === void 0 || otherColor === void 0 ? null : [firstColor, otherColor];
 }
 export const sameJsonOrNull = <T>(value: T, otherValue: T): T | null => (JSON.stringify(value) === JSON.stringify(otherValue) ? value : null);
 export const commonFormatOf = (format: SharedCellFormat, otherFormat: SharedCellFormat): SharedCellFormat => ({

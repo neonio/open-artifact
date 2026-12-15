@@ -9,16 +9,60 @@ export interface PageCapabilities extends FrameServices {
   comments: FrameComments;
   /** Asks a model, the person's choice of source (the `sample` declaration): a function, with `json` and `limits`. */
   sample: SampleFunction;
-  hot: {
-    readonly data: undefined;
-    readonly from: null;
-    readonly gen: 0;
-    readonly signal: undefined;
-    snapshot(...args: unknown[]): void;
-    ready(...args: unknown[]): void;
-    accept(...args: unknown[]): void;
-    restart(...args: unknown[]): void;
-  };
+  /** What the page keeps across a reload after its files change, and how it takes a change in place. */
+  hot: PageHot;
+}
+
+/** How the state a view handed over came through: `ok`, or why there is none. */
+export type PageHotHandoff = 'ok' | 'empty' | 'snapshot_error' | 'snapshot_timeout' | 'unclonable' | 'oversize' | 'unavailable';
+
+/** The view this one replaced, after a reload for a change of the artifact's files. */
+export interface PageHotOrigin {
+  /** The version the replaced view showed. */
+  readonly ver: string;
+  readonly handoff: PageHotHandoff;
+  /** A short reason the replaced view gave for the reload (`hot.restart({ note })`). */
+  readonly note?: string;
+}
+
+export interface PageHotRestart {
+  /** Lowercase letters, digits and `._:-`, at most 64. */
+  note?: string;
+  /** `hard-reload`: start fresh, with nothing handed over. */
+  required?: 'hard-reload';
+}
+
+/** A change of the artifact's files, offered to a page that registered `hot.accept`. */
+export interface PageHotUpdate {
+  readonly from: { readonly ver: string };
+  readonly to: { readonly ver: string };
+  /** The files that changed, relative to the artifact's root, or null when not known. */
+  readonly changed: readonly string[] | null;
+  /** The page took the change itself: it stays, and its relative URLs now load the new version's files. */
+  adopt(): void;
+  /** Keep this view as it is for now; call `hot.restart()` when it is a good time to reload. */
+  defer(): void;
+  /** Reload now (the default when the handler decides nothing). */
+  restart(options?: PageHotRestart): void;
+}
+
+export interface PageHot {
+  /** The plain JSON the replaced view's `snapshot` returned, or `{}` on a fresh load. */
+  readonly data: unknown;
+  /** The view this one replaced, or null on a fresh load. */
+  readonly from: PageHotOrigin | null;
+  /** How many reloads in this tab handed state over (0 on a fresh load). */
+  readonly gen: number;
+  /** Aborted when this view is about to be replaced. */
+  readonly signal: AbortSignal;
+  /** Registers what to hand over: plain JSON, at most 256 KB, returned or resolved within `timeoutMs`. */
+  snapshot(take: (options: { readonly timeoutMs: number }) => unknown): void;
+  /** Runs `start` once with `data`; an async `start` holds the view back until it settles. */
+  ready(start: (data: unknown) => unknown): void;
+  /** Lets the page decide what a change of its files does, through the update's `adopt`, `defer` or `restart`. */
+  accept(handle: (update: PageHotUpdate) => unknown): void;
+  /** Reloads the page, handing its snapshot over unless `required` is `hard-reload`. */
+  restart(options?: PageHotRestart): void;
 }
 
 /** Unknown names have no statically known operations. */

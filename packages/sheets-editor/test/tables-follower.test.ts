@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createTablesFollower } from '../src/engine/workbook-host.ts';
+import { createTablesFollower } from '../src/engine/tables-follower.ts';
 
 function followerOver(sheetIds: readonly string[]) {
   const states = new Map(sheetIds.map((sheetId) => [sheetId, {}]));

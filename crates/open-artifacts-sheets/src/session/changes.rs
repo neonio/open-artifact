@@ -190,7 +190,9 @@ impl Changes {
                     if leaves.iter().any(|(l, _)| *l == Leaf::CellControl) {
                         if let (Some((top, bottom)), Some((left, right))) = spans {
                             for ((r, c), cell) in &sheet.cells {
-                                let crate::workbook::Input::DropdownOption { .. } = &cell.input else { continue };
+                                if crate::typing::option_ids(&cell.input).next().is_none() {
+                                    continue;
+                                }
                                 let at = (sheet.rows.position(*r), sheet.columns.position(*c));
                                 let (Some(row), Some(column)) = at else { continue };
                                 if (top..=bottom).contains(&row) && (left..=right).contains(&column) {
@@ -246,17 +248,23 @@ impl Changes {
                 let untouched: HashSet<&str> = sheet
                     .dropdowns
                     .values()
-                    .filter(|(id, _)| !set.contains(id.as_str()))
-                    .flat_map(|(_, options)| options.iter().map(|o| o.option_id.as_str()))
+                    .filter(|(id, ..)| !set.contains(id.as_str()))
+                    .flat_map(|(_, options, _)| options.iter().map(|o| o.option_id.as_str()))
                     .collect();
                 for ((r, c), cell) in &sheet.cells {
                     if sheet.rows.position(*r).is_none() || sheet.columns.position(*c).is_none() {
                         continue;
                     }
-                    if let crate::workbook::Input::DropdownOption { option_id, .. } = &cell.input {
-                        if !untouched.contains(option_id.as_str()) {
-                            self.cell(sheet_id, &after.bases.text(*r), &after.bases.text(*c));
+                    // A cell holding several options shows otherwise when one of them does.
+                    let shows_otherwise = match &cell.input {
+                        crate::workbook::Input::DropdownOption { option_id, .. } => !untouched.contains(option_id.as_str()),
+                        crate::workbook::Input::DropdownOptions { options } => {
+                            options.iter().any(|o| !untouched.contains(o.option_id.as_str()))
                         }
+                        _ => false,
+                    };
+                    if shows_otherwise {
+                        self.cell(sheet_id, &after.bases.text(*r), &after.bases.text(*c));
                     }
                 }
             }

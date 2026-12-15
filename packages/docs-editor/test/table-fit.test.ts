@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { schema } from '../src/editor/schema.ts';
-import { LEFT_GUTTER, SIDE_GUTTER, TABLE_LEAD, cellFit, columnWidths, fitStyle, fitTable, longestLine, longestWord, measureColumns, scaleColumns, snapWidth, tableLead, tableRoom } from '../src/tables/fit.ts';
+import { LEFT_GUTTER, SIDE_GUTTER, TABLE_LEAD, cellFit, columnWidths, fitStyle, fitTable, longestLine, longestWord, measureColumns, scaleColumns, snapWidth, tableLead, tableLimit, tableRoom, tableShift, widthAtEdge } from '../src/tables/fit.ts';
+import { resizeColumn } from '../src/tables/full-resize.ts';
 
 const cell = (text: string, attrs: Record<string, unknown> = {}) => schema.nodes.cell!.create(attrs, schema.nodes.paragraph!.create(null, text ? schema.text(text) : null));
 const row = (...cells: ReturnType<typeof cell>[]) => schema.nodes.tableRow!.create(null, cells);
@@ -48,7 +49,7 @@ describe('a table fitting the page', () => {
     assert.deepEqual(
       fitTable(some).map(({ left, right, wrap, style }) => ({ left, right, wrap, style })),
       [
-        { left: 0, right: 1, wrap: 'short', style: '--fit-min: 100px' },
+        { left: 0, right: 1, wrap: null, style: '--fit-min: 100px' },
         { left: 1, right: 2, wrap: 'words', style: '--fit-chars: 22' },
       ],
     );
@@ -57,6 +58,24 @@ describe('a table fitting the page', () => {
   it('draws the measures for the stylesheet', () => {
     assert.equal(fitStyle({ wrap: 'words', chars: 47, min: null }), '--fit-chars: 47');
     assert.equal(fitStyle({ wrap: 'short', chars: 0, min: 200 }), '--fit-min: 200px');
+  });
+});
+
+describe('a column resized at its divider', () => {
+  it('keeps the other columns still, including when the last column is resized', () => {
+    const start = [123.5, 200, 90];
+    assert.deepEqual(resizeColumn(start, 1, -50), [123.5, 150, 90]);
+    assert.deepEqual(resizeColumn(start, 2, 75), [123.5, 200, 165]);
+    assert.deepEqual(resizeColumn(start, 0, -200), [48, 200, 90]);
+    assert.deepEqual(resizeColumn(start, 0, 5000), [4000, 200, 90]);
+  });
+
+  it('lets both short and long words wrap at the chosen width', () => {
+    for (const text of ['Presentation', 'Various longer words '.repeat(4)]) {
+      assert.deepEqual(cellFit(cell(text), [50]), { wrap: null, chars: 0, min: 50 });
+    }
+    assert.deepEqual(cellFit(cell('A merged cell'), [60, 84]), { wrap: null, chars: 0, min: 144 });
+    assert.deepEqual(cellFit(cell('A merged cell'), [60, 0]), { wrap: 'words', chars: 13, min: 108 });
   });
 });
 
@@ -69,6 +88,23 @@ describe('how far a table of its own may grow', () => {
   it('keeps a gutter for the markers, or at the page\'s edge', () => {
     assert.equal(tableRoom({ left: 200, width: 680 }, { left: 0, contentWidth: 1200, paddingRight: 0 }, 'icons'), 1200 - 200 - SIDE_GUTTER.icons);
     assert.equal(tableRoom({ left: 200, width: 680 }, { left: 0, contentWidth: 1200, paddingRight: 0 }, 'none'), 1200 - 200 - SIDE_GUTTER.none);
+  });
+
+  it('fits to the available margins and keeps the right handle under the pointer across the text edge', () => {
+    assert.equal(tableLimit(800, 150), 950);
+    assert.equal(tableLimit(1050, 380), 1200);
+    assert.equal(widthAtEdge(900, -40, 672), 820);
+    assert.equal(widthAtEdge(900, -150, 672), 636);
+    assert.equal(widthAtEdge(636, 150, 672), 900);
+  });
+
+  it('borrows only the room it needs in each margin and leaves scrolling tables at the text edge', () => {
+    assert.equal(tableShift(420, 672, 900, 1100), 0);
+    assert.equal(tableShift(910, 672, 900, 1100), 119);
+    assert.equal(tableShift(910, 672, 720, 1100), 190);
+    assert.equal(tableShift(910, 672, 900, 950), 50);
+    assert.equal(tableShift(951, 672, 900, 950), 50);
+    assert.equal(tableShift(1300, 672, 900, 1100), 0);
   });
 
   it('is never narrower than the text', () => {
@@ -106,7 +142,7 @@ describe('the widths a table keeps while the caret is in it', () => {
   });
 });
 
-describe('a table resized from its corner', () => {
+describe('a table resized from the right edge', () => {
   const sum = (widths: number[]) => widths.reduce((all, width) => all + width, 0);
 
   it('scales every column in proportion, in whole pixels, to the width asked for', () => {

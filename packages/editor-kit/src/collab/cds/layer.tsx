@@ -18,7 +18,7 @@ import { isComposingKey } from '@openartifactsai/ui';
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { COMMENTS_CSS } from './comments-css.ts';
-import { CdsRootContext } from './cds.tsx';
+import { CdsRootContext, escapedTooltip } from './cds.tsx';
 import { closeMenus } from './comment-card.tsx';
 import { installShield, type Shield } from './shield.ts';
 
@@ -162,7 +162,9 @@ export function CommentsLayer({ className, style, inline = false, onEscape, chil
           event.preventDefault();
           return;
         }
-        if (!event.defaultPrevented && !isComposingKey(event.nativeEvent) && onEscape?.()) event.preventDefault();
+        // A tooltip the key closed on its way did not take it (see `escapedTooltip`).
+        const taken = event.defaultPrevented && !escapedTooltip(event.nativeEvent);
+        if (!taken && !isComposingKey(event.nativeEvent) && onEscape?.()) event.preventDefault();
       }}
     >
       <CdsRootContext.Provider value={{ container: portal, dark }}>

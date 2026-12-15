@@ -14,6 +14,7 @@ import { embedArtifact, type EmbeddedArtifact, type EmbedTransport } from '@open
 import type { HostToShell, ShellEventParams } from '@openartifactsai/protocol';
 import { PATHS, SHELL_EVENT, type HostOpenRequest } from '../shared/routes.ts';
 import { routeUrl } from './api.ts';
+import { followEvents } from './events.ts';
 import { linkState, openInSidebar, service, sidebarBrowser, type ClientContext, type SessionsSnapshot, type UiWorkspace, type WorkspacesSnapshot } from './host.ts';
 import { onAnotherDevice } from './remote.ts';
 
@@ -120,35 +121,36 @@ export class ShellViews {
 /** Follows the server half's `host.open` requests while the plugin is on; the returned function stops. */
 export function followHostOpens(ctx: Pick<ClientContext, 'get'>): () => void {
   if (typeof EventSource === 'undefined') return () => {};
-  const source = new EventSource(routeUrl(PATHS.hostOpens));
   const views = new ShellViews(ctx);
   const answer = (id: string, opened: boolean) =>
     void fetch(routeUrl(PATHS.hostOpened, { id, opened: opened ? '1' : '0' }), { method: 'POST' }).catch(() => {});
-  source.onmessage = (event: MessageEvent<string>) => {
-    let request: HostOpenRequest;
-    try {
-      request = JSON.parse(event.data) as HostOpenRequest;
-    } catch {
-      return;
-    }
-    if (!request?.id) return;
-    void showRequest(ctx, request).then(
-      (opened) => {
-        if (opened) views.add(request);
-        answer(request.id, opened);
-      },
-      () => answer(request.id, false),
-    );
-  };
-  source.addEventListener(SHELL_EVENT, (event) => {
-    try {
-      views.event(JSON.parse((event as MessageEvent<string>).data) as ShellEventParams);
-    } catch {
-      // not a Shell message
-    }
+  const stop = followEvents(routeUrl(PATHS.hostOpens), (source) => {
+    source.onmessage = (event: MessageEvent<string>) => {
+      let request: HostOpenRequest;
+      try {
+        request = JSON.parse(event.data) as HostOpenRequest;
+      } catch {
+        return;
+      }
+      if (!request?.id) return;
+      void showRequest(ctx, request).then(
+        (opened) => {
+          if (opened) views.add(request);
+          answer(request.id, opened);
+        },
+        () => answer(request.id, false),
+      );
+    };
+    source.addEventListener(SHELL_EVENT, (event) => {
+      try {
+        views.event(JSON.parse((event as MessageEvent<string>).data) as ShellEventParams);
+      } catch {
+        // not a Shell message
+      }
+    });
   });
   return () => {
-    source.close();
+    stop();
     views.clear();
   };
 }

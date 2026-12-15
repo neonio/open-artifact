@@ -1,7 +1,8 @@
 import { parseFilmAsset, parseFilmMeta, parseFilmModule, parseFilmScript, type FilmAsset, type FilmMeta, type FilmModule } from '../documents.ts';
 import { isPlainObject } from '../json.ts';
 import { MAX_ASSETS, MAX_MODULES } from '../limits.ts';
-import { ASSETS_COLLECTION, FILM_META_PATH, FILM_SCRIPT_PATH, MODULES_COLLECTION, SCENES_MODULE } from '../names.ts';
+import { ASSETS_COLLECTION, FILM_META_PATH, FILM_SCRIPT_PATH, MODULES_COLLECTION, SCENES_MODULE, TUNED_MODULE } from '../names.ts';
+import { timedSceneText } from '../controls/tuning.ts';
 import { parseScenesFile, type ScenesFileResult } from '../scenes-file.ts';
 import { joinSplitModules } from './split.ts';
 
@@ -87,7 +88,7 @@ export function decodeFilm(documents: ReadonlyMap<string, unknown> | Iterable<re
 
   const modules = joinSplitModules(storedModules);
   const scenesModule = modules.find((module) => module.name === SCENES_MODULE);
-  const scenes = scenesModule === undefined ? null : parseScenesFile(scenesModule.text);
+  const scenes = scenesModule === undefined ? null : parseScenesFile(timedSceneText(scenesModule.text, modules.find((entry) => entry.name === TUNED_MODULE)?.text));
   if (scenes !== null && !scenes.ok) problems.push({ path: `${MODULES_COLLECTION}/${SCENES_MODULE}`, message: scenes.error });
   return { meta, script, modules, storedModules, assets, cut, scenes, problems };
 }

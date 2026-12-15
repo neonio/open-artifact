@@ -5,11 +5,12 @@
  */
 
 import { ARCHIVE_CONTENT_TYPE, askRequestText, type ArtifactDetail, type AskRequest, type CloudAskAnswer, type UpdateArtifactRequest, type WakeRequestItem } from '@openartifactsai/protocol';
+import { renameArtifact } from '../titles.ts';
 import { newArtifactId, purgeArtifact } from '../catalog/catalog.ts';
 import { randomId } from '../crypto.ts';
 import { loadPrincipal, principalRef, type PrincipalRef } from '../authz/access.ts';
 import { folderRoles } from '../authz/folders.ts';
-import { effectiveRole, roleAtLeast } from '../authz/roles.ts';
+import { effectiveRole } from '../authz/roles.ts';
 import { httpError, json, readBody, readJson, type Router } from '../http.ts';
 import type { ArtifactRole, ArtifactRow } from '../types.ts';
 import type { GrantSubjectQuery } from '../catalog/catalog.ts';
@@ -58,15 +59,16 @@ export async function artifactsWithRoles(
   query: GrantSubjectQuery,
   options: { trashed?: boolean } = {},
 ): Promise<Array<{ row: ArtifactRow; role: ArtifactRole; pinned: boolean; shared: boolean; folderId: string | null }>> {
+  const now = ctx.now();
   const [listed, principal] = await Promise.all([
-    ctx.catalog.listArtifactsWithAccess(query, options),
+    ctx.catalog.listArtifactsWithAccess(query, { ...options, sharing: { config: ctx.config, at: now.toISOString() } }),
     loadPrincipal(ctx.catalog, ctx.config, ref, { groupsOf: (id) => ctx.catalog.userGroups(id) }),
   ]);
   if (!principal) return [];
   // A plugin with `authz.role` may change each role, and one with `authz.artifacts` may add artifacts: one more
   // read for the access generation and one for the added rows, whatever the list's length.
   const access = ctx.access?.hasPluginRoles ? ctx.access : undefined;
-  const rows: Array<ArtifactRow & { hasGrants: boolean; folderId?: string | null }> = [...listed.rows];
+  const rows: Array<ArtifactRow & { shared: boolean; folderId?: string | null }> = [...listed.rows];
   let generation = 1;
   if (ctx.plugins || access) {
     const [stamp, extra] = await Promise.all([
@@ -77,14 +79,13 @@ export async function artifactsWithRoles(
     const listedIds = new Set(rows.map((row) => row.id));
     const missing = extra.filter((id) => !listedIds.has(id));
     if (missing.length > 0) {
-      for (const row of (await ctx.catalog.getArtifacts(missing)).values()) rows.push({ ...row, hasGrants: true }); // a plugin shares it
+      for (const row of (await ctx.catalog.getArtifacts(missing)).values()) rows.push({ ...row, shared: true }); // a plugin shares it
     }
   }
-  const now = ctx.now();
   // The person's role on each folder, worked out once a folder from the same read.
   const folderRole = folderRoles(principal, listed.folders, ctx.config, now);
   const out: Array<{ row: ArtifactRow; role: ArtifactRole; pinned: boolean; shared: boolean; folderId: string | null }> = [];
-  for (const { hasGrants, folderId: filedIn, ...row } of rows) {
+  for (const { shared, folderId: filedIn, ...row } of rows) {
     // Shared through a link the person opened (decision 20): only while that link still works.
     const userLinks = listed.guests.filter((guest) => guest.artifactId === row.id).map((guest) => guest.linkId);
     const links = userLinks.length > 0 ? listed.links.filter((link) => link.artifactId === row.id) : [];
@@ -93,7 +94,7 @@ export async function artifactsWithRoles(
     if (!options.trashed && row.trashedAt !== null) continue;
     const role = access ? await access.pluginRole(principal, row, hostRole ?? null, generation) : hostRole;
     if (!role) continue;
-    out.push({ row, role, pinned: listed.pins.has(row.id), shared: row.generalAccess !== 'restricted' || hasGrants, folderId: folder?.role ? filedIn! : null });
+    out.push({ row, role, pinned: listed.pins.has(row.id), shared, folderId: folder?.role ? filedIn! : null });
   }
   if (rows.length > listed.rows.length) out.sort((a, b) => (a.row.updatedAt < b.row.updatedAt ? 1 : a.row.updatedAt > b.row.updatedAt ? -1 : 0));
   return out;
@@ -117,7 +118,11 @@ export function libraryRoutes(router: Router<AppCtx>): void {
     // The folder's size is the platform's; the catalog does not keep it.
     // Where what its pages sent to the owner's agent stands: the Ask pane follows its own requests by id.
     const requests = mayAsk(access.role, access.artifact) ? await ctx.catalog.requestsOf(id) : [];
-    const detail: ArtifactDetail = { ...view, bytes: 0, agent: await cloudAgent(ctx, access.artifact.ownerUser), ...(requests.length ? { requests } : {}) };
+    const detail: ArtifactDetail = {
+      ...view, bytes: 0, agent: await cloudAgent(ctx, access.artifact.ownerUser),
+      permissions: { ask: mayAsk(access.role, access.artifact), export: mayExport(access.role, access.artifact) },
+      ...(requests.length ? { requests } : {}),
+    };
     return json(detail);
   });
 
@@ -131,17 +136,7 @@ export function libraryRoutes(router: Router<AppCtx>): void {
     const body = await bodyWithId<UpdateArtifactRequest>(request);
     const { access, principal } = await reach(request, ctx, body.id);
     const person = personOf(principal);
-    if (body.title !== undefined) {
-      if (typeof body.title !== 'string') throw invalid('title is a string.');
-      if (!roleAtLeast(access.role, 'editor')) throw refused('Only its owner and editors rename an artifact.');
-      const title = body.title.trim().slice(0, MAX_TITLE);
-      if (!title) throw invalid('The title is empty.');
-      if (title !== access.artifact.title) {
-        await ctx.catalog.touchArtifact(access.artifact.id, { title });
-        ctx.events.emit('artifact-changed', { id: access.artifact.id });
-        emitEvent(ctx, 'artifact.changed', { ...eventBase({ ...access.artifact, title }, principal), changes: { title } });
-      }
-    }
+    if (body.title !== undefined) await renameArtifact(ctx, access.artifact, principal, access.role, body.title);
     if (body.pinned !== undefined) {
       if (typeof body.pinned !== 'boolean') throw invalid('pinned is true or false.');
       if (!person) throw refused('Sign in to pin an artifact.');

@@ -17,6 +17,8 @@ export const MAX_CLIP_CAPTIONS = 200;
 export const MAX_CLIP_CAPTION_CHARS = 500;
 /** A video upload of a motion film is refused over this: the agent cuts and converts it first. */
 export const MAX_VIDEO_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** A video a person adds on the page is kept as it is up to this; a larger one is converted down to it first. */
+export const MAX_PAGE_VIDEO_BYTES = 32 * 1024 * 1024;
 
 /**
  * A stretch of play time in which a clip's file sounds: from play second `at`, for `dur` play seconds, starting at
@@ -31,6 +33,10 @@ export interface ClipSoundUse {
   dur: number;
   second: number;
   rate: number;
+  /** A voice the person recorded on the page: it plays on its own and the rest dips where it speaks. */
+  take?: true;
+  /** File sounds follow pitch, unlike time-stretched footage. */
+  pitch?: number;
 }
 
 /** A speed as kit.video takes it: 1 when not a number above 0, otherwise held to {@link CLIP_SPEED_RANGE}. */

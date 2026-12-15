@@ -5,12 +5,16 @@
  * being retried, or a page that may no longer save. Opening, saving, syncing and saved are said to screen readers only.
  * Words the server would not take are named in a notice.
  */
+import { blockTrackpadZoom } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
 import { type ReactNode, useEffect, useState } from 'react';
 import { useDocShell } from '../app/shell.ts';
 import { useDocs } from '../app/store.ts';
 import { type SyncStatus, onUnsavedWords } from '../sync/tab-sync.ts';
 import { droppedNotice } from '../saving/words.ts';
+import { keepWords } from '../saving/kept-words.ts';
+import { offerKeptText } from '../saving/kept-offer.ts';
+import { onTakenText } from '../app/doc-client.ts';
 import { DocTitle } from '../topbar/DocTitle.tsx';
 import { Slot } from './Slot.tsx';
 
@@ -66,15 +70,19 @@ export function TopBar(): ReactNode {
 
   useEffect(
     () =>
-      onUnsavedWords((words, _tab, reason) => {
-        toast.add(droppedNotice(words, reason));
+      onUnsavedWords((words, tab, reason) => {
+        const kept = !!words.trim();
+        if (kept) keepWords(tab, words);
+        toast.add(droppedNotice(words, reason, kept));
       }),
     [],
   );
 
+  useEffect(() => onTakenText(offerKeptText), []);
+
   if (framed) return <span className="sr-only" role="status">{spoken}</span>;
   return (
-    <header className="flex h-12 flex-none items-center gap-3 border-b border-chrome-line bg-chrome px-3">
+    <header ref={blockTrackpadZoom} className="flex h-12 flex-none items-center gap-3 border-b border-chrome-line bg-chrome px-3">
       <DocTitle />
       <div className="flex-1" />
       <div className="text-xs text-chrome-muted" data-save-status={chip}>

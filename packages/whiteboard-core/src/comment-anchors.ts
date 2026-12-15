@@ -584,14 +584,14 @@ export function formatAnchorRect(rect: Point | Box): string {
   return String(rounded.x) + ',' + String(rounded.y) + ('w' in rounded ? ', ' + String(rounded.w) + '\u00D7' + String(rounded.h) : '');
 }
 
-/** `elements/<id> <type> "text"`, with the text cut to `budget` characters (no text when `null`). */
+/** `elements/<id> <type> "text"` (a picture's own alt text), with the text cut to `budget` characters (no text when `null`). */
 export function elementAnchorLabel(element: BoardElement, budget: number | null): string {
   return (
     'elements/' +
     element.id +
     ' ' +
     element.type +
-    (budget === null ? '' : quoteCommentLabelText(normalizeCommentLabelText(flattenSpokenText(elementPlainText(element), element), budget)))
+    (budget === null ? '' : quoteCommentLabelText(normalizeCommentLabelText(element.type === 'image' ? (element.alt ?? '') : flattenSpokenText(elementPlainText(element), element), budget)))
   );
 }
 
@@ -618,9 +618,13 @@ export const LOOKING_AT_BOARD_NOTE = 'while looking at the board';
  * The context line the agent reads with an ask or comment:
  * `selected: elements/a note "…", …; area: x,y, w×h in elements/s container
  * "…" (top half)`, within {@link COMMENT_DETAIL_MAX_UTF8_BYTES}. `picked`
- * (what was selected when asking) replaces what the anchor covers;
- * `spoken` and `chatBox` add how the ask was made; `brief` names elements
- * without their text. Empty when the anchor does not resolve.
+ * (what was selected when asking, or the several selected items a comment
+ * on one of them is about) replaces what the anchor covers; `spoken` and
+ * `chatBox` add how the ask was made; `brief` names elements
+ * without their text; `more` is one more part after the place (the words
+ * or cell picked, or what was drawn). When not every element can be named
+ * with its text, every one is named without it if that fits, before
+ * falling back to `+N more`. Empty when the anchor does not resolve.
  */
 export function describeAnchorForAgent(
   anchor: string | null,
@@ -631,6 +635,7 @@ export function describeAnchorForAgent(
   spoken = false,
   chatBox = false,
   brief = spoken,
+  more?: string,
 ): string {
   const resolved = resolveCommentAnchor(anchor, elements, measures, zoom);
   if (resolved === undefined) return '';
@@ -644,7 +649,9 @@ export function describeAnchorForAgent(
         ? { selected: pickedIds, ...(pickedIds.length === 0 ? { pin: resolved.drawn.rect } : {}), drawn: { rect: resolved.drawn.rect, frame: null } }
         : point !== undefined
           ? { selected: pickedIds, pin: point }
-          : resolved;
+          : pickedIds.length > 1 && resolved.selected.every((id) => pickedIds.includes(id))
+            ? { selected: pickedIds }
+            : resolved;
   const selected = elements.filter((element) => target.selected.includes(element.id));
   const format = (names: readonly string[], budget: number | null): string => {
     const frame = target.drawn?.frame;
@@ -657,7 +664,7 @@ export function describeAnchorForAgent(
         ? [spoken ? SPOKEN_ASK_NOTE : 'pin: ' + formatAnchorRect(target.pin)]
         : [];
     return replaceUnpairedSurrogates(
-      ['selected: ' + (names.join(', ') || 'nothing'), ...place, ...(chatBox ? [CHAT_BOX_ASK_NOTE + ', ' + LOOKING_AT_BOARD_NOTE] : [])].join('; '),
+      ['selected: ' + (names.join(', ') || 'nothing'), ...place, ...(more ? [more] : []), ...(chatBox ? [CHAT_BOX_ASK_NOTE + ', ' + LOOKING_AT_BOARD_NOTE] : [])].join('; '),
     );
   };
   const overflow = (shown: number): string[] => (shown < selected.length ? ['+' + String(selected.length - shown) + ' more'] : []);
@@ -671,6 +678,10 @@ export function describeAnchorForAgent(
       if (label === undefined) break;
       shortened ||= label !== elementAnchorLabel(element, level);
       names = [...names, label];
+    }
+    if (names.length < selected.length) {
+      const everyOne = selected.map((element) => elementAnchorLabel(element, null));
+      if (fits(everyOne)) return format(everyOne, level);
     }
     return format([...names, ...overflow(names.length)], level);
   }

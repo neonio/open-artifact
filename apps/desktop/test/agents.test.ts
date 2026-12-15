@@ -20,7 +20,7 @@ import type { TestProfile } from './lib/env.ts';
  *
  * While one row installs, the others can be clicked, and each result shows under its own row. Update all (plain, off while
  * every plugin is up to date, the version it goes to said beside it) brings two older plugins up to date together. With fake command lines
- * (`e2e/lib/fake-agent-bin.mjs`), Pi installs with one click, and on macOS Orca's request for approval is a question
+ * (`e2e/lib/fake-agent-bin.mjs`), Pi and OpenCode install with one click, and on macOS Orca's request for approval is a question
  * whose Approve runs it again with the fingerprint.
  *
  * Copy, Show in Finder and links are only logged in test mode.
@@ -293,9 +293,10 @@ describe('Agent plugins', () => {
     assert.equal(existsSync(join(profile.home, '.hermes', 'plugins')), false);
   });
 
-  it('Pi installs with one click; Orca asks to approve what the plugin may do, and Approve runs it again with the fingerprint', { ...T, skip: process.platform === 'win32' && 'the fake command lines are shell scripts' }, async () => {
+  it('Pi and OpenCode install with one click; Orca asks to approve what the plugin may do, and Approve runs it again with the fingerprint', { ...T, skip: process.platform === 'win32' && 'the fake command lines are shell scripts' }, async () => {
     await ui.idle();
     fakeProgram(join(profile.root, 'bin', 'pi'), 'pi');
+    fakeProgram(join(profile.root, 'bin', 'opencode'), 'opencode');
     const orca = process.platform === 'darwin';
     if (orca) {
       fakeProgram(join(profile.root, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca'), 'orca');
@@ -313,6 +314,14 @@ describe('Agent plugins', () => {
     assert.deepEqual(await ui.badge(ui.row('pi')), { state: 'current', text: 'Up to date' });
     const settings = JSON.parse(readFileSync(join(profile.home, '.pi', 'agent', 'settings.json'), 'utf8')) as { packages: string[] };
     assert.deepEqual(settings.packages, [`npm:pi-open-artifacts@${VERSION}`]);
+
+    // OpenCode: the same one click; its command line is OpenCode 2's (the fake prints `opencode v2.5.1`).
+    assert.ok(await ui.waitFor(`document.querySelector(${js(`${ui.row('opencode')} [data-testid=agent-primary]`)})?.dataset.action === 'install'`), 'OpenCode offers no Install');
+    assert.equal(await ui.click(`${ui.row('opencode')} [data-testid=agent-primary]`), true);
+    assert.ok(await ui.waitFor(`document.querySelector(${js(ui.row('opencode'))})?.dataset.state === 'current'`), (await ui.text(`${ui.under(ui.row('opencode'))} [data-testid=agents-result]`)) ?? 'OpenCode was not installed');
+    assert.deepEqual(await ui.badge(ui.row('opencode')), { state: 'current', text: 'Up to date' });
+    const opencode = JSON.parse(readFileSync(join(profile.home, '.config', 'opencode', 'opencode.json'), 'utf8')) as { plugins: string[] };
+    assert.deepEqual(opencode.plugins, [`opencode-open-artifacts@${VERSION}`]);
     if (!orca) return;
 
     // Orca: the first install asks; the question names what the plugin may do, and Approve installs it.

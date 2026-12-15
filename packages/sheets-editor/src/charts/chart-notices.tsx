@@ -95,6 +95,7 @@ export function useChartNotice(words: string | null, ofCode: string | null = nul
       ),
     [tellOfView, words, ofCode],
   );
+  return () => tellOfView(null);
 }
 export function NoChartNotice() {
   useChartNotice(null);

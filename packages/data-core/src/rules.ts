@@ -45,6 +45,11 @@ export function isNumberRule(rule: ArgumentRule): boolean {
   return rule.type === 'number' || rule.type === 'integer';
 }
 
+function limitsNumbers(rule: ArgumentRule): boolean {
+  return rule.minimum !== undefined || rule.maximum !== undefined ||
+    rule.exclusiveMinimum !== undefined || rule.exclusiveMaximum !== undefined;
+}
+
 /**
  * Whether a rule pins its values down enough to be written into query text: an `enum`, a `pattern`, a number or
  * boolean type, or bounds. A list filter is pinned when its items are and it says how many it takes at least.
@@ -57,8 +62,7 @@ export function isRulePinned(rule: ArgumentRule | undefined): boolean {
       rule.pattern !== undefined ||
       isNumberRule(rule) ||
       rule.type === 'boolean' ||
-      rule.minimum !== undefined ||
-      rule.maximum !== undefined)
+      limitsNumbers(rule))
   );
 }
 
@@ -86,7 +90,7 @@ export function ruleAllows(rule: ArgumentRule, value: ParameterValue): boolean {
   }
   if (typeof value === 'object') return value.every((item) => ruleAllows(rule, item));
   const lengthRule = (rule.minLength ?? 0) > 0 || rule.maxLength !== undefined;
-  const numberRule = rule.minimum !== undefined || rule.maximum !== undefined;
+  const numberRule = limitsNumbers(rule);
   if (typeof value === 'string') {
     if ((rule.type !== undefined && rule.type !== 'string') || numberRule) return false;
     const length = [...value].length;
@@ -100,8 +104,10 @@ export function ruleAllows(rule: ArgumentRule, value: ParameterValue): boolean {
       lengthRule
     )
       return false;
-    if ((rule.minimum !== undefined && value < rule.minimum) || (rule.maximum !== undefined && value > rule.maximum))
-      return false;
+    if (rule.minimum !== undefined && value < rule.minimum) return false;
+    if (rule.maximum !== undefined && value > rule.maximum) return false;
+    if (rule.exclusiveMinimum !== undefined && value <= rule.exclusiveMinimum) return false;
+    if (rule.exclusiveMaximum !== undefined && value >= rule.exclusiveMaximum) return false;
   } else if ((rule.type !== undefined && rule.type !== 'boolean') || rule.pattern !== undefined || lengthRule || numberRule)
     return false;
   return rule.enum === undefined || rule.enum.some((member) => member === value);
@@ -115,8 +121,7 @@ export function getTextRuleVerdict(rule: ArgumentRule, value: ParameterValue): '
   const joinable =
     !isNumberRule(rule) &&
     rule.type !== 'boolean' &&
-    rule.minimum === undefined &&
-    rule.maximum === undefined &&
+    !limitsNumbers(rule) &&
     (rule.enum ?? []).every((member) => typeof member === 'string');
   if (!joinable) return 'oneValue';
   return ruleAllows(rule, value) ? null : 'ruledOut';

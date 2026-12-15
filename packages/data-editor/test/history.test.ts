@@ -26,6 +26,7 @@ import {
   type DescribedVersion,
   type VersionAuthor,
 } from '../src/history/describe.ts';
+import { keepTypedNote, useVersionHistory } from '../src/history/store.ts';
 
 const person: VersionAuthor = { kind: 'person', id: 'u1', name: 'Ann' };
 const agent: VersionAuthor = { kind: 'agent', id: 'agent', name: 'Agent' };
@@ -177,6 +178,16 @@ describe('version notes', () => {
     assert.equal(noteToSave('   ', undefined), null);
     assert.equal(noteToSave('', 'Before the review'), '');
     assert.equal(noteToSave('Line one\nline two', 'Line one'), 'Line one\nline two');
+  });
+
+  it('keeps typed note text by version until its field closes', () => {
+    keepTypedNote(4, 'Before the');
+    keepTypedNote(4, 'Before the review');
+    keepTypedNote(2, '');
+    assert.deepEqual([...useVersionHistory.getState().typedNotes], [[4, 'Before the review'], [2, '']]);
+    keepTypedNote(4, null);
+    assert.deepEqual([...useVersionHistory.getState().typedNotes], [[2, '']]);
+    keepTypedNote(2, null);
   });
 
   it('tells when older versions were removed', () => {

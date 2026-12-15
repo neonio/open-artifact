@@ -5,6 +5,7 @@
 
 import { useBoard } from '../state/board.ts';
 import { hasPendingDrawingLooks } from './drawing-looks.ts';
+import { hasPendingWetStrokes } from './wet-strokes.ts';
 
 /** The longest the first view is held back to settle. */
 export const VIEWPORT_REVEAL_BUDGET_MS = 1500;
@@ -38,8 +39,9 @@ async function decodeImage(img: HTMLImageElement, signal: AbortSignal): Promise<
 
 /**
  * Resolves once the board's first view has settled (or after {@link VIEWPORT_REVEAL_BUDGET_MS}): two frames in a row
- * with the same board and the same pictures in view, those pictures decoded, the drawings' looks painted, and the
- * fonts loaded (waited for at most {@link FONTS_BUDGET_MS}). Until then the page keeps its veil, and a Shell its cover.
+ * with the same board and the same pictures in view, those pictures decoded, the drawings' looks and the brush strokes'
+ * wet paint painted, and the fonts loaded (waited for at most {@link FONTS_BUDGET_MS}). Until then the page keeps its
+ * veil, and a Shell its cover.
  */
 export async function waitForViewportReady(signal: AbortSignal): Promise<void> {
   const start = performance.now();
@@ -70,7 +72,7 @@ export async function waitForViewportReady(signal: AbortSignal): Promise<void> {
       if (!decoded.done) stable = false;
     }
     const fontsPending = performance.now() < fontsDeadline && document.fonts?.status === 'loading';
-    stableFrames = stable && !fontsPending && !hasPendingDrawingLooks() ? stableFrames + 1 : 0;
+    stableFrames = stable && !fontsPending && !hasPendingDrawingLooks() && !hasPendingWetStrokes() ? stableFrames + 1 : 0;
     // Reveal a stable cached viewport even while its list is in flight. Images added
     // by a server response that has already rendered participate in the same deadline.
     if (stableFrames >= 2) return;

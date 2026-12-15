@@ -1,18 +1,16 @@
 import { Menu } from '../../kit/menu.tsx';
 import { useRovingToolbar } from '../../kit/roving-toolbar.ts';
-import { Surface } from '../../kit/surface.tsx';
-import { AgentMark } from '../../kit/agent-mark.tsx';
+import { connectedTableMessages } from '../../tables/connected-table-messages.ts';
+import { BarSurface } from '../../format/conditional/ask-agent-about-rule.tsx';
 import { Icon } from '../../kit/icon.tsx';
 import { Button } from '../../kit/button.tsx';
-import type { CaretTarget } from '../../tables/own-filter-bar-view.tsx';
 import type { WordsOfLoad } from '../../shell/load-announcer.ts';
 import type { MenuOpenChange } from '../sheet-tabs/add-sheet.tsx';
-import type { AgentAmongWaysIn } from './ways-in-state.ts';
+import type { AgentAmongWaysIn } from './ways-in-state.tsx';
 import * as React from 'react';
 import { FILE_UPLOAD_ICON, IMPORT_FILE_SOURCES, type ImportFileSource } from '../../import/file-sources.tsx';
 import { sheetMessages } from '../../i18n/sheet-messages.ts';
 import { importFileChoices } from '../../import/csv-file.tsx';
-import { AGENT_ASK_PRESSED_MS } from './ways-in-state.ts';
 import { useCoarseBarIconSize } from '../bar-buttons.tsx';
 import { preventMouseDownDefault } from '../dom-events.ts';
 import { ToolbarMenu } from '../format-toolbar.tsx';
@@ -57,40 +55,6 @@ export function waysInImportChoices(
     })),
   ];
 }
-export function createFreshPaintClickGuard() {
-  let drawnKey: string | null = null;
-  let firstPaintAt = Number.POSITIVE_INFINITY;
-  let isNextClickMeant: boolean | null = null;
-  let pointerDownAt = 0;
-  let lastDroppedAt = Number.NEGATIVE_INFINITY;
-  return {
-    drawn(key: string) {
-      if (key !== drawnKey) firstPaintAt = Number.POSITIVE_INFINITY;
-      drawnKey = key;
-    },
-    paintedAt(timeStamp: number) {
-      firstPaintAt = Math.min(firstPaintAt, timeStamp);
-    },
-    pointerWentDownAt(timeStamp: number) {
-      pointerDownAt = timeStamp;
-      isNextClickMeant = timeStamp - firstPaintAt >= WAYS_IN_FRESH_PAINT_MS;
-    },
-    isMouseDownDropped(clickCount: number) {
-      if ((clickCount === 2 || clickCount === 3) && pointerDownAt - lastDroppedAt > AGENT_ASK_PRESSED_MS) isNextClickMeant = false;
-      let isDropped = isNextClickMeant === false;
-      lastDroppedAt = isDropped ? Number.NEGATIVE_INFINITY : pointerDownAt;
-      return isDropped;
-    },
-    pointerWasCanceled() {
-      isNextClickMeant = null;
-    },
-    isClickMeant(clickCount: number) {
-      let isMeant = clickCount === 0 || isNextClickMeant !== false;
-      isNextClickMeant = null;
-      return isMeant;
-    },
-  };
-}
 export function useWaysInOverflow(toolbar: HTMLDivElement | null) {
   let [overflows, setOverflows] = React.useState(false);
   let fullWidthRef = React.useRef(0);
@@ -128,83 +92,60 @@ export function useWaysInOverflow(toolbar: HTMLDivElement | null) {
 }
 export interface WaysInToolbarProps extends WaysInImportProps {
   ref: (element: HTMLDivElement | null) => void;
-  isHiddenFromReaders?: boolean;
   onAskAgent: AgentAmongWaysIn;
   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
-  whatHasCaretAfter: () => CaretTarget;
   onMenuOpenChange: MenuOpenChange;
+  onConnectChosen: (() => void) | null;
 }
-export function WaysInToolbar({
-  ref,
-  isHiddenFromReaders,
-  onAskAgent,
-  onKeyDown,
-  whatHasCaretAfter,
-  onMenuOpenChange,
-  ...addChoiceProps
-}: WaysInToolbarProps) {
-  let barIconSize = useCoarseBarIconSize();
-  let rovingToolbar = useRovingToolbar();
-  let { ref: rovingRef } = rovingToolbar;
-  let [toolbarElement, setToolbarElement] = React.useState<HTMLDivElement | null>(null);
-  let toolbarRef = React.useCallback(
-    (element: HTMLDivElement | null) => {
-      setToolbarElement(element);
-      ref(element);
-      rovingRef(element);
-    },
-    [ref, rovingRef],
-  );
-  let [keptKinds, setKeptKinds] = React.useState<readonly ImportFileSource[] | null>(null);
-  let kinds = keptFilesForAgent(keptKinds, addChoiceProps.filesForAgent ?? NO_FILES_FOR_AGENT);
+export function WaysInToolbar({ ref, onAskAgent, onKeyDown, onMenuOpenChange, onConnectChosen, ...addChoiceProps }: WaysInToolbarProps) {
+  let barIconSize = useCoarseBarIconSize(),
+    rovingToolbar = useRovingToolbar(),
+    { ref: rovingRef } = rovingToolbar,
+    [toolbarElement, setToolbarElement] = React.useState<HTMLDivElement | null>(null),
+    toolbarRef = React.useCallback(
+      (element: HTMLDivElement | null) => {
+        (setToolbarElement(element), ref(element), rovingRef(element));
+      },
+      [ref, rovingRef],
+    ),
+    [keptKinds, setKeptKinds] = React.useState<readonly ImportFileSource[] | null>(null),
+    kinds = keptFilesForAgent(keptKinds, addChoiceProps.filesForAgent ?? NO_FILES_FOR_AGENT);
   if (kinds !== keptKinds) setKeptKinds(kinds);
-  let importChoices = waysInImportChoices(kinds, addChoiceProps);
-  let isImportFolded = useWaysInOverflow(toolbarElement) && importChoices.length > 1;
-  let drawnKey = [
-    onAskAgent !== null,
-    ...(isImportFolded ? [sheetMessages.importFile()] : importChoices.map(({ name: wayName }) => wayName)),
-  ].join();
-  let [isImportMenuOpen, setImportMenuOpen] = React.useState(false);
-  let toolbarHolderRef = React.useRef<HTMLElement | null>(null);
-  let [freshPaintGuard] = React.useState(createFreshPaintClickGuard);
-  React.useEffect(() => {
-    freshPaintGuard.drawn(drawnKey);
-    let frame = requestAnimationFrame(freshPaintGuard.paintedAt);
-    return () => cancelAnimationFrame(frame);
-  }, [freshPaintGuard, drawnKey]);
-  return <Surface elevation="panel" role="toolbar" aria-label={typeof onAskAgent === 'function' ? sheetMessages.agentOrImportOffered() : sheetMessages.importOffered()} aria-hidden={isHiddenFromReaders || undefined} className="sheet-ways-in" data-size={barIconSize} {...rovingToolbar} ref={toolbarRef} onKeyDown={(event) => {
-      onKeyDown(event);
-      rovingToolbar.onKeyDown(event);
-    }} onMouseDown={preventMouseDownDefault} onPointerDownCapture={({ timeStamp }) => freshPaintGuard.pointerWentDownAt(timeStamp)} onPointerCancelCapture={freshPaintGuard.pointerWasCanceled} onMouseDownCapture={(event) => {
-      if (!freshPaintGuard.isMouseDownDropped(event.detail)) return;
-      event.preventDefault();
-      event.stopPropagation();
-    }} onClickCapture={(event) => {
-      if (!freshPaintGuard.isClickMeant(event.detail)) event.stopPropagation();
-    }}>{onAskAgent !== null &&
-        (<Button variant="ghost" icon={<span className="grid size-4 place-items-center"><AgentMark size={14} /></span>} {...(onAskAgent === 'awaited'
+  let [wasConnectOffered, setConnectOffered] = React.useState(false);
+  if (onConnectChosen !== null && !wasConnectOffered) setConnectOffered(true);
+  let connectChoice: WaysInImportChoice = {
+      icon: <Icon name="Database" size="sm" />,
+      name: connectedTableMessages.connectData(),
+      onChosen: onConnectChosen ?? 'awaited',
+    },
+    importChoices = [...waysInImportChoices(kinds, addChoiceProps), ...(wasConnectOffered ? [connectChoice] : [])],
+    isImportFolded = useWaysInOverflow(toolbarElement) && importChoices.length > 1,
+    [isImportMenuOpen, setImportMenuOpen] = React.useState(false),
+    toolbarHolderRef = React.useRef<HTMLElement | null>(null);
+  return <BarSurface elevation="panel" role="toolbar" aria-label={typeof onAskAgent === 'function' ? sheetMessages.agentOrImportOffered() : sheetMessages.importOffered()} className="sheet-ways-in" data-bar-over="" data-size={barIconSize} {...rovingToolbar} ref={toolbarRef} onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+      (onKeyDown(event), rovingToolbar.onKeyDown(event));
+    }} onMouseDown={preventMouseDownDefault}>{onAskAgent !== null &&
+        (<Button variant="ghost" icon={<Icon name="Chats" size="sm" />} {...(onAskAgent === 'awaited'
             ? AWAITED_WAY_IN_PROPS
             : {
                 onClick: onAskAgent,
               })}><span className="font-normal">{sheetMessages.askAgent()}</span></Button>)}{isImportFolded
         ? (<ToolbarMenu isOpen={isImportMenuOpen} button={<MenuTriggerButton ref={toolbarHolderRef} variant="ghost" icon={<Icon name={FILE_UPLOAD_ICON} size="sm" />} chevron="toolbar"><span className="font-normal">{sheetMessages.importFile()}</span></MenuTriggerButton>} tooltip={null} onOpenChange={(isOpen: boolean, event: Event | null) => {
-              setImportMenuOpen(isOpen);
-              onMenuOpenChange(isOpen, event);
-            }} whatHasCaretAfter={whatHasCaretAfter} toolbar={toolbarHolderRef} side="top" placedBy={{
+              (setImportMenuOpen(isOpen), onMenuOpenChange(isOpen, event));
+            }} toolbar={toolbarHolderRef} side="top" placedBy={{
               align: 'start',
             }}>{importChoices.map(
               ({ icon, name: wayName, onChosen }) =>
                 onChosen !== 'awaited' &&
                 <Menu.Item key={wayName} icon={icon} onClick={onChosen}>{wayName}</Menu.Item>,
             )}</ToolbarMenu>)
-        : importChoices.map(
-            ({ icon, name: wayName, onChosen }) =>
-              (<Button key={wayName} variant="ghost" icon={icon} {...(onChosen === 'awaited'
-                    ? AWAITED_WAY_IN_PROPS
-                    : {
-                        onClick: onChosen,
-                      })}><span className="font-normal">{wayName}</span></Button>),
-          )}</Surface>;
+        : importChoices.map(({ icon, name: wayName, onChosen }) =>
+            (<Button key={wayName} variant="ghost" icon={icon} {...(onChosen === 'awaited'
+                  ? AWAITED_WAY_IN_PROPS
+                  : {
+                      onClick: onChosen,
+                    })}><span className="font-normal">{wayName}</span></Button>),
+          )}</BarSurface>;
 }
 export interface WaysInHintAnnouncerProps {
   areUp: boolean;
@@ -247,7 +188,6 @@ export const keptFilesForAgent = (
   filesForAgent: readonly ImportFileSource[],
 ): readonly ImportFileSource[] =>
   keptKinds !== null && (keptKinds.length > 0 || filesForAgent.length === 0) ? keptKinds : filesForAgent;
-export const WAYS_IN_FRESH_PAINT_MS = 400;
 export const cssPixels = (style: CSSStyleDeclaration, property: string) => {
   let pixels = Number.parseFloat(style.getPropertyValue(property));
   return Number.isNaN(pixels) ? 0 : pixels;

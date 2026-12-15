@@ -1,3 +1,5 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
+
 /**
  * The offer to restore unsaved edits from an earlier visit: whether a slide it
  * lists has changed since the offer appeared (so that Restore would replace a
@@ -50,7 +52,7 @@ export interface OfferWords {
 
 /** "a", "a and b", "a, b and c". */
 function joined(parts: readonly string[]): string {
-  return parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+  return parts.length < 2 ? (parts[0] ?? '') : uiFormat`${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
 /** "slide 3", "slides 2, 5 and a deleted slide", "the outline". */
@@ -61,10 +63,10 @@ export function slidesNamed(slides: readonly OfferSlide[]): string {
     .sort((a, b) => a - b);
   const gone = slides.length - numbers.length;
   const parts = numbers.map(String);
-  if (gone > 0) parts.push(gone === 1 ? 'a deleted slide' : `${gone} deleted slides`);
-  if (parts.length === 0) return 'the outline';
+  if (gone > 0) parts.push(gone === 1 ? uiText('a deleted slide') : uiFormat`${gone} deleted slides`);
+  if (parts.length === 0) return uiText('the outline');
   if (gone === 0) return `${numbers.length === 1 ? 'slide' : 'slides'} ${joined(parts)}`;
-  return numbers.length === 0 ? joined(parts) : `slides ${joined(parts)}`;
+  return numbers.length === 0 ? joined(parts) : uiFormat`slides ${joined(parts)}`;
 }
 
 /**
@@ -77,9 +79,9 @@ export function offerWords(slides: readonly OfferSlide[], outline: boolean, ago:
     const [only] = changed;
     const sentence =
       only!.number > 0
-        ? `Slide ${only!.number} has changed since your unsaved edits. Restoring them replaces the newer version.`
-        : 'A slide that is no longer in the presentation has changed since your unsaved edits. Restoring them replaces the newer version.';
-    return { sentence, discard: 'Keep newer version' };
+        ? uiFormat`Slide ${only!.number} has changed since your unsaved edits. Restoring them replaces the newer version.`
+        : uiText('A slide that is no longer in the presentation has changed since your unsaved edits. Restoring them replaces the newer version.');
+    return { sentence, discard: uiText('Keep newer version') };
   }
   if (changed.length > 1) {
     const numbers = changed
@@ -88,13 +90,17 @@ export function offerWords(slides: readonly OfferSlide[], outline: boolean, ago:
       .sort((a, b) => a - b);
     const gone = changed.length - numbers.length;
     const parts = numbers.map(String);
-    if (gone > 0) parts.push(gone === 1 ? 'one no longer in the presentation' : `${gone} no longer in the presentation`);
-    const who = numbers.length > 0 ? `Slides ${joined(parts)}` : 'Slides that are no longer in the presentation';
-    return { sentence: `${who} have changed since your unsaved edits. Restoring them replaces the newer versions.`, discard: 'Keep newer versions' };
+    if (gone > 0) parts.push(gone === 1 ? uiText('one no longer in the presentation') : uiFormat`${gone} no longer in the presentation`);
+    const who = numbers.length > 0 ? uiFormat`Slides ${joined(parts)}` : uiText('Slides that are no longer in the presentation');
+    return { sentence: uiFormat`${who} have changed since your unsaved edits. Restoring them replaces the newer versions.`, discard: uiText('Keep newer versions') };
   }
   if (slides.length === 1 && !outline) {
     const [only] = slides;
-    return { sentence: only!.number > 0 ? `Restore your unsaved edits to slide ${only!.number}?` : 'Restore a deleted slide with your unsaved edits?', discard: 'Discard' };
+    return { sentence: only!.number > 0 ? uiFormat`Restore your unsaved edits to slide ${only!.number}?` : uiText('Restore a deleted slide with your unsaved edits?'), discard: uiText('Discard') };
   }
-  return { sentence: `Found unsaved changes to ${slidesNamed(slides)} from ${ago}. Restore them?`, discard: 'Discard' };
+  if (outline) {
+    const where = slides.length ? uiFormat`${slidesNamed(slides)} and the outline` : uiText('the outline');
+    return { sentence: uiFormat`Found unsaved changes to ${where} (title, sections and slide order) from ${ago}. Restore them?`, discard: uiText('Discard') };
+  }
+  return { sentence: uiFormat`Found unsaved changes to ${slidesNamed(slides)} from ${ago}. Restore them?`, discard: uiText('Discard') };
 }

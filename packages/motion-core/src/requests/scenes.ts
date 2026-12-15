@@ -1,8 +1,11 @@
 import type { VideoAgentRequest } from './common.ts';
 
-/** Go on making a film whose scenes are not all drawn yet; `left` names the ones still to make (or that failed). */
-export function continueRequest(left: readonly string[] = []): VideoAgentRequest {
-  return { title: 'Continue', text: `Continue the animation.${left.length > 0 ? ` Scenes left: ${left.join(', ')}.` : ''}` };
+/**
+ * Go on making a film whose scenes are not all drawn yet; `left` names the ones still to make (or that failed), and
+ * `faults` (from {@link continueFaultsText}) says why those that failed did.
+ */
+export function continueRequest(left: readonly string[] = [], faults = ''): VideoAgentRequest {
+  return { title: 'Continue', text: `Continue the animation.${left.length > 0 ? ` Scenes left: ${left.join(', ')}.` : ''}${faults}` };
 }
 
 /** Turn a rough film into its final one. */
@@ -96,29 +99,19 @@ export const FILM_SHAPES: Readonly<Record<FilmShapeId, FilmShape>> = {
   portrait: { ratio: '4:5', width: 1080, height: 1350 },
 };
 
-const CUSTOM_LONG_SIDE = 1920;
-export const MAX_CUSTOM_SHAPE_TERM = 999;
-export const MAX_CUSTOM_SHAPE_RATIO = 3;
-
-/** A shape of a ratio a person typed (terms 1 to 999, at most 3:1), its long side 1920 px and its short side even. */
-export function customFilmShape(across: number, down: number): FilmShape | null {
-  const term = (value: number): boolean => Number.isInteger(value) && value >= 1 && value <= MAX_CUSTOM_SHAPE_TERM;
-  if (!term(across) || !term(down)) return null;
-  const long = Math.max(across, down);
-  const short = Math.min(across, down);
-  if (long / short > MAX_CUSTOM_SHAPE_RATIO) return null;
-  const shortSide = 2 * Math.round((CUSTOM_LONG_SIDE * short) / long / 2);
-  return {
-    ratio: `${across}:${down}`,
-    width: across >= down ? CUSTOM_LONG_SIDE : shortSide,
-    height: across >= down ? shortSide : CUSTOM_LONG_SIDE,
-  };
-}
-
 /** Make the film again in another frame shape. */
 export function shapeRequest(shape: FilmShape): VideoAgentRequest {
   return {
     title: `Make this again in ${shape.ratio}`,
     text: `Make this animation again in another aspect ratio: ${shape.ratio}, ${shape.width} by ${shape.height} pixels. Read it as it is now first, and keep what was changed by hand.`,
+  };
+}
+
+/** After a recording was added on the page: build the film around it (it is all there is), or fit it in. */
+export function addedRecordingRequest(blank: boolean, scene: number): VideoAgentRequest {
+  return {
+    title: 'Added recording',
+    text: blank ? 'Make an animation around the recording I added.' : 'Fit the recording I added into the animation.',
+    context: { scene },
   };
 }

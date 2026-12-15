@@ -1,6 +1,6 @@
 /**
  * The page's connection to its host (`window.openartifacts`). Only `db` is required: the film lives in the store.
- * Without `agent`, `comments`, `room`, `assets` or `downloads` the matching features are hidden. Shown inline
+ * Without `agent`, `comments`, `room`, `assets`, `history` or `downloads` the matching features are hidden. Shown inline
  * (`display-mode.ts`), the page runs on a view-only host (`view-only.ts`): the store read live, nothing else.
  */
 
@@ -12,6 +12,7 @@ import {
   type CommentsCapability,
   type DbCapability,
   type DownloadsCapability,
+  type HistoryCapability,
   type RoomCapability,
   type ShellConnection,
   type Viewer,
@@ -30,6 +31,7 @@ export interface Session extends RoleAbilities {
   agent: AgentCapability | null;
   room: RoomCapability | null;
   downloads: DownloadsCapability | null;
+  history: HistoryCapability | null;
   viewer: Viewer;
   peerId: string;
   shell: ShellConnection | null;
@@ -48,9 +50,9 @@ export async function startSession(): Promise<Session> {
   const inline = isInlineDisplay();
   // Before connectHost installs the full one: the first runtime installed is the page's.
   if (inline) installRuntime(viewOnlyProvider(createPageProvider()));
-  const { caps, viewer, abilities, shell } = await connectHost(['db', 'comments', 'assets', 'agent', 'room', 'downloads']);
-  const { db, comments, assets, agent, room, downloads } = caps;
+  const { caps, viewer, abilities, shell } = await connectHost(['db', 'comments', 'assets', 'agent', 'room', 'downloads', 'history']);
+  const { db, comments, assets, agent, room, downloads, history } = caps;
   if (!db) throw new Error(STORE_UNREACHABLE);
   const peerId = (await room?.self().catch(() => null)) ?? viewer.id;
-  return slot.set({ inline, db, comments, assets, agent, room, downloads: abilities.canSaveToHost ? downloads : null, viewer, peerId, ...abilities, shell });
+  return slot.set({ inline, db, comments, assets, agent, room, history, downloads: abilities.canSaveToHost ? downloads : null, viewer, peerId, ...abilities, shell });
 }

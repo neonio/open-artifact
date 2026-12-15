@@ -1,4 +1,5 @@
-import { Dialog, type DialogPopupProps } from '../kit/dialog.tsx';
+import { Dialog } from '../kit/dialog.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Form } from '../kit/form.tsx';
 import { RadioGroup } from '../kit/radio-group.tsx';
 import { Button } from '../kit/button.tsx';
@@ -14,7 +15,6 @@ export interface ColumnWidthDialogProps {
   isOpen: boolean;
   columnCount: number;
   widthInPixels: number;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   /** Gets the width chosen, in pixels or to fit the text, or null when the dialog is shut without one. */
   onWidthChosen: (chosen: ColumnWidthChosen['widthInPixels']) => void;
 }
@@ -22,7 +22,6 @@ export const ColumnWidthDialog = React.memo(function ({
   isOpen,
   columnCount,
   widthInPixels,
-  whatHasCaretAfter,
   onWidthChosen,
 }: ColumnWidthDialogProps) {
   let [width, setWidth] = React.useState<number | null>(widthInPixels);
@@ -43,9 +42,9 @@ export const ColumnWidthDialog = React.memo(function ({
   };
   return <Dialog.Root open={isOpen} onOpenChange={(open: boolean) => {
       if (!open) onWidthChosen(null);
-    }}><Dialog.Popup size="sm" initialFocus={widthInputRef} finalFocus={whatHasCaretAfter}><Form className="contents" onSubmit={chooseWidth} onKeyDown={(keyEvent: React.KeyboardEvent<HTMLFormElement>) => {
+    }}><Layers.Dialog size="sm" initialFocus={widthInputRef}><Form className="contents" onSubmit={chooseWidth} onKeyDown={(keyEvent: React.KeyboardEvent<HTMLFormElement>) => {
           if (keyEvent.key !== 'Enter') return;
           if (keyEvent.repeat) keyEvent.preventDefault();
           else if (keyEvent.target instanceof Element && keyEvent.target.role === 'radio') chooseWidth();
-        }}><Dialog.Header>{resizeColumnsLabel(columnCount)}</Dialog.Header><div className="flex flex-col gap-md"><RadioGroup.Root aria-label={sheetMessages.columnWidth()} value={goesBy} onValueChange={(goesByPicked) => setGoesBy(goesByPicked === 'text' ? 'text' : 'width')}><RadioGroup.Item value="width" label={sheetMessages.setWidth()} /><RadioGroup.Item value="text" label={sheetMessages.fitColumnToText()} /></RadioGroup.Root><PixelsInput ref={widthInputRef} label={sheetMessages.widthInPixels()} smallest={MIN_COLUMN_WIDTH} largest={MAX_COLUMN_WIDTH} disabled={isFitToText} value={width} onValueChange={setWidth} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary" disabled={widthChosen === null}>{resizeColumnsLabel(columnCount)}</Button></Dialog.Footer></Form></Dialog.Popup></Dialog.Root>;
+        }}><Dialog.Header>{resizeColumnsLabel(columnCount)}</Dialog.Header><div className="flex flex-col gap-md"><RadioGroup.Root aria-label={sheetMessages.columnWidth()} value={goesBy} onValueChange={(goesByPicked) => setGoesBy(goesByPicked === 'text' ? 'text' : 'width')}><RadioGroup.Item value="width" label={sheetMessages.setWidth()} /><RadioGroup.Item value="text" label={sheetMessages.fitColumnToText()} /></RadioGroup.Root><PixelsInput ref={widthInputRef} label={sheetMessages.widthInPixels()} smallest={MIN_COLUMN_WIDTH} largest={MAX_COLUMN_WIDTH} disabled={isFitToText} value={width} onValueChange={setWidth} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary" disabled={widthChosen === null}>{resizeColumnsLabel(columnCount)}</Button></Dialog.Footer></Form></Layers.Dialog></Dialog.Root>;
 });

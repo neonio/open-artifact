@@ -1,8 +1,8 @@
 import type { ColumnPoint, DecimalSignName, ErrorValue, RowPoint, SheetId } from '@openartifactsai/sheets-core';
 import type { ReferenceOnSheet } from '../references.ts';
 import { findFormulaReferences, referencesWithNamedRangesExpanded } from '../references.ts';
-import { errorCellsOfSheet, isErrorsOfferBlocked, errorsOfferShown } from './errors-offer.ts';
-import type { ErrorCell } from './errors-offer.ts';
+import { errorCellsOfSheet, isErrorsOfferBlocked, errorsOfferShown } from './errors-offer.tsx';
+import type { ErrorCell } from './errors-offer.tsx';
 import { errorCodeOfCell, cellKeyOf } from '../error-tells.ts';
 import { areaOfReference } from '../../model/reference-areas.ts';
 import { ownRowOrderOfSheet } from '../../model/line-ids.ts';

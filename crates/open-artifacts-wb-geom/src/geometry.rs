@@ -206,28 +206,84 @@ pub fn resize_rotated_box(b: Box, degrees: f64, width: f64, height: f64, flip: [
     Box { x: r.x, y: r.y, w: r.w, h: r.h }
 }
 
-/// `gridLayoutOfRects`: `(item index, x, y)` in reading order.
+fn middle_x(b: &Box) -> f64 {
+    b.x + b.w / 2.0
+}
+
+fn middle_y(b: &Box) -> f64 {
+    b.y + b.h / 2.0
+}
+
+/// Whether two boxes sit on one row: their middles are less than half the taller one's height apart.
+fn on_one_row(a: &Box, b: &Box) -> bool {
+    2.0 * (middle_y(a) - middle_y(b)).abs() < a.h.max(b.h)
+}
+
+/// The items as rows, top to bottom, each left to right: an item joins the
+/// row above when it is level with that row's first item.
+fn rows_of(rects: &[Box]) -> Vec<Vec<usize>> {
+    let mut by_middle: Vec<usize> = (0..rects.len()).collect();
+    js::sort_by(&mut by_middle, |&a, &b| middle_y(&rects[a]) - middle_y(&rects[b]));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for item in by_middle {
+        match rows.last_mut() {
+            Some(row) if on_one_row(&rects[row[0]], &rects[item]) => row.push(item),
+            _ => rows.push(vec![item]),
+        }
+    }
+    for row in &mut rows {
+        js::sort_by(row, |&a, &b| middle_x(&rects[a]) - middle_x(&rects[b]));
+    }
+    rows
+}
+
+/// Whether the rows read as a table: no row stacks two items over each
+/// other, and the items are not scattered (most rows running into the row
+/// above while no column stands clear of the others).
+fn rows_hold_as_table(rects: &[Box], rows: &[Vec<usize>]) -> bool {
+    let stacked = rows.iter().any(|row| {
+        row.windows(2).any(|pair| {
+            let (left, right) = (&rects[pair[0]], &rects[pair[1]]);
+            middle_x(right) - middle_x(left) < left.w.min(right.w) / 2.0
+        })
+    });
+    if stacked {
+        return false;
+    }
+    let count = rows.iter().map(Vec::len).sum::<usize>();
+    let running_in = rows
+        .windows(2)
+        .filter(|pair| {
+            let above = &rects[*pair[0].last().unwrap()];
+            rects[pair[1][0]].y < above.y + above.h
+        })
+        .count();
+    let all = || rows.iter().flatten().map(|&i| rects[i]);
+    let columns_overlap = js::max_of(all().map(|r| r.x)) >= js::min_of(all().map(|r| r.x + r.w));
+    !(rows.len() * 2 > count && running_in * 2 >= rows.len() && columns_overlap)
+}
+
+/// `gridLayoutOfRects`: `(item index, x, y)` in reading order. Items keep
+/// their rows and their order along them when the rows read as a table;
+/// otherwise they fill a near-square grid in that same order.
 pub fn grid_layout_of_rects(rects: &[Box], gap: f64) -> Vec<(usize, f64, f64)> {
     let Some(bounds) = union_bounds(rects) else { return Vec::new() };
-    let mut sorted: Vec<usize> = (0..rects.len()).collect();
-    js::sort_by(&mut sorted, |&a, &b| {
-        let dy = rects[a].y - rects[b].y;
-        if js::truthy(dy) { dy } else { rects[a].x - rects[b].x }
-    });
-    let columns = (sorted.len() as f64).sqrt().ceil();
-    let cell_w = js::max_of(sorted.iter().map(|&i| rects[i].w));
-    let cell_h = js::max_of(sorted.iter().map(|&i| rects[i].h));
-    sorted
-        .iter()
-        .enumerate()
-        .map(|(index, &item)| {
-            let index = index as f64;
-            let column = index % columns;
-            let row = (index / columns).floor();
+    let rows = rows_of(rects);
+    let as_table = rows_hold_as_table(rects, &rows);
+    let columns = (rects.len() as f64).sqrt().ceil();
+    let cell_w = js::max_of(rects.iter().map(|r| r.w));
+    let cell_h = js::max_of(rects.iter().map(|r| r.h));
+    let mut out = Vec::with_capacity(rects.len());
+    let mut index = 0.0;
+    for (row_at, row) in rows.iter().enumerate() {
+        for (column_at, &item) in row.iter().enumerate() {
+            let (column, row) = if as_table { (column_at as f64, row_at as f64) } else { (index % columns, (index / columns).floor()) };
             let r = rects[item];
-            (item, bounds.x + column * (cell_w + gap) + (cell_w - r.w) / 2.0, bounds.y + row * (cell_h + gap) + (cell_h - r.h) / 2.0)
-        })
-        .collect()
+            out.push((item, bounds.x + column * (cell_w + gap) + (cell_w - r.w) / 2.0, bounds.y + row * (cell_h + gap) + (cell_h - r.h) / 2.0));
+            index += 1.0;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -240,6 +296,29 @@ mod tests {
         assert_eq!(scaled_gap(), 3.25);
         assert_eq!(container_title_band_height_at(1.0, None), 28.0);
         assert_eq!(container_title_band_height_at(1.0, Some(0.5)), 3.25 + 24.0);
+    }
+
+    fn at(out: &[(usize, f64, f64)], item: usize) -> (f64, f64) {
+        out.iter().find(|(i, _, _)| *i == item).map(|&(_, x, y)| (x, y)).unwrap()
+    }
+
+    #[test]
+    fn tidy_keeps_rows() {
+        let b = |x: f64, y: f64| Box { x, y, w: 100.0, h: 60.0 };
+        // Two rows of three, a little uneven: they stay two rows of three, in order.
+        let rects = [b(0.0, 0.0), b(130.0, 8.0), b(250.0, -5.0), b(5.0, 100.0), b(120.0, 95.0), b(260.0, 110.0)];
+        let out = grid_layout_of_rects(&rects, 24.0);
+        assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(at(&out, 2), (0.0 + 2.0 * 124.0, -5.0));
+        assert_eq!(at(&out, 3), (0.0, -5.0 + 84.0));
+        // One row of four stays one row (a square grid would make it two by two).
+        let row = [b(0.0, 0.0), b(110.0, 0.0), b(220.0, 0.0), b(330.0, 0.0)];
+        let out = grid_layout_of_rects(&row, 24.0);
+        assert_eq!(at(&out, 3), (3.0 * 124.0, 0.0));
+        // Two items stacked on one row fall back to the square grid.
+        let stacked = [b(0.0, 0.0), b(10.0, 5.0), b(200.0, 0.0)];
+        let out = grid_layout_of_rects(&stacked, 24.0);
+        assert_eq!(at(&out, 2), (0.0, 84.0));
     }
 
     #[test]

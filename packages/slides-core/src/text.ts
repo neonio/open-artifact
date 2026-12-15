@@ -4,7 +4,7 @@
  * comparing two texts is comparing their runs.
  */
 
-import type { Marks, Run } from './model.ts';
+import { WORDS_LOOK_PROPERTIES, type Marks, type Run, type WordsLook } from './model.ts';
 
 /** Mark keys in serialization nesting order (outermost first). */
 export const MARK_KEYS = ['href', 'color', 'b', 'i', 'u'] as const;
@@ -18,8 +18,27 @@ export function marksEqual(a: Marks | undefined, b: Marks | undefined): boolean 
     (a?.i ?? false) === (b?.i ?? false) &&
     (a?.u ?? false) === (b?.u ?? false) &&
     (a?.color ?? '') === (b?.color ?? '') &&
-    (a?.href ?? '') === (b?.href ?? '')
+    (a?.href ?? '') === (b?.href ?? '') &&
+    wordsLooksEqual(a?.look, b?.look)
   );
+}
+
+/** True when two word looks set the same properties to the same values. */
+export function wordsLooksEqual(a: WordsLook | undefined, b: WordsLook | undefined): boolean {
+  return WORDS_LOOK_PROPERTIES.every((property) => (a?.[property] ?? '') === (b?.[property] ?? ''));
+}
+
+/** A word look with its empty properties dropped, or `undefined` when nothing is left. */
+export function cleanWordsLook(look: WordsLook | undefined): WordsLook | undefined {
+  if (!look) return undefined;
+  const out: WordsLook = {};
+  for (const property of WORDS_LOOK_PROPERTIES) {
+    const value = look[property];
+    if (!value) continue;
+    if (property === 'text-decoration-line' && value !== 'line-through') continue;
+    out[property] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Drops empty keys; returns `undefined` for no marks. */
@@ -32,6 +51,8 @@ export function cleanMarks(marks: Marks | undefined): Marks | undefined {
   if (marks.u) out.u = true;
   if (marks.color) out.color = marks.color;
   if (marks.href) out.href = marks.href;
+  const look = cleanWordsLook(marks.look);
+  if (look) out.look = look;
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -64,6 +85,22 @@ export function runsLength(runs: readonly Run[]): number {
   let n = 0;
   for (const run of runs) n += run.text.length;
   return n;
+}
+
+/**
+ * Emphasis can change inside a single link. Keep the address on the whole
+ * phrase so editing its destination or tabbing over it takes one action.
+ */
+export function linkPhrases(runs: readonly Run[]): Array<{ href: string | undefined; runs: Run[] }> {
+  const phrases: Array<{ href: string | undefined; runs: Run[] }> = [];
+  for (const run of runs) {
+    if (!run.text) continue;
+    const href = run.marks?.href;
+    const last = phrases.at(-1);
+    if (last && last.href === href) last.runs.push(run);
+    else phrases.push({ href, runs: [run] });
+  }
+  return phrases;
 }
 
 /** Counts inline marks the way the limit counts them (one per marked run per mark). */
@@ -147,6 +184,14 @@ export function withMark<K extends keyof Marks>(marks: Marks | undefined, key: K
   out[key] = value;
   if (key === 'b') delete out.regular;
   if (key === 'regular') delete out.b;
+  // A weight or slant set on the words replaces the one their look gave them.
+  if (out.look && (key === 'b' || key === 'regular' || key === 'i')) {
+    const look = { ...out.look };
+    delete look[key === 'i' ? 'font-style' : 'font-weight'];
+    const cleaned = cleanWordsLook(look);
+    if (cleaned) out.look = cleaned;
+    else delete out.look;
+  }
   return out;
 }
 
@@ -169,5 +214,6 @@ export function plainRuns(text: string): Run[] {
 
 /** True when a link target is allowed (http or https only). */
 export function isSafeHref(href: string): boolean {
-  return /^https?:\/\/[^\s<>"]+$/i.test(href.trim());
+  const address = href.trim();
+  return address.length <= 2048 && /^https?:\/\/[^\s<>"\x00-\x1f]+$/i.test(address);
 }

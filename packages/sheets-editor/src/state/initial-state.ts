@@ -52,6 +52,7 @@ import type { TakingBackAsked } from '../history/version-history.ts';
 import type {
   AskedKindOfEdit,
   CellHoldsNoMorePeopleNotice,
+  CellHoldsNoMoreOptionsNotice,
   EditAnswerRefusedNotice,
   GroupsTooDeepNotice,
   TooManyNamedViewsNotice,
@@ -96,9 +97,10 @@ import type {
   RowsAsked,
   WhyVersionNotShown,
 } from './event-reducer.ts';
-import type { CellBehindToSay, Place, PlaceInInteractive, SittingInInteractive } from './places.ts';
+import type { CellBehindToSay, Place, PlaceInInteractive, ScenarioHeld, SittingInInteractive } from './places.ts';
+import type { WordsLeftSelected } from './drag-events.ts';
 import type { PivotTableOutOfDate } from './pivot-tables-out-of-date.ts';
-import type { CallToConfirm, RefreshOfTable } from '../tables/connected-table-refresh.ts';
+import type { CallToConfirm, LoadOfTables, RefreshAskedByAgent, RefreshOfTable } from '../tables/connected-table-refresh.ts';
 import type { RulesOnTheirWay } from '../format/conditional/pane-state.ts';
 import type { Person } from '../store/frames.ts';
 import type { PageMode } from './transitions.ts';
@@ -132,13 +134,15 @@ import type {
 } from '../format/custom-number-format.ts';
 import type { ShownUnderPattern } from '../format/number-format-choices.ts';
 import type { AutocompleteColumn } from '../messages/formula-autocomplete.ts';
+import type { FindBarSize, FindOnOtherSheets } from '../ui/find.ts';
+import type { OptionInCellDone } from '../chips/dropdowns.ts';
+import type { LinesHiddenApartDone } from '../messages/line-groups.ts';
 import type { AgentUndoRefusalWhy, CellsChangedByAgent, ChangesByAgent } from '../i18n/agent-turn-labels.ts';
 import type { DropdownPresetKey, NamedDropdownPreset } from '../i18n/chip-labels.ts';
 import type { ChipPaints } from '../grid/cell-drawing.tsx';
 import type { CellFormatChoice } from '../i18n/change-labels.ts';
 import { DEFAULT_CELL_DENSITY } from '../grid/cell-metrics-values.ts';
 import { restoredPlace } from './places.ts';
-import { NO_BOXES_AT_FOOT } from '../grid/geometry.ts';
 import { NO_OWN_COLLAPSING, NO_ROWS_OUT_OF_VIEW_BY_FILTERS } from '../grid/line-runs.ts';
 import { NO_OWN_FILTERS, EMPTY_OWN_ROW_ORDERS, NO_OWN_SORTS_TAKEN_BACK } from '../tables/own-filters.ts';
 import type { HeldOwnFilterSnapshot as HeldOwnFilterSnapshotOfTable, OwnFilter as OwnFilterOfTable, WhyRowsNotNow } from '../tables/own-filters.ts';
@@ -153,8 +157,9 @@ import { NOTHING_EXPLAINED_UNDER_CELL } from './explained-under-cell.ts';
 import { waysInAtOpening } from './ways-in.ts';
 import { NO_NOTES_OF_STEPS } from './notes-of-steps.ts';
 import type { FunctionGuideAtCall } from '../formulas/autocomplete.ts';
+import type { PartOfTableOffered } from '../formulas/column-headings.ts';
 import { EMPTY_FORMULA_HELP } from '../formulas/autocomplete.ts';
-import { FORMULA_FROM_WORDS_START } from '../formulas/from-words/offer.ts';
+import { FRESH_FIX_OF_AGENT } from '../editor/commit-entry.ts';
 import type { FixableError } from '../formulas/fix/ask.ts';
 import type { CellsToSortAsked } from '../tables/sort.ts';
 import type { SortOfPane, SortsFor } from '../tables/sort-pane.ts';
@@ -169,7 +174,7 @@ import { NO_TABLES_READ } from '../engine/worker-workbook.ts';
 import { NAVIGATING_MODE } from './transitions.ts';
 import type { CellsPointedAt, PointedReferenceWritten } from '../formulas/reference-pointing.ts';
 import type { ViewShownByAgent } from '../agent/shown-by-agent.ts';
-import { NO_REFERENCES } from '../formulas/reference-pointing.ts';
+import { NO_REFERENCES, withReferencePointing } from '../formulas/reference-pointing.ts';
 import { CALCULATING_NOT_SHOWN } from './calculating-shown.ts';
 import { NO_LONG_CALCULATION } from './long-calculation.ts';
 import { NO_OFFERS_AT_SELECTION } from './offers-at-selection.ts';
@@ -215,11 +220,6 @@ export interface ScrolledForNewChart extends ScrolledForEntry {
 export interface NoticesAtFoot {
   left: number;
   heightUnderTheRest: number;
-}
-export interface BoxAtFoot {
-  left: number;
-  right: number;
-  heightUnder: number;
 }
 export interface OwnSortKey {
   byColumn: ColumnId;
@@ -270,7 +270,8 @@ export interface OwnFilterListSort {
 export interface ColumnValueHeld {
   value: ValueContents | null;
   records: number;
-  userIds: string[];
+  /** The person the value names, when it is a person. */
+  userId: string | null;
 }
 /** A column of a table, with the values it holds, as the agent is told of it. */
 export interface ColumnHolds extends ColumnOfATable {
@@ -473,9 +474,16 @@ export interface Menu {
   /** What the cells selected hold of the dropdown sets, once read (ui/menu.ts). */
   setMeets?: DropdownSelectionSummary | null;
   /** The chart whose menu this is (charts/placed-views.ts). */
-  ofChart?: { placementId: string; canAgentChangeIt: boolean };
+  ofChart?: {
+    placementId: string;
+    canAgentChangeIt: boolean;
+    /** The chart reads ranges of the workbook the menu can go to. */
+    hasDataToGoTo: boolean;
+  };
   sortColumnPicked?: ColumnId;
   sortColumnsPointedAt?: SortColumnsPointedAt;
+  /** The menu opened on a cell outside the ranges of whole lines selected. */
+  isOnCellsApart?: boolean;
   cellsToSort?: CellsToSort;
   /** The table the menu's sort acts on, when it opened on one cell (tables/table-to-sort.ts). */
   tableToSort?: TableToSort | null;
@@ -495,7 +503,6 @@ export interface CustomNumberFormat extends HowPatternIsTyped {
   reading: CustomPatternReading;
   isRefusalTold: boolean;
   agent: CustomFormatAgent | null;
-  hold: AnswerHold | null;
   typedIn: CustomPatternTypedIn;
   shownUnderPattern: ShownUnderPattern;
 }
@@ -563,9 +570,6 @@ export interface ImportPlan {
   notes: string[];
   /** Absent from a plan made without the agent. */
   summary?: string | null;
-  destination: ImportDestination;
-  whyThere: string | null;
-  destinationQuestion: ImportDestinationQuestion | null;
 }
 export interface ImportColumnByHand {
   name?: string;
@@ -688,11 +692,9 @@ export interface ImportStood {
 }
 /** Where the import stands with the agent. */
 export type AgentOfImport =
-  | { kind: 'isToBeAsked' }
   | {
       kind: 'isAsked';
       askId: number;
-      replyUnread: Extract<NumberFormatReply, { kind: 'answered' }> | null;
       asked: AgentPrompt;
       attempt: number;
       wish: string | null;
@@ -707,7 +709,6 @@ export interface ImportOfAFile {
   table: ImportFile;
   words: ImportReadingWords;
   dataForAgent: string;
-  dataForAgentWithCountsAlone: string;
   plan: ImportPlan;
   isPlanByAgent: boolean;
   plansOfAgent: ImportPlan[];
@@ -716,19 +717,12 @@ export interface ImportOfAFile {
   /** The option chosen for each question, by question id. */
   answers: Record<string, number>;
   byHand: ImportByHand;
-  columnsAnswered: number[];
-  columnsAskedFor: number[];
-  places: ImportPlace[] | null;
-  placesGone: SheetId[];
-  destinationChosen: ImportDestination | null;
   isAnAnswerInDoubt: boolean;
   isDiscardAsked: boolean;
   agent: AgentOfImport;
   soFar: ImportPlanSoFar | null;
-  asTheSheetHolds: Record<number, ImportReading>;
   preview: ImportPreview;
-  intoSheet: ImportIntoSheet | null;
-  newSheet: ImportNewSheet | null;
+  newSheet: ImportNewSheet;
   /** By question, then by option. */
   examples: ImportQuestionExample[][][];
   kinds: Record<number, ImportReadingKind[]>;
@@ -763,6 +757,8 @@ export interface WordsOffered {
   isShown: boolean;
   isKeyDrawn: boolean;
   isGone: boolean;
+  /** The entry the words were taken into is being saved; the offer stays till that save comes back. */
+  isEntryBeingSaved?: true;
 }
 export interface CalendarOpen {
   day: string | null;
@@ -918,6 +914,8 @@ export interface ChangedCellsSidePane {
 }
 export interface SourceOfTablePane {
   kind: 'sourceOfTable';
+  /** Opened by the page itself, not asked for: the caret stays where it is. */
+  isUnasked?: true;
 }
 export type SidePane =
   | DropdownPane
@@ -975,6 +973,8 @@ export interface FunctionListColumn extends AutocompleteColumn {
   columnId: ColumnId;
   /** The table the column heads, when it is a column of a table. */
   table?: string;
+  /** How a part of a connected table is offered: by the table's name, or by a word of it. */
+  partOfTable?: PartOfTableOffered;
 }
 /** A named range offered in the function list. */
 export interface FunctionListNamedRange extends AutocompleteColumn {
@@ -1026,30 +1026,12 @@ export interface FixThatCameToNothing {
   why: WhyFixCameToNothing;
 }
 export type AgentOfFormulaFromWords = 'unchecked' | 'checking' | 'available' | 'unavailable' | 'notToBeHad';
-/** A row of the formula offer: a formula read from the words, the other reading, asking the agent, or typing on. */
-export type FormulaOfferRow = 'read' | 'readOtherwise' | 'write' | 'keepTyping';
-/** A formula read from the words, still being worked out before it is offered. */
-export interface FormulaToWorkOut {
-  formula: string;
-  leavesLitRow: boolean;
-  isKeptOutOfRow: boolean;
-  litIfItGoes: Exclude<FormulaOfferRow, 'read' | 'readOtherwise'>;
-  other: string | null;
-  mustOtherStandToo: boolean;
-  isRowHeldForOther: boolean;
-  isLitIfAlone: boolean;
-  isOtherTheirs: boolean;
-}
+/** A row of the formula offer: asking the agent, or typing on. */
+export type FormulaOfferRow = 'write' | 'keepTyping';
 export interface FormulaOffered {
   kind: 'offered';
   highlighted: FormulaOfferRow;
-  read: FormulaWithResult | null;
-  readOtherwise?: FormulaWithResult;
-  toWorkOut?: FormulaToWorkOut;
-  formulaNotOffered?: string;
-  otherNotOffered?: string;
-  isAgentLeftOut?: true;
-  isLightMovedByPerson?: true;
+  /** The offer has rested long enough to take keys and show its light. */
   hasRested?: true;
   hasCallFailed: boolean;
   isDrawn: boolean;
@@ -1111,11 +1093,8 @@ export interface FormulaFromWords {
   hasAgentBeenMissed: boolean;
   askCount: number;
   isWavedOff: boolean;
-  actsHeld: number;
   stage: FormulaFromWordsStage | null;
   fixThatCameToNothing: FixThatCameToNothing | null;
-  /** The formula that was not offered while the offer was shut. */
-  notOfferedWhileShut: string | null;
   /** The person's own words for a formula, by cell key. */
   ownWords: Map<string, string>;
 }
@@ -1165,10 +1144,8 @@ export interface FixesBeingMade {
   isOfSelection: boolean;
   isKept: boolean;
   pointedAt: CellId | null;
-  hasPersonLeft: boolean;
   /** The cell the selection stood at when the fixes were asked for, until it moves. */
   stoodAt: CellId | null;
-  hold: AnswerHold;
 }
 export interface FixesOnCells {
   toOffer: FixesToOffer;
@@ -1221,7 +1198,34 @@ export interface SelectionForAgent {
   activeCell: string;
   revision: number;
 }
+/** The words selected inside a cell, as the agent is told them. */
+export interface WordsSelectedForAgent {
+  start: number;
+  end: number;
+}
+/** A selection of several ranges, as the agent is told it. */
+export interface PiecesSelectedForAgent {
+  sheetNumber: number;
+  ranges: string;
+  activeCell: string;
+  revision: number;
+}
+/** A selection inside a connected table, as the agent is told it: its columns and records. */
+export interface TableSelectedForAgent {
+  sheetNumber: number;
+  revision: number;
+  firstColumnNumber: number;
+  lastColumnNumber: number;
+  firstRecordNumber: number;
+  lastRecordNumber: number;
+}
 export interface SelectedToldToAgent {
+  /** The words selected inside a cell being typed in. */
+  words?: WordsSelectedForAgent;
+  /** A selection of several ranges, as the agent is told it. */
+  inPieces?: PiecesSelectedForAgent;
+  /** The selection when it is inside a table, as the agent is told it. */
+  inTable?: TableSelectedForAgent;
   byAddress: SelectionForAgent | null;
   chartId: string | null;
   ownSort: OwnSortToldToAgent | null;
@@ -1238,6 +1242,8 @@ export interface TableRead {
 }
 export type TableNotFormatted = CellId;
 export interface CopiedCells extends CellSelection {
+  /** The ranges copied besides the main one, when several were selected. */
+  otherRanges?: CellSelection[];
   cutToken: string | null;
 }
 /** The notice that an edit was refused, as every act that refuses one tells it: edit-answers' notice, with the reasons the other acts give. */
@@ -1303,6 +1309,8 @@ export interface MatchesNotReplacedNotice {
 }
 /** An act that takes one range of cells. */
 export type OneRangeAct =
+  | 'copy'
+  | 'paste'
   | 'cut'
   | 'fill'
   | 'mergeCells'
@@ -1359,6 +1367,7 @@ export interface NoticeWithoutDetail {
     | 'filteredTableIsGone'
     | 'fixesCameToNothing'
     | 'fixesGoneWithChange'
+    | 'imageNotPasted'
     | 'linkHeldByCommentMode'
     | 'mergeWouldClearCells'
     | 'noTableToFilter'
@@ -1368,6 +1377,7 @@ export interface NoticeWithoutDetail {
 export type Notice =
   | EditRefusedOnPage
   | CellHoldsNoMorePeopleNotice
+  | CellHoldsNoMoreOptionsNotice
   | GroupsTooDeepNotice
   | TooManyNamedViewsNotice
   | TooManyProtectionsNotice
@@ -1391,7 +1401,28 @@ export type Notice =
   | VersionNotTakenNotice
   | VersionNameNotSavedNotice
   | TooManyVersionNamesNotice
+  | TooManyCellsToCopyNotice
+  | PastedAsValuesOnlyNotice
+  | CsvHoldsLinesOutOfSightNotice
   | NoticeWithoutDetail;
+/** The notice that nothing was copied or cut, for more cells were selected than may be. */
+export interface TooManyCellsToCopyNotice {
+  kind: 'tooManyCellsToCopy';
+  asked: 'copy' | 'cut';
+  most: number;
+}
+/** The notice that a paste of more cells than keep their formats went in as values only. */
+export interface PastedAsValuesOnlyNotice {
+  kind: 'pastedAsValuesOnly';
+  most: number;
+}
+/** Which lines out of sight a saved CSV file still holds. */
+export type LinesOutOfSight = 'rows' | 'columns' | 'rowsAndColumns';
+/** The notice that a saved CSV file holds rows or columns that are out of sight on the page. */
+export interface CsvHoldsLinesOutOfSightNotice {
+  kind: 'csvHoldsLinesOutOfSight';
+  lines: LinesOutOfSight;
+}
 /** The notice that a version's name was not saved, and why. */
 export interface VersionNameNotSavedNotice {
   kind: 'versionNameNotSaved';
@@ -1444,6 +1475,8 @@ export interface LinesDeletedOffer extends LabelEnds {
 }
 /** The offer to undo a move that replaced cells (selection/move-cells.ts). */
 export interface MoveReplacedCellsOffer extends CellsReplaced {
+  /** Whether the cells were replaced by a fill rather than a move. */
+  isByFill?: boolean;
   kind: 'moveReplacedCells';
 }
 /** The offer to undo a fill made by finger, at the cells filled. */
@@ -1474,12 +1507,14 @@ export interface DropdownClearedCellsOffer {
 }
 /** The offer to undo options gone, which cleared cells. */
 export interface OptionsGoneClearedCellsOffer {
+  allowsSeveral?: boolean;
   kind: 'optionsGoneClearedCells';
   count: number;
   isSaved: boolean;
 }
 /** The offer to undo the deletion of an option. */
 export interface DropdownOptionDeletedOffer {
+  allowsSeveral?: boolean;
   kind: 'dropdownOptionDeleted';
   label: string;
   cellCount: number;
@@ -1503,15 +1538,6 @@ export interface TableImportedAsNewSheetOffer {
   kind: 'tableImportedAsNewSheet';
   sheetName: string;
   rowCount: number;
-  isSaved: boolean;
-}
-/** The offer to undo an import into a sheet. */
-export interface TableImportedIntoSheetOffer {
-  kind: 'tableImportedIntoSheet';
-  sheetName: string;
-  isReplaced: boolean;
-  addedCount: number;
-  changedCount: number;
   isSaved: boolean;
 }
 /** The offer to undo the restore of a version. */
@@ -1538,23 +1564,29 @@ export type UndoOffer =
   | PlacedViewDeletedOffer
   | CellsCountedOffer
   | TableImportedAsNewSheetOffer
-  | TableImportedIntoSheetOffer
   | VersionRestoredOffer
   | NamedViewDeletedOffer
-  | NamedRangeDeletedUndoOffer;
-/** What the page stood at when the marks of an import were set. */
-export type StateWhenImportMarked = Pick<
-  PageState,
-  'changesAskedFor' | 'sheetId' | 'scrollTop' | 'scrollLeft' | 'gridWidth' | 'gridHeight' | 'zoom'
->;
-export interface MarksOfImport {
-  sheetId: SheetId;
-  /** `${RowId} ${ColumnId}` for each cell the import changed. */
-  updated: Set<string>;
-  columns: Set<ColumnId>;
-  addedRows: Set<RowId>;
-  rowNumbersWritten: { first: number; last: number };
-  stateWhenSet: StateWhenImportMarked;
+  | NamedRangeDeletedUndoOffer
+  | NamedViewUpdatedOffer
+  | AllowsSeveralChangedCellsOffer
+  | InteractiveDefaultsSavedOffer;
+/** The offer to undo saving changes into a named view. */
+export interface NamedViewUpdatedOffer {
+  kind: 'namedViewUpdated';
+  name: string;
+  isSaved: boolean;
+}
+/** The offer to undo letting a dropdown take several options, or only one. */
+export interface AllowsSeveralChangedCellsOffer {
+  kind: 'allowsSeveralChangedCells';
+  count: number;
+  allowsSeveral: boolean;
+  isSaved: boolean;
+}
+/** The offer to undo saving an interactive sheet's values as its defaults. */
+export interface InteractiveDefaultsSavedOffer {
+  kind: 'interactiveDefaultsSaved';
+  isSaved: boolean;
 }
 export interface FormatAsTableChosenLast {
   isOn: boolean;
@@ -1626,6 +1658,12 @@ export interface Find {
   editsSinceLooked: number;
   /** How many times the find went to a cell. */
   timesGoneToCell: number;
+  /** How far the bar is lifted into the formula row. */
+  liftOfBar: number;
+  sizeOfBar: FindBarSize | null;
+  isCardShown: boolean;
+  /** What the other sheets hold of the text, when this one holds none. */
+  onOtherSheets: FindOnOtherSheets | null;
 }
 export type FontMark = 'bold' | 'italic' | 'underline' | 'strikethrough';
 export interface StretchOfLooks {
@@ -1702,6 +1740,10 @@ export interface DropdownOpen {
   timesNewOptionAsked: number;
   /** Left open by the press that opened it, to be shut when that press ends elsewhere. */
   isLeftOpenByPress: boolean;
+  /** The list was open before typing began, or the typing only searches its options. */
+  wasOpenBeforeTyping: boolean;
+  /** The option chip the caret went to once one was taken out. */
+  chipGoneTo: string | null;
 }
 /** Every edit since a version, taken back to restore that version. */
 export interface TakingBackAllSinceVersion {
@@ -2004,6 +2046,8 @@ export interface SheetShownForDone {
   name: string;
   entryCell?: string;
   entrySheet?: string;
+  /** Never here: only a sheet the person showed tells of a formula of the agent kept just before. */
+  formulaEntered?: never;
 }
 /** The time zone set. */
 export interface TimeZoneSetDone {
@@ -2046,6 +2090,7 @@ export type LastDone =
   | LinesDone
   | LinesFrozenDone
   | GroupDone
+  | LinesHiddenApartDone
   | GroupsDone
   | ShownToLevelDone
   | PlacedViewDone
@@ -2062,6 +2107,7 @@ export type LastDone =
   | DropdownOptionMovedDone
   | DropdownOptionRemovedDone
   | DropdownOptionsAddedDone
+  | OptionInCellDone
   | UndoOfferMadeDone
   | PeopleInCellDone
   | RulesDone
@@ -2119,13 +2165,6 @@ export interface ReferenceInEntry {
   isNamedInWords?: true;
   /** For a table column written by name: the column, and whether only this record's cell is meant. */
   ofTable?: { columnId: ColumnId; isOfThisRecord: boolean };
-}
-export interface MarksOfImportToCome {
-  sheetId: SheetId;
-  /** `${RowId} ${ColumnId}` for each cell the import changes; empty when it replaces the rows. */
-  updated: Set<string>;
-  columns: Set<ColumnId>;
-  rowsBefore: Set<RowId>;
 }
 export interface CommentOnPage {
   handle: string;
@@ -2192,6 +2231,14 @@ export interface DoneByAgent extends ChangesByAgent {
 /** The offer to take back the agent's last turn. */
 export type UndoOfTurnOffered = NonNullable<ReturnType<typeof undoOfTurnOf>>;
 export interface PageState extends CellSelection {
+  /** Where the side card ends, down the grid; `Infinity` with no side card. */
+  footOfSideCard: number;
+  /** The width of the grid that the side card covers. */
+  widthUnderSideCard: number;
+  /** While following someone: whether they are in the sheet in use, and whether they have moved there. */
+  followsInSheetInUse: FollowsOnOneSheet;
+  /** The words left selected in a cell when typing in it ended. */
+  wordsLeftSelected: WordsLeftSelected | null;
   sheetId: SheetId;
   scrollLeft: number;
   scrollTop: number;
@@ -2219,7 +2266,10 @@ export interface PageState extends CellSelection {
   zoom: number;
   isOnPhone: boolean;
   isNarrowByTouch: boolean;
-  boxesAtFootByTouch: BoxAtFoot[];
+  /** Whether rows of lists are tall, to be pressed by finger. */
+  areListRowsTall: boolean;
+  /** Whether the page is wide and used by touch, with bars floating at its foot. */
+  isWideByTouch: boolean;
   sheetPointedIn: SheetId | null;
   placesLeft: Place[];
   ownCollapsing: Map<string, boolean>;
@@ -2256,6 +2306,8 @@ export interface PageState extends CellSelection {
   selectionSeen: SelectionSeen;
   selectionLeftByPerson: SelectionSeen;
   chartsOnOffer: ChartOfferOfCells[];
+  /** Whether a chart of the selected cells is already on the sheet. */
+  isChartOfSelectionThere: boolean;
   formatOfSelection: FormatOfSelection;
   borderPen: BorderPen;
   wordsOffered: WordsOffered | null;
@@ -2272,7 +2324,6 @@ export interface PageState extends CellSelection {
   cellHistory: CellHistory | null;
   conditionalFormatsAskCount: number;
   rowsAskedForAskCount: number;
-  holdOnRowsFilteredByAgent: AnswerHold | null;
   whyAgentIsAskedWhichRowsOnlyAtEnter: WhyAgentIsNotAskedWhichRows | null;
   rulesOfAgentKept: RulesOfAgentKept | null;
   isAgentForRulesNotToBeHad: boolean;
@@ -2281,8 +2332,10 @@ export interface PageState extends CellSelection {
   timesSidePaneAsked: number;
   /** The pivot tables of the sheet in view whose source changed since they were last worked out. */
   pivotTablesOutOfDate: PivotTableOutOfDate[];
-  refreshOfTable: RefreshOfTable | null;
+  refreshesOfTables: RefreshOfTable[];
   refreshAskCount: number;
+  loadOfTables: LoadOfTables | null;
+  refreshesAskedByAgent: RefreshAskedByAgent[];
   columnToAdd: ColumnToAdd | null;
   columnsBeingNamed: ColumnBeingNamed[];
   namesOfColumnsAskCount: number;
@@ -2291,7 +2344,6 @@ export interface PageState extends CellSelection {
   timesCalendarAsked: number;
   waysIn: WaysIn;
   areWaysInOutOfSight: boolean;
-  isWindowLeft: boolean;
   notesOfSteps: NotesOfSteps;
   answerAwaited: AnswerAwaited;
   rowsAddedAfterEntries: RowAddedAfterEntries[];
@@ -2308,6 +2360,8 @@ export interface PageState extends CellSelection {
   sheetsWhoseToastIsSpent: SheetId[];
   profilesById: Map<string, ProfileOfPerson>;
   peopleLookedUpAtChangeCount: number | null;
+  /** The people found for a bare @, offered again while nothing is typed after it. */
+  peopleUnderBareSign: ProfileOfPerson[] | null;
   selectionsOfOthers: SelectionOfOther[];
   selectionToldToOthers: SelectionCorners | null;
   selectedToldToAgent: SelectedToldToAgent | null;
@@ -2325,13 +2379,13 @@ export interface PageState extends CellSelection {
   mode: PageMode;
   pointedReference: PointedReferenceWritten | null;
   referencesInEntry: ReferenceInEntry[];
+  /** The references of the formula in the entry cell, hued in the formula bar. */
+  referencesOfEntryCell: ReferenceInEntry[];
   notice: Notice | null;
   newsOfLoss: NewsOfLoss | null;
   isEntryEndedUnasked: boolean;
   undoOffer: UndoOffer | null;
   isSelectionJustImported: boolean;
-  marksOfImport: MarksOfImport | null;
-  marksOfImportToCome: MarksOfImportToCome | null;
   stepsToUndo: number;
   stepsToRedo: number;
   sittingInInteractive: SittingInInteractive | null;
@@ -2344,7 +2398,6 @@ export interface PageState extends CellSelection {
   areStepsToUndoLost: boolean;
   saving: SavingState;
   hasUnsavedEdits: boolean;
-  isLargeEditUnsaved: boolean;
   savingProgress: SavingProgress | null;
   calculatingShown: CalculatingShown;
   longCalculationTold: LongCalculationTold;
@@ -2363,6 +2416,8 @@ export interface PageState extends CellSelection {
   isPressToComment: boolean;
   comments: CommentOnPage[] | null;
   commentsPointedAt: string[];
+  /** Sheets changed by others since the person last had them in view. */
+  sheetsChangedSinceSeen: SheetId[];
   commentsWithAgent: CommentsWithAgent | null;
   newCommentOn: CellsOfComment | null;
   isChatBehindButton: boolean;
@@ -2370,7 +2425,6 @@ export interface PageState extends CellSelection {
   isComposerOpen: boolean;
   changesByAgent: ChangeByAgent[];
   isFollowingAgent: boolean;
-  followsOnOneSheet: FollowsOnOneSheet;
   movesOfViewByItself: number;
   hasPersonTakenViewBack: boolean;
   writtenInTurnOfAgent: CellsWrittenInTurn[];
@@ -2379,16 +2433,19 @@ export interface PageState extends CellSelection {
   writtenWithNoTurn: { cells: CellsChanged[]; wait: Wait } | null;
   changedSinceRest: CellsChanged[];
   heldAsSheetOpened: CellsChanged[];
-  changedOffShowSinceRest: CellsChanged[] | null;
   chartGoneToSinceRest: string | null;
   runOfAgentGoneTo: RunOfAgentGoneTo | null;
   lastGoneTo: GoneTo | null;
+  /** The inputs of each interactive sheet as the agent's turn began, to tell which the turn changed. */
+  interactivesBeforeTurn: Map<SheetId, string> | null;
   isFirstBuild: boolean;
   followed: Followed | null;
   shownByAgent: ShownByAgent | null;
   cellsLinkedTo: CellsLinkedTo | null;
   placeInInteractive: PlaceInInteractive | null;
   cellBehindToSay: CellBehindToSay | null;
+  /** The scenario last on in each interactive view, with the values it held. */
+  scenariosLastOn: Map<string, ScenarioHeld>;
   changesAskedFor: number;
   turnOfAgent: TurnOfAgent;
   doneByAgent: DoneByAgent | null;
@@ -2427,6 +2484,8 @@ export function createInitialPageState(
     scrolledForNewChart: null,
     gridWidth: 0,
     gridHeight: 0,
+    widthUnderSideCard: 0,
+    footOfSideCard: 1 / 0,
     hasGridHadHeight: false,
     pageWidth: 0,
     scrolledForLessRoom: savedPlace?.scrolledForLessRoom ?? null,
@@ -2436,7 +2495,8 @@ export function createInitialPageState(
     zoom: 1,
     isOnPhone: false,
     isNarrowByTouch: false,
-    boxesAtFootByTouch: NO_BOXES_AT_FOOT,
+    areListRowsTall: false,
+    isWideByTouch: false,
     sheetPointedIn: null,
     placesLeft: [],
     ownCollapsing: NO_OWN_COLLAPSING,
@@ -2469,6 +2529,7 @@ export function createInitialPageState(
     importAskCount: 0,
     sheetBeingRenamed: null,
     leftByCaret: null,
+    wordsLeftSelected: null,
     figuresOfSelection: NO_FIGURES_OF_SELECTION,
     selectionSeen: {
       cellsAre: 'empty',
@@ -2485,6 +2546,7 @@ export function createInitialPageState(
       shape: 'cell',
     },
     chartsOnOffer: [],
+    isChartOfSelectionThere: false,
     formatOfSelection: makeFormatOfSelection(DEFAULT_WHOLE_CELL_FORMAT, reads, CELL_FORMAT_CHOICES, true, 'left', {
       lines: NO_AREA_BORDERS,
       isFromSample: false,
@@ -2512,7 +2574,6 @@ export function createInitialPageState(
     cellHistory: null,
     conditionalFormatsAskCount: 0,
     rowsAskedForAskCount: 0,
-    holdOnRowsFilteredByAgent: null,
     whyAgentIsAskedWhichRowsOnlyAtEnter: null,
     rulesOfAgentKept: null,
     isAgentForRulesNotToBeHad: false,
@@ -2520,8 +2581,10 @@ export function createInitialPageState(
     readySets: null,
     timesSidePaneAsked: 0,
     pivotTablesOutOfDate: [],
-    refreshOfTable: null,
+    refreshesOfTables: [],
     refreshAskCount: 0,
+    loadOfTables: null,
+    refreshesAskedByAgent: [],
     columnToAdd: null,
     columnsBeingNamed: [],
     namesOfColumnsAskCount: 0,
@@ -2529,14 +2592,13 @@ export function createInitialPageState(
     timesCalendarAsked: 0,
     waysIn: waysInAtOpening(reads, canImportFiles),
     areWaysInOutOfSight: false,
-    isWindowLeft: false,
     notesOfSteps: NO_NOTES_OF_STEPS,
     answerAwaited: null,
     rowsAddedAfterEntries: [],
     peopleList: null,
     timeList: null,
     formulaHelp: EMPTY_FORMULA_HELP,
-    formulaFromWords: FORMULA_FROM_WORDS_START,
+    formulaFromWords: FRESH_FIX_OF_AGENT,
     fixesOnCells: NO_FIXES_ON_CELLS,
     formulasLostToLastAct: null,
     sortToLookBackOn: null,
@@ -2546,6 +2608,7 @@ export function createInitialPageState(
     sheetsWhoseToastIsSpent: [],
     profilesById: new (Map as MapConstructor)<string, ProfileOfPerson>(),
     peopleLookedUpAtChangeCount: null,
+    peopleUnderBareSign: null,
     selectionsOfOthers: [],
     selectionToldToOthers: null,
     selectedToldToAgent: null,
@@ -2563,13 +2626,12 @@ export function createInitialPageState(
     mode: NAVIGATING_MODE,
     pointedReference: null,
     referencesInEntry: NO_REFERENCES,
+    referencesOfEntryCell: NO_REFERENCES,
     notice: null,
     newsOfLoss: null,
     isEntryEndedUnasked: false,
     undoOffer: null,
     isSelectionJustImported: false,
-    marksOfImport: null,
-    marksOfImportToCome: null,
     stepsToUndo: 0,
     stepsToRedo: 0,
     sittingInInteractive: null,
@@ -2580,7 +2642,6 @@ export function createInitialPageState(
     areStepsToUndoLost,
     saving: 'allSaved',
     hasUnsavedEdits: false,
-    isLargeEditUnsaved: false,
     savingProgress: null,
     calculatingShown: CALCULATING_NOT_SHOWN as CalculatingShown,
     longCalculationTold: NO_LONG_CALCULATION as LongCalculationTold,
@@ -2598,6 +2659,7 @@ export function createInitialPageState(
     isPressToComment: false,
     comments: null,
     commentsPointedAt: [],
+    sheetsChangedSinceSeen: [],
     commentsWithAgent: null,
     newCommentOn: null,
     isChatBehindButton: true,
@@ -2605,7 +2667,7 @@ export function createInitialPageState(
     isComposerOpen: false,
     changesByAgent: [],
     isFollowingAgent: false,
-    followsOnOneSheet: 'no',
+    followsInSheetInUse: 'no',
     movesOfViewByItself: 0,
     hasPersonTakenViewBack: false,
     writtenInTurnOfAgent: [],
@@ -2613,16 +2675,17 @@ export function createInitialPageState(
     writtenWithNoTurn: null,
     changedSinceRest: [],
     heldAsSheetOpened: [],
-    changedOffShowSinceRest: [],
     chartGoneToSinceRest: null,
     runOfAgentGoneTo: null,
     lastGoneTo: null,
+    interactivesBeforeTurn: null,
     isFirstBuild: false,
     followed: null,
     shownByAgent: null,
     cellsLinkedTo: null,
     placeInInteractive: null,
     cellBehindToSay: null,
+    scenariosLastOn: new Map(),
     changesAskedFor: 0,
     turnOfAgent: 'nothingSaid',
     doneByAgent: null,
@@ -2652,5 +2715,10 @@ export function createInitialPageState(
     scrollTop,
     scrollLeft,
   };
-  return updateFiguresOfSelection(null, followEntryCellText(null, settleSelectionSeen(null, scrolledState, reads), reads), reads, false);
+  return updateFiguresOfSelection(
+    null,
+    withReferencePointing(null, followEntryCellText(null, settleSelectionSeen(null, scrolledState, reads), reads), reads),
+    reads,
+    false,
+  );
 }

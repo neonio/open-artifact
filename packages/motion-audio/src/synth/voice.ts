@@ -16,11 +16,14 @@ export interface VoiceSettings {
   rate?: number;
   /** Cents a band note starts away from its pitch, gliding home. */
   bend?: number;
+  /** A stable choice of timbre for interface sounds within this score. */
+  deal?: number;
 }
 
 /** Each setting's bounds, by name. A bend reaches two octaves either way. */
 const BOUNDS: Readonly<Record<keyof VoiceSettings, readonly [number, number]>> = {
   bend: [-2400, 2400],
+  deal: [0, 9999],
   bright: [0, 2],
   detune: [-2400, 2400],
   gain: [-60, 12],
@@ -33,6 +36,8 @@ const SETTING_KEYS = Object.keys(BOUNDS) as (keyof VoiceSettings)[];
 
 /** What a patch needs to sound: its length in seconds as heard, its MIDI pitch and velocity, its settings. */
 export interface Sound {
+  readonly level?: number;
+  readonly shift?: number;
   readonly dur: number;
   readonly midi: number;
   readonly vel: number;
@@ -74,7 +79,8 @@ export function readVoiceSettings(params: ScoreEvent['params']): VoiceSettings {
 
 /** Null for a drum or effect nobody knows. */
 export function voiceOf(event: ScoreEvent): Voice | null {
-  const t = filmSeconds(bounded(event.t, 0, 0, 1e4));
+  if (event.off || event.level === 0 || (event.kind === 'fx' && event.patch.startsWith('@'))) return null;
+  const t = filmSeconds(bounded(event.t, 0, 0, 108_000));
   const patch = isBandTrack(event.track) ? resolveBandPatch(event.track, String(event.patch), t) : resolvePatch(event.kind, event.patch);
   if (patch === null) return null;
   const longest = patch.kind === 'band' && patch.instrument.sort === 'air' ? MAX_AIR_SECONDS : MAX_SOUND_SECONDS;
@@ -86,6 +92,8 @@ export function voiceOf(event: ScoreEvent): Voice | null {
       midi: Math.round(bounded(event.midi, 60, 0, 127)),
       vel: bounded(event.vel, 64, 1, 127),
       settings: readVoiceSettings(event.params),
+      ...(event.level !== undefined ? { level: bounded(event.level, 1, 0, 1) } : {}),
+      ...(event.shift !== undefined ? { shift: bounded(event.shift, 0, -12, 12) } : {}),
     },
   };
 }

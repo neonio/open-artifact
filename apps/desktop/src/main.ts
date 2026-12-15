@@ -546,6 +546,14 @@ async function start() {
     allowlist,
     topInset: () => BAR_HEIGHT,
     leftInset: () => (settings.get('sidebarCollapsed') ? 0 : SIDEBAR_WIDTH),
+    sidebarShown: () => !settings.get('sidebarCollapsed'),
+    showSidebar: (show) => {
+      if (settings.get('sidebarCollapsed') === !show) return;
+      settings.set('sidebarCollapsed', !show);
+      tabs.layout();
+      log(`sidebar ${show ? 'open' : 'collapsed'} (asked by a page)`);
+      send();
+    },
     onChange: send,
     openExternal,
     onSavedFile: (path, id) => {
@@ -1660,13 +1668,34 @@ async function start() {
     harness.close();
   });
 
-  // The dev runner asks through Node IPC, so automatic restarts use the same save/quit guard as the menu.
+  // The dev runner asks through Node IPC, so the restarts it is asked for use the same save/quit guard as the menu.
   if (development && process.send) {
     const quit = () => void confirmQuit().then((allowed) => {
       if (!allowed && process.connected) process.send?.({ type: 'desktop:dev:cancelled' });
     });
+    /**
+     * A rebuilt runtime goes in without restarting the app (which would take the focus): `runtime:stop` stops the
+     * daemon (`held` instead, asking nothing, while a tab has unsaved work), the runner copies the new runtime in, and
+     * `runtime:start` starts it again; the tabs load again as on any reconnect.
+     */
+    const runtimeSwap = async (type: string) => {
+      if (type === 'desktop:dev:runtime:stop') {
+        if (unsavedTabs().length) return 'held';
+        await service.stop();
+        return 'stopped';
+      }
+      await service.start();
+      return 'started';
+    };
     process.on('message', (message: unknown) => {
-      if (objectOf(message).type === 'desktop:dev:quit') quit();
+      const { type, id } = objectOf(message);
+      if (type === 'desktop:dev:quit') quit();
+      else if (type === 'desktop:dev:runtime:stop' || type === 'desktop:dev:runtime:start') {
+        void runtimeSwap(type).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error: String(errorInfo(error).message ?? error) }),
+        ).then((answer) => { if (process.connected) process.send?.({ type: 'desktop:dev:reply', id, ...answer }); });
+      }
     });
     process.on('SIGINT', quit);
     process.on('SIGTERM', quit);

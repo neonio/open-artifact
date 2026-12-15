@@ -1,4 +1,5 @@
-import type { SyncStatus } from '../sync/tab-sync.ts';
+import { type SyncStatus, cutWords } from '../sync/tab-sync.ts';
+import { KEPT_TRAY_WORDS } from './kept-words.ts';
 
 /**
  * `outdated`: the page's server no longer has the page open, and a reload saves what waits; `outdated_unkept`: the
@@ -44,45 +45,65 @@ export const TOO_LARGE_WORDS = {
   description: 'This document is at its size limit; remove something before adding more.',
 };
 
-/** The notice for edits a tab dropped: `words` they would have added, `reason` the refusal no retry gets past. Pure. */
-export function droppedNotice(words: string, reason?: string): { title: string; description: string } {
-  if (reason === 'doc_too_large') return TOO_LARGE_WORDS;
-  if (reason === 'locked') return { title: words ? 'Some words weren’t saved' : 'Not saved', description: words ? `“${words}” wasn’t saved. ${LOCKED_WORDS}` : LOCKED_WORDS };
-  return { title: 'Some words weren’t saved', description: `“${words}” couldn’t be saved: the text it went into had changed.` };
+/**
+ * The notice for edits a tab dropped: `whole` the words they would have added (quoted cut short), `reason` the refusal
+ * no retry gets past, `kept` whether the words are kept at the top of the page. Pure.
+ */
+export function droppedNotice(whole: string, reason?: string, kept = false): { title: string; description: string } {
+  const words = cutWords(whole);
+  const where = kept && words ? ` ${KEPT_TRAY_WORDS.kept}` : '';
+  if (reason === 'doc_too_large') return where ? { ...TOO_LARGE_WORDS, description: TOO_LARGE_WORDS.description + where } : TOO_LARGE_WORDS;
+  if (reason === 'locked') return { title: words ? 'Some words weren’t saved' : 'Not saved', description: words ? `“${words}” wasn’t saved. ${LOCKED_WORDS}${where}` : LOCKED_WORDS };
+  return { title: 'Some words weren’t saved', description: `“${words}” couldn’t be saved: the text it went into had changed.${where}` };
 }
 
 // ---- an undo or redo that couldn't be saved --------------------------------------
 
 export type RescueState = 'asking' | 'restoring' | 'restored' | 'not_seen' | 'changed_since' | 'refused';
 
+/** The button that saves what the page shows over the saved tab, in the dialog and on the banner. */
+export const SAVE_DOCUMENT = 'Save document';
+
+const ASKING = {
+  title: 'Some text isn’t saved',
+  body: 'Unless you save it, text from your undo or redo will be missing from the document once you reload or close this page. Saving replaces the saved document with what you see on this page, for everyone with access.',
+};
+
 export const RESCUE_WORDS: Record<RescueState, { title: string; body: string }> = {
-  asking: {
-    title: 'Some text isn’t saved',
-    body: 'Part of your last undo or redo couldn’t be saved, so some text is only on this screen, and a reload would lose it. Restore the saved document to what you see on this page? Everyone with access will see the restored version. The document as it is saved now stays in Version history.',
-  },
-  restoring: {
-    title: 'Some text isn’t saved',
-    body: 'Part of your last undo or redo couldn’t be saved, so some text is only on this screen, and a reload would lose it. Restore the saved document to what you see on this page? Everyone with access will see the restored version. The document as it is saved now stays in Version history.',
-  },
-  restored: { title: 'Document restored', body: 'Your text is saved again. Reload the page to keep editing.' },
+  asking: ASKING,
+  restoring: ASKING,
+  restored: { title: 'Document saved', body: 'Your text is saved again. Reload the page to keep editing.' },
   not_seen: {
     title: 'Don’t reload yet',
-    body: 'The restore was sent, but this page can’t confirm that everything is back. The text here may be the only whole copy. Close this, copy what you need, then reload and check the document.',
+    body: 'The save was sent, but this page can’t confirm that everything is saved. The text here may be the only whole copy. Close this, copy what you need, then reload and check the document.',
   },
   changed_since: {
-    title: 'Not restored',
-    body: 'Something changed while you were deciding, so the document wasn’t restored. Some text is only on this screen. Copy what you need before you reload.',
+    title: 'Not saved',
+    body: 'Something changed while you were deciding, so the save wasn’t made. Some text may be only on this screen. Copy what you need before you reload.',
   },
   refused: {
-    title: 'Not restored',
-    body: 'The document couldn’t be restored and wasn’t changed. Some text is only on this screen. Copy what you need before you reload.',
+    title: 'Not saved',
+    body: 'The document couldn’t be saved and wasn’t changed. Some text is only on this screen. Copy what you need before you reload.',
   },
 };
 
-export const RESCUE_RETRY_WORDS = ' To try again, use “Restore the document…” at the top of the page.';
+/** The question when what the page shows holds suggestions: they reach only some of the people who can open it. */
+export const RESCUE_WITH_SUGGESTIONS = {
+  body: 'Unless you save it, text from your undo or redo will be missing from the document once you reload or close this page. Saving replaces the saved document with what you see on this page.',
+  who: 'People who can edit or comment will see what you save, but people with view-only access may not be able to open the document.',
+};
 
-/** What the rescue dialog says in `state`; `retry`: the banner's “Restore the document…” stands. Pure. */
-export function rescueWords(state: RescueState, retry: boolean): { title: string; body: string } {
+export const RESCUE_RETRY_WORDS = ` To try again, close this dialog, then choose “${SAVE_DOCUMENT}” at the top of the page.`;
+
+/** The banner over a tab that stopped saving while what the page shows can still be saved. */
+export const STOPPED_SAVABLE_WORDS = `This page stopped saving and is read-only. Copy what you need, then choose “${SAVE_DOCUMENT}” before you reload, or you may lose text.`;
+
+/**
+ * What the rescue dialog says in `state`; `retry`: the banner's “Save document” stands; `suggestions`: what the page
+ * shows holds suggestions, and the question says who will see them. Pure.
+ */
+export function rescueWords(state: RescueState, retry: boolean, suggestions = false): { title: string; body: string; who?: string } {
   const words = RESCUE_WORDS[state];
+  if ((state === 'asking' || state === 'restoring') && suggestions) return { title: words.title, body: RESCUE_WITH_SUGGESTIONS.body, who: RESCUE_WITH_SUGGESTIONS.who };
   return state === 'refused' && retry ? { title: words.title, body: `${words.body}${RESCUE_RETRY_WORDS}` } : words;
 }

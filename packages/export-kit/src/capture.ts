@@ -88,8 +88,8 @@ export function hideOutside(root: HTMLElement, target: Element | undefined, bare
 
 /** How {@link inlinedCopy} reads and replaces pictures. */
 export interface InlineOptions {
-  /** A picture's address as a `data:` URL, or null when it cannot be read. */
-  dataUrl: (src: string) => Promise<string | null>;
+  /** A picture as a `data:` URL, or null if unreadable. An `<img>` can supply pixels without a second request. */
+  dataUrl: (src: string, image?: HTMLImageElement) => Promise<string | null>;
   /**
    * What becomes of a picture that cannot be read. `leave`: an `<img>`
    * loses its `src`; an SVG `<image>` and a style's `url(…)` keep their
@@ -135,7 +135,7 @@ export async function inlinedCopy(root: HTMLElement, options: InlineOptions): Pr
         twin.removeAttribute('loading');
         const src = el.currentSrc || el.src;
         if (inside(el)) {
-          const data = src ? await options.dataUrl(src) : null;
+          const data = src ? await options.dataUrl(src, el) : null;
           if (data) twin.setAttribute('src', data);
           else if (options.unreadable === 'blank') twin.setAttribute('src', BLANK_GIF);
           else {

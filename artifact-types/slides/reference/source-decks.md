@@ -43,13 +43,17 @@ like. Write normal CSS. How it is read:
 - **Tags.** Other HTML tags become what the subset has: `header`, `footer`, `figure`, `blockquote`,
   `article`, `nav` and similar are boxes; `h4`–`h6`, `figcaption`, `dt`, `dd`, `pre`, `label` are lines;
   `strong` / `em` are bold / italic; `code`, `mark`, `small`, `sup`, `sub` and other phrases keep their
-  text, not their look. A list with `list-style:none` becomes plain lines (a screen reader hears no
-  list). Nested lists nest (`format.md`, Text), and each list, nested ones too, keeps its
-  `list-style-type` and `list-style-position`. Rules on `<li>` are not read, except type styles (face,
-  size, weight, line height, …) and colour that every item of the list shares, nested items included:
-  those move onto the list. A top and bottom `margin` in px that every item has alike (`li { margin:
-  12px 0 }`) stays as the space around each item; one that differs between items, is negative or is
-  not in px is dropped with a warning.
+  the text. For a code sample or a ticket, `<pre>` preserves newlines and runs of spaces and uses
+  a monospace face by default. Write spaces for indentation. Tabs cannot set tab stops.
+- **Lists.** Use a wrapper for columns and other layout. On the list itself, choose a marker with
+  `list-style-type` and its position with `list-style-position`. A rule such as
+  `.route > li::marker { color: #147258 }` changes the marker color independently of the words.
+  Other marker declarations and marker images drop out. A markerless list (`list-style:none`)
+  can turn into plain text blocks and lose list navigation for screen readers.
+- Give sibling items the same type and the same vertical margins in px. The reader can then apply
+  those settings across the list. For substeps, put the sublist after its parent's words, still
+  inside that `<li>`. Use the same mark, size, color and top gap throughout each depth.
+  See `format.md` for numbering and indentation.
 - **Skipping.** `hidden` or `data-deck-skip` on the `<section>` skips the slide when presenting and
   downloading; `data-deck-skip="false"` does not.
 
@@ -60,7 +64,7 @@ like. Write normal CSS. How it is read:
   `prefers-reduced-motion:no-preference` applies, `reduce` does not; any other feature never matches.
 - Selectors: type, class, id, `*`, the four combinators, `:first-child`, `:last-child`,
   `:nth-child()`, `:nth-of-type()` and their kin, `:only-child`, `:not()`, `:root`, `:empty`,
-  `::before`, `::after`. Attribute selectors, `:is()`, `:where()`, `:has()`, `:hover`, `::marker`,
+  `::before`, `::after`. Use `::marker` on list items for color. Attribute selectors, `:is()`, `:where()`, `:has()`, `:hover`,
   `::first-line` and nested rules drop their rule, each with a warning on `project/deck.css`.
 - `@import`, `@supports`, `@container`, `@layer` blocks and `@scope` are dropped with a warning: write
   the rules plainly. `@keyframes`, `@property` and `@starting-style` are kept for presenting (see
@@ -106,10 +110,12 @@ it):
   `nowrap` → `<br>`. `text-indent`.
 - Inside a line: a phrase keeps only colour, bold, italic and underline, and a weight of 400 inside
   bolder text (a regular phrase). A size, face, padding or pill → a block of its own.
-- Tables: cell borders, `border-collapse`, `border-spacing`: every cell is ruled already. Fills → a
-  flat `background` on a `<tr>`, or on a `<thead>`/`<tbody>` for the rows that set none of their own; a
-  fill on cells stands only when every cell of the row has the same one, and then becomes the row's
-  (cells filled differently leave the row unfilled, a warning).
+- Links need a complete web address beginning with `https://` or `http://`. A local fragment alone
+  leaves only the words. Preserve existing slide links and spans with `data-words`.
+- Tables supply their own rules. Use a single color for each fill. A row's background can come
+  from the row or its row group. An individual cell can have a different fill. Use `font-weight`
+  on a row or cell, `font-style` on a cell, and inline marks for just part of a cell.
+  Set the face and font size on the table. Cell borders and border spacing have no effect.
 - Caps: the ranges in `format.md`'s table (a `font-size` of 8–400px, `gap` 512, `padding` 1920, `margin`
   ±1920, 24 grid tracks, 2–8 gradient stops, 8 shadow layers, …) hold here too: `open-artifacts check`
   names a value past one and what became of it.

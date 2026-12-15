@@ -1,7 +1,9 @@
 import type { SheetId } from '@openartifactsai/sheets-core';
 import * as React from 'react';
-import { filterMessages, sortMessages, rowsInViewOfAllText } from './filter-messages.ts';
+import { filterMessages, sortMessages, rowsInViewOfAllText, sortWithCountLabel } from './filter-messages.ts';
 import { sortedByWords } from './sort-filter-labels.ts';
+import { namedViewChangedByOthers } from './named-view-model.ts';
+import { namedViewMessages } from './named-view-messages.ts';
 import { LAST_DONE_SETTLE_MS } from '../ui/last-done-announcer.ts';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import type { OwnFilterBar } from './own-filter-bar.ts';
@@ -15,6 +17,7 @@ export interface FilterBarNotDrawnYet {
   isNotDrawnYet: true;
   sort?: undefined;
   isNothingAsked?: undefined;
+  namedViews?: undefined;
 }
 /** The filter bar whose changes are announced: as drawn, or of a filter not drawn yet. */
 export type FilterBarToAnnounce = (OwnFilterBar & { isNotDrawnYet?: undefined }) | FilterBarNotDrawnYet;
@@ -22,6 +25,8 @@ export type FilterBarToAnnounce = (OwnFilterBar & { isNotDrawnYet?: undefined })
 export interface FilterBarAnnouncement {
   sheetId: SheetId;
   isOfAllRows: boolean;
+  /** The sort as said, so a later announcement says it only when it changes. */
+  sorted: string | null;
   words: string;
 }
 /** The filter bar as it stands now, and whether its filters were just cleared. */
@@ -38,32 +43,51 @@ export type FilterBarAnnouncerProps = FilterBarShown;
 export function filterBarAnnouncement(bar: FilterBarToAnnounce, previous: FilterBarAnnouncement | null): FilterBarAnnouncement {
   let { sheetId, records } = bar;
   let { sort = null, isNothingAsked = false } = bar;
+  const isSameSheet = previous?.sheetId === sheetId;
+  let sortedBefore = isSameSheet ? previous.sorted : null;
+  let sorted = bar.isNotDrawnYet === true ? sortedBefore : sort === null ? null : sortedByWords(sort.said);
+  let changedByOthers = namedViewChangedByOthers(bar.namedViews ?? null);
+  if (changedByOthers !== null) {
+    let words = namedViewMessages.changedByOthers(changedByOthers.name);
+    return {
+      sheetId,
+      isOfAllRows: false,
+      sorted,
+      words,
+    };
+  }
   if (bar.isRefreshOffered) {
     let words = sort === null ? filterMessages.refreshFilter() : sortMessages.refresh(!isNothingAsked);
     return {
       sheetId,
       isOfAllRows: false,
+      sorted,
       words,
     };
   }
-  if (sort !== null && isNothingAsked)
+  if (sorted !== null && isNothingAsked)
     return {
       sheetId,
       isOfAllRows: false,
-      words: sortedByWords(sort.said),
+      sorted,
+      words: sorted,
     };
-  if (records !== null)
+  if (records !== null) {
+    let rowsWords = rowsInViewOfAllText(records);
+    let words = sorted === sortedBefore ? rowsWords : sortWithCountLabel(sorted ?? sortMessages.cleared(), rowsWords);
     return {
       sheetId,
       isOfAllRows: false,
-      words: rowsInViewOfAllText(records),
+      sorted,
+      words,
     };
-  const isSameSheet = previous?.sheetId === sheetId;
-  if (isSameSheet && previous.isOfAllRows) return previous;
+  }
+  if (isSameSheet && previous.isOfAllRows && previous.sorted === sorted) return previous;
   let words = isSameSheet ? filterMessages.allRowsAreShowing() : filterMessages.filterOnWithAllRows();
   return {
     sheetId,
     isOfAllRows: true,
+    sorted,
     words,
   };
 }
@@ -76,7 +100,16 @@ export function createFilterBarAnnouncer(announce: (words: string | null) => voi
     give({ bar, isCleared }: FilterBarShown) {
       let isNotDrawnYet = bar?.isNotDrawnYet === true && bar.records === null;
       let seen = JSON.stringify([
-        bar === null ? null : [bar.sheetId, bar.records, bar.isRefreshOffered, isNotDrawnYet, bar.sort?.said],
+        bar === null
+          ? null
+          : [
+              bar.sheetId,
+              bar.records,
+              bar.isRefreshOffered,
+              isNotDrawnYet,
+              bar.sort?.said,
+              namedViewChangedByOthers(bar.namedViews ?? null),
+            ],
         isCleared,
       ]);
       if (seen === lastSeen) return;

@@ -76,15 +76,11 @@ export interface DraftComposition {
   files: DashboardFile[];
   setsParams: boolean;
 }
-/**
- * The selection shown with a remix request: a chip naming the format, the text the agent reads, and the draft the
- * agent writes to (`drafts/<id>`).
- */
+/** Only the request names the target. The format tag supplies context, never a second destination. */
 export interface RemixSelection {
   label: string;
   chip: { about: 'remix'; form: string };
-  text: string;
-  writeTo: string;
+  text: '';
 }
 
 export const REMIX_REFERENCE_PATH = 'reference/remix.md';
@@ -98,9 +94,9 @@ export function draftText(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-/** A new draft id: twelve random base-36 characters. */
+/** A new draft id: twelve random hexadecimal digits. */
 export function newDraftId(bytes: Uint8Array = crypto.getRandomValues(new Uint8Array(12))): string {
-  return [...bytes].map((byte) => (byte % 36).toString(36)).join('');
+  return [...bytes].map((byte) => (byte % 16).toString(16)).join('');
 }
 
 /** Plain code-unit order, the same everywhere. */
@@ -119,33 +115,16 @@ export function remixFormName(form: string): string {
 
 /** The request sent to the agent to make a remix draft. */
 export function remixPrompt(form: string, id: string): string {
-  return (
-    'Make a ' +
-    remixFormName(form) +
-    ' draft: write it under ' +
-    DRAFTS_COLLECTION +
-    '/' +
-    id +
-    ' and leave the current page as it is. Read ' +
-    REMIX_REFERENCE_PATH +
-    ' first.'
-  );
+  const destination = `${DRAFTS_COLLECTION}/${id}`;
+  return [
+    `Rework this dashboard as a ${remixFormName(form)} draft. Read ${REMIX_REFERENCE_PATH} before editing.`,
+    'Keep the current page until I save the draft. History will keep the earlier page.',
+    `writeTo: ${destination}`,
+  ].join('\n');
 }
 
-export function remixSelection(form: string, id: string): RemixSelection {
-  return {
-    label: 'Remix as a ' + remixFormName(form),
-    chip: { about: 'remix', form },
-    text:
-      'From the dashboard’s Design page, to make a draft of it in one of the dashboard type’s own formats. The format picked is ' +
-      remixFormName(form) +
-      ' (' +
-      form +
-      '). See ' +
-      REMIX_REFERENCE_PATH +
-      '.',
-    writeTo: DRAFTS_COLLECTION + '/' + id,
-  };
+export function remixSelection(form: string): RemixSelection {
+  return { label: `Remix as a ${remixFormName(form)}`, chip: { about: 'remix', form }, text: '' };
 }
 
 /** The most editors a head lists. */

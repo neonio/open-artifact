@@ -41,13 +41,13 @@ const problemOf = (problem: string) => (error: unknown) => error instanceof Vide
 
 test('a file that does not start like a video is refused before any worker starts', async () => {
   const worker = fakeWorker(() => []);
-  await assert.rejects(readVideoFile(new Blob([new Uint8Array(16)]), worker.start), problemOf('not-video'));
+  await assert.rejects(readVideoFile(new Blob([new Uint8Array(16)]), { start: worker.start }), problemOf('not-video'));
   assert.equal(worker.jobs.length, 0);
 });
 
 test('reading a video asks a worker of its own and stops it after the answer', async () => {
   const worker = fakeWorker(() => [{ kind: 'read', facts: FACTS }]);
-  assert.deepEqual(await readVideoFile(mp4Head(), worker.start), FACTS);
+  assert.deepEqual(await readVideoFile(mp4Head(), { start: worker.start }), FACTS);
   assert.equal(worker.jobs[0]?.job, 'read');
   assert.equal(worker.terminated(), 1);
 });

@@ -6,6 +6,7 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/skills/open-artifacts/scripts/open-artifacts.mjs\" hook SessionStart --harness codex",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT, process.argv[1])))\" skills/open-artifacts/scripts/open-artifacts.mjs hook SessionStart --harness codex",
             "timeout": 30
           }
         ]
@@ -17,6 +18,7 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/skills/open-artifacts/scripts/open-artifacts.mjs\" hook UserPromptSubmit --harness codex",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT, process.argv[1])))\" skills/open-artifacts/scripts/open-artifacts.mjs hook UserPromptSubmit --harness codex",
             "timeout": 30
           }
         ]
@@ -28,6 +30,7 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/skills/open-artifacts/scripts/open-artifacts.mjs\" hook Stop --harness codex",
+            "commandWindows": "node -e \"import(require('node:url').pathToFileURL(require('node:path').join(process.env.PLUGIN_ROOT, process.argv[1])))\" skills/open-artifacts/scripts/open-artifacts.mjs hook Stop --harness codex",
             "timeout": 30
           }
         ]

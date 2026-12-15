@@ -5,6 +5,7 @@
  * and their conversions are `lib/style-clipboard.ts`.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { attributeValue, elementPath, parseStyle, serializeStyle, styleMap, type HtmlElement, type TemplateModel } from '@openartifactsai/dc';
 import { DEFAULT_PAGE_COLOR, pageFillDeclarations, pageFillEdits, pageFillFromCopy, pageFillSplices, readPageFill, rootElementOf, safePageFillValue, type PageFill, type PageFillOptions } from '../lib/page-fill.ts';
 import { announce } from './announce.ts';
@@ -49,7 +50,7 @@ function framelessRoot(path: string): ResolvedGroup | null {
 }
 
 /** Whether the artboard's root element covers its whole page, as measured: then its background is the page's. */
-function pageLayout(path: string, model: TemplateModel): PageFillOptions {
+export function pageLayout(path: string, model: TemplateModel): PageFillOptions {
   const entry = useDocument.getState().canvas.boards[path];
   const root = rootElementOf(model);
   const tid = root ? model.tidOf.get(root) : undefined;
@@ -221,7 +222,7 @@ export function pasteProperties(): void {
 }
 
 /** Why the artboards' Background row is off: a page that isn't loaded or can't be read. */
-export const PAGE_UNREADABLE = 'A selected artboard’s page can’t be read right now';
+export const PAGE_UNREADABLE = uiText('A selected artboard\u2019s page can\u2019t be read right now');
 
 /**
  * The page backgrounds of framed artboards as the Background row shows them
@@ -260,7 +261,7 @@ export function setBoardBackground(paths: readonly string[], value: string): voi
       if (edit(path, { kind: 'pageFill', edits: pageFillEdits(fill), ...layout }, { coalesce: key })) changed = true;
     }
   });
-  if (changed) announce(next ? 'Background updated' : 'Background reset');
+  if (changed) announce(next ? uiText('Background updated') : uiText('Background reset'));
 }
 
 const LAYERED_VALUE = /url\(|gradient\(/i;

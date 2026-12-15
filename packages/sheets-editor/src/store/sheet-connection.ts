@@ -832,3 +832,14 @@ export const LOCALE_TRIES = 3;
 export const MAX_LOCALE_RETRY_WAIT_MS = 1e4;
 export const NEW_WORKBOOK_REVISION = 1;
 export const MAX_STORE_ASKS = 3;
+
+/**
+ * Whether the host keeps the page out of sight while its document is still shown (a panel folded away). This host
+ * says no such thing, so only the document's own visibility hides the page, and the host never shows it again.
+ */
+export const isPageHiddenNow = (): boolean => false;
+/** Calls back when the host shows the page again after keeping it out of sight. */
+export const listenToPageShown = (listener: () => void): (() => void) => {
+  void listener;
+  return () => {};
+};

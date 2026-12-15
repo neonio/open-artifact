@@ -1,3 +1,4 @@
+import type { SheetId } from '@openartifactsai/sheets-core';
 import type { CellId } from '../model/workbook.ts';
 import type { CellsOfComment } from '../state/initial-state.ts';
 
@@ -8,7 +9,7 @@ export const PARKED_DRAFT = 'parked-draft';
 export function commentAnchorOfCells(topLeft: CellId, bottomRight: CellId): string | null {
   let cornerPart =
     topLeft.rowId === bottomRight.rowId && topLeft.columnId === bottomRight.columnId ? '' : `:${bottomRight.rowId}/${bottomRight.columnId}`;
-  let anchor = `cells:${topLeft.sheetId}/${topLeft.rowId}/${topLeft.columnId}${cornerPart}`;
+  let anchor = `${commentAnchorOfCellRange(topLeft.sheetId)}/${topLeft.rowId}/${topLeft.columnId}${cornerPart}`;
   return anchor.length <= 256 && COMMENT_CELLS_ANCHOR_PATTERN.test(anchor) ? anchor : null;
 }
 export function cellsOfCommentAnchor(anchor: string): CellsOfComment | null {
@@ -32,3 +33,5 @@ export function cellsOfCommentAnchor(anchor: string): CellsOfComment | null {
   };
 }
 export const COMMENT_CELLS_ANCHOR_PATTERN = /^cells:([\w.]+)\/([\w.]+)\/([\w.]+)(?::([\w.]+)\/([\w.]+))?$/;
+/** The start of the anchors of comments on the cells of a sheet. */
+export const commentAnchorOfCellRange = (sheetId: SheetId): string => `cells:${sheetId}`;

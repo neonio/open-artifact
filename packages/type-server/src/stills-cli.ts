@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isVersionId, RATIO_NAMES } from '@openartifactsai/motion-core';
+import { isVersionId, readRatioName } from '@openartifactsai/motion-core';
 import { STILLS_TOOLS_PAGE, StillsError, drawStills, parseStillScale, parseStillTimes, type StillsRequest } from '@openartifactsai/motion-stage/stills';
 
 export const STILLS_USAGE = 'stills <dir> --at <t1,t2,…> [--version id] [--ratio w:h] [--scale n] [--out dir] [--rough] [--json]';
@@ -33,7 +33,7 @@ export function stillsRequest(positional: readonly string[], flags: ReadonlyMap<
   const version = flags.get('version');
   if (version === true || (version !== undefined && !isVersionId(version))) throw new StillsError('--version takes a version id, as the view context lists them: --version v1a2b3c');
   const ratio = flags.get('ratio');
-  if (ratio === true || (ratio !== undefined && !RATIO_NAMES.includes(ratio))) throw new StillsError(`--ratio takes one of ${RATIO_NAMES.join(', ')}: --ratio 9:16`);
+  if (ratio === true || (ratio !== undefined && readRatioName(ratio) === null)) throw new StillsError('--ratio takes an aspect ratio the film lists, as w:h: --ratio 9:16, --ratio 2.39:1');
   return {
     root: resolve(root),
     times,

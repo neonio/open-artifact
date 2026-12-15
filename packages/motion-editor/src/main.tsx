@@ -18,14 +18,20 @@ const crashFallback = (
   </div>
 );
 
-bootVideoApp();
-createRoot(root).render(
-  <StrictMode>
-    <CrashBoundary fallback={crashFallback}>
-      <TooltipProvider>
-        <App />
-        <Toaster />
-      </TooltipProvider>
-    </CrashBoundary>
-  </StrictMode>,
-);
+const fragment = location.hash;
+if (fragment === '#render' || fragment.startsWith('#render?')) {
+  const version = new URLSearchParams(fragment.slice('#render'.length)).get('version');
+  void import('./export/render-page.ts').then(({ mountRenderJob }) => mountRenderJob(root, version));
+} else {
+  bootVideoApp();
+  createRoot(root).render(
+    <StrictMode>
+      <CrashBoundary fallback={crashFallback}>
+        <TooltipProvider>
+          <App />
+          <Toaster />
+        </TooltipProvider>
+      </CrashBoundary>
+    </StrictMode>,
+  );
+}

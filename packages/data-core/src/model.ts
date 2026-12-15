@@ -171,38 +171,51 @@ export function parseViewerIdentity(value: unknown): ViewerIdentity | null {
   return id === '' ? null : { id, name: sanitizeSingleLine(getOwnProperty(record, 'name')) };
 }
 
-/**
- * One argument's `rules` entry, or `null` when any key or value is not allowed. A list argument is
- * `{type: "array", items: {…}, minItems?, maxItems?}`, its `items` one plain rule (lists don't nest).
- */
+function isRuleCount(value: unknown): value is number {
+  return isSafeCount(value) && value <= 2_147_483_647;
+}
+
+function annotation(rule: QueryRule, field: string, value: unknown): boolean {
+  if ((field === 'title' || field === 'description' || field === '$comment') && typeof value === 'string') rule[field] = value;
+  else if (field === 'default') rule.default = value;
+  else if (field === 'examples' && Array.isArray(value)) rule.examples = [...value];
+  else return false;
+  return true;
+}
+
+/** Reject the entire entry on an unknown constraint, including a malformed item or nested list. */
 export function parseQueryRule(value: unknown, nested = false): QueryRule | null {
   if (!isPlainObject(value)) return null;
   const rule: QueryRule = {};
-  if (Object.hasOwn(value, 'items')) {
+  const list = Object.hasOwn(value, 'items');
+  if (list) {
     const items = nested ? null : parseQueryRule(value.items, true);
-    if (items === null) return null;
+    if (!items) return null;
     rule.items = items;
-    for (const [key, item] of Object.entries(value))
-      if ((key === 'minItems' || key === 'maxItems') && isSafeCount(item)) rule[key] = item;
-      else if (key === 'type' && item === 'array') rule.type = item;
-      else if (key !== 'items') return null;
-    return rule;
   }
-  for (const [key, item] of Object.entries(value))
+  for (const [key, item] of Object.entries(value)) {
+    if (annotation(rule, key, item)) continue;
+    if (list) {
+      if (key === 'items') continue;
+      if (key === 'type' && item === 'array') rule.type = item;
+      else if ((key === 'minItems' || key === 'maxItems') && isRuleCount(item)) rule[key] = item;
+      else return null;
+      continue;
+    }
     if (key === 'type' && typeof item === 'string' && QUERY_RULE_TYPES.includes(item as NonNullable<QueryRule['type']>))
       rule.type = item as NonNullable<QueryRule['type']>;
     else if (key === 'enum' && Array.isArray(item) && item.length > 0 && item.length <= 10000 && item.every(isParameterScalar))
       rule.enum = [...item];
-    else if (
-      key === 'pattern' &&
-      typeof item === 'string' &&
-      item.length <= 1000 &&
-      !PARAMETER_CONTROL_CHARACTER_PATTERN.test(item)
-    )
+    else if (key === 'format' && typeof item === 'string') rule.format = item;
+    else if (key === 'pattern' && typeof item === 'string' && item.length <= 1000 && !PARAMETER_CONTROL_CHARACTER_PATTERN.test(item))
       rule.pattern = item;
-    else if ((key === 'minLength' || key === 'maxLength') && isSafeCount(item)) rule[key] = item;
-    else if ((key === 'minimum' || key === 'maximum') && typeof item === 'number' && Number.isFinite(item)) rule[key] = item;
+    else if ((key === 'minLength' || key === 'maxLength') && isRuleCount(item)) rule[key] = item;
+    else if (
+      (key === 'minimum' || key === 'maximum' || key === 'exclusiveMinimum' || key === 'exclusiveMaximum') &&
+      typeof item === 'number' && Number.isFinite(item)
+    ) rule[key] = item;
     else return null;
+  }
   return rule;
 }
 

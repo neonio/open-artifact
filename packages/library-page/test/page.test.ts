@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { countByType, inRange, isFiltered, NO_FILTERS, NO_PROJECT, projectChoices, projectName, visibleArtifacts } from '../src/filters.ts';
-import { en, translator, zh } from '../src/i18n.ts';
+import { en, ptBR, translator, zh } from '../src/i18n.ts';
 import { runInNewContext } from 'node:vm';
 import { areaScript, captureRecipe } from '../src/library/capture.ts';
 import type { PageArtifact } from '../src/library/routes.ts';
@@ -58,6 +58,8 @@ describe('filters', () => {
     assert.deepEqual(ids(visibleArtifacts(list, { ...query, query: 'CHAR' })), ['Charlie']);
     assert.deepEqual(ids(visibleArtifacts(list, { ...query, query: '/work/bra' })), ['Bravo']);
     assert.deepEqual(ids(visibleArtifacts(list, { ...query, query: 'landing', sessionTitle: (id) => (id === 's1' ? 'Landing page work' : '') })), ['alpha']);
+    const described = [...list, item('Delta', { type: 'page', description: 'A weekly poll for the team picnic' })];
+    assert.deepEqual(ids(visibleArtifacts(described, { ...query, query: 'Picnic' })), ['Delta']);
   });
 
   it('narrows by project, wherever the folders are, and searches the project too', () => {
@@ -107,9 +109,18 @@ describe('filters', () => {
 });
 
 describe('words', () => {
-  it('has every key in both languages', () => {
+  it('has every key in all languages', () => {
     assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+    assert.deepEqual(Object.keys(ptBR).sort(), Object.keys(en).sort());
     for (const [key, text] of Object.entries(en)) assert.ok(text.length > 0, key);
+  });
+
+  it('keeps the English placeholders in the Brazilian Portuguese library', () => {
+    const params = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+    for (const key of Object.keys(ptBR) as (keyof typeof ptBR)[]) {
+      assert.ok(ptBR[key].trim(), key);
+      assert.deepEqual(params(ptBR[key]), params(en[key]), key);
+    }
   });
 
   it("falls back to English when the host has no words for a key, and fills placeholders", () => {

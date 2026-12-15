@@ -16,6 +16,8 @@ import { cellBlockOfSelection } from '../model/cell-blocks.ts';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
 import { isEntryWorkPending } from '../editor/unanswered-entries.ts';
 import { clearSelectedCells } from '../editor/start-entry.ts';
+import { FONT_SIZE_CHOICES } from '../format/toolbar-size-choices.ts';
+import type { FontSizeStep } from '../format/format-commands.ts';
 import { usersOfCell } from '../model/cell-values.ts';
 /** What a cell is seen as: its control, a person, a date, a number, text, a true or false, or a value that never wraps. */
 export type SeenKindOfCell = Exclude<SeenKindOfCells, 'empty' | 'mixed'>;
@@ -138,3 +140,10 @@ export const canRemoveDropdown = (state: PageState, reads: WorkbookReads): boole
     (total: number, { rowCount, columnCount }: CellArea) => total + rowCount * columnCount,
     0,
   ) <= MAX_CELLS_SEEN;
+
+/** The font sizes offered; the larger ones too with the page's newer behaviour on. */
+export const fontSizeChoices = (isPolishOn: boolean): readonly number[] => (isPolishOn ? [...FONT_SIZE_CHOICES, 48, 72, 96] : FONT_SIZE_CHOICES);
+
+/** The next font size offered above or below a size, if any. */
+export const nextFontSize = (fontSize: number, step: FontSizeStep): number | undefined =>
+  step === 'bigger' ? fontSizeChoices(!0).find((size) => size > fontSize) : fontSizeChoices(!0).findLast((size) => size < fontSize);

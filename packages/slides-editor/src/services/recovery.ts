@@ -1,157 +1,195 @@
-/**
- * Unsaved-work recovery: while edits are waiting to be saved, the slides and
- * index that differ from the saved files are copied to localStorage. If the
- * tab closes (or loses write access) before the save lands, the next visit
- * offers to bring them back. Copies older than three days are dropped.
- */
-
-import { STASH_KEEP_MS, storedJson } from '@openartifactsai/editor-kit';
-import { parseDeckIndex, serializeDeckIndex, serializeSlide, type Slide } from '@openartifactsai/slides-core';
-import { isDirty, readSlide, deckFaces, useDeck, type SlideEntry } from '../state/deck.ts';
+/** Tab-scoped unsaved changes and recovery of interrupted saves. */
+import { uiText } from '../i18n/locale.ts';
+import { create } from 'zustand';
+import { normalizeJson } from '@openartifactsai/editor-kit';
+import { editableDeckIndex, serializeDeckIndex, type Slide } from '@openartifactsai/slides-core';
+import { toast } from '@openartifactsai/ui';
+import { hasUnsavedWork, readSlide, deckFaces, slideText, useDeck, type SlideEntry } from '../state/deck.ts';
 import { offeredSlideChanged, type OfferedSlide } from '../lib/recovery-offer.ts';
-import { maybeSession } from './session.ts';
+import { combineCopies, forgetCopies, RecoverySlots, type Recovery, type StoredCopy } from '../lib/recovery-copy.ts';
+import { maybeSession, session } from './session.ts';
 
-/** Debounce of copies while typing, ms. */
-const WRITE_DELAY = 1500;
-
-/** A stored copy. */
-export interface Recovery {
-  at: number;
-  /** Slide id → its unsaved text (null: deleted here). */
-  slides: Record<string, string | null>;
-  /** The unsaved index text. */
-  index?: string;
-  /** Slide id → the saved text its unsaved edits were made on (null: no file then). */
-  bases?: Record<string, string | null>;
-}
-
-/** A stored copy offered to the person, with each listed slide as it was when the offer appeared. */
 export interface RecoveryOffer extends Recovery {
   offered: Record<string, OfferedSlide>;
+  outlineSeen: string | null;
+  sources: StoredCopy[];
 }
 
-let timer: ReturnType<typeof setTimeout> | null = null;
+export const useRecoveryState = create<{ persisted: boolean }>(() => ({ persisted: false }));
+const LOOK_AGAIN = [2000, 3000, 5000, 10_000, 10_000];
+let writeTimer: ReturnType<typeof setTimeout> | undefined;
+let slots: RecoverySlots | undefined;
+let stopLooking: (() => void) | undefined;
+let lastRestored: StoredCopy[] = [];
 
-/**
- * The copy offered at boot that the person has not restored or discarded
- * (dismissing the offer leaves it here): it stays stored, beside newer
- * unsaved edits, so the next visit offers it again.
- */
-let waiting: Recovery | null = null;
-
-/** This artifact's stored copy (by page URL: one artifact per editor page). */
-const stored = () => storedJson<Recovery>(`open-artifacts-slides:recovery:${location.pathname}`, (value) => value as Recovery | null);
-
-function read(): Recovery | null {
-  const store = stored();
-  const value = store.read();
-  if (value === null) return null;
-  if (!value || typeof value.at !== 'number' || Date.now() - value.at > STASH_KEEP_MS) {
-    store.clear();
-    return null;
+function storage(): RecoverySlots {
+  if (!slots) {
+    const { viewer, artifact } = session();
+    const old = !viewer.kind ? `open-artifacts-slides:recovery:${location.pathname}` : undefined;
+    const tab = crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+    slots = new RecoverySlots(artifact.id, viewer.id, tab, old);
+    const owner = slots;
+    owner.claim();
+    window.addEventListener('pagehide', () => {
+      stopLooking?.();
+      saveRecovery(true);
+      owner.close();
+    });
+    window.addEventListener('pageshow', event => { if (event.persisted) owner.claim(); });
   }
-  return value;
+  return slots;
 }
 
-/** Copies the unsaved state now (`immediate`) or shortly. */
-export function saveRecovery(immediate = false): void {
-  if (!maybeSession()) return;
-  const write = (): void => {
-    timer = null;
-    const state = useDeck.getState();
-    if (!isDirty(state)) return;
-    // This visit's edits go beside the offered copy, replacing it for the slides they touch.
-    const slides: Record<string, string | null> = { ...waiting?.slides };
-    const bases: Record<string, string | null> = { ...waiting?.bases };
+function writeCopy(): void {
+  writeTimer = undefined;
+  const state = useDeck.getState();
+  if (!hasUnsavedWork(state)) return;
+  try {
+    const copy: Recovery = { at: Date.now(), slides: {}, bases: {} };
     for (const [id, entry] of Object.entries(state.slides)) {
       if ((entry.slide !== entry.saved || entry.gone) && !entry.held) {
-        slides[id] = serializeSlide(entry.slide);
-        bases[id] = entry.savedText;
+        copy.slides[id] = slideText(entry.slide, entry);
+        copy.bases![id] = entry.savedText;
       }
     }
     for (const [id, entry] of Object.entries(state.trash)) {
       if (entry.hash === null) continue;
-      slides[id] = null;
-      bases[id] = entry.savedText;
+      copy.slides[id] = null;
+      copy.bases![id] = entry.savedText;
     }
-    const index = state.index !== state.indexSaved && !state.indexError ? serializeDeckIndex(state.index) : waiting?.index;
-    stored().write({ at: Date.now(), slides, bases, ...(index !== undefined ? { index } : {}) });
-  };
-  if (timer) clearTimeout(timer);
-  if (immediate) write();
-  else timer = setTimeout(write, WRITE_DELAY);
+    if (state.index !== state.indexSaved) {
+      copy.index = serializeDeckIndex(state.index);
+      copy.outlineBase = state.indexSaved ? serializeDeckIndex(state.indexSaved) : null;
+    }
+    const persisted = storage().write(copy);
+    useRecoveryState.setState({ persisted });
+    if (persisted && lastRestored.length) {
+      forgetCopies(lastRestored);
+      lastRestored = [];
+    }
+  } catch {
+    useRecoveryState.setState({ persisted: false });
+  }
 }
 
-/** Forgets the stored copy of this visit's edits (after a save landed); a copy still waiting for the person's choice stays. */
+export function saveRecovery(immediate = false): void {
+  if (!maybeSession()) return;
+  clearTimeout(writeTimer);
+  if (!hasUnsavedWork(useDeck.getState())) return;
+  stopLooking?.();
+  if (immediate) writeCopy();
+  else writeTimer = setTimeout(writeCopy, 1500);
+}
+
 export function clearRecovery(): void {
-  if (timer) clearTimeout(timer);
-  timer = null;
-  if (waiting) stored().write(waiting);
-  else stored().clear();
+  clearTimeout(writeTimer);
+  if (hasUnsavedWork(useDeck.getState())) return writeCopy();
+  slots?.write(null);
+  if (lastRestored.length) forgetCopies(lastRestored);
+  lastRestored = [];
+  useRecoveryState.setState({ persisted: false });
 }
 
-/** Drops the offered copy for good (Discard, or Keep newer version); this visit's unsaved edits stay stored. */
-export function discardRecovery(): void {
-  waiting = null;
-  clearRecovery();
-  saveRecovery(true);
+export function discardRecovery(offer: RecoveryOffer): void {
+  forgetCopies(offer.sources);
 }
 
-/** The listed slides restoring the offer would now replace newer versions of. */
+/** A change to a slide or the outline during the offer must be visible before the restore click. */
 export function changedSinceOffer(offer: RecoveryOffer, state: { slides: Record<string, SlideEntry> }): string[] {
-  return Object.keys(offer.offered).filter((id) => {
+  return Object.keys(offer.offered).filter(id => {
     const entry = state.slides[id];
     return offeredSlideChanged(offer.offered[id]!, entry && { savedText: entry.savedText, edited: entry.slide !== entry.saved || Boolean(entry.gone) });
   });
 }
 
-/**
- * A stored copy that still differs from the files as loaded, or null. Slides
- * whose saved text already equals the copy are left out.
- */
-export function pendingRecovery(): RecoveryOffer | null {
-  const record = read();
+export function outlineMoved(offer: RecoveryOffer, latest: string): boolean {
+  if (!offer.index) return false;
+  const current = normalizeJson(latest);
+  if (normalizeJson(offer.index) === current) return false;
+  return (offer.outlineSeen !== null && current !== normalizeJson(offer.outlineSeen))
+    || (offer.outlineBase != null && normalizeJson(offer.outlineBase) !== current);
+}
+
+function pendingRecovery(sources: StoredCopy[]): RecoveryOffer | null {
+  const record = combineCopies(sources);
   if (!record) return null;
   const state = useDeck.getState();
   const slides: Record<string, string | null> = {};
-  const bases: Record<string, string | null> = {};
   const offered: Record<string, OfferedSlide> = {};
   for (const [id, text] of Object.entries(record.slides)) {
     const entry = state.slides[id];
-    if (text === null ? entry === undefined : entry?.savedText === text) continue;
+    if (text === null ? !entry : entry?.savedText === text) continue;
     slides[id] = text;
-    const base = record.bases?.[id];
-    if (base !== undefined) bases[id] = base;
-    offered[id] = { text, present: entry !== undefined, seen: entry?.savedText ?? null, ...(base !== undefined ? { base } : {}) };
+    offered[id] = { text, present: !!entry, seen: entry?.savedText ?? null, base: record.bases?.[id] };
   }
-  const index = record.index !== undefined && record.index !== (state.indexSaved ? serializeDeckIndex(state.indexSaved) : null) ? record.index : undefined;
-  if (Object.keys(slides).length === 0 && index === undefined) {
-    waiting = null;
-    clearRecovery();
+  const outlineSeen = state.indexSaved ? serializeDeckIndex(state.indexSaved) : null;
+  const index = record.index !== undefined && (outlineSeen === null || normalizeJson(record.index) !== normalizeJson(outlineSeen)) ? record.index : undefined;
+  if (!Object.keys(slides).length && index === undefined) {
+    forgetCopies(sources);
     return null;
   }
-  waiting = { at: record.at, slides, bases, ...(index !== undefined ? { index } : {}) };
-  return { ...waiting, offered };
+  return { ...record, slides, index, offered, outlineSeen, sources };
 }
 
-/** Applies a stored copy as one undoable edit. */
-export function restoreRecovery(record: Recovery): void {
+/** A preceding tab can finish its last write or release its lock after the first check. */
+export function watchRecovery(show: (offer: RecoveryOffer) => void): void {
+  stopLooking?.();
+  const owner = storage();
+  const opened = useDeck.getState().edits;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    stopLooking = undefined;
+  };
+  stopLooking = stop;
+  const valid = () => !stopped && !useDeck.getState().readOnly && opened === useDeck.getState().edits;
+  const check = async (round: number) => {
+    if (!valid()) return;
+    const copies = await owner.abandoned();
+    if (!valid()) return;
+    const offer = pendingRecovery(copies);
+    if (offer) {
+      stop();
+      show(offer);
+      return;
+    }
+    const delay = LOOK_AGAIN[round];
+    if (delay !== undefined) timer = setTimeout(() => void check(round + 1), delay);
+    else stop();
+  };
+  void check(0);
+}
+
+/** Restore as one undo step. Never throw away a copy we cannot read or a change that is not yet durable. */
+export function restoreRecovery(record: RecoveryOffer): boolean {
   const state = useDeck.getState();
-  const faces = deckFaces(state.index);
+  if (state.readOnly) return false;
+  const fail = (): false => {
+    toast.add({ title: uiText('These edits could not be read. Your saved slides and the recovery copy are unchanged.') });
+    return false;
+  };
+  let index = state.index;
+  if (record.index !== undefined) {
+    const parsed = editableDeckIndex(record.index);
+    if (parsed.error || state.indexError) return fail();
+    index = parsed.index;
+  }
+  const faces = deckFaces(index);
   const slides: Record<string, Slide | null> = {};
   for (const [id, text] of Object.entries(record.slides)) {
+    if (state.slides[id]?.held || state.slides[id]?.conflict) return fail();
     if (text === null) slides[id] = null;
     else {
       const read = readSlide(id, text, faces);
-      if (!read.held) slides[id] = read.slide;
+      if (read.held) return fail();
+      slides[id] = read.slide;
+      if (!state.slides[id] && !index.order.includes(id)) index = { ...index, order: [...index.order, id] };
     }
   }
-  let index = state.index;
-  if (record.index) {
-    const parsed = parseDeckIndex(record.index);
-    if (!parsed.error) index = parsed.index;
-  }
-  state.apply('Restore unsaved changes', { slides, index });
-  waiting = null;
-  clearRecovery();
+  lastRestored = record.sources;
+  state.apply(uiText('Restore unsaved changes'), { slides, index });
+  saveRecovery(true);
+  return true;
 }

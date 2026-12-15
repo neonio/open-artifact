@@ -97,14 +97,15 @@ function bandBus(context: BaseAudioContext, inputs: BandInputs): VoiceBus {
 }
 
 /** Renders the band from `from` for `seconds`, one channel per track, and gives each track's window powers. */
-async function renderPiece(score: PlayedScore, from: number, seconds: number): Promise<Float64Array[]> {
+async function renderPiece(score: PlayedScore, from: number, seconds: number, detail: boolean): Promise<Float64Array[]> {
   const plan = score.band;
   const windowFrames = Math.round(LEVEL_WINDOW_SECONDS * LEVEL_SAMPLE_RATE);
   const windows = Math.floor(seconds / LEVEL_WINDOW_SECONDS + 1e-6);
-  const powers = BAND_TRACKS.map(() => new Float64Array(windows));
+  const channels = BAND_TRACKS.length * (detail ? 2 : 1);
+  const powers = Array.from({ length: channels }, () => new Float64Array(windows));
   if (plan === undefined || plan === null || windows === 0) return powers;
-  const context = new OfflineAudioContext(BAND_TRACKS.length, windows * windowFrames, LEVEL_SAMPLE_RATE);
-  const merger = context.createChannelMerger(BAND_TRACKS.length);
+  const context = new OfflineAudioContext(channels, windows * windowFrames, LEVEL_SAMPLE_RATE);
+  const merger = context.createChannelMerger(channels);
   merger.connect(context.destination);
   const inputs = new Map<BandTrack, AudioNode>();
   BAND_TRACKS.forEach((track, index) => {
@@ -121,6 +122,19 @@ async function renderPiece(score: PlayedScore, from: number, seconds: number): P
     cut.channelCountMode = 'explicit';
     shelf.connect(cut);
     cut.connect(merger, 0, index);
+    if (detail) {
+      // A separate meter listens to the 2–6 kHz band, without touching the main mix.
+      const low = context.createBiquadFilter();
+      low.type = 'highpass';
+      low.frequency.value = 2000;
+      const high = context.createBiquadFilter();
+      high.type = 'lowpass';
+      high.frequency.value = 6000;
+      cut
+        .connect(low)
+        .connect(high)
+        .connect(merger, 0, index + BAND_TRACKS.length);
+    }
     // Each track gets a mix of its own, rooms and echo included, so nothing of another track reaches its channel.
     const mix = createBandMix(context, shelf, {
       plan: { ...plan, tracks: [track] },
@@ -140,7 +154,7 @@ async function renderPiece(score: PlayedScore, from: number, seconds: number): P
     scheduleBand(bus, heard.patch, heard.sound, heard.at - from);
   }
   const rendered = await context.startRendering();
-  BAND_TRACKS.forEach((_, index) => {
+  powers.forEach((_, index) => {
     const samples = rendered.getChannelData(index);
     const row = powers[index];
     for (let w = 0; w < windows; w++) {
@@ -156,7 +170,11 @@ async function renderPiece(score: PlayedScore, from: number, seconds: number): P
  * Each span's band levels (see {@link SpanLevels}). Null for a score with no band, or where offline rendering is not
  * available.
  */
-export async function measureSoundLevels(score: PlayedScore, spans: readonly LevelSpan[]): Promise<SpanLevels[] | null> {
+export async function measureSoundLevels(
+  score: PlayedScore,
+  spans: readonly LevelSpan[],
+  listen?: (power: TrackPowers, presence: TrackPowers) => void,
+): Promise<SpanLevels[] | null> {
   if (score.band === undefined || score.band === null || typeof OfflineAudioContext === 'undefined') return null;
   if (!score.sounds.some((heard) => heard.patch.kind === 'band')) return null;
   const pieces: number[] = [];
@@ -167,11 +185,11 @@ export async function measureSoundLevels(score: PlayedScore, spans: readonly Lev
     while (next < pieces.length) {
       const index = next++;
       const from = pieces[index];
-      rendered[index] = await renderPiece(score, from, Math.min(LEVEL_CHUNK_SECONDS, score.duration - from));
+      rendered[index] = await renderPiece(score, from, Math.min(LEVEL_CHUNK_SECONDS, score.duration - from), !!listen);
     }
   };
   await Promise.all(Array.from({ length: Math.min(LEVEL_RENDERS_AT_ONCE, pieces.length) }, worker));
-  const powers = BAND_TRACKS.map((_, index) => {
+  const powers = Array.from({ length: BAND_TRACKS.length * (listen ? 2 : 1) }, (_, index) => {
     const rows = rendered.map((piece) => piece[index]);
     const joined = new Float64Array(rows.reduce((sum, row) => sum + row.length, 0));
     let at = 0;
@@ -181,5 +199,7 @@ export async function measureSoundLevels(score: PlayedScore, spans: readonly Lev
     }
     return joined;
   });
-  return spanLevels(powers, spans);
+  const full = powers.slice(0, BAND_TRACKS.length);
+  listen?.(full, powers.slice(BAND_TRACKS.length));
+  return spanLevels(full, spans);
 }

@@ -1,14 +1,4 @@
-import {
-  hitTestGrid,
-  columnRunSpanOnScreen,
-  rowRunSpanOnScreen,
-  isInSpan,
-  frozenColumnsWidth,
-  frozenRowsHeight,
-  rangeSpansOnScreen,
-  cellsAreaWidth,
-  isSpanInSight,
-} from '../grid/geometry.ts';
+import { hitTestGrid, columnRunSpanOnScreen, rowRunSpanOnScreen, isInSpan, frozenColumnsWidth, frozenRowsHeight, rangeSpansOnScreen, cellsAreaWidth, isSpanInSight, withSideCardWidthGiven } from '../grid/geometry.ts';
 import { ROW_HEADER_WIDTH, firstLineHeight } from '../grid/cell-metrics-values.ts';
 import { areaOfFilteredTable } from './finding.ts';
 import { shownLineAtOrAfter, shownLineAtOrBefore } from '../model/line-sizes.ts';
@@ -473,7 +463,7 @@ export function makeCornersOfTable(
         bottom: bottomLine,
         left: leftLine,
         right: rightLine,
-        cut: cutSidesOfTableSpans(rangeSpansOnScreen(area, view, layout, view), layout),
+        cut: cutSidesOfTableSpans(rangeSpansOnScreen(area, view, layout, withSideCardWidthGiven(view)), layout),
       },
     ];
   });

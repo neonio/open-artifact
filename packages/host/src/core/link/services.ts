@@ -37,6 +37,8 @@ export interface LinkPresenceRegistry {
 }
 
 export interface LinkServices {
+  /** Absent on a service that only carries event streams. */
+  titles?: import('../titles.ts').SiteTitles;
   files: ArtifactFiles;
   /**
    * Unpacks an archive into the new artifact's folder; answers its type and a title. Refuses (an `OpenArtifactsError`)
@@ -56,7 +58,7 @@ export interface LinkServices {
    * The title the artifact's own files hold now (the file its type's `titleFrom` names), or undefined when they hold
    * none. A `link.files` push that changes it renames the artifact.
    */
-  contentTitle(artifactId: string, type: string): Promise<string | undefined>;
+  contentTitle(artifactId: string, type: string, paths?: string[]): Promise<string | undefined>;
   /** After the artifact's access changed (unpublished): drops the page connections that lost it. */
   refreshAccess(artifactId: string): Promise<void>;
   /**

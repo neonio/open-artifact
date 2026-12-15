@@ -19,12 +19,15 @@ import { marginFloor } from '../margin/floor.ts';
 import { type MarkerRow, markerRows, stackCards } from '../margin/stack.ts';
 import { CommentList } from './CommentList.tsx';
 import { cancelComposer } from './actions.ts';
+import { AsideCard } from './AsideCard.tsx';
 import { NewThreadCard } from './NewThreadCard.tsx';
+import { useOverOpenMarks } from './marks.ts';
 import { useAnyUnread } from './reads.ts';
 import { type MarkedRange, liveRanges, rangesOf } from './plugin.ts';
-import { type Hold, NEW_THREAD, docComments, setActive, useCommentUi, useThreads } from './store.ts';
+import { ASIDE, type AsideDraft, type Hold, NEW_THREAD, docComments, reopenAside, setActive, useCommentUi, useThreads } from './store.ts';
 import { ReactionChip, ThreadCard } from './ThreadCard.tsx';
 import { isReactionThread } from './threads.ts';
+import { markerSaid } from '../suggest/line-markers.ts';
 
 const COLUMN_WIDTH = 320;
 const MARKER_HEIGHT = 26;
@@ -58,12 +61,8 @@ function useMarginRoom(): boolean {
     const sheet = page?.firstElementChild;
     if (!page || !row || !(sheet instanceof HTMLElement)) return;
     const measure = () => {
-      let free = row.clientWidth;
-      for (const child of row.children) {
-        if (child === page || !(child instanceof HTMLElement) || child.hasAttribute('data-margin')) continue;
-        const { position } = getComputedStyle(child);
-        if (position !== 'absolute' && position !== 'fixed') free -= child.offsetWidth;
-      }
+      // The scroller already excludes the pinned tabs' inset and any adjacent panels.
+      const free = page.offsetWidth;
       const wanted = Number.parseFloat(getComputedStyle(sheet).maxWidth);
       setRoom(!Number.isFinite(wanted) || free >= wanted + COLUMN_WIDTH);
     };
@@ -95,12 +94,14 @@ interface MarginItem {
   id: string;
   thread: CommentThread | null;
   card?: ColumnCard;
+  aside?: AsideDraft;
 }
 
 function Margin({ tab, room }: { tab: string; room: boolean }): ReactNode {
   const threads = useThreads(state => state.threads);
   const active = useThreads(state => state.active);
   const composer = useCommentUi(state => state.composer);
+  const asides = useCommentUi(state => state.asides);
   const activePlace = useCommentUi(state => state.activePlace);
   const holds = useCommentUi(state => (state.placed.tab === tab ? state.placed.holds : null));
   const editor = useEditor(useShallow(state => ({ view: state.view, state: state.state, tab: state.tab })));
@@ -122,9 +123,10 @@ function Margin({ tab, room }: { tab: string; room: boolean }): ReactNode {
       out.push({ id: thread.id, thread });
     }
     if (composer && composer.anchor.tab === tab) out.push({ id: NEW_THREAD, thread: null });
+    for (const aside of asides) if (aside.composer.anchor.tab === tab) out.push({ id: `${ASIDE}${aside.key}`, thread: null, aside });
     for (const feed of Object.values(feeds)) for (const card of feed.cards) out.push({ id: card.id, thread: null, card });
     return out;
-  }, [ready, threads, holds, active, composer, tab, feeds]);
+  }, [ready, threads, holds, active, composer, asides, tab, feeds]);
 
   const layer = useRef<HTMLDivElement>(null);
   const cards = useRef(new Map<string, HTMLDivElement>());
@@ -276,7 +278,9 @@ function Margin({ tab, room }: { tab: string; room: boolean }): ReactNode {
   const openItem = (id: string, open: boolean) => {
     const item = byId.get(id);
     if (item?.card) item.card.select(open);
-    else if (item?.thread) setActive(open ? id : null);
+    else if (item?.aside) {
+      if (open) reopenAside(item.aside.key);
+    } else if (item?.thread) setActive(open ? id : null);
   };
   // A marker opens the first of its cards, then the next; on its only card, open, it closes it. A reaction is pressed
   // where it shows.
@@ -298,7 +302,7 @@ function Margin({ tab, room }: { tab: string; room: boolean }): ReactNode {
     <div
       ref={column}
       className={cn(
-        'pointer-events-none absolute inset-y-0 right-0 w-80 max-w-full overflow-hidden [&_[data-margin-item]]:pointer-events-auto',
+        'pointer-events-none absolute bottom-0 top-[var(--doc-bar-height,0px)] right-0 w-80 max-w-full overflow-hidden [&_[data-margin-item]]:pointer-events-auto',
         room ? 'z-10' : 'z-30',
       )}
       aria-label="Comments"
@@ -324,6 +328,8 @@ function Margin({ tab, room }: { tab: string; room: boolean }): ReactNode {
                 item.card.render(open)
               ) : item.thread ? (
                 <MarginCard thread={item.thread} hold={holds?.[item.id]} open={open} place={activePlace} />
+              ) : item.aside ? (
+                <AsideCard aside={item.aside} />
               ) : (
                 <NewThreadCard />
               )}
@@ -354,9 +360,20 @@ function Marker({ row, items, open, onChoose }: { row: MarkerRow; items: Readonl
   // A card that names itself (a folded section's suggestions) says so when nothing else shares its line.
   const own = ids.length === 1 ? items.get(ids[0]!)?.card?.label?.() : undefined;
   const news = useAnyUnread(ids);
-  const name = `${own ?? `${label} on this line`}${news ? ', new activity' : ''}`;
+  const unsaved = useCommentUi(state => !!state.editing && ids.includes(state.editing.thread));
+  const lineSaid = comments === 0 ? markerSaid(others) : `${label} on this line`;
+  // Its thread open with marks drawn where the marker sits (a narrow window): the marker steps aside, its card is open.
+  const box = useRef<HTMLDivElement>(null);
+  const overMarks = useOverOpenMarks(box, open && ids.includes(open) ? open : null);
+  const name = `${own ?? lineSaid}${news ? ', new activity' : ''}${unsaved ? ', unsaved edit' : ''}`;
   return (
-    <div className="absolute right-3 flex items-center gap-1" style={{ top: row.top, height: MARKER_HEIGHT }} data-margin-marker={row.ids.join(' ')}>
+    <div
+      ref={box}
+      className="absolute right-3 flex items-center gap-1"
+      style={{ top: row.top, height: MARKER_HEIGHT, ...(overMarks ? { visibility: 'hidden' as const } : {}) }}
+      data-margin-marker={row.ids.join(' ')}
+      data-over-marks={overMarks ? '' : undefined}
+    >
       {reactions.map(thread => (
         <div key={thread.id} className="pointer-events-auto" onMouseDown={event => event.preventDefault()}>
           <ReactionChip thread={thread} open={false} onOpen={() => setActive(thread.id)} />

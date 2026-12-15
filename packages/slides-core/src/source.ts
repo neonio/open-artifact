@@ -42,7 +42,7 @@ import { parseDeclarationBlock, parseStylesheet, type SheetDeclaration, type Sty
 import { parseBackground, splitTopLevel } from './css/values.ts';
 import type { DeckFormat, DeckIndex } from './deck.ts';
 import { DECK_SIZE_WIDTHS, SLIDE_HEIGHT, SOURCE_MARK, type DeckSize } from './limits.ts';
-import type { ItemMargin, Slide, SlideMotion, SlideNode } from './model.ts';
+import { WORDS_LOOK_PROPERTIES, type ItemMargin, type Slide, type SlideMotion, type SlideNode } from './model.ts';
 import { serializeNode, serializeSlide } from './serialize.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -414,7 +414,7 @@ function cascadeOrder(a: Cascaded, b: Cascaded): number {
 }
 
 /** Declarations of the sheet (and an inline style) that apply to an element, lowest priority first. */
-function matchDeclarations(deck: SourceDeck, element: SourceElement, inline: string | undefined, pseudo?: 'before' | 'after'): Cascaded[] {
+function matchDeclarations(deck: SourceDeck, element: SourceElement, inline: string | undefined, pseudo?: 'before' | 'after' | 'marker'): Cascaded[] {
   const list: Cascaded[] = [];
   let order = 0;
   for (const rule of deck.sheet.rules) {
@@ -498,6 +498,27 @@ function lineIndex(text: string): (offset: number) => number {
       else hi = mid - 1;
     }
     return lo + 1;
+  };
+}
+
+/** Locate a painted object in either a styled slide or a flat section. */
+export function slideSourceLines(html: string): (path: readonly number[], origin?: number) => number | undefined {
+  const section = findSection(parseHtml(html));
+  if (!section) return () => undefined;
+  const lines = lineIndex(html);
+  const places = numberSourceElements(section);
+  return (path, origin) => {
+    if (origin !== undefined) {
+      const element = places[origin];
+      return element && lines(element.start);
+    }
+    let element = section;
+    for (const index of path) {
+      const children = element.children.filter((n): n is HtmlElement => n.type === 'element' && n.tag !== 'aside');
+      if (!children[index]) return;
+      element = children[index]!;
+    }
+    return lines(element.start);
   };
 }
 
@@ -870,6 +891,7 @@ class SourceReader {
     }
     this.pad(el.start);
     const style = this.flatStyle(element);
+    if (tag === 'pre' && !element.own.has('font-family')) style.push(['font-family', 'monospace']);
     const extra: Array<[string, string | null]> = [];
     if (element.classes.has('fragment')) {
       const pinned = style.some(([n, v]) => n === 'position' && v === 'absolute');
@@ -926,7 +948,8 @@ class SourceReader {
       return;
     }
     this.write(this.startTag(out, el, style, extra));
-    if (out === 'div') this.children(el, element, false);
+    if (out === 'x-shape' && this.holdsOnlyInline(el)) this.inlineChildren(el, element);
+    else if (out === 'div' || out === 'x-shape') this.children(el, element, false);
     else {
       // Not a tag of the slide format: the compiler reports it.
       for (const child of el.children) if (child.type === 'text') this.write(escapeText(child.value));
@@ -953,30 +976,24 @@ class SourceReader {
     return text;
   }
 
-  /** Every item of a list, nested ones too, with its cascade worked out. */
   private itemsOf(el: HtmlElement, element: SourceElement): SourceElement[] {
-    const items: SourceElement[] = [];
-    const walk = (list: HtmlElement, parent: SourceElement): void => {
-      for (const child of list.children) {
-        if (child.type !== 'element' || child.tag !== 'li') continue;
-        const item = new SourceElement(child, 'li', parent);
-        item.siblings = [item];
-        this.computeElement(item, attributeValue(child, 'style'));
-        items.push(item);
-        for (const node of child.children) {
-          if (node.type !== 'element' || (node.tag !== 'ul' && node.tag !== 'ol')) continue;
-          const nested = new SourceElement(node, node.tag, item);
-          nested.siblings = [nested];
-          this.computeElement(nested, attributeValue(node, 'style'));
-          walk(node, nested);
-        }
-      }
-    };
-    walk(el, element);
-    return items;
+    return this.elementsOf(el, element).flatMap(([child, item]) => {
+      if (child.tag !== 'li') return [];
+      this.computeElement(item, attributeValue(child, 'style'));
+      return [item];
+    });
   }
 
-  /** The font and colour declarations every item of a list (nested ones too) gives itself alike. */
+  private markerColor(items: SourceElement[]): string | undefined {
+    const colors = new Set(items.map(item => {
+      const styles = winners(matchDeclarations(this.deck, item, undefined, 'marker'));
+      const color = styles.get('color');
+      return color && this.resolve('color', color, item);
+    }));
+    if (colors.size === 1) return [...colors][0];
+  }
+
+  /** The font and colour declarations every item of one list level gives itself alike. */
   private sharedItemStyle(items: readonly SourceElement[]): Array<[string, string]> {
     const shared: Array<[string, string]> = [];
     for (const name of ITEM_TEXT) {
@@ -1010,7 +1027,7 @@ class SourceReader {
     return readItemMargin(declarations);
   }
 
-  /** The positive px top and bottom margin every item of a list (nested ones too) gives itself alike. */
+  /** The positive px top and bottom margin every item of one list level gives itself alike. */
   private sharedItemMargin(items: readonly SourceElement[]): ItemMargin | undefined {
     const reads = items.map((item) => this.itemMarginOf(item));
     const first = reads[0]?.margin;
@@ -1019,14 +1036,14 @@ class SourceReader {
   }
 
   /** A list, its items and the lists nested in them. */
-  private list(el: HtmlElement, element: SourceElement, style: Array<[string, string]>, extra: Array<[string, string | null]>, top: boolean, lifted: ReadonlySet<string> = new Set(), spacing?: ItemMargin): void {
-    if (top) {
-      const items = this.itemsOf(el, element);
-      const shared = this.sharedItemStyle(items);
-      lifted = new Set(shared.map(([name]) => name));
-      style = [...style.filter(([name]) => !lifted.has(name)), ...shared];
-      spacing = this.sharedItemMargin(items);
-    }
+  private list(el: HtmlElement, element: SourceElement, style: Array<[string, string]>, extra: Array<[string, string | null]>, top: boolean, inherited = new Map<string, string>()): void {
+    const items = this.itemsOf(el, element);
+    const shared = this.sharedItemStyle(items);
+    const lifted = new Set<string>(shared.map(([name]) => name));
+    style = [...style.filter(([name]) => !lifted.has(name)), ...shared.filter(([name, value]) => inherited.get(name) !== value)];
+    const spacing = this.sharedItemMargin(items);
+    const marker = this.markerColor(items);
+    if (marker && attributeValue(el, 'data-marker-color') === undefined) extra = [...extra, ['data-marker-color', marker]];
     this.write(this.startTag(el.tag, el, style, extra, top));
     for (const child of el.children) {
       if (child.type === 'comment') continue;
@@ -1054,7 +1071,7 @@ class SourceReader {
           const nested = new SourceElement(node, node.tag, item);
           nested.siblings = [nested];
           this.computeElement(nested, attributeValue(node, 'style'));
-          this.list(node, nested, this.flatStyle(nested).filter(([name]) => LIST_MARKER.test(name)), [], false, lifted, spacing);
+          this.list(node, nested, this.flatStyle(nested).filter(([name]) => LIST_MARKER.test(name) || /^(?:font-size|color|font-weight|font-style|line-height|letter-spacing|opacity|margin-top|margin)$/.test(name)), [], false, new Map([...inherited, ...style]));
         } else this.inlineNode(node, item);
       }
       this.write('</li>');
@@ -1082,17 +1099,14 @@ class SourceReader {
           return { cell, cellEl, style: this.flatStyle(cellEl) };
         });
         const rowFill = fillOf(rowStyle) ?? groupFill;
-        const fills = new Set(cells.map((c) => fillOf(c.style) ?? rowFill));
         const style = withoutFill(rowStyle);
-        if (fills.size === 1) {
-          const fill = [...fills][0];
-          if (fill !== undefined) style.push(['background', fill]);
-        } else if (fills.size > 1) {
-          this.report('warning', '<tr> cells are filled differently — a row takes one fill; it was left unfilled', child.start);
-        }
+        const shared = !rowFill && cells.length > 1 ? fillOf(cells[0]!.style) : undefined;
+        const combine = shared !== undefined && cells.every(c => fillOf(c.style) === shared);
+        if (combine) style.push(['background', shared]);
+        else if (rowFill) style.push(['background', rowFill]);
         this.write(this.startTag('tr', child, style, [], false));
         for (const { cell, cellEl, style: cellStyle } of cells) {
-          this.write(this.startTag(cell.tag === 'th' ? 'th' : 'td', cell, withoutFill(cellStyle), [], false));
+          this.write(this.startTag(cell.tag === 'th' ? 'th' : 'td', cell, combine ? withoutFill(cellStyle) : cellStyle, [], false));
           this.inlineChildren(cell, cellEl);
           this.write(`</${cell.tag === 'th' ? 'th' : 'td'}>`);
         }
@@ -1119,7 +1133,13 @@ class SourceReader {
   private inlineNode(node: HtmlNode, parent: SourceElement): void {
     if (node.type === 'comment') return;
     if (node.type === 'text') {
-      this.write(escapeText(node.value));
+      let pre: SourceElement | null = parent;
+      while (pre && pre.tag !== 'pre') pre = pre.parent;
+      if (pre) {
+        const raw = node.start === pre.el?.openEnd ? node.value.replace(/^\r?\n/, '') : node.value;
+        const text = raw.replace(/\r\n?/g, '\n').replace(/\t/g, ' ');
+        this.write(escapeText(text).replace(/^ +| {2,}/gm, s => '&#160;'.repeat(s.length)).replace(/\n/g, '<br>'));
+      } else this.write(escapeText(node.value));
       return;
     }
     const sub = new SourceElement(node, node.tag, parent);
@@ -1145,11 +1165,16 @@ class SourceReader {
     let color: string | undefined;
     let regular = false;
     const dropped: string[] = [];
+    // `<span data-words>`: type a person set on these words; it keeps its face, size, weight, slant, spacing and case.
+    const words = tag === 'span' && el.attrs.some((attr) => attr.name.toLowerCase() === 'data-words');
+    const look: string[] = [];
     for (const [name, value] of element.own) {
       if (QUIET_DROP.test(name) || name.startsWith('--')) continue;
       const resolved = this.resolve(name, value, element);
       if (resolved === undefined) continue;
-      if (name === 'color') color = resolved;
+      if (words && (WORDS_LOOK_PROPERTIES as readonly string[]).includes(name) && name !== 'text-decoration-line') look.push(`${name}:${resolved}`);
+      else if (words && (name === 'text-decoration' || name === 'text-decoration-line') && /line-through/.test(resolved)) look.push('text-decoration-line:line-through');
+      else if (name === 'color') color = resolved;
       else if (name === 'font-weight') {
         const n = Math.round(Number(resolved) / 100) * 100;
         if (n >= 600) {
@@ -1176,6 +1201,10 @@ class SourceReader {
     for (const w of wrap) {
       open += `<${w}>`;
       close = `</${w}>` + close;
+    }
+    if (words) {
+      open += look.length ? `<span data-words style="${escapeAttribute(look.join(';'))}">` : '<span data-words>';
+      close = '</span>' + close;
     }
     const span = [color !== undefined ? `color:${escapeAttribute(color)}` : '', regular ? 'font-weight:400' : ''].filter(Boolean);
     if (span.length) {
@@ -1383,18 +1412,20 @@ class Patcher {
   }
 
   /** Writes the list's changed type and colour declarations on every item, nested ones too. */
-  private itemStyle(el: HtmlElement, saved: Record<string, string | undefined>, edited: Record<string, string | undefined>): void {
+  private itemStyle(el: HtmlElement, saved: Record<string, string | undefined>, list: Extract<SlideNode, { kind: 'list' }>): void {
+    const edited = list.style;
     const changes = new Map<string, string>();
     for (const name of ITEM_TEXT) if (saved[name] !== edited[name] && edited[name] !== undefined) changes.set(name, edited[name]!);
     if (changes.size === 0) return;
-    const walk = (list: HtmlElement): void => {
-      for (const li of list.children) {
+    const walk = (block: HtmlElement, level: number): void => {
+      const own = new Map([...changes].filter(([name]) => !Object.hasOwn(list.levels?.[level] ?? {}, name)));
+      for (const li of block.children) {
         if (li.type !== 'element' || li.tag !== 'li') continue;
-        setAttribute(li, 'style', upsertStyle(attributeValue(li, 'style') ?? '', changes));
-        for (const nested of li.children) if (nested.type === 'element' && (nested.tag === 'ul' || nested.tag === 'ol')) walk(nested);
+        setAttribute(li, 'style', upsertStyle(attributeValue(li, 'style') ?? '', own));
+        for (const nested of li.children) if (nested.type === 'element' && (nested.tag === 'ul' || nested.tag === 'ol')) walk(nested, level + 1);
       }
     };
-    walk(el);
+    walk(el, 0);
   }
 
   private at(src: number | undefined): HtmlElement | undefined {
@@ -1462,6 +1493,19 @@ class Patcher {
       if (before.get(name) !== after.get(name)) setAttribute(el, name, after.has(name) ? after.get(name)! : undefined);
     }
     switch (edited.kind) {
+      case 'shape': {
+        if (saved.kind !== 'shape') return false;
+        if (JSON.stringify(saved.label) === JSON.stringify(edited.label)) return true;
+        const block = el.children.find((n): n is HtmlElement => n.type === 'element' && n.tag === saved.label?.tag);
+        if (block && saved.label && edited.label && saved.label.tag === edited.label.tag) {
+          if (saved.label.style.color !== edited.label.style.color) {
+            setAttribute(block, 'data-ink', edited.label.style.color ? undefined : null);
+          }
+          return this.node(saved.label, edited.label, block);
+        }
+        this.replaceChildren(el, flatInner(edited));
+        return true;
+      }
       case 'box':
         return this.children(saved.kind === 'box' ? saved.children : [], edited.children, el);
       case 'text':
@@ -1472,7 +1516,7 @@ class Patcher {
         const a = JSON.stringify(contentOf(saved));
         const b = JSON.stringify(contentOf(edited));
         if (a !== b) this.replaceChildren(el, edited.kind === 'embed' ? createdNodes(edited.html) : edited.kind === 'list' && !this.items ? withoutItemStyles(flatInner(edited)) : flatInner(edited));
-        if (this.items && edited.kind === 'list') this.itemStyle(el, saved.style, edited.style);
+        if (this.items && edited.kind === 'list') this.itemStyle(el, saved.style, edited);
         return true;
       }
       default:
@@ -1568,7 +1612,7 @@ function contentOf(node: SlideNode): unknown {
     case 'text':
       return node.runs;
     case 'list':
-      return { items: node.items, levels: node.levels, itemMargin: node.itemMargin };
+      return { items: node.items, levels: node.levels, levelTags: node.levelTags, markerColors: node.markerColors, itemMargin: node.itemMargin, levelMargins: node.levelMargins };
     case 'textbox':
       return node.blocks.map(stripNode);
     case 'table':

@@ -169,11 +169,12 @@ describe('Settings → Sharing on the home page: the sites, adding one, signing 
       assert.equal(await page.evaluate(`!!document.querySelector(${J(row('local', '[data-site-switch]'))})`), false, 'this network has no switch');
       assert.equal(await page.evaluate(`!!document.querySelector(${J(row('local', '[data-site-menu]'))})`), false, 'nor a menu');
       assert.match(await text(page, row('local', '[data-site-offers]')), /same network/);
+      assert.equal(await text(page, row('local', '[data-site-account]')), 'Nothing shared on this network');
       // What the official site offers, from its discovery document, read afresh when the page opened.
       assert.ok(await page.waitFor(`document.querySelector(${J(row('official', '[data-site-offers]'))})?.textContent.includes('Coming soon')`, 10000), await text(page, row('official', '[data-site-offers]')));
       assert.equal(await text(page, row('official', '[data-site-offers]')), 'Read-only snapshots · Coming soon: comment, edit');
       assert.match(await text(page, row('official')), /Default/);
-      assert.match(await text(page, row('official', '[data-site-account]')), /Not signed in · Nothing shared/);
+      assert.match(await text(page, row('official', '[data-site-account]')), /Not signed in · Nothing published/);
       assert.equal(await page.evaluate(`document.querySelector(${J(row('official', '[data-site-manage]'))})?.href`), `${ctx.official.origin}/account`);
       assert.equal(await page.evaluate(`!!document.querySelector(${J(row('official', '[data-site-signin]'))})`), true, 'a Sign in button');
       // Below the list: the default site, automatic sharing (off: the default site takes snapshots only), the web.
@@ -182,6 +183,22 @@ describe('Settings → Sharing on the home page: the sites, adding one, signing 
       assert.match(await text(page, '[data-testid=auto-share-reason]'), /does not offer collaboration/);
       assert.equal(await page.evaluate("document.querySelector('[data-testid=sharing-enabled]').getAttribute('aria-checked')"), 'true');
       await shots(page, 'sharing-1-start.png');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('uses the built-in mark when the address is the official site, even without a discovered icon', T, async () => {
+    const page = await openSharing();
+    try {
+      await clickOn(page, '[data-testid=site-add]');
+      assert.ok(await page.waitFor("document.activeElement?.dataset.testid === 'site-address'", 5000));
+      await page.type(ctx.official.origin);
+      await clickOn(page, '[data-testid=site-probe]');
+      assert.ok(await page.waitFor("!!document.querySelector('[data-testid=site-add-known]')", 10000));
+      assert.ok(await page.evaluate("!!document.querySelector('.oa-set-site-icon svg')"));
+      await shots(page, 'sharing-official-review.png');
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();
@@ -324,12 +341,12 @@ describe('Settings → Sharing on the home page: the sites, adding one, signing 
   it('turning the official site off: it is the default and has a share; only hidden, on again, then its share stopped too', T, async () => {
     const page = await openSharing();
     try {
-      assert.ok(await page.waitFor(`document.querySelector(${J(row('official', '[data-site-account]'))})?.textContent.includes('1 artifact shared')`, 10000), await text(page, row('official', '[data-site-account]')));
+      assert.ok(await page.waitFor(`document.querySelector(${J(row('official', '[data-site-account]'))})?.textContent.includes('1 artifact published')`, 10000), await text(page, row('official', '[data-site-account]')));
       await clickOn(page, row('official', '[data-site-switch]'));
       assert.ok(await page.waitFor("!!document.querySelector('[data-testid=site-off-dialog]')", 5000), 'turning it off asks first');
       // It is the default: another is picked first; it has a share: hide only, or stop it too.
       assert.deepEqual(await page.evaluate("[...document.querySelectorAll('[data-testid=site-off-default] option')].map(o => o.value)"), ['team']);
-      assert.match(await text(page, '[data-testid=site-off-shared]'), /1 artifact/);
+      assert.match(await text(page, '[data-testid=site-off-shared]'), /1 artifact was published.*leaves access unchanged/);
       await shots(page, 'sharing-7-off-dialog.png');
       await clickOn(page, '[data-testid=site-off-hide]');
       assert.ok(await page.waitFor(`document.querySelector(${J(row('official'))}).dataset.enabled === 'false'`, 10000), 'official is off');
@@ -352,7 +369,7 @@ describe('Settings → Sharing on the home page: the sites, adding one, signing 
       const shareId = ctx.daemon.store.require(ctx.shared.id).share.id;
       await clickOn(page, '[data-testid=site-off-stop]');
       assert.ok(await page.waitFor(`document.querySelector(${J(row('official'))}).dataset.enabled === 'false'`, 10000));
-      assert.ok(await page.waitFor(`document.querySelector(${J(row('official', '[data-site-account]'))})?.textContent.includes('Nothing shared')`, 10000), await text(page, row('official', '[data-site-account]')));
+      assert.ok(await page.waitFor(`document.querySelector(${J(row('official', '[data-site-account]'))})?.textContent.includes('Nothing published')`, 10000), await text(page, row('official', '[data-site-account]')));
       assert.notEqual(ctx.official.shares.get(shareId)?.status, 'live', 'the share was stopped at the site');
       const listed = await call('artifacts');
       const artifact = listed.artifacts.find(a => a.id === ctx.shared.id);

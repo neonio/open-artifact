@@ -6,6 +6,7 @@
  * Escape, or a press anywhere else, ends the edit.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, type PointerEvent as ReactPointerEvent } from 'react';
 import { dragNode, removeNode, splitSegment, toggleSmooth, type NodePart } from '../lib/bezier.ts';
 import { applyMatrix, inverseMove, type PathRun } from '../lib/path-points.ts';
@@ -65,7 +66,7 @@ export function PathPoints() {
     const run = start[r]!;
     if (part === 'anchor' && event.altKey) {
       writePath(withRun(start, r, { ...run, nodes: toggleSmooth(run.nodes, index, run.closed) }), `path-points:${Date.now()}`);
-      announce(run.nodes[index]?.in || run.nodes[index]?.out ? 'Corner point' : 'Smooth point');
+      announce(run.nodes[index]?.in || run.nodes[index]?.out ? uiText('Corner point') : uiText('Smooth point'));
       return;
     }
     const key = `path-points:${Date.now()}`;
@@ -86,7 +87,7 @@ export function PathPoints() {
   };
 
   return (
-    <svg className="pointer-events-none absolute inset-0 size-full" role="group" aria-label="Path points" data-path-points="">
+    <svg className="pointer-events-none absolute inset-0 size-full" role="group" aria-label={uiText("Path points")} data-path-points="">
       {edit.runs.map((run, r) => (
         <NodePoints
           key={r}
@@ -97,11 +98,11 @@ export function PathPoints() {
           onGrab={grab(r)}
           onSplit={(index) => {
             writePath(withRun(edit.runs, r, { ...run, nodes: splitSegment(run.nodes, index, run.closed) }), `path-points:${Date.now()}`);
-            announce('Point added');
+            announce(uiText('Point added'));
           }}
           onRemove={(index) => {
             writePath(withRun(edit.runs, r, { ...run, nodes: removeNode(run.nodes, index) }), `path-points:${Date.now()}`);
-            announce('Point removed');
+            announce(uiText('Point removed'));
           }}
         />
       ))}

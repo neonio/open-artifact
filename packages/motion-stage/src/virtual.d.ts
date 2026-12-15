@@ -9,3 +9,15 @@ declare module 'virtual:motion-stage-player' {
   const player: string;
   export default player;
 }
+
+/** The player for animation files as script text, from the `motionStageRuntime()` Vite plugin: import it lazily. */
+declare module 'virtual:motion-stage-anim' {
+  const player: string;
+  export default player;
+}
+
+/** The motifs (`kit.motifs`) as script text, from the `motionStageRuntime()` Vite plugin: import it lazily. */
+declare module 'virtual:motion-stage-motifs' {
+  const motifs: string;
+  export default motifs;
+}

@@ -340,6 +340,10 @@ export function restyleSlideFamilies(slide: Slide, change: { heading?: FamilyCha
       }
       let next: SlideNode = node;
       if (newOwn !== own) next = { ...node, style: setFamily(node.style, newOwn) } as SlideNode;
+      if (node.kind === 'shape' && node.label) {
+        const label = walk([node.label], origEffective, newOwn ?? newInherited)[0] as typeof node.label;
+        if (label !== node.label) next = { ...(next as typeof node), label };
+      }
       if (node.kind === 'box') {
         const children = walk(node.children, origEffective, newOwn ?? newInherited);
         if (children !== node.children) next = { ...(next as typeof node), children };
@@ -369,6 +373,7 @@ export function stackFor(slides: readonly Slide[], key: string): string {
     for (const node of nodes) {
       look(node.style);
       if (node.kind === 'box') walk(node.children);
+      if (node.kind === 'shape' && node.label) walk([node.label]);
     }
   };
   for (const slide of slides) {
@@ -389,6 +394,7 @@ export function usedFamilies(slides: readonly Slide[]): Set<string> {
     for (const node of nodes) {
       add(node.style['font-family']);
       if (node.kind === 'box') walk(node.children);
+      if (node.kind === 'shape' && node.label) walk([node.label]);
       if (node.kind === 'table') for (const row of node.rows) for (const cell of row.cells) add(cell.style['font-family']);
     }
   };

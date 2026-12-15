@@ -67,7 +67,7 @@ function setUp(answer: SheetSendResponse = { kind: 'refreshAsked' }) {
     findStorage: () => storage,
     ...time,
   });
-  const asked: TableRefreshAsked = { sheetId: SHEET, call: { title: 'All customers', connector: 'Shop', tool: 'list', argumentsAsJson: '{}', followUp: null, transform: { kind: 'code', source: '' } }, callDigest: DIGEST, viewerId: 'p1', isConfirmedNow: true };
+  const asked: TableRefreshAsked = { sheetId: SHEET, call: { title: 'All customers', connector: 'Shop', tool: 'list', argumentsAsJson: '{}', followUp: null, transform: { kind: 'code', source: '' } }, callDigest: DIGEST, viewerId: 'p1', askedBy: 'pressOfRun' };
   return { table, sent, time, refreshes, asked };
 }
 
@@ -78,7 +78,7 @@ async function stateOf(promise: Promise<TableRefreshAnswer>): Promise<TableRefre
 
 test('a call nobody confirmed yet is shown first', async () => {
   const { refreshes, asked, sent } = setUp();
-  assert.deepEqual(await refreshes.refresh({ ...asked, isConfirmedNow: false }), { kind: 'toBeConfirmed', isMarkedReadOnly: false });
+  assert.deepEqual(await refreshes.refresh({ ...asked, askedBy: 'pressOfRefresh' }), { kind: 'toBeConfirmed', isMarkedReadOnly: false });
   assert.equal(sent.length, 0);
 });
 
@@ -91,7 +91,7 @@ test('asks the server, then is refreshed when the snapshot changes', async () =>
   time.advance(1_000);
   assert.deepEqual(await answer, { kind: 'refreshed' });
   // Once confirmed, the same call is not shown again.
-  const again = refreshes.refresh({ ...asked, isConfirmedNow: false });
+  const again = refreshes.refresh({ ...asked, askedBy: 'pressOfRefresh' });
   assert.equal(await stateOf(again), 'pending');
 });
 

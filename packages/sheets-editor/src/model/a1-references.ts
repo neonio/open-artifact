@@ -84,6 +84,14 @@ export function spanOfIndexes(indexes: Iterable<number>): LineSpan {
     count: highest - lowest + 1,
   };
 }
+
+/** The A1 addresses of the areas as stored, each cut where the person's own row order breaks it; none when there would be more than `most`. */
+export function rowRunsOfAreas(areas: readonly CellArea[], ownRowOrder: OwnRowOrder | null, most: number): string[] {
+  if (areas.length > most) return [];
+  let spansOfAreas = areas.map((area) => rowSpansIn('stored', ownRowOrder, rowSpanOfArea(area)));
+  if (spansOfAreas.reduce((total, spans) => total + spans.length, 0) > most) return [];
+  return areas.flatMap((area, index) => (spansOfAreas[index] ?? []).map((span) => areaToA1(areaWithRowSpan(area, span))));
+}
 export const CHAR_CODE_OF_A = 65;
 export const LETTERS_IN_ALPHABET = 26;
 export const rowNumberAsStored = (index: number, ownRowOrder: OwnRowOrder | null): number => rowIndexIn('stored', ownRowOrder, index) + 1;

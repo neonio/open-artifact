@@ -15,13 +15,13 @@ export type WhyStepUnavailable = 'nothingLeft' | 'somethingUnderWay';
 export type UndoAndRedoAvailability = { undo: WhyStepUnavailable | null; redo: WhyStepUnavailable | null } | null;
 
 export function stepsToRedoAfterEvent(stepsToRedo: number, event: PageEvent): number {
-  if (event.kind === 'editAnswered') return event.outcome.kind === 'editQueued' ? 0 : stepsToRedo;
-  if (event.kind === 'takeBackAnswered') return event.outcome.kind === 'made' ? 0 : stepsToRedo;
-  if (event.kind === 'editsDropped') return 0;
+  if (event.kind === 'editAnswered') return event.outcome.kind === 'editQueued' ? stepsToRedo + 1 : stepsToRedo;
+  if (event.kind === 'takeBackAnswered') return event.outcome.kind === 'made' ? stepsToRedo + 1 : stepsToRedo;
+  if (event.kind === 'editsDropped') return event.ofPageBefore ? stepsToRedo : 0;
   if (event.kind !== 'undoOrRedoAnswered') return stepsToRedo;
   let { direction, outcome } = event;
-  if (outcome.kind === 'made') return direction === 'undo' ? stepsToRedo + 1 : Math.max(0, stepsToRedo - 1);
-  if (direction === 'undo' || outcome.kind === 'refused') return stepsToRedo;
+  if (outcome.kind === 'made') return direction === 'undo' ? Math.max(0, stepsToRedo - 1) : stepsToRedo + 1;
+  if (direction === 'redo' || outcome.kind === 'refused') return stepsToRedo;
   if (outcome.kind === 'nothingLeft' && event.ofSitting !== undefined) return stepsToRedo;
   return outcome.kind === 'nothingLeft' ? 0 : Math.max(0, stepsToRedo - 1);
 }

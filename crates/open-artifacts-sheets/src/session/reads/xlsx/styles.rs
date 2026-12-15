@@ -6,6 +6,9 @@
 //! lines around it and how it is aligned (to the top when nothing says otherwise). A text Excel would read as a
 //! formula (it starts with `=`, `+` or `-`) is marked to be kept as text (`quotePrefix`). Two looks written the same
 //! are two cell formats when one's font is white for its fill and the other's by its own color.
+//!
+//! After the cell styles come the differential formats conditional formats give (`<dxfs>`, see
+//! `conditional_formats.rs`), when some do.
 
 use hashbrown::HashMap;
 use std::fmt::Write;
@@ -151,7 +154,7 @@ impl Look {
 }
 
 /// A color's `FFRRGGBB`; `None` for no color.
-fn rgb(v: &Json, colors: &StandardColors) -> Option<String> {
+pub(super) fn rgb(v: &Json, colors: &StandardColors) -> Option<String> {
     match v.get("kind")?.as_str()? {
         "rgb" => Some(format!("FF{}", v.get("hex")?.as_str()?.trim_start_matches('#').to_ascii_uppercase())),
         "standard" => colors.get(&(v.get("hue")?.as_str()?.to_owned(), v.get("shade")?.as_u64()?)).cloned(),
@@ -190,6 +193,10 @@ pub struct Styles {
     borders: Vec<[Option<(String, Option<String>)>; 4]>,
     xfs: Vec<Xf>,
     index: HashMap<Xf, usize>,
+    /// The differential formats conditional formats give, each written whole.
+    dxfs: Vec<String>,
+    /// The workbook's locale, which writes the short dates of patterns (`number_format::written_for`).
+    pub locale: &'static crate::locale::Locale,
 }
 
 impl Default for Styles {
@@ -212,6 +219,8 @@ impl Default for Styles {
             borders: vec![Default::default()],
             index: HashMap::from([(plain.clone(), 0)]),
             xfs: vec![plain],
+            dxfs: Vec::new(),
+            locale: crate::locale::en_us(),
         }
     }
 }
@@ -225,11 +234,15 @@ fn place<T: PartialEq + Clone>(list: &mut Vec<T>, item: &T) -> usize {
 }
 
 impl Styles {
+    pub fn in_locale(locale: &'static crate::locale::Locale) -> Styles {
+        Styles { locale, ..Styles::default() }
+    }
+
     /// The number of a look's cell format (`s`), added when new.
     pub fn xf(&mut self, look: &Look, quote_prefix: bool) -> usize {
         let number_format = match &look.pattern {
             None => 0,
-            Some(p) => 164 + place(&mut self.patterns, p),
+            Some(p) => 164 + place(&mut self.patterns, &crate::number_format::written_for(p, self.locale)),
         };
         let font = place(&mut self.fonts, &look.font);
         let fill = match &look.fill {
@@ -263,6 +276,11 @@ impl Styles {
         self.xfs.push(xf.clone());
         self.index.insert(xf, self.xfs.len() - 1);
         self.xfs.len() - 1
+    }
+
+    /// The number of a differential format (`dxfId`), given written, added when new.
+    pub fn dxf(&mut self, dxf: &str) -> usize {
+        place(&mut self.dxfs, &dxf.to_owned())
     }
 
     pub fn part(&self) -> String {
@@ -341,15 +359,20 @@ impl Styles {
         }
         out.push_str("</cellXfs>");
         out.push_str(
-            "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>",
+            "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>",
         );
+        if !self.dxfs.is_empty() {
+            let _ = write!(out, "<dxfs count=\"{}\">{}</dxfs>", self.dxfs.len(), self.dxfs.concat());
+        }
+        out.push_str("</styleSheet>");
         out
     }
 }
 
-/// A width in pixels as Excel's (characters of a 7-pixel digit), at most 255; and whether it was cut.
+/// A width in pixels as Excel's (characters of an 8-pixel digit), at most 255; and whether it
+/// was cut.
 pub fn width(pixels: u32) -> (String, bool) {
-    let w = pixels as f64 / 7.0;
+    let w = pixels as f64 / 8.0;
     if w > 255.0 { ("255".into(), true) } else { (number(w), false) }
 }
 

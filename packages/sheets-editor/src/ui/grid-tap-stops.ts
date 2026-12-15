@@ -123,19 +123,16 @@ export function isTapTakenByGridStop(originalTarget: Element, target: EventTarge
   if (stop === null || !installedGridTapStops.has(stop) || stop.contains(originalTarget)) return false;
   return stop.closest('.sheet-grid')?.contains(originalTarget) === true;
 }
-export const isInsideTapSpan = (at: number, start: number, length: number): boolean => at >= start && at < start + length;
-export let installedGridTapStops = new Set<Element>();
-export const onGridTapStopClick = (): void => {};
-export const redirectedGridTapEvents = new WeakSet<Event>();
-export const isRedirectedGridTapEvent = (event: Event): boolean => redirectedGridTapEvents.has(event);
-export const GRID_TAP_EVENT_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
-if (IS_ANDROID_SHEET_BROWSER) {
-  const redirect = createGridTapRedirector({
+
+/** On the Android browser, sends taps that land on the grid's own stops to what is under the finger. */
+export function installGridTapStops() {
+  if (!IS_ANDROID_SHEET_BROWSER) return;
+  let redirect = createGridTapRedirector({
     isStop: (element) => element instanceof Element && installedGridTapStops.has(element),
     whatIsUnder: ({ clientX, clientY }) => document.elementFromPoint(clientX, clientY),
     hasStopTakenTapFrom: isTapTakenByGridStop,
   });
-  for (const type of [
+  for (let type of [
     'pointerover',
     'pointerdown',
     'mousedown',
@@ -148,7 +145,12 @@ if (IS_ANDROID_SHEET_BROWSER) {
     'pointerout',
     'click',
     'contextmenu',
-  ]) {
-    window.addEventListener(type, redirect, true);
-  }
+  ])
+    window.addEventListener(type, redirect, !0);
 }
+export const isInsideTapSpan = (at: number, start: number, length: number): boolean => at >= start && at < start + length;
+export let installedGridTapStops = new Set<Element>();
+export const onGridTapStopClick = (): void => {};
+export const redirectedGridTapEvents = new WeakSet<Event>();
+export const isRedirectedGridTapEvent = (event: Event): boolean => redirectedGridTapEvents.has(event);
+export const GRID_TAP_EVENT_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);

@@ -6,6 +6,7 @@
  * what is waiting; the Shell is told the save state.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { ChromeCommand, ChromeReport } from '@openartifactsai/runtime';
 import { localStorageCache, LiveWriteError, type LiveSnapshot, type SyncChangeEvent, type SyncTransport } from '@openartifactsai/live-store';
 import { toast } from '@openartifactsai/ui';
@@ -17,7 +18,7 @@ import { onShellCommand, setShellReport, useShellDraws } from '../services/shell
 import { useDocument } from '../state/document.ts';
 import type { DataDocuments } from './codec.ts';
 import { leaveHolds, onLeaveHoldsChange } from './leave.ts';
-import { createDataLiveDocument, createDocumentViewer, LIVE_SYNC_UNAVAILABLE, type DataLiveDocument, type WriteFileOptions } from './live-document.ts';
+import { createDataLiveDocument, createDocumentViewer, LIVE_SYNC_UNAVAILABLE, WRITE_RETRY_NOTICE, type DataLiveDocument, type WriteFileOptions } from './live-document.ts';
 
 export { DELETE_FIELD } from '@openartifactsai/data-core';
 export { LiveWriteError } from '@openartifactsai/live-store';
@@ -160,11 +161,40 @@ export async function startLiveDocument(): Promise<void> {
   const view = createDocumentViewer(viewer.id, canEdit);
   const stops: (() => void)[] = [];
   let lastNotice: number | undefined;
+  let warning: { id: string; text: string } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let overdue = false;
+  const connectionLost = uiText('Connection lost. Keep this page open to sync changes when you go online.');
+  const showWarning = (text: string | null): void => {
+    if ((warning?.text ?? null) === text) return;
+    if (warning) toast.close(warning.id);
+    warning = text ? { text, id: toast.add({
+      title: text, timeout: 0,
+      ...(text === WRITE_RETRY_NOTICE ? { actionProps: { children: uiText('Retry'), onClick: retrySync } } : {}),
+    }) } : undefined;
+  };
 
   stops.push(onLeaveHoldsChange(() => setShellReport({ leaveLosesWork: doc.store.getSnapshot().pending > 0 || leaveHolds() > 0 })));
   const publish = (): void => {
     const snapshot = doc.store.getSnapshot();
-    useDocument.setState(view(snapshot));
+    const next = view(snapshot);
+    const previous = useDocument.getState();
+    const offline = navigator.onLine === false;
+    const retrying = next.saveHint === WRITE_RETRY_NOTICE;
+    if (!retrying || offline) {
+      clearTimeout(timer);
+      timer = undefined;
+      overdue = false;
+    } else if (!timer) {
+      // A long outage should show the store's specific error again.
+      timer = setTimeout(() => { overdue = true; publish(); }, 90_000);
+    }
+    const explanation = retrying && !overdue ? WRITE_RETRY_NOTICE
+      : offline && next.pending && (next.save === 'saving' || next.save === 'unsaved') ? connectionLost : null;
+    if (explanation || overdue) next.saveHint = explanation ?? snapshot.hint ?? null;
+    useDocument.setState(next);
+    showWarning(explanation);
+    if (previous.canWrite && !next.canWrite && next.readOnlyReason) toast.add({ title: next.readOnlyReason, timeout: 15_000 });
     if (snapshot.notice !== undefined && snapshot.notice.id !== lastNotice) {
       lastNotice = snapshot.notice.id;
       toast.add({ title: snapshot.notice.message });
@@ -176,6 +206,14 @@ export async function startLiveDocument(): Promise<void> {
       hasContent: content.files.length > 0 || content.datasets.length > 0,
     });
   };
+  window.addEventListener('online', publish);
+  window.addEventListener('offline', publish);
+  stops.push(() => {
+    window.removeEventListener('online', publish);
+    window.removeEventListener('offline', publish);
+    clearTimeout(timer);
+    showWarning(null);
+  });
   stops.push(doc.store.subscribe(publish));
   publish();
 

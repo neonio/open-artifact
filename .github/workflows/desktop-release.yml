@@ -92,8 +92,24 @@ jobs:
         run: |
           npm run build
           node scripts/build-skill.mjs
-          cd apps/desktop
-          npm run check
+          # The 0.28.0 tag predates a macOS development-test timeout fix. Use only the pinned test file
+          # during checks; restore the untouched tag before packaging and testing the signed app.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main &&
+                "$RELEASE_MODE" == publish && "$RELEASE_TAG" == desktop-v0.28.0 ]]; then
+            fix=659aedfd10fd3a9ae81350ec4133018f1d965265
+            fix_file=apps/desktop/test/dev-runner.test.ts
+            git merge-base --is-ancestor "$fix" origin/main
+            changed=$(git diff --name-only --no-renames "$fix^" "$fix")
+            test "$changed" = "$fix_file"
+            git diff --exit-code HEAD "$fix^" -- "$fix_file"
+            trap 'git restore --source=HEAD --worktree -- "$fix_file"' EXIT
+            git restore --source="$fix" --worktree -- "$fix_file"
+          fi
+          (cd apps/desktop && npm run check)
+          if [[ -n "${fix_file:-}" ]]; then
+            git restore --source=HEAD --worktree -- "$fix_file"
+            git diff --exit-code HEAD -- "$fix_file"
+          fi
       - name: Sign, notarize and verify ZIP and DMG
         if: env.RELEASE_MODE != 'validate'
         working-directory: apps/desktop
@@ -185,8 +201,20 @@ jobs:
         run: |
           npm run build
           node scripts/build-skill.mjs
-          cd apps/desktop
-          npm run check
+          # The 0.27.0 tag predates two Windows test fixes. Apply only the reviewed test diff
+          # during the development checks. Package and test the untouched release checkout.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main &&
+                "$RELEASE_MODE" == publish && "$RELEASE_TAG" == desktop-v0.27.0 ]]; then
+            fix=e49bfe2e8f7befbdbdc2bcf16023a23c7cf72ebe
+            files=(apps/desktop/test/lib/editing.ts apps/desktop/test/settings.test.ts)
+            git merge-base --is-ancestor "$fix" origin/main
+            changed=$(git diff --name-only --no-renames "$fix^" "$fix")
+            test "$changed" = "$(printf '%s\n' "${files[@]}")"
+            git diff --exit-code HEAD "$fix^" -- "${files[@]}"
+            trap 'git restore --source=HEAD --worktree -- "${files[@]}"' EXIT
+            git restore --source="$fix" --worktree -- "${files[@]}"
+          fi
+          (cd apps/desktop && npm run check)
       - name: Package the installer and the ZIP
         if: env.RELEASE_MODE != 'validate'
         working-directory: apps/desktop

@@ -5,12 +5,14 @@
  * comments, history or saving.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { slideTitle } from '@openartifactsai/slides-core';
 import { deckOrder, useDeck } from '../state/deck.ts';
 import { useInlineView } from '../state/inline.ts';
 import { inlineSlides } from '../lib/inline-view.ts';
 import { slideFromHash, slideHash } from './location.ts';
 import { maybeSession, startSession } from './session.ts';
+import { followCards } from './linked-artifacts.ts';
 import { loadDeck } from './sync.ts';
 
 /** The slides the inline view pages through, in order. */
@@ -27,18 +29,20 @@ export function viewedTitle(id: string): string | undefined {
 
 /** Connects and loads the deck read only, then shows its first slide. */
 export async function startInlineView(): Promise<void> {
-  try {
-    await startSession();
-  } catch (error) {
-    useDeck.getState().fail(error instanceof Error ? error.message : String(error));
-    return;
-  }
+  await startSession();
   await loadDeck({ readOnly: true });
   const deck = useDeck.getState();
   if (deck.status !== 'ready') return;
-  document.title = deck.title || 'Slides';
+  document.title = deck.title || uiText('Slides');
+  followCards();
   const view = useInlineView.getState();
-  view.show(viewedSlides()[0] ?? null);
+  const id = slideFromHash();
+  const initial = viewedSlides();
+  view.show(id && initial.includes(id) ? id : initial[0] ?? null);
+  window.addEventListener('hashchange', () => {
+    const requested = slideFromHash();
+    if (requested && viewedSlides().includes(requested)) useInlineView.getState().show(requested);
+  });
 
   const shell = maybeSession()?.shell;
   if (!shell) return;

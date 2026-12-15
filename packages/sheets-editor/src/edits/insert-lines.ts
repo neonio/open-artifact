@@ -1,4 +1,4 @@
-import type { Edit, SheetId } from '@openartifactsai/sheets-core';
+import type { Edit, SheetId, TableOfASheet } from '@openartifactsai/sheets-core';
 import { toggleableCheckboxValue } from '../chips/checkbox-presses.ts';
 import { isLineShown } from '../model/line-sizes.ts';
 import { selectedArea } from '../selection/model.ts';
@@ -7,6 +7,7 @@ import { shownRowCountIn } from '../tables/filtered-rows.ts';
 import { IF_QUEUED_DEFAULTS, queueEdit } from '../model/edit-effects.ts';
 import { layoutOfView } from '../grid/layout.ts';
 import { isRowHeaderOfTables } from '../tables/tables-in-view.ts';
+import { placedTablesOfSheet, indexRangesOverlap, isTableCertain } from '../tables/finding.ts';
 import type { PageState, RowAddedAfterEntries } from '../state/initial-state.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -21,7 +22,7 @@ export function mostRowsToInsert(workbook: WorkbookReads, sheetId: SheetId, area
   let checkboxCount = workbook
     .filledCellsIn(sheetId, area)
     .filter((cellId) => toggleableCheckboxValue(workbook, cellId) !== null).length;
-  return Math.floor(workbook.mostCheckboxesOfOneInsert() / checkboxCount);
+  return Math.floor(workbook.limits.mostCheckboxesOfOneInsert / checkboxCount);
 }
 export function noteRowAddedAfterEntry(state: PageState, event: PageEvent, workbook: WorkbookReads): PageState {
   if (event.kind !== 'editAnswered' || event.ifQueued.entryBeforeLine === undefined) return state;
@@ -93,7 +94,12 @@ export function continuesRowBands(workbook: WorkbookReads, sheetId: SheetId, row
     (matchesNeighborLook(farRowIndex + step) || (isRowFilled(farRowIndex + step) && matchesNeighborLook(farRowIndex + 2 * step)))
   );
 }
-export function insertRowsOrColumns(state: PageState, workbook: ReadsWithTextMeasurer, command: InsertLinesCommand): PageTransition {
+export function insertRowsOrColumns(
+  state: PageState,
+  workbook: ReadsWithTextMeasurer,
+  command: InsertLinesCommand,
+  isPolishOn: boolean,
+): PageTransition {
   let area = selectedArea(state, workbook);
   if (area === null) return withNoEffects(state);
   let { sheetId, activeCell, selectionCorner, rangeWalked } = state;
@@ -103,9 +109,13 @@ export function insertRowsOrColumns(state: PageState, workbook: ReadsWithTextMea
   let lineCount = isRows ? area.rowCount : area.columnCount;
   let count = isRows ? shownRowCountIn(state, workbook, area) : lineCount;
   let insertIndex = isBefore ? startIndex : startIndex + lineCount;
-  let cellBefore = isRows ? workbook.cellIdAt(sheetId, insertIndex - 1, 0) : workbook.cellIdAt(sheetId, 0, insertIndex - 1);
+  let cellBefore = isRows
+    ? workbook.cellIdAt(sheetId, insertIndex - 1, 0)
+    : workbook.cellIdAt(sheetId, 0, insertIndex - 1);
   let neighborIndex = isBefore ? insertIndex : insertIndex - 1;
-  let neighborCell = isRows ? workbook.cellIdAt(sheetId, neighborIndex, 0) : workbook.cellIdAt(sheetId, 0, neighborIndex);
+  let neighborCell = isRows
+    ? workbook.cellIdAt(sheetId, neighborIndex, 0)
+    : workbook.cellIdAt(sheetId, 0, neighborIndex);
   let step = isBefore ? -1 : 1;
   let select = isRows
     ? {
@@ -144,9 +154,16 @@ export function insertRowsOrColumns(state: PageState, workbook: ReadsWithTextMea
     );
   let layout = layoutOfView(state, workbook);
   let isAfterAddedRow = isBefore && isRowAddedAfterEntry(state, workbook, layout, neighborIndex);
-  let formulasRowIndex = continuesRowBands(workbook, sheetId, neighborIndex, step) || isAfterAddedRow ? neighborIndex + step : neighborIndex;
+  let formulasRowIndex =
+    continuesRowBands(workbook, sheetId, neighborIndex, step) ||
+    (isPolishOn && tablesBesideInsertedColumns(state, workbook, area, neighborIndex, step)) ||
+    isAfterAddedRow
+      ? neighborIndex + step
+      : neighborIndex;
   let formulasCell =
-    isBefore && isRowHeaderOfTables(neighborIndex, state, workbook) ? null : workbook.cellIdAt(sheetId, formulasRowIndex, 0);
+    isBefore && isRowHeaderOfTables(neighborIndex, state, workbook)
+      ? null
+      : workbook.cellIdAt(sheetId, formulasRowIndex, 0);
   return queueEdit(
     state,
     {
@@ -161,6 +178,31 @@ export function insertRowsOrColumns(state: PageState, workbook: ReadsWithTextMea
     ifQueued,
   );
 }
+
+/** Whether a table over the selected columns meets the inserted rows: its header ends at the neighbor row (rows go below) and its rows start with records, or its footer starts there (rows go above) and its rows end with records. */
+export function tablesBesideInsertedColumns(
+  state: PageState,
+  workbook: WorkbookReads,
+  { leftColumnIndex, columnCount }: Pick<CellArea, 'leftColumnIndex' | 'columnCount'>,
+  neighborIndex: number,
+  step: number,
+): boolean {
+  let tablesOverColumns = placedTablesOfSheet(state, workbook, state.sheetId).all.filter(({ columns }) =>
+    indexRangesOverlap(columns, {
+      first: leftColumnIndex,
+      last: leftColumnIndex + columnCount - 1,
+    }),
+  );
+  return step === 1
+    ? tablesOverColumns.some(({ header, table }) => isTableCertain(table) && header.last === neighborIndex && isRecordOrBlankRole(table.body[0]))
+    : tablesOverColumns.some(
+        ({ table: { footerRows, body } }) =>
+          footerRows !== null && workbook.rowIndexOf(state.sheetId, footerRows.firstRow) === neighborIndex && isRecordOrBlankRole(body.at(-1)),
+      );
+}
 export const givesNewRowsFormulas = (edit: Edit): boolean =>
  edit.kind === 'insertRows' && (edit.formulasFromRow ?? null) !== null;
 export const MAX_ROWS_ADDED_AFTER_ENTRIES = 3;
+
+export const isRecordOrBlankRole = (run: Pick<TableOfASheet['body'][number], 'role'> | undefined): boolean =>
+  run?.role === 'record' || run?.role === 'blank';

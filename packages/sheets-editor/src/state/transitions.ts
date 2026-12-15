@@ -1,7 +1,7 @@
 import type { CopiedWidgetNode, Edit, EngineCellTable, EngineRecordedEdit, IdRun, SheetId, TextThatNoCellShows } from '@openartifactsai/sheets-core';
 import type { CellId } from '../model/workbook.ts';
 import type { OfSitting } from '../store/workbook-sync.ts';
-import type { CallToRefresh } from '../tables/connected-table-refresh.ts';
+import type { CallToRefresh, RefreshAskedBy } from '../tables/connected-table-refresh.ts';
 import type { LineSpan } from '../model/line-ids.ts';
 import type { CellArea, SelectionPositions } from '../selection/model.ts';
 import type { NewCommentPlace } from '../comments/comment-state.ts';
@@ -10,7 +10,7 @@ import type { SelectionCorners } from '../presence/selections.ts';
 import type { MarksToTypeIn } from '../editor/entry-looks.ts';
 import type { FiguresOfNumbers } from './figures-of-selection.ts';
 import type { AgentPrompt } from '../format/conditional/agent-prompts.ts';
-import type { ChartNodesCopiedFor, IfQueued, KeyPressed, PageEvent } from './event-reducer.ts';
+import type { ChartNodesCopiedFor, IfQueued, KeyPressed, PageEvent, WhatIsLeftFirst } from './event-reducer.ts';
 /** An edit worked out to be queued on the workbook, with what the page does once it is answered. */
 export interface QueueEditEffect {
   kind: 'queueEdit';
@@ -21,6 +21,8 @@ export interface QueueEditEffect {
   shownToThePerson?: TextThatNoCellShows[];
   /** The sheet whose columns are widened to show the numbers the edit gives a format. */
   makesRoomForNumbersIn?: SheetId;
+  /** The rows of a sheet the edit may land in past those out of view, kept in the page's own order. */
+  ownRowOrder?: { sheetId: SheetId; rows: IdRun[] };
 }
 export interface UndoOrRedoEffect {
   kind: 'undoOrRedo';
@@ -28,6 +30,15 @@ export interface UndoOrRedoEffect {
   /** Undo or redo inside an interactive sheet's sitting, not of the workbook. */
   ofSitting?: OfSitting;
   takesBackFor?: PageState['notice'];
+  /** How many saves of the open entry are left to take back after this one. */
+  savesLeftToTakeBack?: number;
+}
+/** An event held until what it leaves first (the open entry, a sheet's name) is left: `by` is the leaving event. */
+export interface ActOnceLeftEffect {
+  kind: 'actOnceLeft';
+  left: WhatIsLeftFirst;
+  by: PageEvent;
+  thenEvent: PageEvent;
 }
 /** An ask of the agent, known by `askId` when its answer comes. */
 interface AskOfAgent {
@@ -38,20 +49,21 @@ export type PageEffect =
   | QueueEditEffect
   | { kind: 'declareCellTable'; sheetId: SheetId; cellTable: EngineCellTable; isAskedFor?: true }
   | UndoOrRedoEffect
-  | { kind: 'putOnClipboard'; sheetId: SheetId; area: CellArea; rowsLeftOut: readonly LineSpan[]; cutToken: string | null }
+  | { kind: 'putOnClipboard'; sheetId: SheetId; area: CellArea; rowsLeftOut: readonly LineSpan[]; cutToken: string | null; isOfEveryRange?: true }
   | { kind: 'putNothingOnClipboard' }
+  | ActOnceLeftEffect
   | { kind: 'workOutFormulasLeft'; thenEvent: PageEvent }
   | { kind: 'readOffersUnderAt' }
   | { kind: 'askAgentAboutSelection' }
   | { kind: 'oweAgentAnAsk' }
   | { kind: 'giveUpAskOwedToAgent' }
   | { kind: 'findPeople'; searchedFor: string }
+  | { kind: 'findPeopleAhead' }
   | { kind: 'copyChartNodes'; sources: string[]; copiedFor: ChartNodesCopiedFor }
   | { kind: 'discardChartNodes'; copies: readonly CopiedWidgetNode[] }
   | { kind: 'waitForPeople'; searchedFor: string; key: KeyPressed }
-  | { kind: 'dropWhatIsHeld' }
   | { kind: 'lookUpPeople'; userIds: string[] }
-  | { kind: 'tellOthersOwnSelection'; selection: SelectionCorners | null }
+  | { kind: 'tellOthersOwnSelection'; selection: SelectionCorners | null; isEntryOpen?: boolean }
   | { kind: 'tellOthersWhomViewFollows'; tabKey: string | null }
   | { kind: 'copyLinkToSheet'; sheetId: SheetId }
   | ({ kind: 'openCommentBox'; isForAgent: boolean } & NewCommentPlace)
@@ -69,7 +81,7 @@ export type PageEffect =
   | ({ kind: 'tellAgentWhichRowsAreAskedFor'; rest: { typed: string; data: string } } & AskOfAgent)
   | { kind: 'stopAskingAgentWhichRowsAreAskedFor' }
   | { kind: 'checkAgentForConditionalFormats' }
-  | { kind: 'workOutFormulaRead'; formula: string }
+  | { kind: 'lookAtOwnFiltersAfterOwnStep'; sheetId: SheetId }
   | { kind: 'checkAgentForFormulas' }
   | ({ kind: 'askAgentForAFormula'; asked: AgentPrompt } & AskOfAgent)
   | ({ kind: 'askAgentForANumberFormat'; asked: { words: string; data: null } } & AskOfAgent)
@@ -84,7 +96,7 @@ export type PageEffect =
   | {
       kind: 'refreshConnectedTable';
       askId: number;
-      asked: CallToRefresh & { sheetId: SheetId; viewerId: string | null; isConfirmedNow: boolean };
+      asked: CallToRefresh & { sheetId: SheetId; viewerId: string | null; askedBy: RefreshAskedBy };
     }
   | ({ kind: 'readCellHistory'; cell: CellId; scope: CellHistoryScope } & AskOfAgent)
   | ({ kind: 'readEditsThatTakeBack'; asked: EditsToTakeBack; afterMs: number } & AskOfAgent)
@@ -104,8 +116,7 @@ export const isMenuHoldingSizeField = (menu: PageState['menu']): boolean => menu
 export const isMenuHoldingField = (menu: PageState['menu']): boolean =>
   isMenuHoldingSizeField(menu) || menu?.holds === 'cellsToSort' || menu?.holds === 'protection' || menu?.holds === 'defaultAndLimits';
 export const cellsToSortOfMenu = (menu: PageState['menu']) => (menu?.holds === 'cellsToSort' ? (menu.cellsToSort ?? null) : null);
-export const sortColumnOfMenu = (menu: PageState['menu'], key: 'sheet' | 'range') =>
-  (key === 'sheet' ? menu?.sortColumnPicked : undefined) ?? menu?.sortColumnsPointedAt?.[key] ?? null;
+export const sortColumnOfMenu = (menu: PageState['menu'], key: 'sheet' | 'range') => menu?.sortColumnsPointedAt?.[key] ?? null;
 /** The figures the bar under the grid shows of the selected cells, in its order. */
 export const SUM_BAR_AGGREGATES: (keyof FiguresOfNumbers)[] = ['sum', 'average', 'min', 'max', 'count'];
 export const NAVIGATING_MODE: NavigatingMode = {
@@ -151,6 +162,8 @@ export interface NavigatingMode {
 }
 export interface EditingMode {
   kind: 'editing';
+  /** Typing in a cell that holds several options only searches the list of them. */
+  onlySearchesOptions?: true;
   text: string;
   textAtStart: string;
   typingIn: 'cell' | 'formulaBar';

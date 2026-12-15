@@ -1,23 +1,23 @@
 /**
- * The grips on the top and left edges of the table under the pointer, over the hovered cell's column and row. A press
- * selects the column or row; a click opens its menu; a drag moves it to the line nearest the pointer.
+ * The grips on the top and left edges of the table under the pointer, over the hovered cell's column and row. A click
+ * selects the column or row and opens its menu. A drag moves it to the line nearest the pointer.
  */
 import { announce } from '@openartifactsai/editor-kit';
 import { Tip } from '@openartifactsai/editor-kit/react';
-import { cellAround } from 'prosemirror-tables';
+import { CellSelection, TableMap, selectedRect } from 'prosemirror-tables';
 import type { EditorView } from 'prosemirror-view';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import { useEditor } from '../editor/format.ts';
+import type { TableControlProps, TableFrame } from './place.ts';
+import { paintGrip } from './plugin.ts';
+import { showNotice } from '../suggest/store.ts';
 import { AnchoredMenu } from './AnchoredMenu.tsx';
 import { GripMenuItems } from './CellMenu.tsx';
-import { cellElement, lineOffsets, nearestLine, tableElement } from './geometry.ts';
-import { type CellRef, moveTo, refOf, resolveRef, selectLine, targetOf } from './table-menu.ts';
-import { type MoveKind, landingIndex, moveRefusalText, planDrop } from './table-ops.ts';
+import { cellElement, lineOffsets, nearestLine } from './geometry.ts';
+import { type CellRef, type CellTarget, moveRowsTo, moveTo, rowsPickUpRefusal, refOf, resolveRef, selectLine } from './table-menu.ts';
+import { type MoveKind, ROWS_REFUSED, type RowSpan, landingIndex, moveRefusalText, planDrop, rowsHeld, rowsMayLand, rowsStay } from './table-ops.ts';
 
 /** How far the pointer goes before a press on a grip becomes a drag. */
-const DRAG_SLOP = 4;
-const GRIP_LONG = 24;
-const GRIP_SHORT = 14;
+const DRAG_SLOP = 5;
 
 const TIPS: Record<MoveKind, string> = {
   col: 'Click for column options · drag to move',
@@ -28,142 +28,138 @@ interface Drag {
   kind: MoveKind;
   ref: CellRef;
   boundary: number;
+  /** Selected rows the row grip takes together. */
+  rows?: RowSpan;
 }
 
-type Hover = CellRef | 'keep' | null;
-
-/** The cell under the pointer; `keep` over a grip or the table's own borders. */
-function hoverAt(view: EditorView, x: number, y: number): Hover {
-  const element = document.elementFromPoint(x, y);
-  if (!element) return null;
-  if (element.closest('[data-table-grip]')) return 'keep';
-  if (!view.dom.contains(element)) return null;
-  const cell = element.closest('td, th');
-  if (!cell) return element.closest('table, .tableWrapper') ? 'keep' : null;
-  const hit = view.posAtCoords({ left: x, top: y });
-  const $cell = hit ? cellAround(view.state.doc.resolve(hit.pos)) : null;
-  const target = $cell ? targetOf(view.state, $cell.pos) : null;
-  return target ? refOf(target) : null;
+/** The selected whole rows a press on the grip of `target`'s row picks up together, if any. */
+function selectedRows(view: EditorView, target: CellTarget): RowSpan | null {
+  const { selection } = view.state;
+  if (!(selection instanceof CellSelection) || !selection.isRowSelection()) return null;
+  const rect = selectedRect(view.state);
+  if (rect.tableStart !== target.tablePos + 1 || rect.left !== 0 || rect.right !== TableMap.get(target.table).width) return null;
+  return rowsHeld(target.table, rect.top, rect.bottom, target.row);
 }
 
-export function TableGrips(): ReactNode {
-  const view = useEditor(hold => hold.view);
-  const state = useEditor(hold => hold.state);
-  const [hover, setHover] = useState<CellRef | null>(null);
+export function TableGrips({ view, target, frame, hold }: TableControlProps): ReactNode {
   const [menu, setMenu] = useState<{ kind: MoveKind; ref: CellRef } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const held = useRef(false);
-  held.current = menu !== null || drag !== null;
-
-  useEffect(() => {
-    const scroller = view?.dom.closest('[data-doc-scroll]');
-    if (!view || !scroller) return undefined;
-    let frame = 0;
-    let pointer = { x: 0, y: 0 };
-    const track = () => {
-      frame = 0;
-      if (held.current || !view.editable) return;
-      const next = hoverAt(view, pointer.x, pointer.y);
-      if (next !== 'keep') setHover(before => (before && next && before.bid === next.bid && before.pos === next.pos ? before : next));
-    };
-    const move = (event: Event) => {
-      const { clientX, clientY } = event as MouseEvent;
-      pointer = { x: clientX, y: clientY };
-      if (!frame) frame = requestAnimationFrame(track);
-    };
-    const clear = () => {
-      if (!held.current) setHover(null);
-    };
-    scroller.addEventListener('mousemove', move, { passive: true });
-    scroller.addEventListener('mouseleave', clear);
-    view.dom.addEventListener('keydown', clear);
-    return () => {
-      cancelAnimationFrame(frame);
-      scroller.removeEventListener('mousemove', move);
-      scroller.removeEventListener('mouseleave', clear);
-      view.dom.removeEventListener('keydown', clear);
-    };
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    cancelDrag.current?.();
+    paintGrip(view);
   }, [view]);
 
-  useEffect(() => setHover(null), [view]);
-
-  if (!view || !state || !view.editable) return null;
-  const shown = menu?.ref ?? drag?.ref ?? hover;
-  const target = shown ? resolveRef(state, shown) : null;
-  const page = view.dom.closest('.doc-page');
-  const cellBox = target ? cellElement(view, target.cellPos)?.getBoundingClientRect() : null;
-  const tableBox = target ? tableElement(view, target)?.getBoundingClientRect() : null;
-  if (!target || !page || !cellBox || !tableBox) return null;
-  const pageBox = page.getBoundingClientRect();
+  const cell = cellElement(view, target.cellPos)?.getBoundingClientRect();
+  if (!cell) return null;
   const ref = refOf(target);
-
-  const colGrip = { left: cellBox.left + cellBox.width / 2 - pageBox.left, top: tableBox.top - pageBox.top };
-  const rowGrip = { left: tableBox.left - pageBox.left, top: cellBox.top + cellBox.height / 2 - pageBox.top };
+  const { page, box, left, right } = frame;
+  // Use the centre of the part still in sight, even for a column wider than the window.
+  const colGrip = {
+    left: Math.round((Math.max(cell.left, left + page.left) + Math.min(cell.right, right + page.left)) / 2) - page.left,
+    top: Math.round(box.top) - page.top,
+  };
+  const rowGrip = { left: Math.round(box.left) - page.left, top: Math.round(cell.top + cell.height / 2) - page.top };
 
   const press = (event: ReactPointerEvent, kind: MoveKind) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || cancelDrag.current || menu) return;
     event.preventDefault();
-    const selected = selectLine(view.state, kind, target.cellPos);
-    if (selected) view.dispatch(selected);
-    view.focus();
+    hold('grip');
+    const rows = kind === 'row' ? selectedRows(view, target) : null;
     const start = { x: event.clientX, y: event.clientY };
     let boundary: number | null = null;
+    let pointer = start;
+    const track = () => {
+      if (boundary === null && Math.hypot(pointer.x - start.x, pointer.y - start.y) < DRAG_SLOP) return;
+      const now = !view.isDestroyed && view.editable && resolveRef(view.state, ref);
+      if (!now || now.table !== target.table) return stop();
+      const refused = boundary === null && rows ? rowsPickUpRefusal(view.state, now, rows) : null;
+      if (refused) {
+        stop();
+        sayRows(ROWS_REFUSED[refused]);
+        return;
+      }
+      if (boundary === null) paintGrip(view, now, kind, true, rows);
+      const next = nearestLine(lineOffsets(view, now, kind), kind === 'row' ? pointer.y : pointer.x);
+      if (next === boundary) return;
+      boundary = next;
+      setDrag({ kind, ref, boundary, ...(rows ? { rows } : {}) });
+    };
     const onMove = (move: PointerEvent) => {
-      if (boundary === null && Math.hypot(move.clientX - start.x, move.clientY - start.y) < DRAG_SLOP) return;
-      const now = resolveRef(view.state, ref);
-      if (!now) return;
-      boundary = nearestLine(lineOffsets(view, now, kind), kind === 'row' ? move.clientY : move.clientX);
-      setDrag({ kind, ref, boundary });
+      if (move.pointerId !== event.pointerId) return;
+      pointer = { x: move.clientX, y: move.clientY };
+      track();
     };
     const stop = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+      window.removeEventListener('scroll', track, true);
       window.removeEventListener('keydown', onKey, true);
       document.body.style.removeProperty('cursor');
+      cancelDrag.current = null;
+      paintGrip(view);
       setDrag(null);
+      hold(null);
     };
-    const onUp = () => {
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== event.pointerId) return;
       stop();
-      if (boundary === null) setMenu({ kind, ref });
+      if (view.isDestroyed || !view.editable) return;
+      if (boundary === null) {
+        const now = resolveRef(view.state, ref);
+        if (!now) return;
+        const selected = rows ? null : selectLine(view.state, kind, now.cellPos);
+        if (selected) view.dispatch(selected);
+        view.focus();
+        hold('grip');
+        setMenu({ kind, ref });
+      } else if (rows) dropRows(view, ref, rows, boundary);
       else drop(view, ref, kind, boundary);
     };
-    const onCancel = () => stop();
     const onKey = (key: KeyboardEvent) => {
       if (key.key !== 'Escape') return;
       key.preventDefault();
       key.stopPropagation();
       stop();
     };
+    cancelDrag.current = stop;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    window.addEventListener('scroll', track, true);
     window.addEventListener('keydown', onKey, true);
     document.body.style.cursor = 'grabbing';
   };
 
   const grip = (kind: MoveKind, at: { left: number; top: number }) => {
     const wide = kind === 'col';
+    if (drag && drag.kind !== kind) return null;
+    if (wide && (cell.right <= left + page.left || cell.left >= right + page.left)) return null;
+    if (!wide && box.left < left + page.left - 0.5) return null;
     return (
-      <Tip label={TIPS[kind]} side={wide ? 'top' : 'left'} disabled={menu !== null || drag !== null}>
-        {/* A pill at rest; hovered, held or dragged, it fills its box and shows its dots (tables.css). */}
+      <Tip label={TIPS[kind]} side={wide ? 'top' : 'left'} disabled={!!menu || !!drag}>
         <button
           type="button"
           tabIndex={-1}
-          aria-label={kind === 'col' ? 'Column options' : 'Row options'}
+          aria-label={wide ? 'Column options' : 'Row options'}
+          aria-haspopup="menu"
+          aria-expanded={menu?.kind === kind}
           data-table-grip=""
           data-active={menu?.kind === kind || drag?.kind === kind ? '' : undefined}
           data-kind={kind}
           className="table-grip absolute z-20"
-          style={{
-            left: at.left - (wide ? GRIP_LONG : GRIP_SHORT) / 2,
-            top: at.top - (wide ? GRIP_SHORT : GRIP_LONG) / 2,
-            width: wide ? GRIP_LONG : GRIP_SHORT,
-            height: wide ? GRIP_SHORT : GRIP_LONG,
+          style={at}
+          onPointerEnter={() => {
+            if (!menu && !cancelDrag.current) paintGrip(view, target, kind, false, wide ? null : selectedRows(view, target));
+          }}
+          onPointerLeave={() => {
+            if (!cancelDrag.current) paintGrip(view);
           }}
           onPointerDown={event => press(event, kind)}
-        >
-        </button>
+        />
       </Tip>
     );
   };
@@ -172,15 +168,16 @@ export function TableGrips(): ReactNode {
     <>
       {grip('col', colGrip)}
       {grip('row', rowGrip)}
-      {drag ? <DropLine view={view} drag={drag} page={pageBox} table={tableBox} /> : null}
+      {drag ? <DropLine view={view} drag={drag} frame={frame} /> : null}
       {menu ? (
         <AnchoredMenu
-          left={menu.kind === 'col' ? colGrip.left - GRIP_LONG / 2 : rowGrip.left + GRIP_SHORT / 2}
-          top={menu.kind === 'col' ? colGrip.top + GRIP_SHORT / 2 : rowGrip.top - GRIP_LONG / 2}
+          left={menu.kind === 'col' ? colGrip.left - 13 : rowGrip.left + 6}
+          top={menu.kind === 'col' ? colGrip.top + 8 : rowGrip.top - 13}
           side={menu.kind === 'col' ? 'bottom' : 'right'}
           open
           onClose={() => {
             setMenu(null);
+            hold(null);
             requestAnimationFrame(() => {
               if (!view.isDestroyed) view.focus();
             });
@@ -207,15 +204,29 @@ function drop(view: EditorView, ref: CellRef, kind: MoveKind, boundary: number):
   moveTo(view, target, kind, boundary, announce);
 }
 
+/** Drops selected rows together on the line `boundary`, or says why they can't go there. */
+function dropRows(view: EditorView, ref: CellRef, rows: RowSpan, boundary: number): void {
+  const target = resolveRef(view.state, ref);
+  if (!target) return;
+  moveRowsTo(view, target, rows, boundary, sayRows);
+}
+
+/** Why selected rows didn't move: shown, and read out. */
+function sayRows(text: string): void {
+  showNotice(text);
+  announce(text);
+}
+
 /** The line a dragged row or column would land on. */
-function DropLine({ view, drag, page, table }: { view: EditorView; drag: Drag; page: DOMRect; table: DOMRect }): ReactNode {
+function DropLine({ view, drag, frame }: { view: EditorView; drag: Drag; frame: TableFrame }): ReactNode {
+  const { page, left, right, top, bottom } = frame;
   const target = resolveRef(view.state, drag.ref);
   if (!target) return null;
   const from = drag.kind === 'row' ? target.row : target.col;
-  if (landingIndex(from, drag.boundary) === from) return null;
+  if (drag.rows ? rowsStay(drag.rows, drag.boundary) : landingIndex(from, drag.boundary) === from) return null;
   const line = lineOffsets(view, target, drag.kind)[drag.boundary];
   if (line === undefined) return null;
-  const ok = planDrop(target.table, drag.kind, from, drag.boundary).ok;
+  const ok = drag.rows ? rowsMayLand(target.table, drag.rows, drag.boundary) : planDrop(target.table, drag.kind, from, drag.boundary).ok;
   const row = drag.kind === 'row';
   return (
     <div
@@ -224,8 +235,8 @@ function DropLine({ view, drag, page, table }: { view: EditorView; drag: Drag; p
       className="table-drop-line pointer-events-none absolute z-20 rounded-full"
       style={
         row
-          ? { left: table.left - page.left, top: line - page.top - 1, width: table.width, height: 2 }
-          : { left: line - page.left - 1, top: table.top - page.top, width: 2, height: table.height }
+          ? { left, top: line - page.top - 1, width: right - left, height: 2 }
+          : { left: line - page.left - 1, top, width: 2, height: bottom - top }
       }
     />
   );

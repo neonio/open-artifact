@@ -1,4 +1,5 @@
 import { Skeleton } from '../kit/skeleton.tsx';
+import { isElementLike, popupGiveUpHandlers } from '../ui/popup-given-up-on-blur.ts';
 import { chartCellsProblem } from './change-offers.ts';
 export { chartCellsProblem };
 import * as React from 'react';
@@ -28,6 +29,11 @@ export function ChartOnItsWay(props: ChartOnItsWayProps) {
             <div key={line} style={styleOfChartLineOnItsWay(line)} />,
         )}</div></div>;
 }
+/** Tells the popup that holds the element (where one does) that the caret was taken from it. */
+export function tellPopupOfPlaceholder(focused: unknown): void {
+  for (let element = isElementLike(focused) ? focused : null; element !== null; element = element.parentElement)
+    for (let { popup, tell } of popupGiveUpHandlers) if (popup.current === element) return tell();
+}
 export const CHART_SKELETON_BAR_HEIGHTS = [38, 52, 44, 66, 58, 80, 72, 92];
 export const ChartSkeleton = () =>
   <div aria-hidden className="sheet-room-of-chart-skeleton"><div className="sheet-chart-skeleton">{CHART_SKELETON_BAR_HEIGHTS.map(
@@ -40,3 +46,5 @@ export const CHART_ON_ITS_WAY_LINES = [4, 28, 52, 76, 100];
 export const styleOfChartLineOnItsWay = (line: number): StyleWithCustomProperties => ({
   '--sheet-line-from-top': `${String(line)}%`,
 });
+export { listenToPlaceholderPopup } from './chart-placeholders-values.ts';
+export type { PlaceholderPopupHandler } from './chart-placeholders-values.ts';

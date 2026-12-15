@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "open-artifacts",
   "name": "Open Artifacts",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "description": "Live, editable, commentable artifacts (slides, designs, whiteboards, docs, dashboards) from the agents in your Orca terminals: pages open in Orca's browser, and comments reach the agent that made them.",
   "license": "Apache-2.0",
   "repository": "https://github.com/openartifactsai/open-artifacts-orca",
@@ -76,7 +76,7 @@
       {
         "key": "otherAgents",
         "title": "Other agents",
-        "description": "Also speak for agents with no Open Artifacts plugin of their own (OpenCode, Gemini and others), which reach Open Artifacts through an MCP server you add in Orca's Settings, MCP servers: open-artifacts mcp --harness orca --session-env ORCA_PANE_KEY.",
+        "description": "Also speak for agents with no Open Artifacts plugin of their own (Gemini and others), which reach Open Artifacts through an MCP server you add in Orca's Settings, MCP servers: open-artifacts mcp --harness orca --session-env ORCA_PANE_KEY.",
         "type": "boolean",
         "default": false
       },

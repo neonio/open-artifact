@@ -4,25 +4,35 @@
  * previews, and the checks of the whole system.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { AlertCircle, AlertTriangle, ChevronRight, Copy, Download, FileIcon, FileText, Folder, Info, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
-import { checkDesignSystem, type SystemDiagnostic } from '@openartifactsai/design-system-core';
-import { Button, ConfirmDialog, IconButton, MenuItem, MenuSeparator, cn, shortcutLetter } from '@openartifactsai/ui';
-import { copyText, downloadUrl } from '../services/downloads.ts';
+import { checkDesignSystem, isAuthoredTokenFile, type SystemDiagnostic } from '@openartifactsai/design-system-core';
+import { isApplePlatform } from '@openartifactsai/editor-kit';
+import { Button, ConfirmDialog, IconButton, MenuItem, MenuSeparator, cn } from '@openartifactsai/ui';
+import { useExportAllowed, useStillPicture } from '@openartifactsai/editor-kit/react';
+import { isSavedMessage } from '@openartifactsai/runtime';
+import { maybeSession } from '../services/session.ts';
+import { copyText, downloadFile } from '../services/downloads.ts';
 import { useFiles } from '../state/files.ts';
 import { useModel } from '../state/model.ts';
 import { useView } from '../state/view.ts';
-import { projectUrl } from '../lib/color.ts';
+import { fileSource, readSource, useFileSource, useMediaUrl, type FileSource } from '../services/file-source.ts';
 import { editText } from '../services/edit.ts';
-import { deleteFiles, ensureLoaded, isGenerated, isTextPath } from '../services/sync.ts';
-import { ContextMenu, PageHeader } from './common.tsx';
+import { deleteFiles, ensureLoaded, finishEditingFile, isGenerated, isTextPath } from '../services/sync.ts';
+import { announceDeletedFiles } from '../services/announce.ts';
+import { useTransfer } from '../services/transfer.ts';
+
+import { rowMenu, type Point } from './row-menu.ts';
+import { ContextMenu, PageHeader, counted } from './common.tsx';
 import { titleWhenCut } from '../lib/cut-title.ts';
+import { serializeAnchor } from '../lib/comment-anchors.ts';
 
 /** What the tree's rows do: select (with ⌘/Ctrl or Shift, several) and open a context menu. */
 interface TreeActions {
   marked: ReadonlySet<string>;
   onClickFile(path: string, event: MouseEvent): void;
-  onMenu(event: MouseEvent, target: { kind: 'file' | 'dir'; path: string }): void;
+  onMenu(at: Point, target: { kind: 'file' | 'dir'; path: string }): void;
 }
 
 /** A folder of the tree. */
@@ -65,7 +75,7 @@ function TreeDir({ dir, depth, selected, problems, actions }: { dir: Dir; depth:
         <button
           type="button"
           onClick={() => setOpen(!open)}
-          onContextMenu={(event) => actions.onMenu(event, { kind: 'dir', path: dir.path })}
+          {...rowMenu((at) => actions.onMenu(at, { kind: 'dir', path: dir.path }))}
           className="flex h-6 w-full items-center gap-1 rounded px-1 text-left text-[12px] text-fg-muted hover:bg-hover"
           style={{ paddingLeft: depth * 12 - 8 }}
         >
@@ -86,7 +96,7 @@ function TreeDir({ dir, depth, selected, problems, actions }: { dir: Dir; depth:
                 key={path}
                 type="button"
                 onClick={(event) => actions.onClickFile(path, event)}
-                onContextMenu={(event) => actions.onMenu(event, { kind: 'file', path })}
+                {...rowMenu((at) => actions.onMenu(at, { kind: 'file', path }))}
                 aria-pressed={actions.marked.has(path) || undefined}
                 className={cn(
                   'flex h-6 w-full items-center gap-1.5 rounded px-1 text-left text-[12px] hover:bg-hover',
@@ -108,73 +118,109 @@ function TreeDir({ dir, depth, selected, problems, actions }: { dir: Dir; depth:
 
 /** The editor of one text file. Commits on blur or ⌘S. */
 function TextEditor({ path, text, readOnly }: { path: string; text: string; readOnly: boolean }) {
-  const [draft, setDraft] = useState(text);
-  useEffect(() => setDraft(text), [text]);
-  const commit = (): void => {
-    if (draft !== text) editText(path, draft);
-  };
+  useEffect(() => () => finishEditingFile(path), [path, readOnly]);
   return (
     <textarea
-      value={draft}
+      value={text}
       readOnly={readOnly}
       spellCheck={false}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutLetter(event) === 's') commit();
+      onChange={(event) => {
+        if (readOnly) return;
+        useTransfer.setState({ editingFile: path });
+        editText(path, event.target.value, `file:${path}`);
       }}
+      onBlur={() => finishEditingFile(path)}
       aria-label={path}
       className="h-[calc(100vh-220px)] min-h-80 w-full resize-none rounded-lg border border-line bg-surface p-3 font-mono text-[12px] leading-5 text-fg outline-none focus:border-accent"
     />
   );
 }
 
+/** Inspect a saved message on demand, without loading an unbounded attachment in the viewer. */
+function BinaryFile({ path, source, size }: { path: string; source: FileSource; size?: number }) {
+  const [mail, setMail] = useState(false);
+  useEffect(() => {
+    const name = path.split('/').pop()!;
+    if ((name.includes('.') && !/\.(msg|bin|dat)$/i.test(name)) || !size || size > 25 * 1024 * 1024) return;
+    let current = true;
+    void readSource(source).then((file) => file.arrayBuffer()).then((bytes) => {
+      if (current) setMail(isSavedMessage(new Uint8Array(bytes)));
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [source, path, size]);
+  return <p className="text-[13px] text-fg-subtle">{mail ? uiText('Saved email message.') : uiText('A binary file.')} {typeof source === 'string' ? uiText('Use Open raw to download it.') : null}</p>;
+}
+
+function FileMedia({ path, source, revision }: { path: string; source: FileSource; revision?: string }) {
+  const url = useMediaUrl(source, revision);
+  const picture = useStillPicture(url, /\.svg$/i.test(path), { poster: true, revision });
+  if (/\.(mp4|webm|ogv|mov)$/i.test(path)) return url ? <video src={url} controls preload="metadata" className="max-h-[60vh] max-w-full" /> : null;
+  return picture ? <img src={picture} alt={path} className="max-h-[60vh] max-w-full rounded-lg border border-line" /> : null;
+}
+
 function FileView({ path }: { path: string }) {
+  const canDownload = useExportAllowed(maybeSession()?.downloads);
   const text = useFiles((s) => s.texts[path]);
   const stored = useFiles((s) => s.listing[path]);
   const upload = useModel().uploads.get(path);
   const entry = stored ?? upload;
+  const source = useFileSource(path, upload?.blob)!;
   const reading = useFiles((s) => s.reading[path] ?? false);
   const editable = !useFiles((s) => s.readOnly);
   const textual = !upload && isTextPath(path);
+  const conflict = useFiles((s) => s.conflicts.find((c) => c.path === path && !c.recovered));
   useEffect(() => {
     if (textual && text === undefined) void ensureLoaded(path);
-  }, [path, text, textual]);
+  }, [path, stored, text, textual]);
 
-  if (!entry && text === undefined) return <p className="text-[13px] text-fg-subtle">{path} no longer exists.</p>;
+  if (!entry && text === undefined) return <p className="text-[13px] text-fg-subtle">{uiFormat`${path} no longer exists.`}</p>;
   const generated = isGenerated(path);
+  const authored = isAuthoredTokenFile(path, text);
   return (
-    <div className="min-w-0">
-      <div className="mb-2 flex items-center gap-2">
-        <h2 className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{path}</h2>
-        {entry ? <span className="text-[11px] text-fg-subtle">{entry.size.toLocaleString()} bytes</span> : <span className="text-[11px] text-warning">not saved yet</span>}
-        <Button size="sm" variant="ghost" onClick={() => window.open(projectUrl(path), '_blank', 'noopener')}>
-          Open raw
-        </Button>
-        {entry ? <IconButton size="sm" label="Download" icon={<Download className="size-3.5" />} onClick={() => void downloadUrl(projectUrl(path), path.split('/').pop()!)} /> : null}
-        <IconButton size="sm" label="Copy path" icon={<Copy className="size-3.5" />} onClick={() => void copyText(path, 'the path')} />
+    <div className="min-w-0" data-comment-item={serializeAnchor({ kind: 'file', name: path })}>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="min-w-0 flex-1 basis-28 truncate font-mono text-[13px] text-fg">{path}</h2>
+        {entry ? <span className="text-[11px] text-fg-subtle">{uiFormat`${entry.size.toLocaleString(document.documentElement.lang || undefined)} bytes`}</span> : <span className="text-[11px] text-warning">{uiText('not saved yet')}</span>}
+        {entry && typeof source === 'string' ? (
+          <Button size="sm" variant="ghost" onClick={() => window.open(source, '_blank', 'noopener')}>
+            {uiText('Open raw')}
+          </Button>
+        ) : null}
+        {entry ? <IconButton disabled={!canDownload} size="sm" label={uiText('Download')} icon={<Download className="size-3.5" />} onClick={() => void downloadFile(source, path.split('/').pop()!)} /> : null}
+        <IconButton size="sm" label={uiText('Copy path')} icon={<Copy className="size-3.5" />} onClick={() => void copyText(path, uiText('the path'))} />
       </div>
-      {generated ? <p className="mb-2 text-[12px] text-fg-muted">Generated by this page on every save from tokens.json, the index and the components. Edit those instead.</p> : null}
-      {path === 'README.md' ? <p className="mb-2 text-[12px] text-fg-muted">The usage block at the end is written by the page on save and is not shown here.</p> : null}
+      {conflict ? (
+        <p className="mb-2 text-[12px] text-warning">
+          {conflict.theirs === null ? uiText('This file was deleted elsewhere. Choose what to keep at the top of the page.')
+            : uiText('This file changed elsewhere. Choose what to keep at the top of the page.')}
+        </p>
+      ) : null}
+      {generated ? (
+        <p className="mb-2 text-[12px] text-fg-muted">{authored
+          ? uiText('This file has no generated header. Changes to tokens will leave it untouched.')
+          : uiText('Generated by this page on every save from tokens.json, the index and the components. Edit those instead.')}</p>
+      ) : null}
+      {path === 'README.md' ? <p className="mb-2 text-[12px] text-fg-muted">{uiText('The usage block at the end is written by the page on save and is not shown here.')}</p> : null}
       {textual ? (
         typeof text === 'string' ? (
           <TextEditor path={path} text={text} readOnly={!editable || generated} />
         ) : (
-          <p className="text-[13px] text-fg-subtle">{reading ? 'Reading…' : 'Not loaded.'}</p>
+          <div className="flex items-center gap-2 text-[13px] text-fg-subtle">
+            <span>{reading ? uiText('Reading\u2026') : uiText('Not loaded.')}</span>
+            {!reading && stored ? <Button size="sm" onClick={() => void ensureLoaded(path)}>{uiText('Retry')}</Button> : null}
+          </div>
         )
-      ) : /\.(mp4|webm|ogv|mov)$/i.test(path) ? (
-        <video src={projectUrl(path)} controls preload="metadata" className="max-h-[60vh] max-w-full" />
-      ) : /\.(png|jpe?g|gif|webp|avif|ico|bmp|svg)$/i.test(path) ? (
-        <img src={projectUrl(path)} alt={path} className="max-h-[60vh] max-w-full rounded-lg border border-line" />
+      ) : /\.(mp4|webm|ogv|mov|png|jpe?g|gif|webp|avif|ico|bmp|svg)$/i.test(path) ? (
+        <FileMedia path={path} source={source} revision={stored?.hash} />
       ) : (
-        <p className="text-[13px] text-fg-subtle">A binary file. Use Open raw to download it.</p>
+        <BinaryFile key={stored?.hash ?? upload?.blob ?? path} path={path} source={source} size={entry?.size} />
       )}
     </div>
   );
 }
 
 function Diagnostics({ list }: { list: SystemDiagnostic[] }) {
-  if (!list.length) return <p className="text-[12px] text-success">No problems found.</p>;
+  if (!list.length) return <p className="text-[12px] text-success">{uiText('No problems found.')}</p>;
   return (
     <ul className="flex flex-col gap-1">
       {list.map((item, index) => (
@@ -186,7 +232,7 @@ function Diagnostics({ list }: { list: SystemDiagnostic[] }) {
           ) : (
             <Info className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
           )}
-          <button type="button" className="shrink-0 font-mono text-fg hover:underline" onClick={() => useView.getState().openFile(item.file)}>
+          <button type="button" className="max-w-1/2 shrink-0 text-left font-mono text-fg hover:underline" onClick={() => useView.getState().openFile(item.file)}>
             {item.file}
           </button>
           <span className="text-fg-muted">{item.message}</span>
@@ -197,6 +243,7 @@ function Diagnostics({ list }: { list: SystemDiagnostic[] }) {
 }
 
 export function Files() {
+  const canDownload = useExportAllowed(maybeSession()?.downloads);
   const listing = useFiles((s) => s.listing);
   const texts = useFiles((s) => s.texts);
   const { files, uploads } = useModel();
@@ -249,16 +296,16 @@ export function Files() {
       setAnchor(path);
       useView.getState().openFile(path);
     },
-    onMenu(event, target) {
-      event.preventDefault();
-      setMenu({ at: { x: event.clientX, y: event.clientY }, ...target });
+    onMenu(at, target) {
+      setMenu({ at, ...target });
     },
   };
   /** The paths a menu acts on: the marked ones when the row is marked, else the row (a folder: everything in it). */
   const targetsOf = (target: { kind: 'file' | 'dir'; path: string }): string[] =>
     target.kind === 'dir' ? sorted.filter((path) => path.startsWith(target.path)) : marked.has(target.path) ? [...marked] : [target.path];
   const downloadAll = async (list: readonly string[]): Promise<void> => {
-    for (const path of list) await downloadUrl(projectUrl(path), path.split('/').pop()!);
+    const { preview } = useFiles.getState();
+    for (const path of list) await downloadFile(fileSource(path, uploads.get(path)?.blob, preview), path.split('/').pop()!);
   };
   const diagnostics = useMemo(() => checkDesignSystem(files), [files]);
   const problems = useMemo(() => {
@@ -268,36 +315,36 @@ export function Files() {
   }, [diagnostics]);
 
   return (
-    <div>
+    <div className="ds-files">
       <PageHeader
-        title="Files"
-        description={`${paths.length} files. Italic ones are generated by this page. ⌘-click or Shift-click to select several; right-click for more.`}
+        title={uiText('Files')}
+        description={uiFormat`${counted(paths.length, 'file')}. Generated files appear in italics. ${isApplePlatform() ? '\u2318' : 'Ctrl'}-click or Shift-click to select several. Right-click for more.`}
         actions={
           marked.size ? (
             <>
-              <span className="text-[12px] text-fg-muted">{marked.size} selected</span>
-              <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAll([...marked].filter((path) => path in listing || uploads.has(path)))}>
-                Download
+              <span className="text-[12px] text-fg-muted">{uiFormat`${marked.size} selected`}</span>
+              <Button disabled={!canDownload} size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAll([...marked].filter((path) => path in listing || uploads.has(path)))}>
+                {uiText('Download')}
               </Button>
               {editable && deletable([...marked]).length ? (
                 <Button size="sm" icon={<Trash2 className="size-3.5" />} onClick={() => setDoomed(deletable([...marked]))}>
-                  Delete
+                  {uiText('Delete')}
                 </Button>
               ) : null}
-              <IconButton size="sm" label="Clear selection" icon={<X className="size-3.5" />} onClick={() => setMarked(new Set())} />
+              <IconButton size="sm" label={uiText('Clear selection')} icon={<X className="size-3.5" />} onClick={() => setMarked(new Set())} />
             </>
           ) : null
         }
       />
-      <div className="grid grid-cols-[240px_minmax(0,1fr)] gap-6">
-        <nav aria-label="Project files" className="max-h-[calc(100vh-200px)] overflow-y-auto rounded-lg border border-line p-1.5">
+      <div className="ds-file-browser grid grid-cols-[240px_minmax(0,1fr)] gap-6">
+        <nav aria-label={uiText('Project files')} className="max-h-[calc(100vh-200px)] overflow-y-auto rounded-lg border border-line p-1.5">
           <button
             type="button"
             onClick={() => useView.getState().openFile(null)}
             className={cn('mb-1 flex h-6 w-full items-center gap-1.5 rounded px-1.5 text-left text-[12px] hover:bg-hover', selected === null ? 'bg-accent-soft text-fg' : 'text-fg-muted')}
           >
             <AlertTriangle className="size-3.5 shrink-0" />
-            <span className="flex-1">Checks</span>
+            <span className="flex-1">{uiText('Checks')}</span>
             {problems.size ? <span className="text-[11px] text-fg-subtle">{problems.size}</span> : null}
           </button>
           <TreeDir dir={tree} depth={0} selected={selected} problems={problems} actions={actions} />
@@ -307,20 +354,20 @@ export function Files() {
             <>
               {menu.kind === 'file' && !marked.has(menu.path) ? (
                 <MenuItem icon={<FileText className="size-3.5" />} onSelect={() => useView.getState().openFile(menu.path)}>
-                  Open
+                  {uiText('Open')}
                 </MenuItem>
               ) : null}
-              <MenuItem icon={<Download className="size-3.5" />} onSelect={() => void downloadAll(targetsOf(menu).filter((path) => path in listing || uploads.has(path)))}>
-                {menu.kind === 'dir' ? 'Download files in folder' : targetsOf(menu).length > 1 ? `Download ${targetsOf(menu).length} files` : 'Download'}
+              <MenuItem disabled={!canDownload} icon={<Download className="size-3.5" />} onSelect={() => void downloadAll(targetsOf(menu).filter((path) => path in listing || uploads.has(path)))}>
+                {menu.kind === 'dir' ? uiText('Download files in folder') : targetsOf(menu).length > 1 ? uiFormat`Download ${targetsOf(menu).length} files` : uiText('Download')}
               </MenuItem>
-              <MenuItem icon={<Copy className="size-3.5" />} onSelect={() => void copyText(menu.kind === 'dir' ? menu.path : targetsOf(menu).join('\n'), menu.kind === 'dir' ? 'the folder path' : 'the path')}>
-                Copy path
+              <MenuItem icon={<Copy className="size-3.5" />} onSelect={() => void copyText(menu.kind === 'dir' ? menu.path : targetsOf(menu).join('\n'), menu.kind === 'dir' ? uiText('the folder path') : uiText('the path'))}>
+                {uiText('Copy path')}
               </MenuItem>
               {editable && deletable(targetsOf(menu)).length ? (
                 <>
                   <MenuSeparator />
                   <MenuItem icon={<Trash2 className="size-3.5" />} danger onSelect={() => setDoomed(deletable(targetsOf(menu)))}>
-                    {menu.kind === 'dir' ? 'Delete folder' : targetsOf(menu).length > 1 ? `Delete ${deletable(targetsOf(menu)).length} files` : 'Delete'}
+                    {menu.kind === 'dir' ? uiText('Delete folder') : targetsOf(menu).length > 1 ? uiFormat`Delete ${deletable(targetsOf(menu)).length} files` : uiText('Delete')}
                   </MenuItem>
                 </>
               ) : null}
@@ -330,14 +377,15 @@ export function Files() {
         <ConfirmDialog
           open={doomed !== null}
           onOpenChange={(open) => !open && setDoomed(null)}
-          title={doomed && doomed.length > 1 ? `Delete ${doomed.length} files?` : `Delete ${doomed?.[0] ?? ''}?`}
-          description={`${doomed && doomed.length > 1 ? `${doomed.slice(0, 6).join(', ')}${doomed.length > 6 ? '…' : ''}. ` : ''}The version history keeps them: restore an earlier version to bring them back. Generated files and design-system.json are never deleted here.`}
-          confirmLabel="Delete"
+          title={doomed && doomed.length > 1 ? uiFormat`Delete ${doomed.length} files?` : uiFormat`Delete ${doomed?.[0] ?? ''}?`}
+          description={uiFormat`${doomed && doomed.length > 1 ? `${doomed.slice(0, 6).join(', ')}${doomed.length > 6 ? '\u2026' : ''}. ` : ''}The version history keeps them: restore an earlier version to bring them back. Generated files and design-system.json are never deleted here.`}
+          confirmLabel={uiText('Delete')}
           danger
           onConfirm={() => {
             const list = doomed ?? [];
             setDoomed(null);
             void deleteFiles(list).then((gone) => {
+              if (gone.length) announceDeletedFiles(gone);
               setMarked(new Set());
               if (selected && gone.includes(selected)) useView.getState().openFile(null);
             });
@@ -348,7 +396,7 @@ export function Files() {
             <FileView key={selected} path={selected} />
           ) : (
             <section>
-              <h2 className="mb-2 text-[14px] font-semibold text-fg">Checks</h2>
+              <h2 className="mb-2 text-[14px] font-semibold text-fg">{uiText('Checks')}</h2>
               <Diagnostics list={diagnostics} />
             </section>
           )}

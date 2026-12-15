@@ -2,7 +2,7 @@
  * The CLI's folder chores, run through `main` as a shell would: comment
  * threads, archive, ds-sync (and check's stale-copy note), delete-asset,
  * the .gitignore `open` writes, write-db's `{"$file"}` values and refused
- * ideas, the whiteboard edits counter, and the folder-aware checks.
+ * writes, the whiteboard edits counter, and the folder-aware checks.
  */
 
 import assert from 'node:assert/strict';
@@ -231,25 +231,7 @@ describe('CLI chores', () => {
     }
   });
 
-  it('write-db refuses an idea the page would drop, writing nothing', async () => {
-    const option = (label: string) => ({ label, edits: [{ id: 't1', x: 40 }] });
-    const idea = { says: 'Move the note right.', about: ['t1'], options: [option('Right'), option('Far right')] };
-    const ok = await run('write-db', board, JSON.stringify([{ op: 'set', path: 'data/users/u1/idea', data: idea }]));
-    assert.equal(ok.code, 0, ok.out.concat(ok.err).join('\n'));
-    const one = await run(
-      'write-db',
-      board,
-      JSON.stringify([
-        { op: 'set', path: 'elements/t3', data: { type: 'note', x: 0, y: 0, text: 'x' } },
-        { op: 'set', path: 'data/users/u2/idea', data: { ...idea, options: [option('Only')] } },
-      ]),
-    );
-    assert.equal(one.code, 1);
-    assert.equal(JSON.parse(one.out[0]!).error, 'IDEA_OPTIONS');
-    assert.equal(existsSync(join(board, 'db', 'elements', 't3.json')), false);
-    // An update is checked as merged with the stored idea.
-    const update = await run('write-db', board, JSON.stringify([{ op: 'update', path: 'data/users/u1/idea', data: { options: [option('A'), option('A')] } }]));
-    assert.equal(JSON.parse(update.out[0]!).error, 'INVALID_IDEA');
+  it('write-db refuses a write with no data', async () => {
     const bad = await run('write-db', board, '[{"op":"set","path":"elements/x"}]');
     assert.equal(bad.code, 1);
     assert.ok(typeof JSON.parse(bad.out[0]!).error === 'string');

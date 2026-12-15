@@ -42,7 +42,7 @@ export function ProgressRow({ progress }: { progress: WebShareProgress }) {
 }
 
 /** The link people open, with Copy and Open. */
-function UrlRow({ url, which }: { url: string; which: string }) {
+function UrlRow({ url, which, address }: { url: string; which: string; address?: boolean }) {
   return (
     <div className={ROW} title={url}>
       <Circle>
@@ -53,7 +53,7 @@ function UrlRow({ url, which }: { url: string; which: string }) {
           {url}
         </div>
       </div>
-      <CopyButton which={which} url={url} onCopy={() => void copySiteLink(which, url)} />
+      <CopyButton which={which} url={url} label={t(address ? 'copyArtifactAddress' : 'copyLink')} onCopy={() => void copySiteLink(which, url)} />
       <IconButton label={t('pubOpen')} size="lg" icon={<ExternalLink className="size-4" />} onClick={() => openTab(url)} />
     </div>
   );
@@ -208,7 +208,7 @@ export function LiveContent({ card }: { card: ShareSiteView }) {
     return (
       <section data-share-block="content" data-share-content="live">
         <Label>{t('contentLabel')}</Label>
-        {target.url ? <UrlRow url={target.url} which={`${site}:url`} /> : null}
+        {target.url && target.access !== 'link' ? <UrlRow address url={target.url} which={`${site}:url`} /> : null}
         <RedirectedFrom card={card} />
         <FoldersOf card={card} enabled />
       </section>
@@ -220,7 +220,7 @@ export function LiveContent({ card }: { card: ShareSiteView }) {
   return (
     <section data-share-block="content" data-share-content="live">
       <Label>{t('contentLabel')}</Label>
-      <UrlRow url={detail.view_url} which={`${site}:url`} />
+      <UrlRow address url={detail.view_url} which={`${site}:url`} />
       <RedirectedFrom card={card} />
       <FoldersOf card={card} enabled />
       {detail.autoPending ? (

@@ -173,6 +173,18 @@ test('publish a whiteboard and a doc; tools give the cloud address', async () =>
   assert.equal(session.body.viewer.role, 'editor');
 });
 
+test('renaming a linked doc writes it on the site and brings the confirmed file back with no rescan timer', async () => {
+  const result = await api<{ title: string }>(state, 'artifacts.update', { id: doc, title: 'Revised plan' });
+  assert.equal(result.title, 'Revised plan', JSON.stringify(result));
+  assert.equal((await host.catalog.getArtifact(doc))?.title, 'Revised plan');
+  assert.equal(JSON.parse(onHost(doc, 'doc/doc.json')!).name, 'Revised plan');
+  assert.equal(JSON.parse(local(doc, 'doc/doc.json')!).name, 'Revised plan');
+
+  const back = await asPerson(adaCookie, 'POST', '/api/open-artifacts.artifacts.update', { id: doc, title: 'Plan doc' });
+  assert.equal(back.status, 200, back.body);
+  await waitFor(() => daemon.store.require(doc).title === 'Plan doc' && JSON.parse(local(doc, 'doc/doc.json')!).name === 'Plan doc');
+});
+
 test('a local write is pushed and the cloud page sees it', async () => {
   // Opening the board's page first starts the host's watcher for it (as a person viewing it would).
   assert.equal((await page(boardPage, 'session')).status, 200);

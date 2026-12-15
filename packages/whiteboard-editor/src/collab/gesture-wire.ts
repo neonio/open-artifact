@@ -17,7 +17,18 @@
  * Pure (no DOM, no stores): unit-tested.
  */
 
-import { COORDINATE_LIMIT, INK_COLOR_NAMES, normalizeElement, normalizeStrokeWidths, type BoardElement, type InkColor } from '@openartifactsai/whiteboard-core';
+import {
+  COORDINATE_LIMIT,
+  INK_COLOR_NAMES,
+  MAX_ARROW_BOW,
+  isStrokeBrush,
+  maxStrokeWidth,
+  normalizeElement,
+  normalizeStrokeWidths,
+  type BoardElement,
+  type InkColor,
+  type StrokeBrush,
+} from '@openartifactsai/whiteboard-core';
 
 /** The room topic live gestures travel on. */
 export const GESTURE_TOPIC = 'gesture';
@@ -41,10 +52,10 @@ export interface GestureFrame {
   elements: BoardElement[];
   /** Ids of elements the gesture took off the board (a drawn shape dragged back to nothing). */
   gone?: string[];
-  /** The pen stroke being drawn: its ink, pen width and flat `x, y` points (board units), and its widths when drawn with pressure. */
-  ink?: { color: InkColor; width: number; points: number[]; widths?: string };
-  /** The arrow being drawn: where it starts and ends, and its ink. */
-  draft?: { from: WirePoint; to: WirePoint; color: InkColor };
+  /** The pen stroke being drawn: its ink, pen width and flat `x, y` points (board units), its brush, and its widths when a plain pen drew it with pressure. */
+  ink?: { color: InkColor; width: number; points: number[]; widths?: string; brush?: StrokeBrush };
+  /** The arrow being drawn: where it starts and ends, its ink, and its bow when it is straight or curved. */
+  draft?: { from: WirePoint; to: WirePoint; color: InkColor; bow?: number; bowAt?: number };
 }
 
 /** One part of a frame. */
@@ -117,9 +128,17 @@ export function encodeGestureFrame(n: number, s: number, frame: GestureFrame): G
   const body: GestureFrame = {
     elements: frame.elements,
     ...(frame.gone && frame.gone.length > 0 ? { gone: frame.gone } : {}),
-    ...(ink ? { ink: { color: ink.color, width: ink.width, points: ink.points.map(roundCoord), ...(ink.widths !== undefined ? { widths: ink.widths } : {}) } } : {}),
+    ...(ink ? { ink: { color: ink.color, width: ink.width, points: ink.points.map(roundCoord), ...inkPen(ink.brush, ink.widths) } } : {}),
     ...(frame.draft
-      ? { draft: { from: [roundCoord(frame.draft.from[0]), roundCoord(frame.draft.from[1])], to: [roundCoord(frame.draft.to[0]), roundCoord(frame.draft.to[1])], color: frame.draft.color } }
+      ? {
+          draft: {
+            from: [roundCoord(frame.draft.from[0]), roundCoord(frame.draft.from[1])],
+            to: [roundCoord(frame.draft.to[0]), roundCoord(frame.draft.to[1])],
+            color: frame.draft.color,
+            ...(frame.draft.bow !== undefined ? { bow: frame.draft.bow } : {}),
+            ...(frame.draft.bow && frame.draft.bowAt !== undefined ? { bowAt: frame.draft.bowAt } : {}),
+          },
+        }
       : {}),
   };
   const slices = splitByBytes(JSON.stringify(body), GESTURE_PART_BUDGET_BYTES);
@@ -138,6 +157,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const isCount = (value: unknown, most: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= most;
 
 const isCoord = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= COORDINATE_LIMIT;
+
+/** A stroke's brush, or its pressure widths when a plain pen draws it (a brush never sends widths). */
+function inkPen(brush: StrokeBrush | undefined, widths: string | undefined): { brush: StrokeBrush } | { widths: string } | Record<string, never> {
+  if (brush !== undefined) return { brush };
+  return widths !== undefined ? { widths } : {};
+}
 
 /** A pen color, or `undefined` for anything else. */
 function readInkColor(value: unknown): InkColor | undefined {
@@ -174,18 +199,23 @@ export function readGestureFrame(json: string): GestureFrame | undefined {
   if (isRecord(raw.ink)) {
     const color = readInkColor(raw.ink.color);
     const { width, points } = raw.ink;
-    const widthOk = typeof width === 'number' && width > 0 && width <= GESTURE_MAX_INK_WIDTH;
+    const brush = isStrokeBrush(raw.ink.brush) ? raw.ink.brush : undefined;
+    const widthOk = typeof width === 'number' && width > 0 && width <= Math.max(GESTURE_MAX_INK_WIDTH, maxStrokeWidth(brush));
     if (color && widthOk && Array.isArray(points) && points.length % 2 === 0 && points.length <= GESTURE_MAX_INK_POINTS * 2 && points.every(isCoord)) {
       // Widths that do not fit the points are dropped; the stroke is still drawn, at its plain width.
-      const widths = normalizeStrokeWidths(raw.ink.widths, points.length / 2);
-      frame.ink = { color, width, points: points as number[], ...(widths !== undefined ? { widths } : {}) };
+      const widths = brush === undefined ? normalizeStrokeWidths(raw.ink.widths, points.length / 2) : undefined;
+      frame.ink = { color, width: brush === undefined ? width : Math.min(width, maxStrokeWidth(brush)), points: points as number[], ...inkPen(brush, widths) };
     }
   }
   if (isRecord(raw.draft)) {
     const color = readInkColor(raw.draft.color);
     const from = readPoint(raw.draft.from);
     const to = readPoint(raw.draft.to);
-    if (color && from && to) frame.draft = { from, to, color };
+    const bow = raw.draft.bow;
+    const bowOk = typeof bow === 'number' && Number.isFinite(bow) && Math.abs(bow) <= MAX_ARROW_BOW;
+    const at = raw.draft.bowAt;
+    const offset = bowOk && bow && typeof at === 'number' && Math.abs(at - 0.5) <= MAX_ARROW_BOW / 2 ? { bowAt: at } : {};
+    if (color && from && to) frame.draft = { from, to, color, ...(bowOk ? { bow } : {}), ...offset };
   }
   return frame;
 }

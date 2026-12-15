@@ -117,6 +117,8 @@ Linked work (https://artifacts.example.com) as Owner.
 站点提供这项能力之前就关联的电脑，其他功能照常，但不能改分享，要等它重新连接站点、你再批准一次之后才行（在那之前站点回答
 `scope_missing`）。预先生成的令牌（下面的 `link-token`）也不带这项权限。
 
+实时同步的作品可以只对自己开放。面板里能看见继承的权限，不代表可以管理上级文件夹。首次选择凭链接分享时，电脑只请求开启所选角色的链接，默认是查看者。发出更高权限的邀请前，请单独核对角色。
+
 **完全不用浏览器（仅限测试）。** 批准就是一次普通的表单提交，所以手里有这个人会话 cookie 的脚本也能批准代码。写这篇指南
 的那次运行就是这样批准的，用的是站点启动时打印的 owner key；这只用来测试你自己运行的站点，绝不能用来替别人批准：
 
@@ -276,6 +278,7 @@ open-artifacts unpublish art_0mwrwt1jtf8c269e185698c2e
 | `HERMES_AGENT`、`HERMES_SESSION_KEY` | Hermes Agent |
 | `PI_CODING_AGENT`、`PI_SESSION_ID` | Pi |
 | `OMP_BASH_SESSION` | OMP |
+| `OPENCODE_SESSION_ID` | OpenCode |
 | `DOUBAO_OFFICE_AGENT_NAME`、`MCP_VM_CONVERSATION_ID` | 豆包工作 |
 | `KIMI_CODE_SESSION_ID` | Kimi Work |
 | 每个 Agent 应用配置的 `markers` 和 `sessionEnv` | `<OPEN_ARTIFACTS_HOME>/harnesses/*.json` 里的配置，以及 Open Artifacts 自带的配置（自带的没有比上面更多的变量） |
@@ -312,6 +315,10 @@ Its live data was not published: the page there shows no figures until the perso
 
 在 Agent 会话里（`agentMayPublish` 放行了发布时），这行末尾还有 “An agent session never publishes a dashboard's data.”
 仪表盘这几行读自 `packages/daemon/src/agent-session.ts`，没有运行（写这篇指南时没有发布带实时连接器的仪表盘）。
+
+### 给已发布的作品改名
+
+实时同步的作品在电脑上点**重命名**，会请站点保存新名字，再同步回电脑。站点离线时请先重新连接。如果站点运行的旧版本还不支持通过 Link 改名，请在站点上打开作品改名。
 
 ## 默认站点和自动发布
 
@@ -472,6 +479,8 @@ link: published art_0mwrwucojb833c54804e959cb to work by itself
 
 ## 远程 MCP
 
+所有者可以在「分享」中允许编辑者把评论发给助手。助手离线时，Page 可将请求排队，等助手领取。只保存评论不会创建请求。
+
 没法在自己电脑上运行 Open Artifacts 的 Agent（托管的 Agent、手机应用）可以直接用站点上的 `<应用源>/mcp`（基于 streamable
 HTTP 的 MCP）。它以批准它的那个人的身份、带着那个人的角色行事。
 
@@ -504,7 +513,10 @@ HTTP 的 MCP）。它以批准它的那个人的身份、带着那个人的角�
 
 能做和不能做的：站点上不生成图片。`Artifact {action: "call", name: "snapshot"}` 返回一个 5 分钟内有效的只读页面地址
 （`page_url`，1440×900），给能自己打开页面的客户端用。导出和 PDF 需要某个人的浏览器或一台连接着的电脑。浏览器里的客户端
-必须从应用源，或 `OA_MCP_ORIGINS` 里列出的源发起调用。
+必须从应用源，或 `OA_MCP_ORIGINS` 里列出的源发起调用。作品库文件夹：`list` 给出每个作品的 `library_folder`（路径只由这个人
+看得到的文件夹组成），`scope: "folders"` 的 `list` 列出这个人的文件夹，`move` 把他自己的一件作品放进文件夹或移回最上层
+（创建时也接受 `library_folder`）。移进或移出分享给别人的文件夹会改变谁能打开作品，所以会被拒绝（`not_granted`），由这个人
+在站点上用**移动到**来做（[站点上的文件夹](library.zh-CN.md#在站点上的文件夹)）。agent 不会在那里新建、重命名、删除或分享文件夹。
 
 人们发布到站点的类型：`Artifact {action: "list", scope: "types"}` 和 `quickstart` 会在内置类型旁边列出这个人能列出的
 已发布类型，每个都带 `source: "site"`、`published_by`、`version` 和 `third_party_notice`；用它的 `type_url` 调 `publish`
@@ -516,6 +528,17 @@ HTTP 的 MCP）。它以批准它的那个人的身份、带着那个人的角�
 站点运营者设了 `OA_MCP_EVENTS`（Beta）时，用 MCP 修订版 `2026-07-28` 和 Events 扩展通信的客户端，可以改为让它们以
 `artifact.feedback` 事件推过来：通过 `events/poll`、`events/stream`，或者在站点提供 `webhook` 时，签名后 POST 到一个 URL。
 一个连接收到它读过或写过的作品上的反馈，只收一次。详见 [MCP 事件](integrating/mcp-events.zh-CN.md)。
+
+## 带标注的评论
+
+有人在站点上发的带标注评论，Agent 读到的几行和在电脑上一样（见[评论编号和标注](integrating/wake.zh-CN.md#评论编号和标注n、annotation-和-picture)）：
+`Comment: #n`、`Where:`、用文字写出的标注（`Marks (N)`）和 `Picture:`。图片能不能打开，取决于 Agent 怎么连到站点：
+
+- **通过关联的电脑**：`Picture:` 是工作副本里的一个 PNG，`<文件夹>/_comments/<消息 id>/marked.png`。daemon 先同步作品，
+  再通知 Agent，所以 Agent 用自己的文件工具去打开时，文件已经在了。
+- **通过站点的远程 MCP**：`Picture:`（以及 `artifact.feedback` 事件里的 `picture`）是作品文件夹下的路径
+  `_comments/<消息 id>/marked.png`，因为站点在 Agent 的电脑上没有文件夹。`ArtifactComments read` 给的也是这个路径；
+  对它做 `Artifact read`，回答是二进制文件，不显示内容。这样的 Agent 只能依据文字写出的标注；用户和其他人在页面上能看到图片。
 
 ## 仪表盘和它的数据
 

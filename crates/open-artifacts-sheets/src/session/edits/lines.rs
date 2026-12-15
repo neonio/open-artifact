@@ -95,10 +95,10 @@ pub enum Edit {
     #[serde(rename_all = "camelCase")]
     DeleteColumns { sheet_id: String, one_column: String, other_column: String },
     #[serde(rename_all = "camelCase")]
+    /// The rows of the runs, in their order in the sheet.
     MoveRows {
         sheet_id: String,
-        one_row: String,
-        other_row: String,
+        rows: Vec<IdRun>,
         #[serde(deserialize_with = "written::maybe_null")]
         after_row: Option<String>,
     },
@@ -158,7 +158,10 @@ fn are_readable(runs: &[IdRun]) -> bool {
 pub fn read(edit: &Json) -> Option<Edit> {
     let edit: Edit = serde_json::from_value(edit.clone()).ok()?;
     let readable = match &edit {
-        Edit::SetRowHeights { rows, .. } | Edit::DeleteRows { rows, .. } | Edit::HideRows { rows, .. } => {
+        Edit::SetRowHeights { rows, .. }
+        | Edit::DeleteRows { rows, .. }
+        | Edit::HideRows { rows, .. }
+        | Edit::MoveRows { rows, .. } => {
             are_readable(rows)
         }
         Edit::SetSheetSettings { settings, .. } => {
@@ -318,11 +321,16 @@ fn make_ops(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, 
             let (a, b) = span(workbook, sheet, columns, (&one_column, &other_column))?;
             delete(workbook, sheet, columns, (a..=b).map(|p| at(&sheet.columns, p)).collect(), context)
         }
-        Edit::MoveRows { sheet_id, one_row, other_row, after_row } => {
-            move_lines(workbook, sheet_of(workbook, &sheet_id)?, rows, (&one_row, &other_row), after_row, context)
+        Edit::MoveRows { sheet_id, rows: runs, after_row } => {
+            let sheet = sheet_of(workbook, &sheet_id)?;
+            let named = named(&workbook.bases, &sheet.rows, &runs);
+            move_lines(workbook, sheet, rows, &named, after_row, context)
         }
         Edit::MoveColumns { sheet_id, one_column, other_column, after_column } => {
-            move_lines(workbook, sheet_of(workbook, &sheet_id)?, columns, (&one_column, &other_column), after_column, context)
+            let sheet = sheet_of(workbook, &sheet_id)?;
+            let (a, b) = span(workbook, sheet, columns, (&one_column, &other_column))?;
+            let named: Vec<LineId> = (a..=b).map(|p| at(&sheet.columns, p)).collect();
+            move_lines(workbook, sheet, columns, &named, after_column, context)
         }
         Edit::HideRows { sheet_id, rows: runs } => {
             let sheet = sheet_of(workbook, &sheet_id)?;
@@ -699,22 +707,47 @@ fn is_filled_only_first(sheet: &Sheet, (top, bottom, left, right): (usize, usize
 }
 
 /// Moves the lines from one end to the other after a line (first of all when `None`).
-fn move_lines(workbook: &Workbook, sheet: &Sheet, lines: Lines, ends: (&str, &str), after: Option<String>, context: &Context)
+fn move_lines(workbook: &Workbook, sheet: &Sheet, lines: Lines, named: &[LineId], after: Option<String>, context: &Context)
     -> Result<Made, Refused> {
-    let (a, b) = span(workbook, sheet, lines, ends)?;
     let axis = lines.axis(sheet);
+    let mut positions: Vec<usize> = named.iter().filter_map(|l| axis.position(*l)).collect();
+    if positions.is_empty() {
+        return Err(lines.unknown());
+    }
+    positions.sort_unstable();
+    positions.dedup();
     let to = after.as_deref().map(|id| position(workbook, sheet, lines, id)).transpose()?;
-    let stays = match to {
-        Some(p) => (a..=b).contains(&p) || p + 1 == a,
-        None => a == 0,
+    // The lines moved go after the line, in their order: those that are there already stay, the ones before them go
+    // in before them and the ones past them after them. After a line moved is nowhere new.
+    if to.is_some_and(|p| positions.binary_search(&p).is_ok()) {
+        return Ok(Made::nothing());
+    }
+    let start = to.map_or(0, |p| p + 1);
+    let mut end = start;
+    while positions.binary_search(&end).is_ok() {
+        end += 1;
+    }
+    let lines_at = |ps: &mut dyn Iterator<Item = &usize>| ps.map(|&p| at(axis, p)).collect::<Vec<LineId>>();
+    let after_line = to.map(|p| at(axis, p));
+    let moves: Vec<(Vec<LineId>, Option<LineId>)> = if end == start {
+        vec![(lines_at(&mut positions.iter()), after_line)]
+    } else {
+        let before: Vec<LineId> = lines_at(&mut positions.iter().filter(|&&p| p < start));
+        let past: Vec<LineId> = lines_at(&mut positions.iter().filter(|&&p| p >= end));
+        let mut moves = Vec::new();
+        if !before.is_empty() {
+            moves.push((before, after_line));
+        }
+        if !past.is_empty() {
+            moves.push((past, Some(at(axis, end - 1))));
+        }
+        moves
     };
-    if stays || (a == 0 && b + 1 == axis.len()) {
+    if moves.is_empty() {
         return Ok(Made::nothing());
     }
     context.may_move()?;
-    let moved: Vec<LineId> = (a..=b).map(|p| at(axis, p)).collect();
-    let after_line = to.map(|p| at(axis, p));
-    let (mut ops, after_ops) = follow::of_move(workbook, sheet, lines, &moved, after_line);
+    let (mut ops, after_ops) = follow::of_move(workbook, sheet, lines, &moves);
     // What follows the lines is worked out, and its ids checked, before the merged ranges are.
     if !ids_well_formed(&ops) || !ids_well_formed(&after_ops) {
         return Err(Refused::Because("idNotWellFormed"));
@@ -725,14 +758,20 @@ fn move_lines(workbook: &Workbook, sheet: &Sheet, lines: Lines, ends: (&str, &st
     // (it moves whole, or lines go in between them and a deleted end), and nothing but its first cell is filled: it
     // is merged again first, over the cells left.
     let mut moved_axis = axis.clone();
-    moved_axis.move_lines(&[(moved.clone(), after_line)]);
+    moved_axis.move_lines(&moves);
     let bases = &workbook.bases;
     let move_op = || {
-        let runs = runs_of(&moved, bases);
         let sheet_id = sheet.id.clone();
+        let text = |a: &Option<LineId>| a.map(|a| bases.text(a));
         match lines {
-            Lines::Rows => Op::MoveRows { sheet_id, moves: vec![RowMove { rows: runs, after: after.clone() }] },
-            Lines::Columns => Op::MoveColumns { sheet_id, moves: vec![ColumnMove { columns: runs, after: after.clone() }] },
+            Lines::Rows => Op::MoveRows {
+                sheet_id,
+                moves: moves.iter().map(|(l, a)| RowMove { rows: runs_of(l, bases), after: text(a) }).collect(),
+            },
+            Lines::Columns => Op::MoveColumns {
+                sheet_id,
+                moves: moves.iter().map(|(l, a)| ColumnMove { columns: runs_of(l, bases), after: text(a) }).collect(),
+            },
         }
     };
     // A protection refuses the move before a merged range does.

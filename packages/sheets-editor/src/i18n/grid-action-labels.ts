@@ -1,5 +1,6 @@
 import { graphemesOf } from '../chips/people-list.ts';
-import { likelyHasKeyboard } from '../kit/platform.ts';
+import { pivotTableMessages } from '../tables/pivot-table-messages.tsx';
+import { customSortLabel } from './sheet-messages.ts';
 import type { SortDirection } from '@openartifactsai/sheets-core';
 import type { LinesAxisName } from '../grid/geometry.ts';
 import type { WordSetApart } from './messages.ts';
@@ -64,27 +65,6 @@ export function sortOrderLabel(valuesKind: SortedValuesKind, direction: SortDire
 export function truncateGraphemes(text: string, maxCharacters: number): string {
   let graphemes = Array.from(graphemesOf(text));
   return graphemes.length <= maxCharacters ? text : `${graphemes.slice(0, maxCharacters).join('').trimEnd()}…`;
-}
-export function keysPausedByUpdateText(wereKeysMissed: boolean, hasKeyboard: boolean = likelyHasKeyboard()): string {
-  if (wereKeysMissed)
-    return hasKeyboard
-      ? translateMessage({
-          defaultMessage: 'Sheets was updated and may have missed keys. Click the cell or press F2 to type.',
-          id: 'toiomoBwGR',
-        })
-      : translateMessage({
-          defaultMessage: 'Sheets was updated and may have missed keys. Tap the cell to keep typing.',
-          id: 'iO1iC+Uty+',
-        });
-  return hasKeyboard
-    ? translateMessage({
-        defaultMessage: 'Sheets was updated and typing is paused. Click a cell or press an arrow key.',
-        id: 'L8cBdNa5gm',
-      })
-    : translateMessage({
-        defaultMessage: 'Sheets was updated and typing is paused. Tap a cell to continue.',
-        id: 'cSQrn2VSMq',
-      });
 }
 /** The words before and after the row count field, split where the field goes. */
 export function rowsFieldTextParts(count: number): [string, string] {
@@ -155,174 +135,187 @@ export const insertLinesLabel = (lines: LinesAxisName, count: number): string =>
           count,
         },
       );
-export const rowsAboveLabel = (count: number): string =>
-  translateMessage(
+// Declarations, not consts: bar-commands reads these while this module may still be loading (an import cycle).
+export function rowsAboveLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Row above} other {# rows above}}',
-      id: 'KXgppCNbGN',
+      defaultMessage: '{count, plural, =1 {Row above} one {# row above} other {# rows above}}',
+      id: 'PuC22+BTpB',
     },
     {
       count,
     },
   );
-export const rowsBelowLabel = (count: number): string =>
-  translateMessage(
+}
+export function rowsBelowLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Row below} other {# rows below}}',
-      id: 'yo+3SPw8zC',
+      defaultMessage: '{count, plural, =1 {Row below} one {# row below} other {# rows below}}',
+      id: 'nqe8QiUPV+',
     },
     {
       count,
     },
   );
-export const columnsLeftLabel = (count: number): string =>
-  translateMessage(
+}
+export function columnsLeftLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Column to the left} other {# columns to the left}}',
-      id: 'bHpZaDcq0B',
+      defaultMessage:
+        '{count, plural, =1 {Column to the left} one {# column to the left} other {# columns to the left}}',
+      id: 'ejHpHJ+pf1',
     },
     {
       count,
     },
   );
-export const columnsRightLabel = (count: number): string =>
-  translateMessage(
+}
+export function columnsRightLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Column to the right} other {# columns to the right}}',
-      id: 'U9hzRROf01',
+      defaultMessage:
+        '{count, plural, =1 {Column to the right} one {# column to the right} other {# columns to the right}}',
+      id: 'e9VGz0cCDY',
     },
     {
       count,
     },
   );
+}
 export const rowCountLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Row} other {# rows}}',
-      id: '5d4jfHzofP',
+      defaultMessage: '{count, plural, =1 {Row} one {# row} other {# rows}}',
+      id: 'lgi4Z2AI9P',
     },
     {
-      count,
+      count: count,
     },
   );
 export const columnCountLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Column} other {# columns}}',
-      id: '85/7jzCQg0',
+      defaultMessage: '{count, plural, =1 {Column} one {# column} other {# columns}}',
+      id: 'YIIhGkxWMS',
+    },
+    {
+      count: count,
+    },
+  );
+export function insertRowsAboveLabel(count: number): string {
+  return translateMessage(
+    {
+      defaultMessage: '{count, plural, =1 {Insert row above} one {Insert # row above} other {Insert # rows above}}',
+      id: 'v9TUg0FBed',
     },
     {
       count,
     },
   );
-export const insertRowsAboveLabel = (count: number): string =>
-  translateMessage(
+}
+export function insertRowsBelowLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Insert row above} other {Insert # rows above}}',
-      id: 't+8FgWIKbE',
+      defaultMessage: '{count, plural, =1 {Insert row below} one {Insert # row below} other {Insert # rows below}}',
+      id: 'ZTYFQTqepH',
     },
     {
       count,
     },
   );
-export const insertRowsBelowLabel = (count: number): string =>
-  translateMessage(
+}
+export function insertColumnsLeftLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Insert row below} other {Insert # rows below}}',
-      id: 'T6lJpY+VG0',
+      defaultMessage:
+        '{count, plural, =1 {Insert column left} one {Insert # column left} other {Insert # columns left}}',
+      id: 'hY3ejuTqZ+',
     },
     {
       count,
     },
   );
-export const insertColumnsLeftLabel = (count: number): string =>
-  translateMessage(
+}
+export function insertColumnsRightLabel(count: number): string {
+  return translateMessage(
     {
-      defaultMessage: '{count, plural, one {Insert column left} other {Insert # columns left}}',
-      id: '8n3iyc4p5Q',
+      defaultMessage:
+        '{count, plural, =1 {Insert column right} one {Insert # column right} other {Insert # columns right}}',
+      id: 'AiypjmXDGo',
     },
     {
       count,
     },
   );
-export const insertColumnsRightLabel = (count: number): string =>
-  translateMessage(
-    {
-      defaultMessage: '{count, plural, one {Insert column right} other {Insert # columns right}}',
-      id: 'hs1s70jfcr',
-    },
-    {
-      count,
-    },
-  );
+}
 export const moveRowsUpLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Move row up} other {Move # rows up}}',
-      id: 'IbnRqui2Nr',
+      defaultMessage: '{count, plural, =1 {Move row up} one {Move # row up} other {Move # rows up}}',
+      id: '+FWclX5ZzV',
     },
     {
-      count,
+      count: count,
     },
   );
 export const moveRowsDownLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Move row down} other {Move # rows down}}',
-      id: 'rO+L5Cj9l0',
+      defaultMessage: '{count, plural, =1 {Move row down} one {Move # row down} other {Move # rows down}}',
+      id: '/XVJHtu9Pi',
     },
     {
-      count,
+      count: count,
     },
   );
 export const moveColumnsLeftLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Move column left} other {Move # columns left}}',
-      id: '7hdWcV7tXS',
+      defaultMessage: '{count, plural, =1 {Move column left} one {Move # column left} other {Move # columns left}}',
+      id: 'tDegbbdAPU',
     },
     {
-      count,
+      count: count,
     },
   );
 export const moveColumnsRightLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Move column right} other {Move # columns right}}',
-      id: '9kHSuGumH4',
+      defaultMessage: '{count, plural, =1 {Move column right} one {Move # column right} other {Move # columns right}}',
+      id: '6FRfs1dqa1',
     },
     {
-      count,
+      count: count,
     },
   );
 export const deleteRowsLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Delete row} other {Delete # rows}}',
-      id: 'opogheqCkG',
+      defaultMessage: '{count, plural, =1 {Delete row} one {Delete # row} other {Delete # rows}}',
+      id: 'o0x/JSC9Ev',
     },
     {
-      count,
+      count: count,
     },
   );
 export const deleteColumnsLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Delete column} other {Delete # columns}}',
-      id: 'kyBgJLr3/O',
+      defaultMessage: '{count, plural, =1 {Delete column} one {Delete # column} other {Delete # columns}}',
+      id: 'jnu9MGJIBD',
     },
     {
-      count,
+      count: count,
     },
   );
 export const resizeColumnsLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Resize column} other {Resize # columns}}',
-      id: 'lae8GCUBBJ',
+      defaultMessage: '{count, plural, =1 {Resize column} one {Resize # column} other {Resize # columns}}',
+      id: '95sZHNlDa4',
     },
     {
-      count,
+      count: count,
     },
   );
 export const rowsFromFirstLabel = (count: number): string =>
@@ -413,56 +406,66 @@ export const enterTimeHint = (example: string): string =>
 export const resizeRowsLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Resize row} other {Resize # rows}}',
-      id: 'mdCNqlRGF+',
+      defaultMessage: '{count, plural, =1 {Resize row} one {Resize # row} other {Resize # rows}}',
+      id: 'MvyrUqGZi6',
     },
     {
-      count,
+      count: count,
     },
   );
 export const sortMenuLabel = (): string =>
   translateMessage({
     defaultMessage: 'Sort',
-    id: 'xn8Q2qgLFE',
+    id: 'AJkkjTB0F+',
   });
 export const sortTableUnclearHint = (isPivotTable?: boolean): string =>
   isPivotTable
-    ? translateMessage({
-        defaultMessage: 'To sort a pivot table, use Edit pivot table.',
-        id: 'l1Doh/z3aK',
-      })
-    : translateMessage({
-        defaultMessage: 'The table for this cell isn’t clear. Select all the cells to sort, then use Custom sort.',
-        id: 'F1NZETubq4',
-      });
+    ? translateMessage(
+        {
+          defaultMessage: 'To sort a pivot table, use {item}.',
+          id: 'kViDWSn8G/',
+        },
+        {
+          item: pivotTableMessages.edit(),
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage: 'The table for this cell isn’t clear. Select all the cells to sort, then use {item}.',
+          id: 'WkHcUEEkd4',
+        },
+        {
+          item: customSortLabel(),
+        },
+      );
 export const sortRangeLabel = (): string =>
   translateMessage({
     defaultMessage: 'Sort range',
-    id: 'btjrqFR8AZ',
+    id: 'oaXdOQtrxq',
   });
 export const sortSheetLabel = (): string =>
   translateMessage({
     defaultMessage: 'Sort sheet',
-    id: 'Tmgcec9uzN',
+    id: 'phgsV6uCjC',
   });
 export const byColumnLabel = (column: string): string =>
   translateMessage(
     {
       defaultMessage: 'By column {column}',
-      id: 'EInADw5Q0O',
+      id: '+Av0tvdn15',
     },
     {
-      column,
+      column: column,
     },
   );
 export const byHeadingLabel = (heading: string): string =>
   translateMessage(
     {
       defaultMessage: 'By “{heading}”',
-      id: 'xTNJFt/EuR',
+      id: 'N7cVzt4obk',
     },
     {
-      heading,
+      heading: heading,
     },
   );
 export const ascendingLabel = (): string =>
@@ -475,21 +478,6 @@ export const descendingLabel = (): string =>
     defaultMessage: 'Descending',
     id: 'Kv55Kps4Ah',
   });
-export const sortByText = (): string =>
-  translateMessage({
-    defaultMessage: 'Sort by',
-    id: 'a9fGMOM8q8',
-  });
-export const columnLetterLabel = (column: string): string =>
-  translateMessage(
-    {
-      defaultMessage: 'Column {column}',
-      id: 'Z+DwYSfjt8',
-    },
-    {
-      column,
-    },
-  );
 export const sortCellsInsteadQuestion = (cells: string): string =>
   translateMessage(
     {
@@ -594,21 +582,11 @@ export const selectionSummaryLabel = (): string =>
     defaultMessage: 'Summary of the selected cells',
     id: 'fX2hBE5ED9',
   });
-export const addFormulaUnderNumbersLabel = (heading: string | null): string =>
-  heading === null
-    ? translateMessage({
-        defaultMessage: 'Add a formula under the numbers',
-        id: '8zcgxGIHkK',
-      })
-    : translateMessage(
-        {
-          defaultMessage: '{heading}: add a formula under the numbers',
-          id: 'TL92B5GFil',
-        },
-        {
-          heading: truncateGraphemes(heading, HEADING_LABEL_MAX_CHARACTERS),
-        },
-      );
+export let addFormulaUnderNumbersLabel = () =>
+  translateMessage({
+    defaultMessage: 'Add a formula under the numbers',
+    id: '8zcgxGIHkK',
+  });
 export const shortHeadingLabel = (heading: string): string => truncateGraphemes(heading, HEADING_LABEL_MAX_CHARACTERS);
 export const ROWS_FIELD_PLACEHOLDER: WordSetApart[] = [
   {
@@ -638,11 +616,11 @@ export const upToAtATimeHint = (most: number): string =>
 export const enterNumberUpToHint = (most: number): string =>
   translateMessage(
     {
-      defaultMessage: 'Enter a number from 1 to {most, number}',
-      id: 'G12J9/sb70',
+      defaultMessage: 'Enter a number from 1 to {most}',
+      id: 'YsFVMowDY7',
     },
     {
-      most,
+      most: formatIndexForInput(most),
     },
   );
 export const errorCountLabel = (count: number): string =>

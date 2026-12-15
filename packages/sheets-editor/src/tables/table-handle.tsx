@@ -1,4 +1,6 @@
 import { useReducedMotion } from '../kit/platform.ts';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
+import { GRIP_DOTS_ICON_ELEMENT } from '../import/preview-table.tsx';
 import * as React from 'react';
 import { tableHandleUnderPointer } from '../selection/move-cells.ts';
 import { pointInZoomedElement } from '../grid/zoom.ts';
@@ -113,6 +115,7 @@ export function TableHandle({
   isMenuOpen,
   onWentFromSight,
 }: TableHandleProps) {
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let called = handlesOfTables.find(({ table }) => table.key === calledFor);
   let isMotionReduced = useReducedMotion();
   let [shownBefore, setShown] = React.useState<TableHandlesShown>({
@@ -123,7 +126,8 @@ export function TableHandle({
   if (shown !== shownBefore) setShown(shown);
   let goingEnded = React.useCallback(
     (event: React.TransitionEvent<HTMLDivElement>) => {
-      if (event.propertyName === 'opacity' && event.currentTarget.hasAttribute('data-is-going')) setShown(withoutTableHandleGoing);
+      if (event.propertyName === 'opacity' && event.currentTarget.hasAttribute('data-is-going'))
+        setShown(withoutTableHandleGoing);
     },
     [setShown],
   );
@@ -138,33 +142,36 @@ export function TableHandle({
     let timer = setTimeout(onWentFromSight, TABLE_HANDLE_NO_PRESS_MS);
     return () => clearTimeout(timer);
   }, [takesNoPress, onWentFromSight]);
+  let goesAtOnce = called?.goesAtOnce === true;
+  React.useLayoutEffect(() => {
+    if (goesAtOnce) onWentFromSight();
+  }, [goesAtOnce, onWentFromSight]);
   let going = handlesOfTables.find(
-    ({ table, rowNumberUnder }) => table.key === shown.going && rowNumberUnder === null,
+    (handle) =>
+      handle.table.key === shown.going && handle.rowNumberUnder === null && (handle.takesPress || handle.goesAtOnce),
   );
   return <>{handlesOfTables
       .filter((handle) => handle === called || handle === going)
-      .map(
-        (handle) =>
-          (<div key={handle.table.key} aria-hidden className="sheet-handle-of-table" data-is-beside-header-kept={handle.isBesideHeaderKept || undefined} data-is-going={handle === called ? undefined : ''} data-takes-no-press={handle === called && !handle.takesPress ? '' : undefined} onTransitionEnd={goingEnded} data-is-over-row-number={!handle.isOverRowNumbers
-                ? undefined
-                : rowsDrawn.some((row) => row.isActive && row.rowNumber === handle.table.area.topRowIndex + 1)
-                  ? 'active'
-                  : 'plain'} data-is-menu-open={isMenuOpen && handle === called ? '' : undefined} {...(handle === called &&
-                handle.takesPress && {
-                [TABLE_OF_HANDLE_ATTRIBUTE]: handle.table.key,
-              })} style={{
-                left: body.left + handle.left,
-                top: body.top + handle.top,
-                width: handle.width,
-                height: handle.height,
-              }} />),
+      .map((handle) =>
+        (<div key={handle.table.key} aria-hidden className="sheet-handle-of-table" data-has-icon={isPolishOn || undefined} data-is-beside-header-kept={handle.isBesideHeaderKept || undefined} data-is-going={handle === called ? undefined : ''} data-fades-after-wait={handle === called && !handle.takesPress ? '' : undefined} onTransitionEnd={goingEnded} data-is-over-row-number={!handle.isOverRowNumbers
+              ? undefined
+              : rowsDrawn.some((row) => row.isActive && row.rowNumber === handle.table.area.topRowIndex + 1)
+                ? 'active'
+                : 'plain'} data-is-menu-open={isMenuOpen && handle === called ? '' : undefined} {...(handle === called && {
+              [TABLE_OF_HANDLE_ATTRIBUTE]: handle.table.key,
+            })} style={{
+              left: body.left + handle.left,
+              top: body.top + handle.top,
+              width: handle.width,
+              height: handle.height,
+            }}>{isPolishOn && GRIP_DOTS_ICON_ELEMENT}</div>),
       )}</>;
 }
 export const TABLE_HANDLE_GOING_MS = 500;
 export const TABLE_HANDLE_NO_PRESS_MS = 700;
 export const TABLE_OF_HANDLE_ATTRIBUTE = 'data-table-of-handle';
 export const tableKeyOfHandleAt = (target: EventTarget | null): string | undefined =>
-  (target instanceof Element ? target.closest(`[${TABLE_OF_HANDLE_ATTRIBUTE}]`) : null)?.getAttribute(TABLE_OF_HANDLE_ATTRIBUTE) ?? undefined;
+  (target instanceof Element ? target.closest(`[${TABLE_OF_HANDLE_ATTRIBUTE}]`) : null)?.getAttribute(TABLE_OF_HANDLE_ATTRIBUTE) ?? void 0;
 export const isAtTableHandleOverRowNumber = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(`[${TABLE_OF_HANDLE_ATTRIBUTE}][data-is-over-row-number]`) !== null;
 export const isSamePointerPlace = (one: PointerOnPage | null, other: PointerOnPage | null): boolean =>

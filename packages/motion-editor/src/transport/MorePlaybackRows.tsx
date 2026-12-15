@@ -1,21 +1,19 @@
 /**
  * The More menu's playback rows, for what the bars have no room for as the menu opens: the time at the top when the
- * time on the bar is cut, Restart when there is no Back to start button, Loop when its button is hidden, and with the
- * filmstrip Taller and Shorter timeline (not while the versions grid is up).
+ * time on the bar is cut, Restart when there is no Back to start button, Loop when its button is hidden, and the speed.
  */
 
 import { createElement, type ReactElement } from 'react';
-import { ChevronsDown, ChevronsUp, RotateCcw } from 'lucide-react';
-import { MenuCheckboxItem, MenuItem, MenuLabel } from '@openartifactsai/ui';
-import { restart, setLoop } from '../engine/actions.ts';
-import { selectDuration, useFilm } from '../stores/film.ts';
+import { RotateCcw } from 'lucide-react';
+import { MenuCheckboxItem, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSubmenu } from '@openartifactsai/ui';
+import { restart } from '../engine/actions.ts';
+import { toggleLoop, useLoopButton } from '../review/loop-span.ts';
+import { useReviewPrefs } from '../review/prefs.ts';
+import { selectDuration, selectFps, useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { nudgedStripHeight, setStripHeight, stripMost, useStripHeight, shownStripHeight } from '../timeline/strip-height.ts';
-import { useStripForm } from '../timeline/strip-fit.ts';
-import { TIMELINE_SETTINGS } from '@openartifactsai/motion-core';
-import { SHORTER_TIMELINE, TALLER_TIMELINE } from '../timeline/words.ts';
-import { useVersions } from '../versions/store.ts';
+import { frameTimecode, speedChoices, speedLabel } from '@openartifactsai/motion-core';
 import { MORE_GROUP, registerMoreItem } from './more.ts';
+import { chooseSpeed, selectOwnSpeed, useCurrentSpeed } from './speed.ts';
 import { formatPosition } from './time-format.ts';
 import * as words from './words.ts';
 
@@ -42,10 +40,12 @@ export function timeShownWhole(doc: Document = document): boolean {
 function TimeRow(): ReactElement {
   const time = usePlayback((s) => s.time);
   const total = useFilm(selectDuration);
+  const fps = useFilm(selectFps);
+  const timecode = useReviewPrefs((s) => s.timecode);
   return (
     <MenuLabel>
       <span className="tabular-nums" data-more-time="">
-        {formatPosition(time, total)}
+        {timecode ? `${frameTimecode(time, fps)} / ${frameTimecode(total, fps)}` : formatPosition(time, total)}
       </span>
     </MenuLabel>
   );
@@ -61,33 +61,41 @@ function RestartRow(): ReactElement {
 }
 
 function LoopRow(): ReactElement {
-  const loop = usePlayback((s) => s.loop);
+  const loop = useLoopButton();
   return (
-    <MenuCheckboxItem checked={loop} onCheckedChange={setLoop}>
-      {words.LOOP}
-    </MenuCheckboxItem>
+    <>
+      <MenuCheckboxItem checked={loop.on} onCheckedChange={toggleLoop}>
+        {words.LOOP}
+      </MenuCheckboxItem>
+      {loop.tip === undefined ? null : (
+        <div className="-mt-1 pr-2 pb-1 pl-8 text-xs text-fg-subtle" data-loop-span-description="">
+          {loop.tip}
+        </div>
+      )}
+    </>
   );
 }
 
-const lowStrip = (): boolean => TIMELINE_SETTINGS.cards === 'names' || useStripForm.getState().form === 'low';
-
-function nudge(direction: 1 | -1): void {
-  const most = stripMost(window.innerHeight);
-  const chosen = useStripHeight.getState().chosen;
-  const low = lowStrip();
-  setStripHeight(nudgedStripHeight(direction, shownStripHeight(chosen, low, window.innerHeight), chosen, low, most));
-}
-
-function HeightRows(): ReactElement {
+function SpeedRow(): ReactElement {
+  const speed = useCurrentSpeed();
+  const own = useFilm(selectOwnSpeed);
   return (
-    <>
-      <MenuItem icon={<ChevronsUp />} onSelect={() => nudge(1)}>
-        {TALLER_TIMELINE}
-      </MenuItem>
-      <MenuItem icon={<ChevronsDown />} onSelect={() => nudge(-1)}>
-        {SHORTER_TIMELINE}
-      </MenuItem>
-    </>
+    <MenuSubmenu
+      label={
+        <span className="flex items-center justify-between gap-4" data-more-speed="">
+          <span>{words.PLAYBACK_SPEED}</span>
+          <span className="text-fg-subtle tabular-nums">{speedLabel(speed)}</span>
+        </span>
+      }
+    >
+      <MenuRadioGroup value={String(speed)} onValueChange={(value) => chooseSpeed(Number(value))} label={words.PLAYBACK_SPEED}>
+        {speedChoices(own).map((choice) => (
+          <MenuRadioItem key={choice} value={String(choice)}>
+            {speedLabel(choice)}
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
+    </MenuSubmenu>
   );
 }
 
@@ -95,14 +103,8 @@ export function registerMorePlaybackRows(): () => void {
   const stops = [
     registerMoreItem({ id: 'time', group: MORE_GROUP.time, order: 0, shown: () => !timeShownWhole(), render: () => createElement(TimeRow) }),
     registerMoreItem({ id: 'restart', group: MORE_GROUP.playback, order: 0, shown: () => !barButtonShown(words.BACK_TO_START), render: () => createElement(RestartRow) }),
-    registerMoreItem({ id: 'loop', group: MORE_GROUP.playback, order: 10, shown: () => !barButtonShown(words.LOOP), render: () => createElement(LoopRow) }),
-    registerMoreItem({
-      id: 'strip-height',
-      group: MORE_GROUP.playback,
-      order: 20,
-      shown: () => document.querySelector('[data-timeline-height]') !== null && !useVersions.getState().grid,
-      render: () => createElement(HeightRows),
-    }),
+    registerMoreItem({ id: 'loop', group: MORE_GROUP.playback, order: 10, fold: 0, shown: () => !barButtonShown(words.LOOP), render: () => createElement(LoopRow) }),
+    registerMoreItem({ id: 'speed', group: MORE_GROUP.playback, order: 15, fold: 2, render: () => createElement(SpeedRow) }),
   ];
   return () => {
     for (const stop of stops) stop();

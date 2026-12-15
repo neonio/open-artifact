@@ -10,7 +10,7 @@
  * picked by hand.
  */
 
-import { lineSpanText, listMarkMeasureSample, textLinesWithHang, zeroDigits, type TextAlign } from '@openartifactsai/whiteboard-core';
+import { TABLE_CELL_PADDING, lineSpanText, listMarkMeasureSample, textLinesWithHang, zeroDigits, type TextAlign } from '@openartifactsai/whiteboard-core';
 import { ellipsizeLine, isRightToLeftText, rasterSpanFont, wrapRichText, type SpanFontStyle, type SpanKind, type WrappedLine } from './text-layout.ts';
 
 /** How a text is set and colored. */
@@ -173,9 +173,17 @@ export function drawRasterTextLines(ctx: TextCanvas, lines: readonly RasterLine[
       ctx.fillStyle = look.ink;
       // `textAlign` is `left` (not `start`), so right-to-left runs also start at the cursor.
       ctx.fillText(piece.text, cursor + piece.lead, baseline);
-      if (piece.kind === 'link') ctx.fillRect(cursor, baseline + 2, piece.w, Math.max(1, look.px / 10));
+      const stroke = Math.max(1, look.px / 10);
+      if (piece.kind === 'link' || piece.under === true) ctx.fillRect(cursor, baseline + 2, piece.w, stroke);
+      // Through the middle of lower-case letters.
+      if (piece.struck === true) ctx.fillRect(cursor, baseline - look.px * 0.3 - stroke / 2, piece.w, stroke);
       cursor += piece.w;
     }
   });
   ctx.restore();
+}
+
+/** How tall a table row draws: its cell with the most lines, at the cells' size, with the cell padding. */
+export function rasterTableRowHeight(lineCounts: readonly number[], px: number): number {
+  return Math.max(1, ...lineCounts) * px * TABLE_CELL_PADDING.line + 2 * TABLE_CELL_PADDING.padY + 1;
 }

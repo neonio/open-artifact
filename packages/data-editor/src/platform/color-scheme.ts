@@ -22,7 +22,7 @@ export function followColorScheme(doc: Document = document): () => void {
 
 /**
  * Sets the language (and direction) of the dashboard's content (`dash/meta.lang`)
- * on the element that holds it; the UI around it keeps `<html lang="en">`.
+ * on the element that holds it. The surrounding controls keep the editor language.
  */
 export function applyPageLanguage(lang: string | null, element: HTMLElement): void {
   if (lang === null) {

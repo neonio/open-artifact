@@ -444,11 +444,15 @@ pub(super) fn check_formulas(workbook: &Workbook, ops: &[Op]) -> Result<(), Refu
     Ok(())
 }
 
-/// Whether an edit deletes or hides rows of a connected table's sheet: its rows are found among the table's, and
+/// Whether an edit deletes, hides or moves rows of a connected table's sheet: its rows are found among the table's, and
 /// nothing changes.
 pub(super) fn rows_of_table(workbook: &Workbook, edit: &AnyEdit) -> bool {
     match edit {
-        AnyEdit::Lines(lines::Edit::DeleteRows { sheet_id, .. } | lines::Edit::HideRows { sheet_id, .. }) => {
+        AnyEdit::Lines(
+            lines::Edit::DeleteRows { sheet_id, .. }
+            | lines::Edit::HideRows { sheet_id, .. }
+            | lines::Edit::MoveRows { sheet_id, .. },
+        ) => {
             is_connected(workbook, sheet_id)
         }
         _ => false,

@@ -11,6 +11,7 @@
  */
 
 import { create } from 'zustand';
+import { documentSha256 } from '@openartifactsai/live-store/doc-hash';
 import type { DbCapability, DbDocument, JsonRecord } from '@openartifactsai/runtime';
 import {
   DASH_PARAMS_PATH,
@@ -37,6 +38,7 @@ import {
   type UnknownRecord,
 } from '@openartifactsai/data-core';
 import { maybeSession } from '../services/session.ts';
+import { readCollections, type DraftListing } from './draft-listing.ts';
 
 export interface DraftsState {
   /** Every draft head, parsed (unreadable ones left out). */
@@ -96,35 +98,42 @@ export function putHead(head: DraftHead | null, id: string): void {
 async function listDraftDocs(store: DbCapability, id: string): Promise<DraftDocs> {
   const prefix = draftPrefix(id);
   const lists = await Promise.all(DRAFT_COLLECTIONS.map((collection) => store.list(prefix + collection)));
+  return draftMap(prefix, lists.flat());
+}
+
+function draftMap(prefix: string, documents: DbDocument[]): DraftDocs {
   const docs: DraftDocs = new Map();
-  for (const document of lists.flat()) {
+  for (const document of documents) {
     if (document.path.startsWith(prefix)) docs.set(document.path.slice(prefix.length), document.data as UnknownRecord);
   }
   return docs;
 }
 
-let followRequest = 0;
+let selectedListing: DraftListing | null = null;
+let sharedListing: DraftListing | null = null;
+
+function listSelected(id: string, shared: boolean): DraftListing | null {
+  const store = db();
+  if (store === null) return null;
+  const prefix = draftPrefix(id);
+  return readCollections(
+    store,
+    DRAFT_COLLECTIONS.map((collection) => prefix + collection),
+    () => shared ? useDrafts.getState().shared : useDrafts.getState().docs,
+    (documents) => {
+      const docs = draftMap(prefix, documents);
+      useDrafts.setState(shared ? { shared: docs, sharedHeard: true } : { docs, heard: true });
+    },
+    DRAFTS_RETRY_MS,
+  );
+}
 
 /** Follows the documents of draft `id` (`null`: none). */
 export function followDraft(id: string | null): void {
   if (useDrafts.getState().id === id) return;
-  const request = ++followRequest;
+  selectedListing?.stop();
   useDrafts.setState({ id, docs: EMPTY_DOCS, heard: false });
-  const store = db();
-  if (id === null || store === null) return;
-  let attempt = 0;
-  const load = (): void => {
-    listDraftDocs(store, id).then(
-      (docs) => {
-        if (request === followRequest) useDrafts.setState({ docs, heard: true });
-      },
-      () => {
-        if (request !== followRequest) return;
-        setTimeout(load, DRAFTS_RETRY_MS[Math.min(attempt++, DRAFTS_RETRY_MS.length - 1)]);
-      },
-    );
-  };
-  load();
+  selectedListing = id === null ? null : listSelected(id, false);
 }
 
 /** Reads draft `id`'s documents fresh; `null` when they could not be read. */
@@ -199,47 +208,57 @@ export async function dropDrafts(ids: readonly string[], bareOnly = false): Prom
 export function startDrafts(): () => void {
   const store = db();
   if (store === null) return () => {};
-  let stopped = false;
-  let attempt = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const list = (): void => {
-    store.list(DRAFTS_COLLECTION).then(
-      (documents) => {
-        if (!stopped) useDrafts.setState({ heads: headsFrom(documents), loaded: true });
-      },
-      () => {
-        if (!stopped) timer = setTimeout(list, DRAFTS_RETRY_MS[Math.min(attempt++, DRAFTS_RETRY_MS.length - 1)]);
-      },
-    );
-  };
-  list();
-  const off = store.onChange(({ changes }) => {
+  const listing = readCollections(
+    store,
+    [DRAFTS_COLLECTION],
+    () => useDrafts.getState().heads,
+    (documents) => useDrafts.setState({ heads: headsFrom(documents), loaded: true }),
+    DRAFTS_RETRY_MS,
+  );
+  const off = store.onChange((event) => {
+    if (event.resync) {
+      listing.refresh();
+      selectedListing?.refresh();
+      sharedListing?.refresh();
+    }
+    const { id } = useDrafts.getState();
+    let heads: Map<string, DraftHead> | null = null;
     let docs: DraftDocs | null = null;
     let shared: DraftDocs | null = null;
-    const { id } = useDrafts.getState();
-    for (const [path, data] of Object.entries(changes)) {
+    for (const [path, data] of Object.entries(event.changes)) {
       const parsed = parseDataPath(path);
-      if (parsed?.kind === 'draft') putHead(data === null ? null : parseDraftHead(parsed.draftId, data), parsed.draftId);
-      else if (parsed?.kind === 'draft-document' && parsed.draftId === id) {
+      if (parsed?.kind === 'draft' && !listing.buffer(event, path)) {
+        heads ??= new Map(useDrafts.getState().heads.map((head) => [head.id, head]));
+        const next = data === null ? null : parseDraftHead(parsed.draftId, data);
+        if (next === null) heads.delete(parsed.draftId);
+        else heads.set(parsed.draftId, next);
+      }
+      if (parsed?.kind !== 'draft-document') continue;
+      if (parsed.draftId === id && !selectedListing?.buffer(event, path)) {
         docs ??= new Map(useDrafts.getState().docs);
         if (data === null) docs.delete(parsed.path);
         else docs.set(parsed.path, data as UnknownRecord);
       }
-      if (parsed?.kind === 'draft-document' && parsed.draftId === SHARED_DRAFT_ID && following) {
+      if (parsed.draftId === SHARED_DRAFT_ID && sharedListing && !sharedListing.buffer(event, path)) {
         shared ??= new Map(useDrafts.getState().shared);
         if (data === null) shared.delete(parsed.path);
         else shared.set(parsed.path, data as UnknownRecord);
       }
     }
-    if (docs !== null) useDrafts.setState({ docs });
-    if (shared !== null) useDrafts.setState({ shared });
+    if (heads || docs || shared) {
+      useDrafts.setState({
+        ...(heads && { heads: sortHeads([...heads.values()]) }),
+        ...(docs && { docs }),
+        ...(shared && { shared }),
+      });
+    }
   });
   return () => {
-    stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
     off();
-    followRequest++;
-    sharedRequest++;
+    listing.stop();
+    selectedListing?.stop();
+    sharedListing?.stop();
+    selectedListing = sharedListing = null;
     useDrafts.setState({ ...INITIAL });
   };
 }
@@ -250,29 +269,12 @@ export function stampEdit(data: UnknownRecord, by: string, at: number): UnknownR
   return { ...data, edit: { ...edit, by, byAt: at } };
 }
 
-let following = false;
-let sharedRequest = 0;
-
 /** Follows the shared draft's documents (`false`: stops). */
 export function followSharedDraft(on: boolean): void {
-  if (following === on) return;
-  following = on;
-  const request = ++sharedRequest;
+  if (on === (sharedListing !== null)) return;
+  sharedListing?.stop();
   useDrafts.setState({ shared: EMPTY_DOCS, sharedHeard: false });
-  const store = db();
-  if (!on || store === null) return;
-  let attempt = 0;
-  const load = (): void => {
-    listDraftDocs(store, SHARED_DRAFT_ID).then(
-      (shared) => {
-        if (request === sharedRequest) useDrafts.setState({ shared, sharedHeard: true });
-      },
-      () => {
-        if (request === sharedRequest) setTimeout(load, DRAFTS_RETRY_MS[Math.min(attempt++, DRAFTS_RETRY_MS.length - 1)]);
-      },
-    );
-  };
-  load();
+  sharedListing = on ? listSelected(SHARED_DRAFT_ID, true) : null;
 }
 
 function setSharedDoc(path: string, data: UnknownRecord | null): void {
@@ -340,11 +342,12 @@ export async function readSharedDoc(path: string): Promise<UnknownRecord | null>
 }
 
 /** Writes one of the shared draft's documents (`null`: deletes it). */
-export async function putSharedDoc(path: string, data: UnknownRecord | null): Promise<void> {
+export async function putSharedDoc(path: string, data: UnknownRecord | null, previous: UnknownRecord | null): Promise<void> {
   const store = db();
   if (store === null) throw Object.assign(new Error('no store'), { code: 'unavailable' });
   const target = draftDocumentPath(SHARED_DRAFT_ID, path);
-  await store.write([data === null ? { op: 'delete', path: target } : { op: 'set', path: target, data: data as JsonRecord }]);
+  const ifMatch = previous === null ? null : documentSha256(previous);
+  await store.write([data === null ? { op: 'delete', path: target, ifMatch } : { op: 'set', path: target, data: data as JsonRecord, ifMatch }]);
   setSharedDoc(path, data);
 }
 

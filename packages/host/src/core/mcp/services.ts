@@ -73,7 +73,7 @@ export interface McpServices {
   /** Runs an action of the embedded type server on an artifact (reserved `open-artifacts.*` ones too). */
   action(artifactId: string, name: string, args: Record<string, unknown>): Promise<unknown>;
   /** The title the artifact's content gives (its manifest's `titleFrom`), when it has one. */
-  contentTitle(artifactId: string, type: string): Promise<string | undefined>;
+  contentTitle(artifactId: string, type: string, paths?: string[]): Promise<string | undefined>;
   /** After a sharing change: drops the page connections whose holder's role moved. */
   refreshAccess(artifactId: string): Promise<void>;
   events: HostEvents;

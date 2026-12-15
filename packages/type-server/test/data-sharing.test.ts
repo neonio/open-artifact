@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -96,6 +96,41 @@ describe('Data sharing: what each guest may write', () => {
     // A batch with one write outside their folder is refused whole.
     assert.equal((await write(cam.cookie, `data/users/${cam.id}/q4`, 'datasets/y')).status, 403);
     assert.equal(await read(`data/users/${cam.id}/q4`), null);
+  });
+
+  it('keeps agent context private, attributes each position to the session and only lets writers lead', async () => {
+    const publish = async (client: string, patch: Record<string, unknown>, cookie?: string) => {
+      const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client, patch }) };
+      const response = await fetch(new URL('_api/presence', page), cookie ? guest(cookie, init) : init);
+      assert.equal(response.status, 200, await response.text());
+    };
+    const reader = await joinAs(links.viewer!.url, 'Reader');
+    const writer = await joinAs(links.editor!.url, 'Writer');
+    const peers = async () => {
+      const response = await fetch(new URL('_api/peers', page), guest(reader.cookie));
+      assert.equal(response.status, 200);
+      const list = (await response.json()) as { peers: { id: string; state: Record<string, unknown> }[] };
+      return new Map(list.peers.map(({ id, state }) => [id, state]));
+    };
+    const position = { panel: 1, progress: 0.625 };
+    const lead = { ...position, leading: Date.now() };
+    const viewContext = { mode: 'page', selected: ['orders'], filters: ['budget'], at: 'quarters', edits: 8 };
+    await publish('owner-page', { data: lead, viewContext });
+    await publish('reader-page', { data: { ...lead, follows: 'owner-page', filters: ['private'] }, viewer: writer.id, viewContext }, reader.cookie);
+    await publish('writer-page', { data: lead }, writer.cookie);
+    const live = await peers();
+    assert.deepEqual(live.get('reader-page'), { viewer: reader.id, data: { ...position, follows: 'owner-page' } });
+    assert.deepEqual(live.get('writer-page'), { viewer: writer.id, data: lead });
+    assert.deepEqual(live.get('owner-page')?.data, lead);
+    assert.equal(live.get('owner-page')?.viewContext, undefined);
+    const stored = JSON.parse(await readFile(join(dir, 'Sales', '_agent', 'view-context.json'), 'utf8'));
+    assert.equal(stored.client, 'owner-page');
+    assert.equal(stored.context.at, 'quarters');
+    assert.equal(stored.context.edits, 8);
+    await publish('owner-page', { viewContext: null });
+    assert.deepEqual((await peers()).get('owner-page')?.data, lead);
+    await publish('owner-page', { data: null });
+    assert.equal((await peers()).get('owner-page')?.data, undefined);
   });
 
   it('keeps a viewer read-only, their own folder too', async () => {

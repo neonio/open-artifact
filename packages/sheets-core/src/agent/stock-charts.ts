@@ -502,7 +502,8 @@ const POINTS_PROGRAM =
 ` +
   PROGRAM_END;
 
-export const STOCK_CHART_PROGRAMS: Readonly<Record<StockKind, string>> = {
+/** The programs as they were before charts read the workbook's locale, which charts made with them still run. */
+const ENGLISH_PROGRAMS: Readonly<Record<StockKind, string>> = {
   ...FIRST_PROGRAMS,
   horizontalBar: LYING_BARS_PROGRAM,
   stackedBar100: STACKED_BAR_100_PROGRAM,
@@ -510,11 +511,89 @@ export const STOCK_CHART_PROGRAMS: Readonly<Record<StockKind, string>> = {
   scatter: POINTS_PROGRAM,
 };
 
+/** How those programs write a number: in en-US, short with K, M and B, and only $, €, £ and ¥ taken for money. */
+const ENGLISH_NUMBERS = `  const isPercent = !!sample && sample.text.endsWith('%'), sign = sample && ['$', '€', '£', '¥'].find(m => sample.text.startsWith(m) || sample.text.startsWith('-' + m)) || '';
+  const round = (v, s) => (Math.round(v * 10) / 10).toLocaleString('en-US') + s;
+  const plain = (v, places) => { const a = Math.abs(v); return a >= 1e9 ? round(v / 1e9, 'B') : a >= 1e6 ? round(v / 1e6, 'M') : a >= 1e4 ? round(v / 1e3, 'K') : v.toLocaleString('en-US', {maximumFractionDigits: places}); };
+  const short = (v, places) => isPercent ? plain(v * 100, Math.max(0, places - 2)) + '%' : (v < 0 ? '-' : '') + sign + plain(Math.abs(v), places);
+`;
+
+/**
+ * How today's write one: in the locale the page gives as `chartLocale`, short in that locale's own way, and with the
+ * money sign the first value is written with, before or after it.
+ */
+const LOCALE_NUMBERS = `  const money = t => { const words = ['kr.', 'kr', 'Nkr', 'zł', 'Kč', 'Ft', 'R', 'Rp', 'Rs', 'Rs.', 'RM', 'KM', 'Br', 'Bs', 'Bs.', 'Bs.S', 'Gs.', 'S/', 'S/.', 'TL', 'lei', 'руб.', 'Ksh', 'Lekë', 'soʻm', 'сом', 'ден.', 'щ.д.', '元', 'ብር', 'රු.', 'د.إ.', 'د.ج.', 'د.م.', 'د.ت.', ...Intl.supportedValuesOf('currency')], isSign = s => words.includes(s) || /^([A-Z]{2}|[ACRS])?[$€£¥￥₩￦₹₽₺₴฿₫₪₱₡₼₾₸₭₮֏៛]([^0-9A-Za-z]?[A-Z]{2})?$/.test(s), isLetter = c => c.toLowerCase() !== c.toUpperCase(), bare = t.slice(['-', '−', '('].includes(t.charAt(0)) ? 1 : 0, t.endsWith(')') ? -1 : t.length), before = s => bare.charAt(bare.length - s.length - 1), lead = [4, 3, 2, 1].map(n => bare.slice(0, n)).find(s => isSign(s) && (!isLetter(s.slice(-1)) || /^[0-9(−-]/.test(bare.slice(s.length).trimStart()))) || '', tail = lead === '' && [4, 3, 2, 1].map(n => bare.slice(-n)).find(s => isSign(s) && !(isLetter(s.charAt(0)) && isLetter(before(s)))) || '', gap = c => c.trim() === '' ? c : ''; return {lead: lead === '' ? '' : lead + gap(bare.charAt(lead.length)), tail: tail === '' ? '' : gap(before(tail)) + tail}; };
+  const isPercent = !!sample && sample.text.endsWith('%'), sign = money(sample ? sample.text : '');
+  const locale = chartLocale.at(0).locale;
+  const brief = new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1, maximumSignificantDigits: 3, roundingPriority: 'morePrecision'});
+  const plain = (v, places) => Math.abs(v) >= 1e4 && brief.formatToParts(v).some(e => e.type === 'compact') ? brief.format(v) : v.toLocaleString(locale, {maximumFractionDigits: places});
+  const short = (v, places) => isPercent ? plain(v * 100, Math.max(0, places - 2)) + '%' : (v < 0 ? '-' : '') + sign.lead + plain(Math.abs(v), places) + sign.tail;
+`;
+
+const ENGLISH_LOCALE_SOURCE = "chartWords: {kind: 'data', data: [{locale: 'en-US'";
+
+/** A program that reads `chartLocale` as well: the source next to `chartWords`, and the name in what the code is given. */
+function readingLocale(program: string): string {
+  return withOnce(
+    withOnce(program, ENGLISH_LOCALE_SOURCE, "chartLocale: {kind: 'data', data: [{locale: 'en-US'}]}, " + ENGLISH_LOCALE_SOURCE),
+    '({rows, chartSize, chartWords})',
+    '({rows, chartSize, chartLocale, chartWords})',
+  );
+}
+
+/** A program that writes its numbers in the workbook's locale. */
+const inLocale = (program: string): string => withOnce(readingLocale(program), ENGLISH_NUMBERS, LOCALE_NUMBERS);
+
+/** The lying bars in the workbook's locale, with every so many value labels left out where they would touch. */
+const LYING_BARS_IN_LOCALE = withOnce(
+  withOnce(
+    inLocale(LYING_BARS_PROGRAM),
+    "  const share = v => ",
+    "  const apart = Math.max(1, Math.ceil((7 * Math.max(...ticks.map(t => short(t, places).length)) + 4) * (ticks.length - 1) / Math.max(1, W - left - right)));\n  const share = v => ",
+  ),
+  "ticks.map(t => <g key={t}><line stroke={t === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)'} x1={x(t)} y1={y0} x2={x(t)} y2={H - foot}/><text fill={gray} textAnchor='middle' x={x(t)} y={H - foot + 16}>{short(t, places)}</text></g>)}",
+  "ticks.map((t, n) => <g key={t}><line stroke={t === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)'} x1={x(t)} y1={y0} x2={x(t)} y2={H - foot}/>{n % apart === 0 && <text fill={gray} textAnchor='middle' x={x(t)} y={H - foot + 16}>{short(t, places)}</text>}</g>)}",
+);
+
+/** The points in the workbook's locale: its own scales, money signs on either side, and value labels thinned out. */
+const POINTS_IN_LOCALE = [
+  ["  const round = (v, s) => (Math.round(v * 10) / 10).toLocaleString('en-US') + s;\n", ''],
+  [
+    "  const plain = (v, places) => { const a = Math.abs(v); return a >= 1e9 ? round(v / 1e9, 'B') : a >= 1e6 ? round(v / 1e6, 'M') : a >= 1e4 ? round(v / 1e3, 'K') : v.toLocaleString('en-US', {maximumFractionDigits: places}); };\n",
+    `  const locale = chartLocale.at(0).locale;
+  const brief = new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1, maximumSignificantDigits: 3, roundingPriority: 'morePrecision'});
+  const plain = (v, places) => Math.abs(v) >= 1e4 && brief.formatToParts(v).some(e => e.type === 'compact') ? brief.format(v) : v.toLocaleString(locale, {maximumFractionDigits: places});
+`,
+  ],
+  ['  const roundStep = ', LOCALE_NUMBERS.split('\n')[0] + '\n  const roundStep = '],
+  ["      sign: ['$', '€', '£', '¥'].find(m => first.startsWith(m) || first.startsWith('-' + m)) || '',", '      sign: money(first),'],
+  ["scale.isFine ? n.toLocaleString('en-US', {maximumFractionDigits: places})", 'scale.isFine ? n.toLocaleString(locale, {maximumFractionDigits: places})'],
+  ["(v < 0 ? '-' : '') + scale.sign + written(Math.abs(v), scale.places)", "(v < 0 ? '-' : '') + scale.sign.lead + written(Math.abs(v), scale.places) + scale.sign.tail"],
+  [
+    '  const [x0, x1] = ',
+    '  const apart = Math.max(1, Math.ceil((7 * widestTick(across) + 4) * (across.ticks.length - 1) / Math.max(1, w)));\n  const [x0, x1] = ',
+  ],
+  ['{across.ticks.map(t => <text key={t}', '{across.ticks.map((t, n) => n % apart === 0 && <text key={t}'],
+].reduce((program, [from, to]) => withOnce(program, from, to), readingLocale(POINTS_PROGRAM));
+
+export const STOCK_CHART_PROGRAMS: Readonly<Record<StockKind, string>> = {
+  ...ENGLISH_PROGRAMS,
+  bar: inLocale(ENGLISH_PROGRAMS.bar),
+  stackedBar: inLocale(ENGLISH_PROGRAMS.stackedBar),
+  line: inLocale(ENGLISH_PROGRAMS.line),
+  horizontalBar: LYING_BARS_IN_LOCALE,
+  area: inLocale(ENGLISH_PROGRAMS.area),
+  scatter: POINTS_IN_LOCALE,
+};
+
 /** Earlier programs of a kind, which charts made with them still run: their code is that kind's too. */
 export const EARLIER_STOCK_CHART_PROGRAMS: Readonly<Partial<Record<StockKind, readonly string[]>>> = {
-  area: [AREA_PROGRAM],
-  horizontalBar: [HORIZONTAL_BAR_PROGRAM],
-  scatter: [SCATTER_PROGRAM],
+  bar: [ENGLISH_PROGRAMS.bar],
+  stackedBar: [ENGLISH_PROGRAMS.stackedBar],
+  line: [ENGLISH_PROGRAMS.line],
+  area: [ENGLISH_PROGRAMS.area, AREA_PROGRAM],
+  horizontalBar: [ENGLISH_PROGRAMS.horizontalBar, HORIZONTAL_BAR_PROGRAM],
+  scatter: [ENGLISH_PROGRAMS.scatter, SCATTER_PROGRAM],
 };
 
 /** A stock program found by its text: its kind, and whether it is one of that kind's earlier programs. */

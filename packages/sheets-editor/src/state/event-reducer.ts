@@ -7,11 +7,11 @@ import {
   NAVIGATING_MODE,
   cellsToSortOfMenu,
 } from './transitions.ts';
-import { openMenuWith, openContextBarMenu, openContextMenu, menuPlaceNear, withSetMeetsInMenu } from '../ui/menu.ts';
+import { openMenuWith, openContextBarMenu, openContextMenu, openMenuAt } from '../ui/menu.ts';
 import { mergeOrUnmergeSelection } from '../format/merge-cells.ts';
 import { convertTextsToNumbers, textsConvertedOfferAfterEdit } from '../format/texts-to-numbers.ts';
 import { moveLinesByKey, endLinesDrag, finishMovingLines } from '../selection/move-lines.ts';
-import { deleteSelectedRows, deleteSelectedLines } from '../edits/rows-out-of-view.ts';
+import { deleteSelectedRows, deleteSelectedLines, confirmDeleteOfHiddenLines } from '../edits/rows-out-of-view.ts';
 import { sortTableFromMenu, withTableToSortInMenu } from '../tables/table-to-sort.ts';
 import { sortSheetByColumn, rangeSortWideningChoice, sortRange } from '../tables/sort.ts';
 import type { CellsToSortAsked } from '../tables/sort.ts';
@@ -35,21 +35,8 @@ import {
   refreshLastDoneCounts,
 } from '../selection/several-ranges.ts';
 import { clearCellsOrDropdown } from '../selection/cells-seen.ts';
-import {
-  finishDuplicateSheet,
-  leaveRenamingOrEntry,
-  showSheet,
-  addSheetAfter,
-  duplicateSheet,
-  deleteSheet,
-  hideSheet,
-  unhideSheet,
-  startRenamingSheet,
-  finishRenamingSheet,
-  markUndoOfferSaved,
-  markLastDoneSaved,
-} from './sheet-tabs.ts';
-import { finishPasteOfChart, copyOrCutSelection, pasteIntoSelection, pasteChart, areaOfPastedTexts } from './copy-paste.ts';
+import { finishDuplicateSheet, showSheet, addSheetAfter, duplicateSheet, deleteSheet, hideSheet, unhideSheet, startRenamingSheet, finishRenamingSheet, markUndoOfferSaved, markLastDoneSaved } from './sheet-tabs.ts';
+import { finishPasteOfChart, copyOrCutSelection, pasteChart, areaOfPastedTexts, pasteIntoRanges } from './copy-paste.ts';
 import {
   doesCommentModePick,
   canCommentModePickNow,
@@ -61,8 +48,8 @@ import {
   withCommentsTold,
   goToComment,
 } from '../comments/comment-state.ts';
-import { stepInSheetPointedIn, switchSheetWhileEditing } from '../formulas/sheet-pointed-in.ts';
-import { eventEffectOnDrag } from './drag-events.ts';
+import { stepInSheetPointedIn, switchSheetWhileEditing, showSheetPointedIn } from '../formulas/sheet-pointed-in.ts';
+import { turnRuleOfEvent } from './drag-events.ts';
 import { stopMovingColumnsOfTable, dropMovedColumnsOfTable } from '../selection/move-table-columns.ts';
 import { cancelMovingCells, noteTableLeftItsPlace, dropMovedCells } from '../selection/move-cells.ts';
 import {
@@ -75,17 +62,7 @@ import {
   setColumnWidthsEdit,
 } from '../grid/resize-lines.ts';
 import { doesEventCloseTableHandleMenu, markDriftFromTableHandle, tableHandleClicked, openTableHandleMenu } from '../tables/table-handle-menu.ts';
-import {
-  moveMarkedLink,
-  withoutMarkedLink,
-  withoutLinkPointedAt,
-  cellKeyText,
-  explainCellUnderPointer,
-  leaveLinkCard,
-  askLinkCard,
-  cellExplained,
-  putAwayErrorCard,
-} from './explained-under-cell.ts';
+import { moveMarkedLink, withoutMarkedLink, withoutLinkPointedAt, cellKeyText, explainCellUnderPointer, leaveLinkCard, askLinkCard, cellExplained, putAwayErrorCard, chipIdsOfCell, removeChipGoneTo } from './explained-under-cell.ts';
 import {
   fixKeyAction,
   actOnFixKey,
@@ -114,7 +91,7 @@ import {
 } from '../chips/checkbox-presses.ts';
 import { withCalendarShut, openCalendarOnLateTap, pickDayInCalendar, pickTimeInCalendar, withCalendarOpen } from '../chips/calendar.ts';
 import { pressOnGrid, pointerPressedOnGrid, pointerDraggedOnGrid, cellOfDoublePress } from '../selection/pointer.ts';
-import { startFillDragByFinger, endFillDrag, isPointOnFillHandle, fillDownToTableEnd } from '../selection/fill-handle.ts';
+import { startFillDragByFinger, isPointOnFillHandle, finishFillDrag, fillDownToData } from '../selection/fill-handle.ts';
 import {
   openListOnPress,
   openEntryOnPress,
@@ -122,53 +99,16 @@ import {
   openListOfPressedActiveCell,
   openEntryOfPressedActiveCell,
 } from '../chips/list-on-press.ts';
-import {
-  closePeopleListOnCellClick,
-  isPeopleCell,
-  refreshPeopleList,
-  peopleChipsOfListCell,
-  notePeopleListScroll,
-  caretInEntryOutsideChips,
-  isAskAgentRowBusy,
-  takePeopleListRow,
-  openPeopleListToAskPerson,
-  removePersonFromCell,
-  withProfilesLearned,
-  withPeopleFound,
-  pasteIntoPeopleCell,
-  keepPeopleListOpen,
-} from '../chips/people-list.ts';
+import { closePeopleListOnCellClick, isPeopleCell, refreshPeopleList, peopleChipsOfListCell, notePeopleListScroll, caretInEntryOutsideChips, isAskAgentRowBusy, takePeopleListRow, openPeopleListToAskPerson, withProfilesLearned, withPeopleFound, pasteIntoPeopleCell, keepPeopleListOpen, withPeopleUnderBareSign } from '../chips/people-list.ts';
 import { toggleDropdownListOnClick, refreshDropdownEditor } from '../chips/dropdown-sync.ts';
 import { finishFreezeDrag, startFreezeDrag, applyFreezeChoice } from '../grid/freeze.ts';
 import { dropPlacedView, reducePlacedViewAct, isPointOnSelectedPlacement, scrollBackIfNewChartGone } from '../charts/placed-views.ts';
 import { reduceEditOfChartAsked } from '../charts/chart-edits.ts';
 import { chartBeingMadeTold } from '../charts/chart-being-made-state.ts';
-import { isSumWithFormulaCell, figuresOfSelection, insertFigureFormula } from '../selection/figures.ts';
-import {
-  pickDropdownRow,
-  closeDropdownList,
-  closeSidePane,
-  toggleDropdownPane,
-  toggleOptionColorCard,
-  nameDropdownOptions,
-  moveDropdownOption,
-  withReadySets,
-  openDropdownListOrEditor,
-  editDropdownOfEntryCell,
-} from '../chips/dropdowns.ts';
+import { insertFigureFormula } from '../selection/figures.ts';
+import { pickDropdownRow, closeDropdownList, closeSidePane, toggleDropdownPane, toggleOptionColorCard, nameDropdownOptions, moveDropdownOption, withReadySets, openDropdownListOrEditor, editDropdownOfEntryCell, doesDropdownAllowSeveral, openDropdownList } from '../chips/dropdowns.ts';
 import { reduceDropdownEditor } from '../chips/dropdown-editor.ts';
-import {
-  commitEntryKeepingAgentsFormula,
-  commitEntryInPlaceIfEditing,
-  withTextOfOthersFlag,
-  leaveEntryEditing,
-  saveEntryLeavingItOpen,
-  commitEntryAndMove,
-  toggleEntryCheckboxAndSave,
-  commitProposedFix,
-  stopAskingForFix,
-  endEntryOnPointerPress,
-} from '../editor/commit-entry.ts';
+import { commitEntryKeepingAgentsFormula, commitEntryInPlaceIfEditing, withTextOfOthersFlag, leaveEntryEditing, saveEntryLeavingItOpen, commitEntryAndMove, toggleEntryCheckboxAndSave, commitProposedFix, stopAskingForFix, endEntryOnPointerPress, leaveEntryAfterCommit } from '../editor/commit-entry.ts';
 import { versionHistoryOfPane, isSidePaneShownAsPane, noticeGivesWay, canOfferAgentForRules } from './queries.ts';
 import {
   toggleVersionHistory,
@@ -184,7 +124,7 @@ import {
 } from '../history/version-history.ts';
 import type { NameOfVersionSet } from '../history/version-history.ts';
 import { openConditionalFormatsAs, openConditionalFormatsPane, clearChosenTestBeingAdded } from '../format/conditional/pane-state.ts';
-import { askRulesFromMenuWords, showRulesInMenu, closeRulesMenu, takeAgentAnswerAboutRules } from '../format/conditional/agent-rules.ts';
+import { showRulesInMenu, takeAgentAnswerAboutRules } from '../format/conditional/agent-rules.ts';
 import { actInConditionalFormats, withRulesOnTheirWaySettled } from '../format/conditional/pane-reducer.ts';
 import { openSortPane, actInSortPane, sortChosenCells, sortOfSidePane, withSortPaneSortsFor } from '../tables/sort-pane.ts';
 import type { SortPaneActSent } from '../tables/sort-pane.ts';
@@ -200,21 +140,12 @@ import {
   keepKeyedSelectionShown,
 } from '../selection/keep-in-view.ts';
 import { viewWithDensity, layoutOfView, clampScrollOfView, findSheetById, keepResizedLineInSight } from '../grid/layout.ts';
-import { openFind, changeFindText, stepFindHit, refreshFindHits, closeFind, isModalOpen, showFindReplace, changeFindOptions } from '../ui/find.ts';
+import { openFind, changeFindText, stepFindHit, refreshFindHits, closeFind, isModalOpen, showFindReplace, changeFindOptions, liftFindBar, findOnOtherSheets, findInAllSheets, withFindCardShown } from '../ui/find.ts';
 import { replaceFound, dropReplacementsNotShown, countLeftAfterReplaceAll } from '../ui/find-replace.ts';
 import { fitColumnToTextOnDoublePress, fitSelectedColumnsToText } from '../grid/fit-to-text.ts';
-import {
-  anchorCellOf,
-  moveActiveCellTo,
-  isSameCell,
-  scrollToShowActiveCell,
-  withRoomUnderNoticesAtFoot,
-  activeAnchorCell,
-  selectionAtCell,
-  scrollToShowSelection,
-} from '../selection/model.ts';
+import { anchorCellOf, moveActiveCellTo, isSameCell, scrollToShowActiveCell, withRoomUnderNoticesAtFoot, activeAnchorCell, selectionAtCell, scrollToShowSelection, isSearchingSeveralOptions } from '../selection/model.ts';
 import { textToEditAt, startEntryEditing, letArrowsActOnCells, stopArrowsActingOnCells, doesEntryTakeLineBreaks } from '../editor/start-entry.ts';
-import { clampScrollWithFloats, NO_BOXES_AT_FOOT, scrollDeltasToLineStarts } from '../grid/geometry.ts';
+import { clampScrollWithFloats, scrollDeltasToLineStarts } from '../grid/geometry.ts';
 import { followCaretAtEnd, keepCaretAtEndInView, addLinesAtEnd } from '../grid/lines-at-end.ts';
 import {
   isEditingSameText,
@@ -222,7 +153,7 @@ import {
   isPointingPossible,
 } from '../formulas/reference-pointing.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
-import { closeImportOfAFile, confirmImport, discardImport, escapeImport, keepImport, narrowImportedArea } from '../import/bring-in.ts';
+import { closeImportOfAFile, discardImport, escapeImport, keepImport, takeImportPlanHeard } from '../import/bring-in.ts';
 import { withXlsxFileToldLater, withXlsxFileSaved } from '../export/xlsx-saved-notice.ts';
 import {
   readListSignsTyped,
@@ -235,21 +166,10 @@ import {
 import { refreshWordsOffered, showWordsOffered, hideWordsOffered, withoutWordsOffered } from '../editor/words-offered.ts';
 import { restoreWhatCaretLeft, restoreEntryOfPageBefore, keepEntryLeftByCaret, leaveSheetNameEntry } from './focus-return.ts';
 import { isFormulaUnfinishedInEntry, isBareEqualsSign } from '../editor/formula-closing.ts';
-import {
-  isFormulaAskedOrProposed,
-  chooseOfferRow,
-  waveFormulaOfferOff,
-  goBackToWords,
-  setOfferDrawn,
-  endProposalArrival,
-  waitForFormula,
-  pickProposedFix,
-  stopAskingForFormula,
-  takeAgentAvailability,
-} from '../formulas/from-words/actions.ts';
+import { isFormulaAskedOrProposed, chooseOfferRow, waveFormulaOfferOff, goBackToWords, setOfferDrawn, endProposalArrival, pickProposedFix, stopAskingForFormula, takeAgentAvailability } from '../formulas/from-words/actions.ts';
 import { dropFormulaOfAgentDiscarded, carryFormulaOfAgentDiscarded } from '../agent/discarded-formula-note.ts';
 import { isEntryExpanded, collapseEntry, expandEntry } from '../editor/expanded-entry.ts';
-import { putAwayErrorsOffer, isErrorsOfferBlocked, errorsOfferShown } from '../formulas/fix/errors-offer.ts';
+import { putAwayErrorsOffer, isErrorsOfferBlocked, errorsOfferShown } from '../formulas/fix/errors-offer.tsx';
 import {
   selectErrorsAtOpening,
   hideExplanationUnderPointer,
@@ -268,24 +188,14 @@ import {
   dropUndoOfTurnWaitedOut,
   keepUntrackedEditPlaces,
 } from '../agent/turn-of-agent.ts';
-import { pickColumnToSortBy } from '../ui/sort-menu.ts';
 import {
   setRowsHiddenByOwnFilters,
   keepSelectionOnShownRows,
   rowsHiddenByOwnFiltersAfterChange,
   unhideFilteredRowsOfSelection,
 } from '../tables/filtered-rows.ts';
-import {
-  declareCellTableOfNewFilter,
-  toggleOwnFilterOnSelection,
-  filterByCellValue,
-  dropUnusedOwnFilter,
-  removeOwnFilterLine,
-  bringBackOwnFilters,
-  ownFiltersOfExistingSheets,
-  clearFilterKeepingOwnSort,
-} from '../tables/own-filter-actions.ts';
-import { clearOwnSortByKey, refreshStaleOwnFilters, lookAgainAtOwnFilters, ownRowOrdersNotGivenUp, ownFilterByKey } from '../tables/own-filters.ts';
+import { declareCellTableOfNewFilter, toggleOwnFilterOnSelection, filterByCellValue, bringBackOwnFilters, ownFiltersOfExistingSheets, clearFilterKeepingOwnSort, removeOwnFilterLineLike, clearUnusedOwnFilter, lookAgainAtFiltersOfSheet } from '../tables/own-filter-actions.ts';
+import { clearOwnSortByKey, refreshStaleOwnFilters, lookAgainAtOwnFilters, ownRowOrdersNotGivenUp, ownFilterByKey, sortOwnFilterBy } from '../tables/own-filters.ts';
 import { makeOwnSortForEveryone, openOwnFilterList, reduceOwnFilterList, sortFromOwnFilterList } from '../tables/own-filter-list.ts';
 import {
   selectAfterEdit,
@@ -314,7 +224,6 @@ import {
   takeNumberFormatAnswer,
   afterFormatApplied,
 } from '../format/custom-number-format.ts';
-import { isHoldReleased, answerHoldOf, holdOneMoreAct, markHoldSeen } from '../format/answer-holds.ts';
 import { openWorkbookSettingPick, pickWorkbookSetting, commitWorkbookSettingPick } from '../ui/locale-time-zone-pick.ts';
 import type { WorkbookSettingAsked } from '../ui/locale-time-zone-pick.ts';
 import { openListOfKeys } from '../keys/shortcut-list.ts';
@@ -327,17 +236,7 @@ import {
   cellHistoryAuthorsArrived,
 } from '../history/cell-history.ts';
 import { receiveImportAnswer } from '../import/import-flow.ts';
-import {
-  receivePartialImportAnswer,
-  answerImportQuestion,
-  chooseImportDestination,
-  changeImportByHand,
-  loadImportColumnKinds,
-  sendImportWish,
-  askImportPlanAgain,
-  stopAwaitingImportPlan,
-  refreshImportOnWorkbookChange,
-} from '../import/import-review.ts';
+import { receivePartialImportAnswer, answerImportQuestion, changeImportByHand, loadImportColumnKinds, sendImportWish, askImportPlanAgain, stopAwaitingImportPlan, refreshImportNewSheet } from '../import/import-review.ts';
 import { awaitFileToImport, carryFileAwaited } from '../import/file-awaited.ts';
 import { openListCardAtRow, takeListCardRow, shutListCard } from './list-cards.ts';
 import { moveInTimeList } from '../editor/time-list.ts';
@@ -351,11 +250,10 @@ import {
 } from '../links/links-in-entry.ts';
 import type { LinkOverWords } from '../links/links-in-entry.ts';
 import { isEntryWorkPending } from '../editor/unanswered-entries.ts';
-import { takeWorkedOutFormula } from '../formulas/from-words/offer.ts';
 import { takeAgentsFormulaAnswer } from '../formulas/from-words/ask-agent.ts';
 import { setFormatAsTable } from '../tables/format-as-table.ts';
 import { withSelectionsOfOthers } from '../presence/selections.ts';
-import { importReadFile } from '../import/text-file.ts';
+import { importReadFile, leaveEntryFirst } from '../import/text-file.ts';
 import { moveSheetToPlace, lastDoneOfSheetMove } from './sheet-move.ts';
 import { copyLinkToSheet, noticeLinkNotCopied } from '../links/sheet-links.ts';
 import { settlePasteThatWaits, holdPasteThatWaits } from '../clipboard/paste-that-waits.ts';
@@ -363,34 +261,19 @@ import { ownCellLostNotice, ownSortOfSortStep, whomSortOfStepIsFor } from './own
 import { askForPivotTable, actInPivotTablePane, settlePivotTablePane } from '../tables/pivot-tables.ts';
 import type { PivotTablePaneActedIn } from '../tables/pivot-tables.ts';
 import { updatePivotTable } from './pivot-tables-out-of-date.ts';
-import { pickNamedView, changeNamedView } from '../tables/named-view-actions.ts';
+import { pickNamedView, changeNamedView, applyNamedViewOfTable, namedViewsInHandKept } from '../tables/named-view-actions.ts';
 import type { NamedViewChange } from '../tables/named-view-actions.ts';
 import type { NamedViewInHand } from '../tables/named-view-model.ts';
-import {
-  writeFromInteractivePress,
-  editInteractiveOfSheet,
-  undoInInteractive,
-  saveDefaultsOfInteractive,
-  announceCellBehindInteractive,
-} from './places.ts';
+import { writeFromInteractivePress, undoInInteractive, saveDefaultsOfInteractive, announceCellBehindInteractive, resetChangeInInteractive } from './places.ts';
 import type { PlaceInInteractive, ReversalInInteractive, SittingTiming } from './places.ts';
-import { showNamedRangesPane, actOnNamedRanges } from './named-ranges.ts';
+import { showNamedRangesPane, actOnNamedRanges, saveSelectionAsNamedRange } from './named-ranges.ts';
 import type { ActionOnNamedRanges } from './named-ranges.ts';
 import { defaultAndLimitsFormOf, defaultAndLimitsOfMenu, saveDefaultAndLimits, saveHeldValuesAsDefaults, resetSelectionToDefaults } from './defaults-and-limits.ts';
 import { showChangedCellsPane, actOnChangedCells } from './changed-cells.ts';
 import type { ActionOnChangedCells } from './changed-cells.ts';
 import { protectionOfSelection, protectionOfWholeSheet, protectionOfMenu, actOnProtection, isProtectionRefusal } from './protection.ts';
-import {
-  refreshConnectedTableAsked,
-  connectedTableCallConfirmed,
-  connectedTableRefreshAnswered,
-  withoutTableRefusal,
-  withSourceOfTableToggled,
-  editPendingFormulaColumn,
-  applyRecordColumnAction,
-  refuseConnectedTableEdit,
-} from '../tables/connected-table-refresh.ts';
-import type { TableRefreshAnswered } from '../tables/connected-table-refresh.ts';
+import { connectedTableCallConfirmed, withSourceOfTableToggled, editPendingFormulaColumn, applyRecordColumnAction, refuseConnectedTableEdit, loadTablesOfSheet, withRefreshAskedForSheet, refreshTableAskedByAgent, takeTableRefreshAnswer, continueLoadOfTables, clearRefusedRefreshNear } from '../tables/connected-table-refresh.ts';
+import type { RefreshAskedByAgent, TableRefreshAnswered } from '../tables/connected-table-refresh.ts';
 import { stoodOnBoxOfWaiting, bringBackActiveCellForReader } from './formats-to-come.ts';
 import { selectWholeLines } from '../selection/keyboard.ts';
 import type { MenuToOpen } from '../ui/menu.ts';
@@ -402,10 +285,10 @@ import type { CellWrittenFromAnInteractive } from '@openartifactsai/sheets-core'
 import type { OwnViewShownAsApplied } from '../tables/filter-messages.ts';
 import type { PlaceOfLink } from '../shell/sheet-links.ts';
 import type { ColumnWentTo } from '../selection/move-table-columns.ts';
-import { NO_NOTES_OF_STEPS, selectionOfStepReversed } from './notes-of-steps.ts';
+import { selectionOfStepReversed, notesOfStepsUnderOthers } from './notes-of-steps.ts';
 import { nextSavingProgress, savingProgressAfterWait } from './saving-progress.ts';
 import { refreshEntryErrorOnRead } from './reasons-for-errors.ts';
-import { wholeSheetsAsChanges, nextIsFirstBuild } from '../agent/follow-agent.ts';
+import { wholeSheetsAsChanges, nextIsFirstBuild, followAgentToSheet } from '../agent/follow-agent.ts';
 import { calculatingShownAfterWait } from './calculating-shown.ts';
 import { longCalculationAfterWait } from './long-calculation.ts';
 import { nextContextBarMenu } from './context-bar.ts';
@@ -414,7 +297,7 @@ import { openLinkFormFromCellCard, openLinkFormAtActiveCell, shutLinkForm, submi
 import { askAgentToFixFormula, cellOfFixNotice, withFixNoticeDown } from '../formulas/fix/ask.ts';
 import { stepBackIntoCells } from './escape.ts';
 import { answerFirstEntry } from '../editor/entries-answered-later.ts';
-import { hasPastedLinks } from '../clipboard/other-programs.ts';
+import { hasPastedLinks, MOST_PASTED_CELLS } from '../clipboard/other-programs.ts';
 import type { CellsOfAnotherProgram } from '../clipboard/other-programs.ts';
 import { refusalMessageKey, editRefusalReason } from '../model/refusals.ts';
 import { editAnsweredFor } from '../engine/cause-of-error-cache.ts';
@@ -444,6 +327,7 @@ import type {
 } from '@openartifactsai/sheets-core';
 import type { StockKind } from '@openartifactsai/sheets-core/stock-charts';
 import type { CellId, PlacementOnGrid, WorkbookReads } from '../model/workbook.ts';
+import type { OwnFilter } from '../tables/own-filters.ts';
 import type { CellArea, CellPosition, CellSelection, SelectionPositions, SelectionToRead } from '../selection/model.ts';
 import type { CellFoundBy, GridPoint, GridScroll, LinesAxisName } from '../grid/geometry.ts';
 import type { FormatToCome } from './formats-to-come.ts';
@@ -468,6 +352,7 @@ import type {
   FormattedDone,
   LastDone,
   LinesDone,
+  LinesOutOfSight,
   NewsOfLoss,
   Notice,
   OwnFilterConditionHeld,
@@ -500,7 +385,7 @@ import type { NumberFormatReply } from '../format/custom-number-format.ts';
 import type { AgentReplyAboutRules } from '../format/conditional/agent-rules.ts';
 import type { FormatCommand } from '../format/format-commands.ts';
 import type { BorderChoice, BorderLine } from '../format/borders.ts';
-import type { FORMULA_OFFER_ROW_IDS } from '../formulas/from-words/offer-list.tsx';
+import type { FORMULA_OFFER_ROW_IDS } from '../formulas/function-list.tsx';
 import type { StepInLooksHistory } from '../editor/text-looks.ts';
 import type { PageEffect, PageTransition, QueueEditEffect, StaysAt, UndoOrRedoEffect } from './transitions.ts';
 import type { ClearHow } from '../selection/cells-seen.ts';
@@ -597,7 +482,7 @@ export type DoneGivenWhole =
   | 'columnsFrozen'
   | 'gridlinesHidden'
   | 'gridlinesShown'
-  | 'interactiveReset'
+  | 'changeInInteractiveReset'
   | 'interactiveDefaultsSaved'
   | 'pivotTableAdded'
   | 'pivotTableUpdated'
@@ -608,6 +493,7 @@ export type DoneGivenWhole =
   | 'grouped'
   | 'ungrouped'
   | 'hidden'
+  | 'hiddenApart'
   | 'collapsed'
   | 'expanded'
   | 'groupsCollapsed'
@@ -618,6 +504,8 @@ export type DoneGivenWhole =
   | 'dropdownOptionMoved'
   | 'dropdownOptionRemoved'
   | 'dropdownOptionsAdded'
+  | 'optionAddedToCell'
+  | 'optionRemovedFromCell'
   | 'dropdownStartedFrom'
   | 'headerRowSet'
   | 'offeredWordsEntered'
@@ -722,12 +610,14 @@ export interface IfQueued {
   isPlaceOnlyShown?: boolean;
   carriesTabRunOn?: boolean;
   isMadeAroundRowsOutOfView?: true;
+  /** The paste is one of several made over every selected range. */
+  isPastedInEveryRange?: true;
   dropsWhatIsHeld?: 'always' | 'ifRefused';
   thenPeopleList?: 'staysOpen';
   thenInDropdownEditor?: 'opens' | 'goesOn' | 'entered' | 'startsOption';
   thenGoesOnTo?: CellId;
   thenCalendar?: 'opens';
-  thenDropdownList?: 'opens';
+  thenDropdownList?: 'opens' | 'staysOpen';
   thenListOfPressedCell?: 'opens';
   thenEditorOfTopRule?: { cellsPickedByPage: 'movedToNumbers' | null };
   isSelectedAlone?: boolean;
@@ -736,7 +626,7 @@ export interface IfQueued {
   keepsWordsOnEntryBefore?: boolean;
   onlyCellOfPlaceChanged?: { inRowOf: CellId } | { inColumnOf: CellId };
   scrollIfRefused?: GridScroll;
-  selectionIfRefused?: Pick<PageState, 'activeCell' | 'selectionCorner' | 'rangeWalked' | 'otherRanges' | 'movedClearOfColumnsTo'>;
+  selectionIfRefused?: Pick<PageState, 'activeCell' | 'selectionCorner' | 'rangeWalked' | 'otherRanges' | 'movedClearOfColumnsTo'> & Partial<Pick<PageState, 'ownCollapsing'>>;
   isSelectionGivenUp?: true;
   undoSelects?: CellSelection;
 }
@@ -809,12 +699,17 @@ export interface GridResized {
   heightUnderWhatFloats: number;
   heightUnderCardAtFoot: number;
   noticesAtFoot?: { left: number; heightUnderTheRest: number };
-  boxesAtFootByTouch?: { left: number; right: number; heightUnder: number }[];
+  /** The width of the grid the side card covers, when it covers the cells. */
+  widthUnderSideCard?: number;
+  /** Where the side card ends, down the grid. */
+  footOfSideCard?: number;
   isComposerOpen: boolean;
   zoom: number;
   isZoomAboutPointer: boolean;
   isOnPhone: boolean;
   isNarrowByTouch: boolean;
+  areListRowsTall: boolean;
+  isWideByTouch: boolean;
   isCoveredMoreByComposer: boolean;
   isCoveredMoreByKeyboard: boolean;
   isCoveredLessByKeyboard: boolean;
@@ -828,10 +723,11 @@ export type PlacedViewAct =
   | { kind: 'takeHold'; at: GridPoint; sides: SelectionHandle | null; isByFinger: boolean }
   | { kind: 'moveByStep' | 'sizeByStep'; toward: 'up' | 'down' | 'left' | 'right' }
   | { kind: 'askForMenu'; at: GridPoint | null; canAgentChangeIt: boolean; isForNobody?: true }
-  | { kind: 'delete'; isByKey: boolean };
+  | { kind: 'delete'; isByKey: boolean }
+  | { kind: 'goToData' };
 /** An edit of the charts asked for: a chart of cells added, or a chart pointed at another node. */
 export type ChartEditAsked =
-  | { kind: 'add'; nodeId: string; name: string; cells: CellsHeldForChart; at?: CellId | null }
+  | { kind: 'add'; nodeId: string; name: string; cells: CellsHeldForChart; at?: CellId | null; onSheet?: SheetId | null }
   | { kind: 'pointAtOtherNode'; viewId: string; from: string; to: string; renaming: { from: string; to: string } | null };
 export interface PlacedViewActedOn {
   kind: 'placedViewActedOn';
@@ -856,13 +752,10 @@ export interface MenuAsked extends BegunBeforeAnswerSeen {
   isToSearch?: true;
   isForNobody?: boolean;
   isOnBoxOfEntry?: boolean;
+  /** Asked by a press in the records of a table: where the menu opens, and the cell pressed (`null` by key). */
+  inTable?: { opensAt: PagePoint; on: CellId | null };
   isByMouse?: boolean;
   madeOver?: PointerAt['madeOver'];
-}
-export interface FiguresAsked {
-  kind: 'figuresAsked';
-  at: PagePoint;
-  height: number;
 }
 export interface MenuClosed {
   kind: 'menuClosed';
@@ -897,18 +790,9 @@ export interface WaysInOutOfSightChanged {
   kind: 'waysInOutOfSightChanged';
   are: boolean;
 }
-export interface WindowCaretChanged {
-  kind: 'windowCaretChanged';
-  hasCaret: boolean;
-}
 export interface ConditionalFormatsAsked {
   kind: 'conditionalFormatsAsked';
   by: string;
-}
-export interface RuleAskedInMenu {
-  kind: 'ruleAskedInMenu';
-  words: string;
-  menuAt: PagePoint | null;
 }
 export interface RulesSuggestedInMenu {
   kind: 'rulesSuggestedInMenu';
@@ -939,6 +823,11 @@ export interface NamedRangesAsked {
   isToAdd: boolean;
   chosenIn?: ChosenIn;
 }
+/** The selection saved as a named range of this name. */
+export interface SelectionNamed {
+  kind: 'selectionNamed';
+  name: string;
+}
 export interface NamedRangesPaneActedIn {
   kind: 'namedRangesPaneActedIn';
   act: ActionOnNamedRanges;
@@ -955,6 +844,10 @@ export interface DefaultAndLimitsChosenEvent {
 export interface ChangedCellsPaneActedIn {
   kind: 'changedCellsPaneActedIn';
   act: ActionOnChangedCells;
+}
+/** A refresh of a connected table the agent asked for, once the workbook holds the revision. */
+export interface RefreshAskedByAgentEvent extends RefreshAskedByAgent {
+  kind: 'refreshAskedByAgent';
 }
 export interface CallToConfirmAnswered {
   kind: 'callToConfirmAnswered';
@@ -1011,8 +904,10 @@ export interface InteractiveShowedCell {
   kind: 'interactiveShowedCell';
   place: PlaceInInteractive;
 }
-export interface InteractiveResetChosen extends SittingTiming {
-  kind: 'interactiveResetChosen';
+export interface ChangeInInteractiveResetChosen extends SittingTiming {
+  kind: 'changeInInteractiveResetChosen';
+  /** The key of the change, as the bar of changes lists it. */
+  keyOfChange: string;
 }
 export interface ReversalInInteractiveAsked {
   kind: 'reversalInInteractiveAsked';
@@ -1025,7 +920,8 @@ export interface PivotTableUpdateAsked {
 export interface PickOfNamedView {
   kind: 'namedViewPicked';
   tableKey: string;
-  namedViewId: string;
+  /** `null`: back to the view the table opens with. */
+  namedViewId: string | null;
 }
 export interface NamedViewsChanged {
   kind: 'namedViewsChanged';
@@ -1146,6 +1042,12 @@ export interface FindTextChanged {
   text: string;
   goesToCellFound: boolean;
 }
+/** The find bar lifted clear of what floats at the page's foot, and the size it has. */
+export interface FindBarLifted {
+  kind: 'findBarLifted';
+  by: number;
+  sizeOfBar?: { width: number; height: number } | null;
+}
 export interface FindStepped {
   kind: 'findStepped';
   by: number;
@@ -1213,6 +1115,8 @@ export interface FocusLost {
   kind: 'focusLost';
   mayComeBack: boolean;
   isOfWindow?: boolean;
+  /** Where the caret stood in the entry as the focus went. */
+  caretInEntry?: CaretInEntry;
 }
 export interface EntryLeft {
   kind: 'entryLeft';
@@ -1298,11 +1202,18 @@ export interface OwnFilterByCellChosen {
 export interface OwnFilterLineRemoved {
   kind: 'ownFilterLineRemoved';
   tableKey: string;
-  lineIndex: number;
+  /** The line asked to go, found again by what it asks. */
+  asks: NonNullable<OwnFilter['filter']>['allOf'][number];
 }
 export interface OwnSortRemoved {
   kind: 'ownSortRemoved';
   tableKey: string;
+}
+/** The person's own sort of a table set to these keys; none takes the sort away. */
+export interface OwnSortSet {
+  kind: 'ownSortSet';
+  tableKey: string;
+  by: SortKeyOfColumn[];
 }
 export interface OwnSortMadeForEveryone {
   kind: 'ownSortMadeForEveryone';
@@ -1326,6 +1237,8 @@ export interface OwnFiltersRefreshed {
 export interface OwnFiltersLookedAtAgain {
   kind: 'ownFiltersLookedAtAgain';
   sheetId: SheetId;
+  /** Looked at again after a step of the page's own (an undo or redo of an own filter or sort). */
+  isAfterOwnStep?: boolean;
 }
 export interface OwnFilterListAsked {
   kind: 'ownFilterListAsked';
@@ -1393,7 +1306,7 @@ export interface SortKeyOfColumn {
 export interface KeptOwnFilter {
   cellTableId: string | null;
   cellTable: EngineCellTable;
-  liveCellTable: EngineCellTable;
+  liveCellTable: EngineCellTable | null;
   table: FilterTableInIds;
   columns: ColumnOfATable[];
   filter: Filter | null;
@@ -1443,14 +1356,6 @@ export interface CustomNumberFormatEntered extends BegunBeforeAnswerSeen {
 export interface AgentAskedForNumberFormat extends BegunBeforeAnswerSeen {
   kind: 'agentAskedForNumberFormat';
 }
-export interface AgentsAnswerSeen extends AnswerSeen {
-  kind: 'agentsAnswerSeen';
-  at: HoldOfAgentsAnswer;
-}
-export interface ActHeldAtAgentsAnswer extends BegunBeforeAnswerSeen {
-  kind: 'actHeldAtAgentsAnswer';
-  at: HoldOfAgentsAnswer;
-}
 export interface AgentRepliedWithANumberFormat extends AnswerToAsk {
   kind: 'agentRepliedWithANumberFormat';
   reply: NumberFormatReply;
@@ -1499,10 +1404,6 @@ export type ImportChangeByHand =
   | { kind: 'headings'; line: number | null }
   | { kind: 'line'; line: number; isLeftOut: boolean }
   | { kind: 'column'; columnIndex: number; name?: string; reading?: ImportReading; isLeftOut?: boolean };
-export interface ImportDestinationChosen {
-  kind: 'importDestinationChosen';
-  picked: ImportDestinationPick;
-}
 export interface ImportChangedByHand {
   kind: 'importChangedByHand';
   change: ImportChangeByHand;
@@ -1531,9 +1432,10 @@ export interface PeopleListRowChosen {
   kind: 'peopleListRowChosen';
   row: string;
 }
-export interface PersonRemovedFromField {
-  kind: 'personRemovedFromField';
-  userId: string;
+export interface ChipRemovedFromField {
+  kind: 'chipRemovedFromField';
+  /** The chip's id: a person's user id, or an option of a dropdown that takes several. */
+  id: string;
 }
 export interface CardAskedByRestingPointer {
   kind: 'cardAskedByRestingPointer';
@@ -1591,10 +1493,6 @@ export interface FormulaOfferRowChosen {
   kind: 'formulaOfferRowChosen';
   row: keyof typeof FORMULA_OFFER_ROW_IDS;
 }
-export interface FormulaReadToBeWorkedOut {
-  kind: 'formulaReadToBeWorkedOut';
-  formula: string;
-}
 export interface FormulaOfferDrawn {
   kind: 'formulaOfferDrawn';
   isDrawn: boolean;
@@ -1620,6 +1518,11 @@ export interface AgentRepliedWithAFix extends AnswerToAsk {
 export interface PeopleFound {
   kind: 'peopleFound';
   searchedFor: string;
+  people: ProfileOfPerson[];
+}
+/** People looked up before a bare @ is typed, to offer at once. */
+export interface PeopleFoundAhead {
+  kind: 'peopleFoundAhead';
   people: ProfileOfPerson[];
 }
 export interface OffersUnderAtRead {
@@ -1651,6 +1554,8 @@ export interface SheetChosen {
   sheetId: SheetId;
   canPoint?: boolean;
   isPickedInList?: true;
+  /** Chosen by following a link to a place in the workbook. */
+  isByLink?: boolean;
   caretInEntry?: CaretInEntry;
 }
 export interface CellsGoneTo {
@@ -1658,6 +1563,8 @@ export interface CellsGoneTo {
   /** The sheet of the cells, when it is not the one in view. */
   sheetId?: SheetId;
   area: CellArea;
+  /** Gone to by a press on a cell under the pointer. */
+  isUnderPointer?: boolean;
 }
 export interface SheetAddChosen {
   kind: 'sheetAddChosen';
@@ -1689,6 +1596,11 @@ export interface ChartNodesCopied {
 export interface ChartNodesLongInBeingCopied {
   kind: 'chartNodesLongInBeingCopied';
   copiedFor: ChartNodesCopiedFor['kind'];
+}
+/** A CSV file saved, holding rows or columns out of sight on the page. */
+export interface CsvFileSaved {
+  kind: 'csvFileSaved';
+  holds: LinesOutOfSight;
 }
 export interface XlsxFileSaved extends SavedXlsxFile {
   kind: 'xlsxFileSaved';
@@ -1743,6 +1655,12 @@ export interface PasteChosen {
   /** Set when the cells copied had formulas that the copy carries only as their results. */
   areFormulasLeftOut?: true;
   ofAnotherProgram: CellsOfAnotherProgram | null;
+  /** What another program put on the clipboard is too large to be read with its formatting: only its values are pasted. */
+  isTooLargeForItsFormatting?: true;
+  /** What was put on the clipboard brings an image, which the page does not paste. */
+  bringsImage?: true;
+  /** Pasted across the rows the page's own filters keep out of view. */
+  passesRowsOutOfView?: boolean;
   valuesOfCopiedCells: { copiedCellsAsAnswered: string | null; values: ValuesOfACopy } | null;
   localeOfTexts: string | null;
   text: string;
@@ -1777,6 +1695,8 @@ export interface TextMeasuredAnew {
 }
 export interface EditsDropped {
   kind: 'editsDropped';
+  /** The edits dropped were of the page before this one: undo has nothing of them. */
+  ofPageBefore?: boolean;
   isPartKept?: boolean;
   why?: NonNullable<WhyRefused>;
   where?: WhereEditsWereDropped;
@@ -1852,6 +1772,23 @@ export interface FollowAsked {
   kind: 'followAsked';
   tabKey: string | null;
   userId: string | null;
+}
+/** Sheets the agent changed, to mark until they are seen. */
+export interface SheetsChangedByAgent {
+  kind: 'sheetsChangedByAgent';
+  sheetIds: SheetId[];
+  isPageHidden: boolean;
+}
+/** A sheet marked as changed has been seen. */
+export interface ChangedSheetSeen {
+  kind: 'changedSheetSeen';
+  sheetId: SheetId;
+}
+/** The agent added a connected table on a sheet, for a page that follows it to go there. */
+export interface ConnectedTableAddedByAgent extends PersonAtWork {
+  kind: 'connectedTableAddedByAgent';
+  sheetId: SheetId;
+  isOnPhone: boolean;
 }
 export interface ViewShownByAgentChanged extends PersonAtWork {
   kind: 'viewShownByAgentChanged';
@@ -1996,8 +1933,12 @@ export interface UndoOrRedoAnswered extends Omit<UndoOrRedoEffect, 'kind'> {
   outcome: UndoOrRedoOutcome;
 }
 
-/** Every event the page's reducers hear, told by the page, the controller or the workbook. */
-export type PageEvent =
+/** What an event leaves before it acts: the open entry (and the sheet its formula points into), or the name being typed on a sheet's tab. */
+export type WhatIsLeftFirst = 'entry' | 'entryAndSheetPointedIn' | 'sheetName';
+/** Every event the page's reducers hear, told by the page, the controller or the workbook; `onceLeft` marks one acting again once what it left first is left. */
+export type PageEvent = PageEventOfAKind & { onceLeft?: WhatIsLeftFirst };
+/** The events by kind. */
+type PageEventOfAKind =
   | KeyPressed
   | PointerPressed
   | PointerPressedTwice
@@ -2011,9 +1952,7 @@ export type PageEvent =
   | EditOfChartAsked
   | ChartBeingMadeTold
   | MenuAsked
-  | FiguresAsked
   | { kind: 'figuresOfSelectionDue' }
-  | { kind: 'costsInMenuAsked' }
   | { kind: 'tableToSortAsked' }
   | MenuClosed
   | CalendarClosed
@@ -2026,12 +1965,9 @@ export type PageEvent =
   | { kind: 'waysInWaitedFor' }
   | { kind: 'waysInSentAway' }
   | WaysInOutOfSightChanged
-  | WindowCaretChanged
   | { kind: 'sidePaneToggled' }
   | ConditionalFormatsAsked
-  | RuleAskedInMenu
   | RulesSuggestedInMenu
-  | { kind: 'ruleInMenuLetGo' }
   | ConditionalFormatsActedIn
   | SortPaneAsked
   | { kind: 'whomSortsAreForAsked' }
@@ -2055,6 +1991,9 @@ export type PageEvent =
   | FindTextChanged
   | FindStepped
   | { kind: 'findLookedAgain' }
+  | FindBarLifted
+  | { kind: 'findCountedOtherSheets' }
+  | { kind: 'findWentToOtherSheets' }
   | { kind: 'findClosed' }
   | ReplaceShownChanged
   | FindOptionsChanged
@@ -2084,14 +2023,12 @@ export type PageEvent =
   | UndoOrRedoChosen
   | { kind: 'undoOfferDismissed' }
   | { kind: 'undoOfTurnTaken' }
-  | { kind: 'undoOfTurnDismissed' }
   | ColumnWidthChosen
   | RowHeightChosen
   | CellsToSortChosen
   | SheetChangeChosen
   | FreezeChosen
   | FigureChosen
-  | ColumnToSortByChosen
   | GroupMarkPressed
   | GroupLevelChosen
   | RowsPutOutOfViewByOwnFilters
@@ -2099,6 +2036,7 @@ export type PageEvent =
   | OwnFilterByCellChosen
   | OwnFilterLineRemoved
   | OwnSortRemoved
+  | OwnSortSet
   | OwnSortMadeForEveryone
   | PickOfNamedView
   | NamedViewsChanged
@@ -2122,11 +2060,12 @@ export type PageEvent =
   | { kind: 'gridlinesToggled' }
   | InteractiveWrote
   | InteractiveShowedCell
-  | InteractiveResetChosen
+  | ChangeInInteractiveResetChosen
   | ReversalInInteractiveAsked
   | { kind: 'interactiveSaveAsDefaultChosen' }
   | NamedRangesAsked
   | NamedRangesPaneActedIn
+  | SelectionNamed
   | DefaultsAsked
   | DefaultAndLimitsChosenEvent
   | ChangedCellsPaneActedIn
@@ -2134,6 +2073,8 @@ export type PageEvent =
   | CallToConfirmAnswered
   | RefreshAnswered
   | { kind: 'refusalOfRefreshSentAway' }
+  | RefreshAskedByAgentEvent
+  | { kind: 'refreshAskedByAgentIsDue' }
   | { kind: 'sourcePaneToggled' }
   | NameOfVersionSet
   | ColumnOfConnectedTablePicked
@@ -2156,8 +2097,6 @@ export type PageEvent =
   | { kind: 'customNumberFormatDropped' }
   | { kind: 'customNumberFormatEscaped' }
   | AgentAskedForNumberFormat
-  | AgentsAnswerSeen
-  | ActHeldAtAgentsAnswer
   | AgentRepliedWithANumberFormat
   | PickForWorkbookAsked
   | PickedForWorkbook
@@ -2174,7 +2113,6 @@ export type PageEvent =
   | AgentRepliedAboutImport
   | AgentWroteOnAboutImport
   | ImportQuestionAnswered
-  | ImportDestinationChosen
   | ImportChangedByHand
   | ImportKindsAskedFor
   | ImportWishSent
@@ -2185,10 +2123,9 @@ export type PageEvent =
   | { kind: 'importDropped' }
   | ImportEscaped
   | { kind: 'importKept' }
-  | { kind: 'marksOfImportOver' }
   | PeopleListRowChosen
   | { kind: 'personAsked' }
-  | PersonRemovedFromField
+  | ChipRemovedFromField
   | { kind: 'peopleListShut' }
   | CardAskedByRestingPointer
   | CardOfOptionAsked
@@ -2208,19 +2145,18 @@ export type PageEvent =
   | FunctionListRowChosen
   | { kind: 'functionListShut' }
   | FormulaOfferRowChosen
-  | FormulaReadToBeWorkedOut
   | { kind: 'formulaOfferShut' }
   | { kind: 'wordsOfFormulaAskedBack' }
   | FormulaOfferDrawn
   | { kind: 'formulaOfAgentArrived' }
   | FormulaOfAgentKept
-  | { kind: 'pressInListOfFormulaHeld' }
   | { kind: 'formulaAskStopped' }
   | AgentForFormulasChecked
   | AgentRepliedWithAFormula
   | AgentRepliedWithAFix
   | { kind: 'allFunctionsAskedFor' }
   | PeopleFound
+  | PeopleFoundAhead
   | OffersUnderAtRead
   | PeopleLookedUp
   | TablesRead
@@ -2236,6 +2172,7 @@ export type PageEvent =
   | ChartNodesCopied
   | ChartNodesLongInBeingCopied
   | XlsxFileSaved
+  | CsvFileSaved
   | { kind: 'xlsxFileDialogShut' }
   | SheetDeleteChosen
   | SheetRenameChosen
@@ -2277,6 +2214,9 @@ export type PageEvent =
   | { kind: 'viewTakenBack' }
   | FollowAsked
   | ViewShownByAgentChanged
+  | SheetsChangedByAgent
+  | ChangedSheetSeen
+  | ConnectedTableAddedByAgent
   | WorkShownLongEnough
   | { kind: 'contextBarLeftByKey' }
   | ContextBarMenuChanged
@@ -2321,6 +2261,9 @@ export interface PageContext {
   areReadsTheLatest: boolean;
   areEditsAnsweredLater: boolean;
   wasEventHeld: boolean;
+  isPolishOn: boolean;
+  /** Something the person did is still held back, waiting its turn. */
+  isActHeld: boolean;
 }
 /** What a menu holds open in place of its items. */
 interface MenuHolding {
@@ -2387,12 +2330,12 @@ export function reduceSheetChangeChosen(
     case 'expandColumns':
     case 'hideRows':
     case 'hideColumns':
-      return runOutlineCommand(state, context, change);
+      return runOutlineCommand(state, context, change, menu);
     case 'insertRowAbove':
     case 'insertRowBelow':
     case 'insertColumnLeft':
     case 'insertColumnRight':
-      return insertRowsOrColumns(state, reads, change);
+      return insertRowsOrColumns(state, reads, change, context.isPolishOn);
     case 'clearCells': {
       let clearHow: ClearHow = isWithNoKeyboard && !hasOtherRanges(state) ? 'menuWithNoKeyboard' : 'menu';
       return clearCellsOrDropdown(state, context, clearHow);
@@ -2433,17 +2376,17 @@ export function reduceChartNodesCopied(state: PageState, reads: WorkbookReads, {
   }
 }
 export function reduceSheetsEvent(state: PageState, event: PageEvent, context: PageContext): PageTransition {
-  let { reads, refusalOfEveryEdit } = context;
-  let canChangeCells = refusalOfEveryEdit === null && !doesCommentModePick(state);
-  let withSortForWhomAsked = (result: PageTransition, from: 'ofPane' | 'ofMenu'): PageTransition => {
-    let sortPane = from === 'ofPane' ? sortOfSidePane(state) : null;
-    let sortsWhat: 'sheet' | 'range' = event.kind === 'sheetChangeChosen' && !event.change.startsWith('sortRange') ? 'sheet' : 'range';
-    let sortsFor = sortPane === null ? state.menu?.sortsFor?.[sortsWhat] : sortPane.sortsFor;
-    let isForEveryone = sortPane?.isAskedForEveryone === true || sortsFor === 'everyone';
-    let ownSort = isForEveryone ? null : ownSortOfSortStep(result, reads);
+  let { reads, refusalOfEveryEdit } = context,
+    canChangeCells = refusalOfEveryEdit === null && !doesCommentModePick(state),
+    withSortForWhomAsked = (result: PageTransition, from: 'ofPane' | 'ofMenu'): PageTransition => {
+    let sortPane = from === 'ofPane' ? sortOfSidePane(state) : null,
+      sortsWhat: 'sheet' | 'range' = event.kind === 'sheetChangeChosen' && !event.change.startsWith('sortRange') ? 'sheet' : 'range',
+      sortsFor = sortPane === null ? state.menu?.sortsFor?.[sortsWhat] : sortPane.sortsFor,
+      isForEveryone = sortPane?.isAskedForEveryone === !0 || sortsFor === 'everyone',
+      ownSort = isForEveryone ? null : ownSortOfSortStep(result, reads);
     if (!isForEveryone && sortsFor === 'oneself' && ownSort === null) {
-      let whomFor = whomSortOfStepIsFor(result, reads);
-      let paneOf = state.selectionSeen.shape === 'cell' ? 'range' : sortsWhat;
+      let whomFor = whomSortOfStepIsFor(result, reads),
+        paneOf = state.selectionSeen.shape === 'cell' ? 'range' : sortsWhat;
       if (whomFor !== null || result.state.menu?.holds === 'cellsToSort')
         return withNoEffects(
           sortPane === null
@@ -2460,27 +2403,24 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     return ownSort === null
       ? result
       : declareCellTableOfNewFilter(result.state, keepActiveCellClearOfStuckHeaders(result.state, ownSort, reads), reads, canChangeCells);
-  };
-  let pointingResult = stepInSheetPointedIn(state, event, context);
+  },
+    pointingResult = stepInSheetPointedIn(state, event, context);
   if (pointingResult !== null) return pointingResult;
-  let draggingKind = state.dragging?.kind ?? 'selecting';
-  let dragAnswer =
-    draggingKind !== 'selecting' && draggingKind !== 'filling' && draggingKind !== 'pointing' && draggingKind !== 'tapping'
-      ? eventEffectOnDrag(event)
-      : 'partOfIt';
-  if (dragAnswer === 'notHeard') return withNoEffects(state);
-  let stopsMoveOfColumns = event.kind === 'keyPressed' || event.kind === 'pasteChosen' || event.kind === 'cutChosen';
+  let draggingKind = state.dragging?.kind ?? 'selecting',
+    isDragOfItsOwn = draggingKind !== 'selecting' && draggingKind !== 'filling' && draggingKind !== 'pointing' && draggingKind !== 'tapping';
+  if (isDragOfItsOwn && event.kind === 'wheelTurned') return withNoEffects(state);
+  let endsDrag = isDragOfItsOwn && turnRuleOfEvent(event).turnsAway,
+    stopsMoveOfColumns = event.kind === 'keyPressed' || event.kind === 'pasteChosen' || event.kind === 'cutChosen';
   if (draggingKind === 'movingColumnsOfTable' && stopsMoveOfColumns) return withNoEffects(stopMovingColumnsOfTable(state));
-  let current =
-    dragAnswer !== 'letsGo'
-      ? state
-      : state.dragging?.kind === 'movingLines'
-        ? endLinesDrag(state)
-        : state.dragging?.kind === 'movingColumnsOfTable'
-          ? stopMovingColumnsOfTable(state)
-          : state.dragging?.kind === 'movingCells'
-            ? cancelMovingCells(state, state.dragging, reads)
-            : endDragKeepingScroll(state, reads);
+  let current = !endsDrag
+    ? state
+    : state.dragging?.kind === 'movingLines'
+      ? endLinesDrag(state)
+      : state.dragging?.kind === 'movingColumnsOfTable'
+        ? stopMovingColumnsOfTable(state)
+        : state.dragging?.kind === 'movingCells'
+          ? cancelMovingCells(state, state.dragging, reads)
+          : endDragKeepingScroll(state, reads);
   if ('chosenIn' in event && event.chosenIn === 'menu' && (current.menu === null || isMenuHoldingField(current.menu))) return withNoEffects(current);
   if (doesEventCloseTableHandleMenu(current, event))
     return withNoEffects({
@@ -2489,13 +2429,13 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     });
   switch (event.kind) {
     case 'keyPressed':
-      if (dragAnswer === 'letsGo' && event.key === 'Escape') return withNoEffects(current);
+      if (endsDrag && event.key === 'Escape') return withNoEffects(current);
       {
         let isAnyModifierHeld = event.isShiftHeld || event.isModifierHeld || event.isAltHeld;
         let linkMoved = moveMarkedLink(current, reads, event.key, isAnyModifierHeld);
         if (linkMoved !== null) return withNoEffects(linkMoved);
         let fixKey =
-          (!isAnyModifierHeld || (event.key === 'F2' && !event.isModifierHeld)) && !event.isRepeat ? fixKeyAction(current, reads, event) : null;
+          (!isAnyModifierHeld || (event.key === 'F2' && !event.isModifierHeld)) && !event.isRepeat ? fixKeyAction(current, reads, event.key) : null;
         if (fixKey !== null) {
           let fixKeyActed = actOnFixKey(current, reads, fixKey);
           if (fixKey.does !== 'keeps') return fixKeyActed;
@@ -2516,7 +2456,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           return openCommentAtSelection(current, reads, false);
       }
       return stepKeyPressed(dropPressedCheckbox(withoutMarkedLink(current)), event, context);
-    case 'pointerPressed': {
+    case 'pointerPressed':
+      {
       if (canCommentModePickNow(current)) {
         let pressToComment = {
           ...withCalendarShut(current),
@@ -2625,7 +2566,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return withNoEffects(
         noteTableLeftItsPlace(markDriftFromTableHandle(pointerDraggedOnGrid(dropCheckboxIfPointerLeft(current, reads, event), event, reads), event)),
       );
-    case 'pointerReleased': {
+    case 'pointerReleased':
+      {
       let released = {
         ...current,
         dragging: null,
@@ -2662,7 +2604,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               state: openTableHandleMenu(cellsDropped.state, tableHandleClick, context),
             };
       }
-      if (current.dragging?.kind === 'filling') return endFillDrag(current, context);
+      if (current.dragging?.kind === 'filling') return finishFillDrag(current, context);
       if (current.dragging?.kind === 'freezing') return finishFreezeDrag(current, current.dragging, context);
       if (current.dragging?.kind === 'movingPlacedView' || current.dragging?.kind === 'sizingPlacedView')
         return dropPlacedView(current, current.dragging, context);
@@ -2693,11 +2635,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         ...current,
         chartBeingMade: chartBeingMadeTold(current, context.reads, event),
       });
-    case 'menuAsked': {
+    case 'menuAsked':
+      {
       let menuOpened =
         event.at !== null && event.inContextBar !== undefined
           ? withNoEffects(openContextBarMenu(current, reads, event.at, event.inContextBar))
-          : openContextMenu(current, event.at, reads, event.isToSearch);
+          : event.inTable === undefined
+            ? openContextMenu(current, event.at, reads)
+            : openMenuAt(current, reads, event.inTable);
       if (event.isForNobody === true)
         return menuOpened.state.menu !== current.menu
           ? {
@@ -2712,22 +2657,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         ? shutCommentsOnPress(current, event.at, menuOpened, reads)
         : menuOpened;
     }
-    case 'figuresAsked': {
-      if (current.mode.kind === 'editing' || !isSumWithFormulaCell(figuresOfSelection(current, reads))) return withNoEffects(current);
-      let menuPlace = menuPlaceNear(current, event.at, event.height);
-      return withNoEffects({
-        ...current,
-        menu: {
-          ...menuPlace,
-          isAskedByKey: false,
-          holds: 'figures',
-        },
-      });
-    }
     case 'figuresOfSelectionDue':
       return withNoEffects(current);
-    case 'costsInMenuAsked':
-      return withNoEffects(withSetMeetsInMenu(current, reads));
     case 'tableToSortAsked':
       return withNoEffects(withTableToSortInMenu(current, reads));
     case 'menuClosed':
@@ -2747,7 +2678,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return pickTimeInCalendar(current, reads, event);
     case 'dropdownListRowChosen':
       return current.dropdown !== null ? pickDropdownRow(current, reads, event.key, current.activeCell, 'pointer') : withNoEffects(current);
-    case 'dropdownEditorActedIn': {
+    case 'dropdownEditorActedIn':
+      {
       let dropdownEditorActed = reduceDropdownEditor(current, reads, event.act);
       let commitEntry = event.isBeforeKeep === true ? commitEntryKeepingAgentsFormula : commitEntryInPlaceIfEditing;
       let entryCommitted = dropdownEditorActed.effects.length === 0 ? null : commitEntry(current, reads);
@@ -2778,30 +2710,18 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               areWaysInOutOfSight: event.are,
             },
       );
-    case 'windowCaretChanged':
-      return withNoEffects(
-        current.isWindowLeft === event.hasCaret
-          ? {
-              ...current,
-              isWindowLeft: !event.hasCaret,
-            }
-          : current,
-      );
     case 'sidePaneToggled':
       return withNoEffects(toggleDropdownPane(current, reads));
     case 'conditionalFormatsAsked':
       return withNoEffects(event.by === 'button' ? openConditionalFormatsAs(current, 'pane') : openConditionalFormatsPane(current));
-    case 'ruleAskedInMenu':
-      return askRulesFromMenuWords(current, reads, event.words, event.menuAt);
     case 'rulesSuggestedInMenu':
       return withNoEffects(showRulesInMenu(current, event.menuAt));
-    case 'ruleInMenuLetGo':
-      return withNoEffects(closeRulesMenu(current));
     case 'conditionalFormatsActedIn':
       return actInConditionalFormats(current, reads, event.act);
     case 'sortPaneAsked':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(openSortPane(current, reads, event.of));
-    case 'whomSortsAreForAsked': {
+      return withNoEffects(openSortPane(current, reads, event.of));
+    case 'whomSortsAreForAsked':
+      {
       let { menu } = current;
       let whomForChange = (change: SheetChange) =>
         whomSortOfStepIsFor(
@@ -2842,17 +2762,15 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     }
     case 'sortPaneActedIn':
       if (event.act.kind !== 'sort') return actInSortPane(current, reads, event.act);
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : withSortForWhomAsked(actInSortPane(current, reads, event.act), 'ofPane'))
-      );
+      return (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : withSortForWhomAsked(actInSortPane(current, reads, event.act), 'ofPane'));
     case 'namedRangesAsked':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(showNamedRangesPane(current, reads, event.isToAdd));
+      return withNoEffects(showNamedRangesPane(current, reads, event.isToAdd));
     case 'namedRangesPaneActedIn':
       return actOnNamedRanges(current, reads, event.act);
-    case 'defaultAndLimitsAsked': {
-      let left = leaveRenamingOrEntry(current, reads);
-      if (left !== null) return left;
+    case 'selectionNamed':
+      return saveSelectionAsNamedRange(current, reads, event.name);
+    case 'defaultAndLimitsAsked':
+      {
       let cleared: PageState = {
         ...current,
         menu: null,
@@ -2876,43 +2794,45 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           })
         : saveDefaultAndLimits(current, reads, event.chosen);
     case 'saveAsDefaultChosen':
-      return commitEntryInPlaceIfEditing(current, reads) ?? saveHeldValuesAsDefaults(current, reads);
+      return saveHeldValuesAsDefaults(current, reads);
     case 'resetToDefaultChosen':
-      return commitEntryInPlaceIfEditing(current, reads) ?? resetSelectionToDefaults(current, reads);
+      return resetSelectionToDefaults(current, reads);
     case 'changedCellsAsked':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(showChangedCellsPane(current));
+      return withNoEffects(showChangedCellsPane(current));
     case 'changedCellsPaneActedIn':
-      return commitEntryInPlaceIfEditing(current, reads) ?? actOnChangedCells(current, reads, event.act);
+      return actOnChangedCells(current, reads, event.act);
     case 'pivotTableAsked':
-      return (
-        leaveRenamingOrEntry(current, reads) ??
-        (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : askForPivotTable(current, reads, event))
-      );
+      return (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : askForPivotTable(current, reads, event));
     case 'pivotTableUpdateAsked':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : updatePivotTable(current, reads, event.of))
-      );
-    case 'pivotTablePaneActedIn':
-      if (event.act.kind === 'type' || event.act.kind === 'dropTyped') return actInPivotTablePane(current, reads, event.act, event.of);
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (context.areFormulasLeft
-          ? withFormulasLeftToWorkOut(current, event)
-          : actInPivotTablePane(settlePivotTablePane(current, reads, event, false), reads, event.act, event.of))
-      );
+      return (context.areFormulasLeft ? withFormulasLeftToWorkOut(current, event) : updatePivotTable(current, reads, event.of));
     case 'refreshAsked':
-      return commitEntryInPlaceIfEditing(current, reads) ?? refreshConnectedTableAsked(current, reads);
+      return loadTablesOfSheet(current, reads);
+    case 'refreshAskedByAgent':
+      return withNoEffects(withRefreshAskedForSheet(current, event));
+    case 'refreshAskedByAgentIsDue':
+      {
+      let canChange = refusalOfEveryEdit === null && !doesCommentModePick(current);
+      return refreshTableAskedByAgent(current, context, canChange);
+    }
     case 'callToConfirmAnswered':
       return connectedTableCallConfirmed(current, reads, event);
-    case 'refreshAnswered': {
+    case 'refreshAnswered':
+      {
       let canChange = refusalOfEveryEdit === null && !doesCommentModePick(current);
-      return withNoEffects(connectedTableRefreshAnswered(current, reads, event, canChange));
+      let answered = takeTableRefreshAnswer(current, reads, event, canChange);
+      return answered !== current && event.answer.kind === 'refreshed' && canChange
+        ? continueLoadOfTables(answered, reads)
+        : withNoEffects(answered);
     }
     case 'refusalOfRefreshSentAway':
-      return withNoEffects(withoutTableRefusal(current));
+      return withNoEffects(clearRefusedRefreshNear(current, reads));
     case 'sourcePaneToggled':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(withSourceOfTableToggled(current));
+      return withNoEffects(withSourceOfTableToggled(current));
+    case 'pivotTablePaneActedIn':
+      if (event.act.kind === 'type' || event.act.kind === 'dropTyped') return actInPivotTablePane(current, reads, event.act, event.of);
+      return (context.areFormulasLeft
+          ? withFormulasLeftToWorkOut(current, event)
+          : actInPivotTablePane(settlePivotTablePane(current, reads, event, false), reads, event.act, event.of));
     case 'agentRepliedAboutConditionalFormats':
       return takeAgentAnswerAboutRules(current, reads, event.askId, event.reply);
     case 'agentForConditionalFormatsChecked':
@@ -2925,7 +2845,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             },
       );
     case 'versionHistoryAsked':
-      return leaveRenamingOrEntry(current, reads) ?? toggleVersionHistory(current);
+      return toggleVersionHistory(current);
     case 'versionHistoryActedIn':
       return versionHistoryActed(current, reads, event.act);
     case 'versionsLookedAtAgain':
@@ -2950,27 +2870,37 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       );
     case 'findOpened':
       return withNoEffects(openFind(current, reads));
+    case 'findBarLifted':
+      return withNoEffects(liftFindBar(current, event.by, event.sizeOfBar ?? null, reads));
     case 'findTextChanged':
       return withNoEffects(changeFindText(current, event, reads));
     case 'findStepped':
       return withNoEffects(stepFindHit(current, event.by, reads));
     case 'findLookedAgain':
       return withNoEffects(refreshFindHits(current, reads));
+    case 'findCountedOtherSheets':
+      return withNoEffects(findOnOtherSheets(current, reads));
+    case 'findWentToOtherSheets':
+      return withNoEffects(findInAllSheets(current, reads));
     case 'findClosed':
       return withNoEffects(closeFind(current));
-    case 'replaceShownChanged': {
+    case 'replaceShownChanged':
+      {
       if (event.isShown && isModalOpen(current)) return withNoEffects(current);
       let isReplaceShown = event.isShown && refusalOfEveryEdit === null;
+      if (context.isPolishOn && current.find?.isReplaceShown !== true) return withNoEffects(withFindCardShown(current, isReplaceShown));
       let withoutSidePane = isReplaceShown && current.find !== null && isSidePaneShownAsPane(current) ? closeSidePane(current) : current;
       return withNoEffects(showFindReplace(withoutSidePane, isReplaceShown, reads));
     }
-    case 'findOptionsChanged': {
+    case 'findOptionsChanged':
+      {
       let { kind: _kind, ...findOptions } = event;
-      return withNoEffects(changeFindOptions(current, findOptions, reads));
+      return withNoEffects(changeFindOptions(current, findOptions, reads, context.isPolishOn));
     }
     case 'replaceChosen':
       return replaceFound(current, context, event);
-    case 'pointerPressedTwice': {
+    case 'pointerPressedTwice':
+      {
       if (canCommentModePickNow(current)) return withNoEffects(current);
       if (isPointOnSelectedPlacement(current, reads, event)) return withNoEffects(current);
       if (startFreezeDrag(current, event, context) !== null) return withNoEffects(current);
@@ -2985,7 +2915,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         if (event.isByFinger || current.pressesOnFillHandle < 2) return withNoEffects(current);
         return context.areFormulasLeft
           ? withFormulasLeftToWorkOut(current, event)
-          : fillDownToTableEnd(
+          : fillDownToData(
               {
                 ...current,
                 pressesOnFillHandle: 0,
@@ -3002,11 +2932,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       if (fixAtCell(current, anchorCellOf(reads, cellPressedTwice)) !== null) return withNoEffects(current);
       let movedToCell = moveActiveCellTo(pressedTwice, reads, cellPressedTwice, 'pointer');
       let textToEdit = textToEditAt(movedToCell, reads, movedToCell.activeCell);
-      if (!isPeopleCell(reads, movedToCell.activeCell)) return withNoEffects(startEntryEditing(movedToCell, reads, textToEdit, 'cell', 'pointer'));
-      let withPeopleList = refreshPeopleList(movedToCell, reads);
-      return withNoEffects(event.isByFinger ? startEntryEditing(withPeopleList, reads, '', 'cell', 'pointer') : withPeopleList);
+      let allowsSeveral = doesDropdownAllowSeveral(movedToCell, reads);
+      if (!allowsSeveral && !isPeopleCell(reads, movedToCell.activeCell))
+        return withNoEffects(startEntryEditing(movedToCell, reads, textToEdit, 'cell', 'pointer'));
+      let withListOpen = (allowsSeveral ? openDropdownList : refreshPeopleList)(movedToCell, reads);
+      return withNoEffects(event.isByFinger ? startEntryEditing(withListOpen, reads, '', 'cell', 'pointer') : withListOpen);
     }
-    case 'wheelTurned': {
+    case 'wheelTurned':
+      {
       let layout = layoutOfView(current, reads);
       // A page turned for a screen reader moves by whole pages.
       let { deltaX, deltaY } = event.isPageForReader === true ? scrollDeltasToLineStarts(event, current, layout) : event;
@@ -3036,11 +2969,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         calendar: null,
       });
     }
-    case 'gridResized': {
+    case 'gridResized':
+      {
       let resized = {
         ...current,
         gridWidth: event.width,
         gridHeight: event.height,
+        widthUnderSideCard: event.widthUnderSideCard ?? 0,
+        footOfSideCard: event.footOfSideCard ?? Infinity,
         hasGridHadHeight: current.hasGridHadHeight || event.height > 0,
         pageWidth: event.pageWidth ?? event.width,
         heightUnderWhatFloats: event.heightUnderWhatFloats,
@@ -3050,7 +2986,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         zoom: event.zoom ?? 1,
         isOnPhone: event.isOnPhone ?? false,
         isNarrowByTouch: event.isNarrowByTouch ?? false,
-        boxesAtFootByTouch: event.boxesAtFootByTouch ?? NO_BOXES_AT_FOOT,
+        areListRowsTall: event.areListRowsTall ?? false,
+        isWideByTouch: event.isWideByTouch ?? false,
       };
       let roomGivenBack = event.isZoomAboutPointer === true ? resized : giveBackScrollForMoreRoom(current, resized, reads);
       let caretFollowed = followCaretAtEnd(current, clampScrollOfView(roomGivenBack, reads), reads);
@@ -3080,18 +3017,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         // A page resized with the caret in the cells brings the active cell back for the reader.
         let scrollNoted =
           event.isPageResizedWithCaretInCells === true ? bringBackActiveCellForReader(scrollNotedFirst, reads) : scrollNotedFirst;
-        let isMovedByItself =
-          current.gridWidth > 0 &&
-          current.gridHeight > 0 &&
-          event.isZoomAboutPointer !== true &&
-          (scrollNoted.scrollLeft !== current.scrollLeft || scrollNoted.scrollTop !== current.scrollTop);
-        let movesOfViewByItself = scrollNoted.movesOfViewByItself + (isMovedByItself ? 1 : 0);
-        return withNoEffects(
-          rebaseOpenListsOnScroll(current, {
-            ...scrollNoted,
-            movesOfViewByItself,
-          }),
-        );
+        return withNoEffects(rebaseOpenListsOnScroll(current, scrollNoted));
       }
       if (event.isZoomAboutPointer === true) return withNoEffects(rebaseOpenListsOnScroll(current, caretFollowed));
       let isGridResized = roomGivenBack.gridWidth !== current.gridWidth || roomGivenBack.gridHeight !== current.gridHeight;
@@ -3141,13 +3067,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         }),
       );
     }
-    case 'editTextChanged': {
+    case 'editTextChanged':
+      {
       if (isEditingSameText(current, event)) return withNoEffects(current);
       let isSameTextInFormulaBar = current.mode.kind !== 'editing' && event.typingIn === 'formulaBar' && event.text === current.textToEditOfEntryCell;
       let isSameTextInEntry = current.mode.kind === 'editing' && current.mode.text === event.text;
       if (isModalOpen(current) && (isSameTextInFormulaBar || isSameTextInEntry)) return withNoEffects(current);
       if (
-        (event.typingIn === 'cell' && isFormulaText(event.text) && peopleChipsOfListCell(current, reads) !== null) ||
+        (event.typingIn === 'cell' && isFormulaText(event.text) && chipIdsOfCell(current, reads) !== null) ||
         isDoubleEqualsInFormulaColumn(current, reads, event.text)
       ) return withNoEffects(current);
       let isSpaceInListCell =
@@ -3198,15 +3125,17 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           : signsLeft;
       let withArrowsOnCells = current.mode.kind !== 'editing' && event.typingIn === 'cell' ? letArrowsActOnCells(withBoxOfOneLine, reads) : withBoxOfOneLine;
       if (
-        (peopleChipsOfListCell(current, reads) === null
+        (chipIdsOfCell(current, reads) === null
           ? event.text === '' && isPeopleCell(reads, activeAnchorCell(current, reads))
           : event.text.trim() === '') &&
         event.typingIn === 'cell'
-      )
+      ) {
+        let openList = isSearchingSeveralOptions(current, reads) ? openDropdownList : refreshPeopleList;
         return {
           ...importClosed,
-          state: refreshPeopleList(leaveEntryEditing(importClosed.state), reads),
+          state: openList(leaveEntryEditing(importClosed.state), reads),
         };
+      }
       if (isSameTextInFormulaBar)
         return {
           ...importClosed,
@@ -3236,7 +3165,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return refusalOfEveryEdit !== null ? withNoEffects(current) : saveEntryLeavingItOpen(current, reads);
     case 'focusLost':
     case 'entryLeft':
-    case 'sheetListOpened': {
+    case 'sheetListOpened':
+      {
       if (event.kind === 'sheetListOpened' && isFormulaUnfinishedInEntry(current)) return withNoEffects(current);
       if (event.kind === 'entryLeft' && event.isForToolAboutWholeCells === true) {
         let caretOutsideChips = caretInEntryOutsideChips(current, reads, event.caretInEntry);
@@ -3260,7 +3190,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               ...entryCommitted,
               state: withPeopleListShut(entryCommitted.state),
             };
-      return event.kind === 'focusLost' && event.mayComeBack === true ? keepEntryLeftByCaret(current, listCommitted) : listCommitted;
+      return event.kind === 'focusLost' && event.mayComeBack === true ? keepEntryLeftByCaret(current, listCommitted, reads) : listCommitted;
     }
     case 'caretPlacedInEntry':
       return withNoEffects(stopArrowsActingOnCells(current));
@@ -3278,7 +3208,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             'key',
           )
         : withNoEffects(current);
-    case 'entryGivenBoxOfItsOwn': {
+    case 'entryGivenBoxOfItsOwn':
+      {
       if (current.mode.kind !== 'editing') return withNoEffects(current);
       let { isInBoxOfOneLine: _isInBoxOfOneLine, ...modeOutOfBox } = current.mode;
       let inBoxOfItsOwn = {
@@ -3310,7 +3241,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       });
     case 'fixOfErrorsAtOpeningAsked':
       return withNoEffects(selectErrorsAtOpening(current, reads));
-    case 'fixesOfErrorsAtOpeningAsked': {
+    case 'fixesOfErrorsAtOpeningAsked':
+      {
       let { toOffer: fixesOnCells } = current.fixesOnCells;
       let errorsSelected = selectErrorsAtOpening(current, reads);
       let { errorsOffered } = errorsSelected;
@@ -3338,7 +3270,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       }
       return errorsOfferShown(withErrorsOffered, reads) === null ? withNoEffects(current) : askAgentForFixes(withErrorsOffered, reads);
     }
-    case 'fixesOfSelectedCellsAsked': {
+    case 'fixesOfSelectedCellsAsked':
+      {
       let fixesToOffer = fixesToOfferInSelection(current, reads);
       let fixesInSelection = {
         ...current.fixesOnCells,
@@ -3370,9 +3303,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return fixesAsked.state === withFixesOffered ? withNoEffects(current) : fixesAsked;
     }
     case 'undoOfferTaken':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (current.undoOffer === null
+      return (current.undoOffer === null
           ? withNoEffects(current)
           : {
               state: current,
@@ -3382,12 +3313,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
                   direction: 'undo',
                 },
               ],
-            })
-      );
+            });
     case 'undoOfStepAsked':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (current.notesOfSteps.latest === event.step
+      return (current.notesOfSteps.latest === event.step
           ? {
               state: current,
               effects: [
@@ -3397,8 +3325,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
                 },
               ],
             }
-          : withNoEffects(current))
-      );
+          : withNoEffects(current));
     case 'undoOrRedoChosen':
       return undoOrRedoIfFree(current, event.direction, context);
     case 'undoOfferDismissed':
@@ -3408,21 +3335,15 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       });
     case 'undoOfTurnTaken':
       return undoTurnOfAgent(current, reads);
-    case 'undoOfTurnDismissed':
-      return withNoEffects({
-        ...current,
-        undoOfTurnOffered: null,
-      });
     case 'columnWidthChosen':
     case 'rowHeightChosen':
     case 'cellsToSortChosen':
     case 'sheetChangeChosen':
     case 'freezeChosen':
-    case 'figureChosen': {
+    case 'figureChosen':
+      {
       let isChosenInToolbar = (event.kind === 'sheetChangeChosen' || event.kind === 'figureChosen') && event.chosenIn === 'toolbar';
       if (current.menu === null && !isChosenInToolbar) return withNoEffects(current);
-      let entryCommitted = isChosenInToolbar ? commitEntryInPlaceIfEditing(current, reads) : null;
-      if (entryCommitted !== null) return entryCommitted;
       let menuShut = {
         ...(isChosenInToolbar ? withCalendarShut(current) : current),
         menu: null,
@@ -3480,38 +3401,22 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       )
         return withFormulasLeftToWorkOut(menuShut, event);
       let oneRangeAct = oneRangeActOfCommand(event.change);
+      let menuOfChange = isChosenInToolbar ? null : current.menu;
       return (
+        confirmDeleteOfHiddenLines(menuShut, context, event.change, menuOfChange) ??
         (oneRangeAct === null ? null : refuseWhenSeveralRanges(menuShut, oneRangeAct)) ??
         unlessNothingChosen(
           withSortForWhomAsked(
-            reduceSheetChangeChosen(menuShut, isChosenInToolbar ? null : current.menu, context, event.change, event.isWithNoKeyboard === true),
+            reduceSheetChangeChosen(menuShut, menuOfChange, context, event.change, event.isWithNoKeyboard === true),
             'ofMenu',
           ),
         )
       );
     }
-    case 'columnToSortByChosen': {
-      let columnPicked = pickColumnToSortBy(current, reads, event.columnId);
-      return columnPicked === current
-        ? withNoEffects(current)
-        : reduceSheetsEvent(
-            columnPicked,
-            {
-              kind: 'sheetChangeChosen',
-              change: 'sortAscending',
-              ...(event.isWithNoKeyboard === true && {
-                isWithNoKeyboard: true,
-              }),
-            },
-            context,
-          );
-    }
     case 'groupMarkPressed':
-      return commitEntryInPlaceIfEditing(current, reads) ?? setOutlineGroupsCollapsed(current, context, event.of, event.groupIds, event.isToCollapse);
+      return setOutlineGroupsCollapsed(current, context, event.of, event.groupIds, event.isToCollapse);
     case 'groupLevelChosen':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        showOutlineGroupsToLevel(
+      return showOutlineGroupsToLevel(
           {
             ...current,
             menu: null,
@@ -3519,14 +3424,11 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           context,
           event.of,
           event.level,
-        )
-      );
+        );
     case 'rowsPutOutOfViewByOwnFilters':
       return withNoEffects(setRowsHiddenByOwnFilters(current, reads, event.sheetId, event.rowIds));
     case 'ownFilterAsked':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        declareCellTableOfNewFilter(
+      return declareCellTableOfNewFilter(
           current,
           keepActiveCellClearOfStuckHeaders(
             current,
@@ -3541,12 +3443,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           ),
           reads,
           canChangeCells,
-        )
-      );
+        );
     case 'ownFilterByCellChosen':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        declareCellTableOfNewFilter(
+      return declareCellTableOfNewFilter(
           current,
           keepActiveCellClearOfStuckHeaders(
             current,
@@ -3562,24 +3461,29 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           ),
           reads,
           canChangeCells,
-        )
-      );
+        );
     case 'ownFilterLineRemoved':
-      return withNoEffects(
-        dropUnusedOwnFilter(removeOwnFilterLine(clearPassingNotice(current), reads, event.tableKey, event.lineIndex), reads, event.tableKey),
-      );
+      {
+      let noticeCleared = clearPassingNotice(current);
+      let lineRemoved = removeOwnFilterLineLike(noticeCleared, reads, event.tableKey, event.asks);
+      return withNoEffects(lineRemoved === noticeCleared ? noticeCleared : clearUnusedOwnFilter(lineRemoved, reads, event.tableKey));
+    }
     case 'ownSortRemoved':
-      return withNoEffects(dropUnusedOwnFilter(clearOwnSortByKey(clearPassingNotice(current), reads, event.tableKey), reads, event.tableKey));
+      return withNoEffects(clearUnusedOwnFilter(clearOwnSortByKey(clearPassingNotice(current), reads, event.tableKey), reads, event.tableKey));
+    case 'ownSortSet':
+      {
+      if (context.areFormulasLeft && event.by.length > 0) return withFormulasLeftToWorkOut(current, event);
+      let noticeCleared = clearPassingNotice(current);
+      let sorted = sortOwnFilterBy(noticeCleared, reads, event.tableKey, event.by);
+      return withNoEffects(sorted === noticeCleared ? sorted : clearUnusedOwnFilter(sorted, reads, event.tableKey));
+    }
     case 'ownSortMadeForEveryone':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        (context.areFormulasLeft
+      return (context.areFormulasLeft
           ? withFormulasLeftToWorkOut(current, event)
-          : makeOwnSortForEveryone(current, reads, event.tableKey, event.isWithNoKeyboard === true))
-      );
-    case 'namedViewPicked': {
-      let entryCommitted = commitEntryInPlaceIfEditing(current, reads);
-      if (entryCommitted !== null) return entryCommitted;
+          : makeOwnSortForEveryone(current, reads, event.tableKey, event.isWithNoKeyboard === true));
+    case 'namedViewPicked':
+      {
+      if (event.namedViewId === null) return withNoEffects(applyNamedViewOfTable(current, reads, event.tableKey));
       if (context.areFormulasLeft) return withFormulasLeftToWorkOut(current, event);
       let told = pickNamedView(current, reads, event.tableKey, event.namedViewId).told;
       let ownFilter = ownFilterByKey(told, event.tableKey);
@@ -3587,7 +3491,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     }
     case 'namedViewsChanged':
       return changeNamedView(current, reads, event.tableKey, event.change);
-    case 'ownRowOrderSeen': {
+    case 'ownRowOrderSeen':
+      {
       let { sheetId, staysAt } = event;
       let isElsewhere = staysAt === null || sheetId !== current.sheetId;
       let notAwaited = {
@@ -3620,16 +3525,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               reads,
             );
       let selectionOnShownRows = keepSelectionOnShownRows(refreshStaleOwnFilters(selectionAfterOrder, reads, sheetId), reads);
-      return selectionStaying === null
-        ? withNoEffects(selectionOnShownRows)
-        : {
-            state: selectionOnShownRows,
-            effects: [
-              {
-                kind: 'dropWhatIsHeld',
-              },
-            ],
-          };
+      return withNoEffects(selectionOnShownRows);
     }
     case 'ownFiltersCleared':
       return withNoEffects(
@@ -3645,13 +3541,15 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     case 'ownFiltersRefreshed':
       return withNoEffects(lookAgainAtOwnFilters(clearPassingNotice(current), reads, 'apply', event.sheetId));
     case 'ownFiltersLookedAtAgain':
-      return withNoEffects(lookAgainAtOwnFilters(current, reads, 'look', event.sheetId));
-    case 'ownFilterListAsked':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ?? withNoEffects(openOwnFilterList(current, reads, event.tableKey, event.c, event.today ?? null))
+      return withNoEffects(
+        event.isAfterOwnStep === true
+          ? lookAgainAtFiltersOfSheet(current, reads, event.sheetId)
+          : lookAgainAtOwnFilters(current, reads, 'look', event.sheetId),
       );
-    // A column picked over a connected table selects it, or points at it from an entry.
-    case 'columnOfConnectedTablePicked': {
+    case 'ownFilterListAsked':
+      return withNoEffects(openOwnFilterList(current, reads, event.tableKey, event.c, event.today ?? null));
+    case 'columnOfConnectedTablePicked':
+      {
       let sheetId = current.sheetPointedIn ?? current.sheetId;
       let rowId = reads.cellIdAt(sheetId, 0, 0)?.rowId;
       if (rowId === undefined) return withNoEffects(current);
@@ -3668,7 +3566,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           : selectWholeLines(moveActiveCellTo(current, reads, cellId), reads, 'columns'),
       );
     }
-    case 'cellOfConnectedTablePicked': {
+    case 'cellOfConnectedTablePicked':
+      {
       let { cellId, isExtending } = event;
       if (cellId.sheetId !== current.sheetId || reads.positionOfCell(cellId) === null) return withNoEffects(current);
       if (current.mode.kind === 'editing')
@@ -3686,9 +3585,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       );
     }
     case 'formulaColumnAsked':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ?? withNoEffects(beginAddingFormulaColumn(current, reads, event))
-      );
+      return withNoEffects(beginAddingFormulaColumn(current, reads, event));
     case 'columnToAddCame':
       return withNoEffects(editPendingFormulaColumn(current, reads));
     case 'columnToAddGivenUp':
@@ -3701,11 +3598,12 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         cellOfTableMeasured: event.measured,
       });
     case 'formulaColumnActedOn':
-      return commitEntryInPlaceIfEditing(current, reads) ?? applyRecordColumnAction(current, reads, event);
-    case 'columnOfConnectedTableSized': {
+      return applyRecordColumnAction(current, reads, event);
+    case 'columnOfConnectedTableSized':
+      {
       let { sheetId, c, widthInPixels } = event;
       let isUnsized = widthInPixels === reads.connectedTableIn(sheetId)?.widthOfUnsizedColumn;
-      return queueResizeEdit(current, setColumnWidthsEdit(sheetId, c, c, widthInPixels - (isUnsized ? 1 : 0)));
+      return queueResizeEdit(current, [setColumnWidthsEdit(sheetId, c, c, widthInPixels - (isUnsized ? 1 : 0))]);
     }
     case 'ownFilterListShut':
       return withNoEffects({
@@ -3713,7 +3611,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         ownFilterList: null,
       });
     case 'ownFilterListActedIn':
-      return withNoEffects(settleListFilterOnceUsed(withFilterKeptOnForColumnsCard(current, reduceOwnFilterList(current, reads, event.act))));
+      return withNoEffects(settleListFilterOnceUsed(withFilterKeptOnForColumnsCard(current, reduceOwnFilterList(current, reads, event.act), reads)));
     case 'ownFilterListSortChosen':
       return context.areFormulasLeft
         ? withFormulasLeftToWorkOut(current, event)
@@ -3734,9 +3632,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         ...current,
         person: event.person,
       });
-    case 'protectionAsked': {
-      let left = leaveRenamingOrEntry(current, reads);
-      if (left !== null) return left;
+    case 'protectionAsked':
+      {
       let { of } = event;
       let refusal =
         of === 'selection'
@@ -3773,7 +3670,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             }),
       );
     }
-    case 'protectionChosen': {
+    case 'protectionChosen':
+      {
       let protection = protectionOfMenu(current.menu);
       if (protection === null) return withNoEffects(current);
       let closed: PageState = {
@@ -3794,11 +3692,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           );
     }
     case 'ownFiltersBroughtBack':
-      return withNoEffects(bringBackOwnFilters(current, reads, event.kept));
+      return withNoEffects(bringBackOwnFilters(current, reads, namedViewsInHandKept(event.kept, reads)));
     case 'mergeChangeChosenInToolbar':
-      return (
-        commitEntryInPlaceIfEditing(current, reads) ??
-        refuseWhenSeveralRanges(current, event.change) ??
+      return refuseWhenSeveralRanges(current, event.change) ??
         mergeOrUnmergeSelection(
           {
             ...current,
@@ -3807,10 +3703,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           },
           reads,
           event.change,
-        )
-      );
+        );
     case 'checkboxesSetInToolbar':
-      return commitEntryInPlaceIfEditing(current, reads) ?? setCheckboxesOfSelection(current, reads, event.isChecking);
+      return setCheckboxesOfSelection(current, reads, event.isChecking);
     case 'cellFormatChosen':
       if (event.chosenIn === 'toolbar')
         return applyFormatCommand(current, reads, event.choice, caretInEntryOutsideChips(current, reads, event.caretInEntry));
@@ -3826,7 +3721,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         caretInEntryOutsideChips(current, reads, event.caretInEntry),
       );
     case 'bordersChosen':
-      return actOnEveryRange(current, (ofRange: PageState) => drawBordersOnSelection(ofRange, reads, event.choice, event.pen));
+      return actOnEveryRange(current, (ofRange: PageState) => drawBordersOnSelection(ofRange, reads, event.choice));
     case 'borderPenChanged':
       return withNoEffects({
         ...current,
@@ -3846,10 +3741,10 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       });
     case 'interactiveShowedCellAtAct':
       return withNoEffects(announceCellBehindInteractive(current, reads));
-    case 'interactiveResetChosen':
-      return editInteractiveOfSheet(current, reads, event);
+    case 'changeInInteractiveResetChosen':
+      return resetChangeInInteractive(current, reads, event);
     case 'reversalInInteractiveAsked':
-      return undoInInteractive(current, event.reversal);
+      return undoInInteractive(current, reads, event.reversal);
     case 'interactiveSaveAsDefaultChosen':
       return saveDefaultsOfInteractive(current, reads);
     case 'customNumberFormatTyped':
@@ -3858,10 +3753,11 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         : typeCustomPattern(current, reads, event.pattern, event.isOfUndoOrRedo === true);
     case 'typedInListOfNumberFormats':
       return typeCustomPatternInList(current, reads, event.text);
-    case 'customNumberFormatEntered': {
+    case 'customNumberFormatEntered':
+      {
       let customNumberFormat = current.customNumberFormat;
       if (customNumberFormat === null) return withNoEffects(current);
-      if (!isHoldReleased(answerHoldOf(current, 'numberFormat'), event)) return withNoEffects(holdOneMoreAct(current, 'numberFormat', event));
+      if (customNumberFormat.agent?.kind === 'asked') return withNoEffects(current);
       let customFormat = formatOfCustomPattern(customNumberFormat, reads);
       return customFormat === null
         ? withNoEffects({
@@ -3878,18 +3774,11 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     case 'customNumberFormatEscaped':
       return withNoEffects(leaveCustomFormat(current, reads));
     case 'agentAskedForNumberFormat':
-      if (!canAskAgentForFormat(current)) return withNoEffects(current);
-      return isHoldReleased(answerHoldOf(current, 'numberFormat'), event)
-        ? askAgentForNumberFormat(current, reads)
-        : withNoEffects(holdOneMoreAct(current, 'numberFormat', event));
-    case 'agentsAnswerSeen':
-      return withNoEffects(markHoldSeen(current, event.at, event));
-    case 'actHeldAtAgentsAnswer':
-      return withNoEffects(holdOneMoreAct(current, event.at, event));
+      return canAskAgentForFormat(current) ? askAgentForNumberFormat(current, reads) : withNoEffects(current);
     case 'agentRepliedWithANumberFormat':
       return withNoEffects(takeNumberFormatAnswer(current, reads, event.askId, event.reply));
     case 'pickForWorkbookAsked':
-      return commitEntryInPlaceIfEditing(current, reads) ?? openWorkbookSettingPick(current, reads, event);
+      return openWorkbookSettingPick(current, reads, event);
     case 'pickedForWorkbook':
       return pickWorkbookSetting(current, event.of, event.value);
     case 'pickForWorkbookEntered':
@@ -3927,8 +3816,6 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return receivePartialImportAnswer(current, reads, event.askId, event.written);
     case 'importQuestionAnswered':
       return answerImportQuestion(current, reads, event.questionId, event.optionIndex);
-    case 'importDestinationChosen':
-      return chooseImportDestination(current, reads, event.picked);
     case 'importChangedByHand':
       return changeImportByHand(current, reads, event.change);
     case 'importKindsAskedFor':
@@ -3940,25 +3827,23 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     case 'importPlanAwaitedNoLonger':
       return stopAwaitingImportPlan(current);
     case 'importAskedByHost':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(awaitFileToImport(current, event.isByKey));
+      return withNoEffects(awaitFileToImport(current, event.isByKey));
     case 'importConfirmed':
-      return confirmImport(current, reads, event.plansHeardCount);
+      return takeImportPlanHeard(current, reads, event.plansHeardCount);
     case 'importDropped':
       return discardImport(current);
     case 'importEscaped':
       return escapeImport(current, event.isWishTyped === true);
     case 'importKept':
       return keepImport(current);
-    case 'marksOfImportOver':
-      return withNoEffects(current);
     case 'peopleListRowChosen':
       return isAskAgentRowBusy(event.row, current, context)
         ? withNoEffects(current)
         : takePeopleListRow(current, reads, event.row, current.activeCell, 'pointer', false);
     case 'personAsked':
       return withNoEffects(openPeopleListToAskPerson(current, reads));
-    case 'personRemovedFromField':
-      return removePersonFromCell(current, reads, event.userId, 'pointer');
+    case 'chipRemovedFromField':
+      return removeChipGoneTo(current, reads, event.id, 'pointer');
     case 'peopleListShut':
       if (current.peopleList === null) return withNoEffects(current);
       return withNoEffects(
@@ -4033,8 +3918,6 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return withNoEffects(shutFunctionList(current));
     case 'formulaOfferRowChosen':
       return chooseOfferRow(current, reads, event.row);
-    case 'formulaReadToBeWorkedOut':
-      return withNoEffects(takeWorkedOutFormula(current, reads, event.formula));
     case 'formulaOfferShut':
       return withNoEffects(waveFormulaOfferOff(current));
     case 'wordsOfFormulaAskedBack':
@@ -4043,15 +3926,13 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return withNoEffects(setOfferDrawn(current, event.isDrawn, event.hasRested));
     case 'formulaOfAgentArrived':
       return withNoEffects(endProposalArrival(current));
-    case 'formulaOfAgentKept': {
-      let { stage: formulaFromWords } = current.formulaFromWords;
-      if (formulaFromWords?.kind !== 'proposed' || formulaFromWords.isArriving) return withNoEffects(waitForFormula(current));
+    case 'formulaOfAgentKept':
+      {
+      if (current.formulaFromWords.stage?.kind !== 'proposed') return withNoEffects(current);
       let withFixPicked = event.fix === undefined ? current : pickProposedFix(current, reads, event.fix);
-      if (withFixPicked === null) return withNoEffects(waitForFormula(current));
+      if (withFixPicked === null) return withNoEffects(current);
       return commitEntryKeepingAgentsFormula(withFixPicked, reads) ?? withNoEffects(withFixPicked);
     }
-    case 'pressInListOfFormulaHeld':
-      return withNoEffects(waitForFormula(current));
     case 'formulaAskStopped':
       return stopAskingForFix(current, reads) ?? stopAskingForFormula(current);
     case 'agentForFormulasChecked':
@@ -4062,9 +3943,10 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return receiveFixAnswer(current, reads, event.askId, event.reply);
     case 'allFunctionsAskedFor':
       return withNoEffects(listAllFunctions(current, reads));
-    case 'peopleFound': {
-      let withProfiles = withProfilesLearned(current, event.people);
+    case 'peopleFound':
+      {
       let { searchedFor, people } = event;
+      let withProfiles = withProfilesLearned(searchedFor === '' ? withPeopleUnderBareSign(current, people) : current, people);
       let { peopleList } = withProfiles;
       if (peopleList?.searchedFor !== searchedFor) return withNoEffects(withProfiles);
       return withNoEffects(
@@ -4074,7 +3956,10 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         }),
       );
     }
-    case 'offersUnderAtRead': {
+    case 'peopleFoundAhead':
+      return withNoEffects(withPeopleUnderBareSign(current, event.people));
+    case 'offersUnderAtRead':
+      {
       let withSetsReady = withReadySets(current, event.offers);
       return withNoEffects(
         withSetsReady.peopleList === null
@@ -4107,26 +3992,25 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return setFormatAsTable(current, reads, refusalOfEveryEdit === null, event);
     case 'selectionsOfOthersChanged':
       return withSelectionsOfOthers(current, event.selections, event.atMs);
-    case 'sheetChosen': {
+    case 'sheetChosen':
+      {
       let canPoint = event.canPoint !== false && refusalOfEveryEdit === null;
       let sheetSwitched = switchSheetWhileEditing(current, reads, event.sheetId, event.caretInEntry, canPoint);
       if (sheetSwitched !== null) return withNoEffects(sheetSwitched);
-      return (
-        leaveRenamingOrEntry(current, reads) ??
-        withNoEffects(
-          carryFormulaOfAgentDiscarded(
-            event.isPickedInList === true ? dropFormulaOfAgentDiscarded(current) : current,
-            showSheet(current, reads, event.sheetId),
-          ),
-        )
-      );
+      let shown = showSheet(current, reads, event.sheetId);
+      return withNoEffects(event.onceLeft === undefined ? shown : carryFormulaOfAgentDiscarded(current, shown));
     }
     case 'cellsGoneTo':
       return withNoEffects(
-        visitNamedRange(current, reads, {
-          sheetId: event.sheetId ?? current.sheetId,
-          area: event.area,
-        }),
+        visitNamedRange(
+          current,
+          reads,
+          {
+            sheetId: event.sheetId ?? current.sheetId,
+            area: event.area,
+          },
+          event.isUnderPointer,
+        ),
       );
     case 'cellsLinkedTo':
       return withNoEffects({
@@ -4137,9 +4021,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         },
       });
     case 'sheetAddChosen':
-      return leaveRenamingOrEntry(current, reads) ?? addSheetAfter(current, event.nameStem);
+      return addSheetAfter(current, event.nameStem);
     case 'fileToImportRead':
-      return leaveRenamingOrEntry(current, reads) ?? carryFileAwaited(current, importReadFile(current, reads, event));
+      return carryFileAwaited(current, importReadFile(current, reads, event));
     case 'fileToImportNotRead':
       return carryFileAwaited(
         current,
@@ -4159,7 +4043,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         }),
       );
     case 'sheetDuplicateChosen':
-      return leaveRenamingOrEntry(current, reads) ?? duplicateSheet(current, reads, event.sheetId, event.wordsAroundName);
+      return duplicateSheet(current, reads, event.sheetId, event.wordsAroundName);
     case 'chartNodesCopied':
       return reduceChartNodesCopied(current, reads, event);
     case 'chartNodesLongInBeingCopied':
@@ -4174,7 +4058,16 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             }
           : current,
       );
-    case 'xlsxFileSaved': {
+    case 'csvFileSaved':
+      return withNoEffects({
+        ...current,
+        notice: {
+          kind: 'csvHoldsLinesOutOfSight',
+          lines: event.holds,
+        },
+      });
+    case 'xlsxFileSaved':
+      {
       let { went, filename, url, notCarriedOver } = event;
       return withNoEffects(
         withXlsxFileSaved(current, {
@@ -4191,20 +4084,21 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         xlsxFileReady: null,
       });
     case 'sheetDeleteChosen':
-      return leaveRenamingOrEntry(current, reads) ?? deleteSheet(current, reads, event.sheetId);
+      return deleteSheet(current, reads, event.sheetId);
     case 'sheetHideChosen':
-      return leaveRenamingOrEntry(current, reads) ?? hideSheet(current, reads, event.sheetId);
+      return hideSheet(current, reads, event.sheetId);
     case 'sheetUnhideChosen':
-      return leaveRenamingOrEntry(current, reads) ?? unhideSheet(current, reads, event.sheetId);
+      return unhideSheet(current, reads, event.sheetId);
     case 'sheetRenameChosen':
-      return leaveRenamingOrEntry(current, reads) ?? withNoEffects(startRenamingSheet(current, reads, event.sheetId));
+      return withNoEffects(startRenamingSheet(current, reads, event.sheetId));
     case 'sheetMoveChosen':
-      return leaveRenamingOrEntry(current, reads) ?? moveSheetToPlace(current, reads, event.sheetId, event.toIndex);
+      return moveSheetToPlace(current, reads, event.sheetId, event.toIndex);
     case 'sheetLinkCopyChosen':
       return copyLinkToSheet(current, event.sheetId);
     case 'sheetLinkCopyAnswered':
       return withNoEffects(noticeLinkNotCopied(current, event.whyNot));
-    case 'sheetNameTyped': {
+    case 'sheetNameTyped':
+      {
       let { sheetBeingRenamed: renaming } = current;
       if (renaming === null) return withNoEffects(current);
       let typedName = {
@@ -4238,6 +4132,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         },
         reads,
         event.kind === 'cutChosen' ? event.token : null,
+        context.isPolishOn,
       );
     case 'copyRefused':
       return withNoEffects({
@@ -4252,19 +4147,21 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           cutJustMoved: null,
         }),
       });
-    case 'pasteChosen': {
+    case 'pasteChosen':
+      {
       // Nothing is pasted into a connected table.
       if (reads.connectedTableIn(current.sheetId) !== null) return withNoEffects(refuseConnectedTableEdit(current));
       let pastedInPeopleCell = pasteIntoPeopleCell(current, reads, event);
-      return pastedInPeopleCell === null ? pasteIntoSelection(current, reads, event) : withNoEffects(pastedInPeopleCell);
+      return pastedInPeopleCell === null ? pasteIntoRanges(current, context, event) : withNoEffects(pastedInPeopleCell);
     }
     case 'chartPasteChosen':
       return reads.connectedTableIn(current.sheetId) === null
         ? pasteChart(current, reads, event.chart)
         : withNoEffects(refuseConnectedTableEdit(current));
     case 'pasteThatWaitsAnswered':
-      return settlePasteThatWaits(current, reads, event);
-    case 'workbookChanged': {
+      return settlePasteThatWaits(current, context, event);
+    case 'workbookChanged':
+      {
       let sheetBeingRenamed = current.sheetBeingRenamed;
       let isSheetStillRenamed = sheetBeingRenamed !== null && findSheetById(reads, sheetBeingRenamed.sheetId) !== undefined;
       let newlyCollapsed = event.isUnasked ? NO_NEWLY_COLLAPSED_GROUPS : newlyCollapsedGroupIds(event.readsBefore, reads);
@@ -4310,15 +4207,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               lastDone: ownCellLost,
             };
       let caretFollowed = followCaretAtEnd(current, clampScrollOfView(withOwnCellLost, reads), reads, event.readsBefore);
-      return refreshImportOnWorkbookChange(
-        rebaseOpenListsOnScroll(
-          caretFollowed,
-          keepKeyedCellClearOfStuckHeaders(current.tablesRead, keepActiveCellInViewOnResize(current, caretFollowed, reads, event.readsBefore), reads),
-        ),
-        reads,
+      let listsRebased = rebaseOpenListsOnScroll(
+        caretFollowed,
+        keepKeyedCellClearOfStuckHeaders(current.tablesRead, keepActiveCellInViewOnResize(current, caretFollowed, reads, event.readsBefore), reads),
       );
+      return withNoEffects(refreshImportNewSheet(listsRebased, reads));
     }
-    case 'formulasWorkedOut': {
+    case 'formulasWorkedOut':
+      {
       let workedOut = {
         ...current,
         formulasWorkedOutCount: current.formulasWorkedOutCount + 1,
@@ -4326,15 +4222,15 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       };
       let reconciled = reconcileWithWorkbook(workedOut, event.readsBefore, reads);
       let caretFollowed = followCaretAtEnd(current, clampScrollOfView(reconciled, reads), reads, event.readsBefore);
-      return refreshImportOnWorkbookChange(
+      return withNoEffects(
         rebaseOpenListsOnScroll(
           caretFollowed,
           keepKeyedCellClearOfStuckHeaders(current.tablesRead, keepActiveCellInViewOnResize(current, caretFollowed, reads, event.readsBefore), reads),
         ),
-        reads,
       );
     }
-    case 'textMeasuredAnew': {
+    case 'textMeasuredAnew':
+      {
       let reconciled = reconcileWithWorkbook(
         {
           ...withoutLinkPointedAt(current),
@@ -4346,16 +4242,22 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return withNoEffects(rebaseOpenListsOnScroll(caretFollowed, keepActiveCellInViewOnResize(current, caretFollowed, reads, event.readsBefore)));
     }
     case 'editsDropped':
+      if (event.ofPageBefore)
+        return withNoEffects({
+          ...current,
+          newsOfLoss: withoutRepeatedNoticePlace(current.newsOfLoss, event),
+        });
       return withNoEffects({
         ...current,
         lastDone: null,
         newsOfLoss: withoutRepeatedNoticePlace(current.newsOfLoss, event),
         undoOffer: null,
-        notesOfSteps: NO_NOTES_OF_STEPS,
+        notesOfSteps: notesOfStepsUnderOthers(current.notesOfSteps),
       });
     case 'askOwedToAgentGivenUp':
       return withNoEffects(current);
-    case 'savingChanged': {
+    case 'savingChanged':
+      {
       let { saving, hasUnsavedEdits } = event;
       let savingProgress = nextSavingProgress(current.savingProgress, event.unsavedEditCount);
       let undoOfferMade = current.lastDone?.what === 'undoOfferMade' && current.lastDone.headerRow === undefined ? current.lastDone : null;
@@ -4382,14 +4284,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               ...current,
               saving,
               hasUnsavedEdits,
-              isLargeEditUnsaved: current.isLargeEditUnsaved && saving !== 'allSaved',
               savingProgress,
               lastDone: lastDoneMarked,
               undoOffer: undoOfferMarked,
             },
       );
     }
-    case 'fixOfErrorsAsked': {
+    case 'fixOfErrorsAsked':
+      {
       let offerOfErrors = current.errorsOffered?.offer ?? null;
       return withNoEffects(
         offerOfErrors === null
@@ -4412,7 +4314,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               errorsOffered: putAwayErrorsOffer(current.errorsOffered),
             },
       );
-    case 'fixesInPlaceAsked': {
+    case 'fixesInPlaceAsked':
+      {
       let fixesWithEndUntold = {
         ...current.fixesOnCells,
         isEndToldDuringAct: false,
@@ -4426,15 +4329,15 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       );
     }
     case 'fixesKept':
-      return current.mode.kind === 'editing' ? withNoEffects(current) : keepFixes(current, reads, event);
+      return current.mode.kind === 'editing' ? withNoEffects(current) : keepFixes(current, reads);
     case 'fixesKeptAnswered':
       return current.fixesOnCells.stage?.isKept === true ? endFixes(current) : withNoEffects(current);
     case 'fixesEnded':
-      return discardFixes(current, event);
-    case 'fixActedOn': {
+      return discardFixes(current);
+    case 'fixActedOn':
+      {
       let fixPill = fixPillShown(current, reads);
       if (fixPill === null || cellKeyText(fixPill.cellId) !== event.pillOf) return withNoEffects(current);
-      if (!isHoldReleased(answerHoldOf(current, 'fixes'), event)) return withNoEffects(holdOneMoreAct(current, 'fixes', event));
       return event.act === 'kept' ? keepFix(current, reads, fixPill.cellId) : discardFix(current, fixPill.cellId);
     }
     case 'fixKeptAnswered':
@@ -4478,7 +4381,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       );
     case 'causeOfErrorRead':
       return withNoEffects(refreshEntryErrorOnRead(current, reads, event.of));
-    case 'agentActivityChanged': {
+    case 'agentActivityChanged':
+      {
       let agentWorking = setAgentWorking(
         current,
         event.isWorking,
@@ -4498,11 +4402,14 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     }
     case 'changesByAgentChanged':
       return withNoEffects(changesByAgentArrived(current, event.changes, context));
+    case 'connectedTableAddedByAgent':
+      return withNoEffects(followAgentToSheet(current, event, context));
     case 'viewTakenBack':
     case 'followAsked':
     case 'viewShownByAgentChanged':
       return withNoEffects(current);
-    case 'workShownLongEnough': {
+    case 'workShownLongEnough':
+      {
       let calculatingShown = calculatingShownAfterWait(current.calculatingShown, event.wait);
       let doneByAgent = current.doneByAgent?.wait === event.wait ? null : current.doneByAgent;
       let savingProgress = savingProgressAfterWait(current.savingProgress, event.wait);
@@ -4535,7 +4442,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
     }
     case 'contextBarLeftByKey':
       return withNoEffects(scrollToShowSelection(current, reads));
-    case 'contextBarMenuChanged': {
+    case 'contextBarMenuChanged':
+      {
       let contextBarMenu = nextContextBarMenu(current.contextBarMenu, event.menu, event.isOpen);
       if (contextBarMenu === current.contextBarMenu) return withNoEffects(current);
       if (contextBarMenu === 'sort') {
@@ -4604,7 +4512,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           });
     case 'linkCardAsked':
       return withNoEffects(askLinkCard(current, reads, event.at, event.link ?? null));
-    case 'linkEditChosen': {
+    case 'linkEditChosen':
+      {
       let linkForm = openLinkFormFromCellCard(current, reads);
       if (linkForm !== null) return withNoEffects(linkForm);
       let explained = cellExplained(current, reads);
@@ -4616,7 +4525,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       let linkInEntry = address === undefined ? null : editLinkOfUrlInEntry(editing, reads, address);
       return withNoEffects(linkInEntry ?? editing);
     }
-    case 'linkFormAsked': {
+    case 'linkFormAsked':
+      {
       let caretInEntry = caretInEntryOutsideChips(current, reads, event.caretInEntry);
       let formInEntry = openEntryLinkForm(current, reads, caretInEntry);
       if (formInEntry !== null || current.mode.kind === 'editing') return withNoEffects(formInEntry ?? current);
@@ -4632,7 +4542,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return event.address === undefined
         ? removeLinkFromCellCard(current, reads, event.cardOf)
         : removeLinkOfUrlFromCell(current, reads, event.cardOf, event.address);
-    case 'fixOfErrorAsked': {
+    case 'fixOfErrorAsked':
+      {
       let explained = cellExplained(current, reads);
       return withNoEffects(
         explained === null || cellKeyText(explained.cellId) !== event.cardOf
@@ -4640,7 +4551,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           : withoutOtherRanges(moveActiveCellTo(current, reads, explained.cellId, 'pointer')),
       );
     }
-    case 'fixInPlaceAsked': {
+    case 'fixInPlaceAsked':
+      {
       if (event.cardOf === null)
         return current.reasonsForErrors.isEntryCellToFixInPlace && current.formulaFromWords.agent === 'available'
           ? askAgentToFixFormula(
@@ -4657,7 +4569,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         ? withNoEffects(current)
         : askAgentToFixFormula(current, reads, explained.cellId);
     }
-    case 'chatAskedAfterNoFix': {
+    case 'chatAskedAfterNoFix':
+      {
       let cellOfNotice = cellOfFixNotice(current);
       return withNoEffects(
         cellOfNotice === null || current.mode.kind === 'editing' ? current : withoutOtherRanges(moveActiveCellTo(current, reads, cellOfNotice, 'pointer')),
@@ -4693,7 +4606,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           kind: 'linkHeldByCommentMode',
         },
       });
-    case 'commentModeChanged': {
+    case 'commentModeChanged':
+      {
       if (event.isOn === current.isCommentModeOn)
         return withNoEffects(
           current.isCommentModeLeftByPress
@@ -4714,7 +4628,8 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         notice: isRefusedForCommentMode ? null : current.notice,
       });
     }
-    case 'commentModeLeftByPress': {
+    case 'commentModeLeftByPress':
+      {
       if (event.isReleased)
         return {
           state: current,
@@ -4733,12 +4648,33 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
         notice: isRefusedForCommentMode ? null : current.notice,
       });
     }
+    case 'sheetsChangedByAgent':
+      {
+      let changedBefore = current.sheetsChangedSinceSeen;
+      let sheetInView = event.isPageHidden ? null : showSheetPointedIn(current, context.reads).sheetId;
+      let isNewlyChanged = (sheetId: SheetId) => sheetId !== sheetInView && !changedBefore.includes(sheetId);
+      let newlyChanged = current.isFirstBuild ? [] : event.sheetIds.filter(isNewlyChanged);
+      return withNoEffects(
+        newlyChanged.length === 0
+          ? current
+          : {
+              ...current,
+              sheetsChangedSinceSeen: [...changedBefore, ...newlyChanged],
+            },
+      );
+    }
+    case 'changedSheetSeen':
+      return withNoEffects({
+        ...current,
+        sheetsChangedSinceSeen: current.sheetsChangedSinceSeen.filter((sheetId) => sheetId !== event.sheetId),
+      });
     case 'commentsPointedAt':
       return withNoEffects({
         ...current,
         commentsPointedAt: event.handles,
       });
-    case 'commentsTold': {
+    case 'commentsTold':
+      {
       let isCommentModeForACard =
         current.isCommentModeForACard ?? (event.listed.length === 0 ? null : event.listed.some(({ isOpen }) => isOpen));
       return openCommentByKeyboard(
@@ -4788,20 +4724,12 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       return withNoEffects(scrollToShowActiveCell(current, reads));
     case 'linesAtEndAsked':
       return current.mode.kind === 'editing' ? endEntryOnPointerPress(current, reads, null) : addLinesAtEnd(current, reads, event);
-    case 'editAnswered': {
+    case 'editAnswered':
+      {
       const { edit, outcome, ifQueued } = event;
       let holdsBoxAlone = current.dragging?.kind === 'selecting' && current.dragging.holdsBoxAlone;
       if (outcome.kind === 'refused' && edit.kind === 'enter' && holdsBoxAlone === true)
         return reduceSheetsEvent(dropPressedCheckbox(current), event, context);
-      if (outcome.kind === 'editQueued' && outcome.isSentAsSeveralEdits === true && !current.isLargeEditUnsaved)
-        return reduceSheetsEvent(
-          {
-            ...current,
-            isLargeEditUnsaved: true,
-          },
-          event,
-          context,
-        );
       // Rules on their way are taken in once their edit is answered.
       if (current.rulesOnTheirWay?.edit === edit) return reduceSheetsEvent(withRulesOnTheirWaySettled(current, reads, true), event, context);
       if (current.heldUntilAnswered?.edit === edit) {
@@ -4847,6 +4775,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       if (
         pasteOfTextInstead != null &&
         !(outcome.kind === 'refused' && isProtectionRefusal(outcome.refusal)) &&
+        !(outcome.kind === 'refused' && outcome.refusal === 'otherEditIsToBeShownFirst') &&
         (edit.kind === 'pasteCellsOfAnotherProgram'
           ? outcome.kind === 'refused' &&
             (outcome.refusal !== 'tooMuchThatNoCellShows' || hasPastedLinks(edit.rows)) &&
@@ -4866,7 +4795,23 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             : (outcome.kind === 'nothingToChange' && ifQueued.isMadeAroundRowsOutOfView !== true) ||
               (outcome.kind === 'refused' && outcome.refusal === 'unreadableCopiedCells'))
       )
-        return pasteIntoSelection(current, reads, pasteOfTextInstead);
+        return pasteIntoRanges(current, context, pasteOfTextInstead);
+      let { pasteChosen } = ifQueued;
+      if (
+        context.isPolishOn &&
+        outcome.kind === 'refused' &&
+        outcome.refusal === 'rowNotNamedInTheWay' &&
+        'selected' in edit &&
+        current.rowsOutOfViewByOwnFilters.has(edit.selected.sheetId) &&
+        ifQueued.isPastedInEveryRange !== true &&
+        pasteChosen !== undefined &&
+        pasteChosen.passesRowsOutOfView !== true &&
+        (pasteChosen.areFormulasLeftOut !== true || edit.kind === 'pasteValuesOfCopiedCells')
+      )
+        return pasteIntoRanges(current, context, {
+          ...pasteChosen,
+          passesRowsOutOfView: true,
+        });
       if (outcome.kind === 'toBeShownFirst') {
         let { pasteChosen } = ifQueued;
         let { textThatNoCellShows } = outcome;
@@ -4911,16 +4856,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
             outcome.refusal,
             ifQueued,
           ),
-          effects: [
-            ...(ifQueued.dropsWhatIsHeld === undefined
-              ? []
-              : [
-                  {
-                    kind: 'dropWhatIsHeld',
-                  } satisfies PageEffect,
-                ]),
-            ...discardEffectsOfRefusal(edit, outcome.refusal),
-          ],
+          effects: discardEffectsOfRefusal(edit, outcome.refusal),
         };
       }
       let isQueued = outcome.kind === 'editQueued';
@@ -4939,7 +4875,7 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       const isSortEdit = edit.kind === 'sortRows' || edit.kind === 'sortCells';
       let { leavesEntryOpen: keepsEntryOpen } = ifQueued;
       let nextMode = keepsEntryOpen ? current.mode : NAVIGATING_MODE;
-      let nextDropdown = keepsEntryOpen ? current.dropdown : null;
+      let nextDropdown = keepsEntryOpen || ifQueued.thenDropdownList === 'staysOpen' ? current.dropdown : null;
       let nextPeopleList = keepsEntryOpen || ifQueued.thenPeopleList === 'staysOpen' ? current.peopleList : null;
       let selectionAfterEdit = edit.kind === 'fillCells' ? null : (areaOfPastedTexts(reads, edit) ?? ifQueued.select);
       let isSortThatChangedNothing = isSortEdit && !isQueued;
@@ -4962,9 +4898,9 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               done: null,
               select: selectionAfterEdit,
             },
-        isQueued ? narrowImportedArea(edit, (outcome as EditQueuedOutcome).placeChanged, reads) : null,
+        isQueued ? (outcome as EditQueuedOutcome).placeChanged : null,
       );
-      let stateWithLastDone = refreshLastDoneCounts(answeredState, reads, edit);
+      let stateWithLastDone = refreshLastDoneCounts(answeredState, reads, edit, ifQueued.isPastedInEveryRange);
       let { done } = ifQueued;
       let sortDone = typeof done === 'object' && (done?.what === 'rowsSorted' || done?.what === 'cellsSorted') ? done : null;
       let stateWithNotice: PageState =
@@ -5001,15 +4937,27 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
                       kind: 'chartsLeftBehindByDuplicate',
                     },
                   }
-                : isSortThatChangedNothing && sortDone !== null && (stateWithLastDone.notice === null || noticeGivesWay(stateWithLastDone.notice))
+                : edit.kind === 'pasteRowsOfTexts' &&
+                    ifQueued.pasteChosen?.isTooLargeForItsFormatting === true &&
+                    context.isPolishOn &&
+                    isQueued &&
+                    (stateWithLastDone.notice === null || noticeGivesWay(stateWithLastDone.notice))
                   ? {
                       ...stateWithLastDone,
                       notice: {
-                        kind: 'alreadySorted',
-                        column: sortDone.column,
+                        kind: 'pastedAsValuesOnly',
+                        most: MOST_PASTED_CELLS,
                       },
                     }
-                  : stateWithLastDone;
+                  : isSortThatChangedNothing && sortDone !== null && (stateWithLastDone.notice === null || noticeGivesWay(stateWithLastDone.notice))
+                    ? {
+                        ...stateWithLastDone,
+                        notice: {
+                          kind: 'alreadySorted',
+                          column: sortDone.column,
+                        },
+                      }
+                    : stateWithLastDone;
       if (edit.kind === 'pasteTexts' && ifQueued.undoOffer?.kind === 'textsConverted' && undoOffer === null) {
         let noticeAfterUndo: PageState['notice'] =
           stateWithNotice.notice === null || noticeGivesWay(stateWithNotice.notice)
@@ -5037,15 +4985,6 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
               notice: noticeAfterUndo,
             });
       }
-      if (ifQueued.dropsWhatIsHeld === 'always')
-        return {
-          state: stateWithNotice,
-          effects: [
-            {
-              kind: 'dropWhatIsHeld',
-            },
-          ],
-        };
       let { thenInDropdownEditor } = ifQueued;
       if (ifQueued.thenGoesOnTo !== undefined) return withNoEffects(moveActiveCellTo(stateWithNotice, reads, ifQueued.thenGoesOnTo));
       if (ifQueued.thenCalendar === 'opens') return withNoEffects(withCalendarOpen(stateWithNotice, reads));
@@ -5061,14 +5000,12 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
       if (thenInDropdownEditor === 'opens') return withNoEffects(editDropdownOfEntryCell(stateWithNotice, reads));
       return withNoEffects(refreshDropdownEditor(stateWithNotice, reads, thenInDropdownEditor));
     }
-    case 'undoOrRedoAnswered': {
-      let { direction, outcome, takesBackFor } = event;
-      let isSentAsSeveralEdits = outcome.kind === 'made' && outcome.isSentAsSeveralEdits === true;
-      let isLargeEditUnsaved = current.isLargeEditUnsaved || isSentAsSeveralEdits;
+    case 'undoOrRedoAnswered':
+      {
+      let { direction, outcome, takesBackFor, savesLeftToTakeBack } = event;
       let withoutUndoOffer = {
         ...current,
         undoOffer: null,
-        isLargeEditUnsaved,
       };
       if (takesBackFor !== undefined)
         return withNoEffects({
@@ -5076,6 +5013,34 @@ export function reduceSheetsEvent(state: PageState, event: PageEvent, context: P
           lastDone: null,
           notice: takesBackFor,
         });
+      if (savesLeftToTakeBack !== undefined) {
+        let savesLeftAfter = savesLeftToTakeBack - 1;
+        if (outcome.kind === 'made' && savesLeftAfter >= 0 && refusalOfEveryEdit === null)
+          return {
+            state: withoutUndoOffer,
+            effects: [
+              {
+                kind: 'undoOrRedo',
+                direction,
+                savesLeftToTakeBack: savesLeftAfter,
+              },
+            ],
+          };
+        let entryLeft: PageState = {
+          ...leaveEntryAfterCommit(withoutUndoOffer, reads),
+          lastDone: null,
+        };
+        if (outcome.kind !== 'refused' || outcome.refusal === 'changedSince') return withNoEffects(entryLeft);
+        let refusalReason = editRefusalReason(outcome.refusal);
+        return withNoEffects({
+          ...entryLeft,
+          notice: {
+            kind: 'editRefused',
+            why: refusalReason,
+            asked: 'otherEdit',
+          },
+        });
+      }
       let isUndo = direction === 'undo';
       let afterStep = ((): PageState => {
         switch (outcome.kind) {
@@ -5155,6 +5120,11 @@ export function reduceSheetEventWithFollowups(state: PageState, event: PageEvent
     ? reduceAfter(withColumnCome, { kind: 'columnToAddGivenUp' })
     : withColumnCome;
   return advancePendingColumnNames(withColumnGivenUp, context);
+}
+
+/** Reduces an event once what it leaves first (the entry, a sheet's name) is left. */
+export function reduceAfterLeaving(state: PageState, event: PageEvent, context: PageContext): PageTransition {
+  return leaveEntryFirst(state, event, context, (eventAfterLeaving: PageEvent) => reduceSheetEventWithFollowups(state, eventAfterLeaving, context));
 }
 export const withPeopleListShut = (state: PageState): PageState =>
   state.peopleList === null

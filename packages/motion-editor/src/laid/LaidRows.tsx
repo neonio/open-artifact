@@ -6,27 +6,41 @@
  * Presses close together are one undo step.
  */
 
-import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react';
-import { AudioLines, Undo2 } from 'lucide-react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react';
+import { AudioLines, EyeOff, Lock, Undo2, Volume2, VolumeX } from 'lucide-react';
+import { create } from 'zustand';
 import { cn } from '@openartifactsai/ui';
 import {
+  semitoneRate,
+  isTitleStackId,
   laidItemsOffTimeline,
+  laidLatestStart,
   laidSpan,
   laidVideosLeftOut,
   placeLaidAt,
   removeLaidItem,
-  reorderLaidBy,
+  rowDropSpot,
+  rowIndexOf,
+  rowSpots,
+  titleStackId,
   upsertLaidItem,
   type LaidItem,
-  type LaidLayer,
   type LaidPart,
+  type LaidRecord,
+  type LaidSpan,
+  type RowSpot,
 } from '@openartifactsai/motion-core';
 import { useComments } from '../comments/comments.ts';
 import { pause, seekTo } from '../engine/actions.ts';
+import { playbackRef, previewFor } from '../footage/files.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
-import type { LaneContext } from '../timeline/lanes.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
+import { useTimelineSeams, type LaneContext, type RowBox } from '../timeline/lanes.ts';
+import { keepRowInSight, useMoreRows } from '../timeline/capped-lane.ts';
+import { useStripForm } from '../timeline/strip-fit.ts';
+import { useTitles } from '../titles/store.ts';
+import { formatTenthsTime } from '../transport/time-format.ts';
 import {
   LAID_KEY_COMMIT_MS,
   WAVE_BAR_PX,
@@ -35,9 +49,9 @@ import {
   coverCrop,
   draggedItem,
   keyedItem,
-  keyedOrder,
   laidInkValue,
   laidTiles,
+  plainBar,
   rowTracks,
   soundOutOfStep,
   waveBarCount,
@@ -47,14 +61,16 @@ import {
   type ClipSoundRowItem,
   type Grip,
 } from './model.ts';
-import { canRestore, detachDragged, detachSound, restoreSound, useClipSound } from './sound.ts';
-import { changeItem, changeLaid, laidNow, laidParts, previewItem, previewLaid, selectLaid, useLaidInks, useLaidParts, useLaidRecord, useLaidUi } from './state.ts';
-import { tileFrame, tileRatio } from './tiles.ts';
+import { canRestore, detachDragged, detachSound, muteClipSound, restoreSound, unmuteClipSound, useClipSound } from './sound.ts';
+import { MUTE, UNMUTE } from '../objects/words.ts';
+import { PICTURE_ROW_HEIGHT, ROW_ROOM_PX, drawnRows, laidRows, rowBands, rowDropMark, rowDropped, rowHeight, rowMoved, rowSaid, rowsLaneHeight, rowsNow, useRowDrop, useTitleIds } from './rows.ts';
+import { changeItem, changeLaid, laidEndNow, laidName, laidNow, laidParts, previewItem, pressLaidRow, previewLaid, selectLaid, shownLaid, useLaidEnd, useLaidInks, useLaidParts, useLaidRecord, useLaidUi } from './state.ts';
+import { frameIsFlat, tileFrame, tileRatio } from './tiles.ts';
 import { useWave } from './waves.ts';
 import * as words from './words.ts';
+import { holdLocked, nameWithStates, refuseIfLocked } from '../objects/actions.ts';
 
-/** The height of one track of a row: a row has as many tracks as bars playing at once. */
-export const PICTURE_TRACK_HEIGHT = 18;
+/** The height of one track of a sound row: a row has as many tracks as sounds playing at once. */
 export const SOUND_TRACK_HEIGHT = 26;
 /** The height of the row of one item that lost its scene. */
 export const LOST_ROW_HEIGHT = 24;
@@ -66,10 +82,10 @@ const spanStyle = (start: number, end: number, total: number): { left: string; w
   return { left: `${(start / across) * 100}%`, width: `max(4px, calc(${((end - start) / across) * 100}% - 2px))` };
 };
 
-const nameOf = (item: LaidItem): string => item.name ?? words.KIND_NAMES[item.kind];
+const nameOf = (item: LaidItem): string => laidName(item);
 
 function useLocked(): boolean {
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   const atWork = useWorking((s) => s.activity === 'working');
   const commenting = useComments((s) => s.on);
   return readOnly || atWork || commenting;
@@ -79,48 +95,186 @@ const focusBar = (id: string): void => {
   requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-laid-id="${id}"]`)?.focus({ preventScroll: true }));
 };
 
+/** Whether the press now on a bar dragged it (no card then), and whether its card was open when it began. */
+let barDragged = false;
+let pressedOpen = false;
+
+const cardOpenOn = (id: string): boolean => ((ui) => ui.selected === id && ui.card)(useLaidUi.getState());
+
 function pressBar(event: ReactPointerEvent<HTMLElement>, item: LaidItem, parts: readonly LaidPart[], context: LaneContext, locked: boolean): void {
   if (event.button !== 0) return;
   event.stopPropagation();
   commitHeld();
+  barDragged = false;
+  pressedOpen = cardOpenOn(item.id);
   selectLaid(item.id);
-  const span = laidSpan(item, parts);
+  const end = laidEndNow();
+  const latest = laidLatestStart(parts, shownLaid().items, item);
+  const length = useFilm.getState().film?.assets.find((a) => a.name === item.asset)?.dur;
+  const span = laidSpan(item, parts, end);
   if (span !== null) {
     const t = usePlayback.getState().time;
     if (t < span.start || t >= span.end) seekTo(span.start);
   }
-  if (locked) return;
+  if (locked || holdLocked(event, item)) return;
   const target = event.currentTarget;
   const rect = target.getBoundingClientRect();
   const fromLeft = event.clientX - rect.left;
   const grip: Grip = rect.width > EDGE_PX * 3 && fromLeft < EDGE_PX ? 'start' : rect.width > EDGE_PX * 3 && rect.right - event.clientX < EDGE_PX ? 'end' : 'move';
   target.setPointerCapture(event.pointerId);
   const x0 = event.clientX;
+  const y0 = event.clientY;
   const perSecond = Math.max(0.001, context.pxPerSecond);
+  const carry = grip === 'move' ? rowCarry(target, item, parts, y0) : null;
   let moved = false;
-  const at = (e: PointerEvent): number => (e.clientX - x0) / perSecond;
+  let last: PointerEvent | null = null;
+  const at = (e: PointerEvent): number => (carry === null ? e.clientX - x0 : carry.sideways(e.clientX - x0)) / perSecond;
   const onMove = (e: PointerEvent): void => {
-    if (!moved && Math.abs(e.clientX - x0) < DRAG_START_PX) return;
-    if (!moved) pause();
+    const dx = e.clientX - x0;
+    const dy = e.clientY - y0;
+    if (!moved && (carry === null ? Math.abs(dx) : Math.hypot(dx, dy)) < DRAG_START_PX) return;
+    if (!moved) {
+      pause();
+      carry?.begin(Math.abs(dy) > Math.abs(dx));
+    }
     moved = true;
+    barDragged = true;
+    last = e;
+    if (useBarTip.getState().id !== item.id) useBarTip.setState({ id: item.id, what: grip });
     const seconds = at(e);
-    previewItem(item.id, (now) => draggedItem(now, parts, grip, seconds));
+    previewItem(item.id, (now) => draggedItem(now, parts, grip, seconds, end, latest, length));
+    carry?.move(e.clientY, laidSpan(draggedItem(item, parts, grip, seconds, end, latest, length), parts, end));
   };
   const stop = (e: PointerEvent): void => {
     target.removeEventListener('pointermove', onMove);
     target.removeEventListener('pointerup', stop);
     target.removeEventListener('pointercancel', stop);
+    const spot = carry?.end() ?? null;
+    useBarTip.setState({ id: null, what: null });
     if (!moved) return;
     if (e.type !== 'pointerup') return previewLaid(null);
     const seconds = at(e);
-    const next = draggedItem(item, parts, grip, seconds);
-    const span = laidSpan(next, parts);
+    if (carry !== null && spot !== null) {
+      const make = (record: LaidRecord): LaidRecord =>
+        carry.drop(
+          {
+            ...record,
+            items: record.items.map((each) => (each.id === item.id ? draggedItem(each, parts, grip, seconds, end, latest, length) : each)),
+          },
+          spot,
+        );
+      changeLaid(seconds === 0 ? words.ORDER_LAID : words.MOVE_LAID, make, rowSaid(make(laidNow()), item.id));
+      return;
+    }
+    const next = draggedItem(item, parts, grip, seconds, end, latest, length);
+    const span = laidSpan(next, parts, laidEndNow({ ...shownLaid(), items: [next] }, parts));
     const said = span === null ? undefined : grip === 'move' ? words.startsAt(span.start) : words.span(nameOf(item), span.start, span.end);
-    changeItem(item.id, grip === 'move' ? words.MOVE_LAID : words.TRIM_LAID, (now) => draggedItem(now, parts, grip, seconds), said);
+    changeItem(
+      item.id,
+      grip === 'move' ? words.MOVE_LAID : words.TRIM_LAID,
+      (now) => draggedItem(now, parts, grip, seconds, end, latest, length),
+      said,
+    );
   };
+  if (carry !== null) carry.onScroll(() => last !== null && onMove(last));
   target.addEventListener('pointermove', onMove);
   target.addEventListener('pointerup', stop);
   target.addEventListener('pointercancel', stop);
+}
+
+/** The bar being dragged and by what: its start (the bar's place) or its end (its length), shown on it as it moves. */
+const useBarTip = create<{ id: string | null; what: Grip | null }>()(() => ({ id: null, what: null }));
+
+/** A sideways move this many pixels long frees a block dragged up or down to move in time too. */
+const UPRIGHT_PX = 8;
+/** Within this many pixels of the lanes' top or bottom, a block dragged off its row scrolls them. */
+const SCROLL_EDGE_PX = 12;
+
+const scrollingParent = (from: HTMLElement): HTMLElement | null => {
+  for (let node = from.parentElement; node !== null; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) return node;
+  }
+  return null;
+};
+
+/**
+ * Carries a block up or down to another row while it is dragged: shows where it would land, moves the bar there, and
+ * scrolls the lanes when it is held at their edge. A drag that starts upright keeps its time until it goes sideways.
+ */
+interface RowCarry {
+  /** The drag began; `up`: more up or down than sideways. */
+  begin(up: boolean): void;
+  /** How far sideways the block moves in time, for the pointer `dx` pixels sideways. */
+  sideways(dx: number): number;
+  move(clientY: number, span: LaidSpan | null): void;
+  onScroll(listener: () => void): void;
+  /** Where it lands, if anywhere. */
+  end(): RowSpot | null;
+  drop(record: LaidRecord, to: RowSpot): LaidRecord;
+}
+
+function rowCarry(bar: HTMLElement, item: LaidItem, parts: readonly LaidPart[], y0: number): RowCarry {
+  const lane = bar.closest<HTMLElement>('[data-laid-rows]');
+  const rows = lane === null || item.kind === 'sound' ? [] : rowsNow();
+  const bands = rowBands(rows);
+  const own = bands.find((band) => band.index === rowIndexOf(rows, item.id));
+  const laneTop = (): number => lane?.getBoundingClientRect().top ?? 0;
+  const start = y0 - laneTop();
+  const scroller = lane === null ? null : scrollingParent(lane);
+  let upright = false;
+  let loose = false;
+  let spot: RowSpot | null = null;
+  let pointer = y0;
+  let frame = 0;
+  let rescroll: (() => void) | null = null;
+  const tick = (): void => {
+    if (scroller !== null && loose) {
+      const box = scroller.getBoundingClientRect();
+      const was = scroller.scrollTop;
+      const pull = Math.min(0, pointer - box.top - SCROLL_EDGE_PX) / 3 + Math.max(0, pointer - box.bottom + SCROLL_EDGE_PX) / 3;
+      scroller.scrollTop += Math.max(-8, Math.min(8, pull));
+      if (scroller.scrollTop !== was) rescroll?.();
+    }
+    frame = requestAnimationFrame(tick);
+  };
+  return {
+    begin(up: boolean): void {
+      if (own === undefined) return;
+      upright = up;
+      loose = up;
+      frame = requestAnimationFrame(tick);
+    },
+    sideways(dx: number): number {
+      if (Math.abs(dx) >= UPRIGHT_PX) upright = false;
+      return upright ? 0 : dx;
+    },
+    move(clientY: number, span: LaidSpan | null): void {
+      const lastBand = bands.at(-1);
+      if (own === undefined || span === null || lastBand === undefined) return;
+      pointer = clientY;
+      const y = clientY - laneTop();
+      spot = rowDropSpot(rows, bands, item.id, [span.start, span.end], item.kind !== 'shape', y, useLaidUi.getState().least);
+      loose ||= y < own.top || y >= own.top + own.height;
+      const joins = spot !== null && 'join' in spot ? spot.join : -1;
+      const joined = bands.find((band) => band.index === joins);
+      const dy = joined !== undefined ? joined.top - own.top : loose ? Math.max(-own.top - own.height / 2, Math.min(lastBand.top + lastBand.height - own.top - own.height / 2, y - start)) : 0;
+      bar.style.transform = dy === 0 ? '' : `translateY(${dy}px)`;
+      useRowDrop.setState({ mark: rowDropMark(bands, spot) });
+    },
+    onScroll(listener: () => void): void {
+      rescroll = listener;
+    },
+    end(): RowSpot | null {
+      cancelAnimationFrame(frame);
+      bar.style.transform = '';
+      useRowDrop.setState({ mark: null });
+      return spot;
+    },
+    drop(record: LaidRecord, to: RowSpot): LaidRecord {
+      return rowDropped(record, rows, item.id, to);
+    },
+  };
 }
 
 /** A run of arrow presses on one bar, shown and not yet written. */
@@ -144,10 +298,11 @@ function commitHeld(): void {
   clearTimeout(now.timer);
   const parts = laidParts();
   if (now.what === 'order') {
-    changeLaid(words.ORDER_LAID, (record) => reorderLaidBy(record, parts, now.id, now.by));
+    const moved = rowMoved(laidNow(), now.id, now.by);
+    changeLaid(words.ORDER_LAID, (record) => rowMoved(record, now.id, now.by), rowSaid(moved, now.id));
     return;
   }
-  const span = laidSpan(now.item, parts);
+  const span = laidSpan(now.item, parts, laidEndNow());
   const said = span === null ? undefined : now.what === 'move' ? words.startsAt(span.start) : words.span(nameOf(now.item), span.start, span.end);
   changeItem(now.id, now.what === 'move' ? words.MOVE_LAID : words.TRIM_LAID, () => now.item, said);
 }
@@ -162,7 +317,7 @@ function barKeys(event: ReactKeyboardEvent<HTMLElement>, item: LaidItem, parts: 
   if ((event.key === 'Delete' || event.key === 'Backspace') && !event.altKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     event.stopPropagation();
-    if (locked) return;
+    if (locked || refuseIfLocked(item)) return;
     commitHeld();
     if (changeLaid(words.DELETE_LAID, (record) => removeLaidItem(record, item.id), words.deleted(item)) !== null) selectLaid(null);
     return;
@@ -171,7 +326,7 @@ function barKeys(event: ReactKeyboardEvent<HTMLElement>, item: LaidItem, parts: 
   if (key === null) return;
   event.preventDefault();
   event.stopPropagation();
-  if (locked) return;
+  if (locked || refuseIfLocked(item)) return;
   selectLaid(item.id);
   if (held !== null && (held.id !== item.id || (held.what === 'order') !== (key.what === 'order'))) commitHeld();
   const base = held;
@@ -180,11 +335,13 @@ function barKeys(event: ReactKeyboardEvent<HTMLElement>, item: LaidItem, parts: 
   const now = record.items.find((entry) => entry.id === item.id) ?? item;
   let next: Omit<Held, 'timer'>;
   if (key.what === 'order') {
-    const by = keyedOrder(record, parts, now, (base?.by ?? 0) + key.step);
+    const { spots, now: at } = rowSpots(rowsNow(record), item.id, useLaidUi.getState().least);
+    const by = Math.max(-at, Math.min(spots.length - 1 - at, (base?.what === 'order' ? base.by : 0) + key.step));
     next = { id: item.id, what: 'order', item: now, by };
-    previewLaid(reorderLaidBy(record, parts, item.id, by));
+    previewLaid(rowMoved(record, item.id, by));
   } else {
-    const changed = keyedItem(base?.item ?? now, parts, key.what, key.step);
+    const length = useFilm.getState().film?.assets.find((a) => a.name === item.asset)?.dur;
+    const changed = keyedItem(base?.item ?? now, parts, key.what, key.step, length);
     // Moved and trimmed in one run, it is called a move.
     next = { id: item.id, what: base !== null && base.what !== key.what ? 'move' : key.what, item: changed, by: 0 };
     previewItem(item.id, () => changed);
@@ -192,10 +349,29 @@ function barKeys(event: ReactKeyboardEvent<HTMLElement>, item: LaidItem, parts: 
   held = { ...next, timer: setTimeout(commitHeld, LAID_KEY_COMMIT_MS) };
 }
 
-const Wave = memo(function Wave({ asset, from, dur, px, level }: { asset: string | undefined; from: number; dur: number; px: number; level: number }): ReactElement | null {
+/** Writes a run of arrow presses still on show, before something else changes the record. */
+export const flushLaidKeys = (): void => commitHeld();
+
+const Wave = memo(function Wave({
+  asset,
+  from,
+  dur,
+  px,
+  level,
+  original,
+}: {
+  original?: boolean;
+  asset: string | undefined;
+  from: number;
+  dur: number;
+  px: number;
+  level: number;
+}): ReactElement | null {
   const wave = useWave(asset);
+  const file = useFilm((s) => original && s.film?.assets.find((a) => a.name === asset));
+  const offset = file ? (previewFor(file)?.at ?? 0) : 0;
   const count = waveBarCount(px);
-  const path = useMemo(() => (wave === null || count === 0 ? '' : wavePath(waveBars(wave, from, dur, count, level))), [wave, from, dur, count, level]);
+  const path = useMemo(() => (wave === null || count === 0 ? '' : wavePath(waveBars(wave, from - offset, dur, count, level))), [wave, from, offset, dur, count, level]);
   if (path === '') return null;
   return (
     <svg aria-hidden="true" data-laid-wave="" viewBox={`0 0 ${count * WAVE_BAR_PX} 1`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full opacity-70">
@@ -205,8 +381,10 @@ const Wave = memo(function Wave({ asset, from, dur, px, level }: { asset: string
 });
 
 /** One frame of a video bar, drawn once it is read; frames are not read while the film plays or a bar is dragged. */
-function Tile({ asset, second, width, height, read }: { asset: string; second: number; width: number; height: number; read: boolean }): ReactElement {
+function Tile({ asset, second, width, height, read, shown, onFlat }: { asset: string; second: number; width: number; height: number; read: boolean; shown: number; onFlat: (flat: boolean) => void }): ReactElement {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const tell = useRef(onFlat);
+  tell.current = onFlat;
   useEffect(() => {
     if (!read) return;
     let live = true;
@@ -222,17 +400,32 @@ function Tile({ asset, second, width, height, read }: { asset: string; second: n
       if (target.height !== h) target.height = h;
       const { sx, sy, sw, sh } = coverCrop(frame.width, frame.height, w, h);
       context.drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
+      tell.current(frameIsFlat(frame, width / height, shown));
     });
     return () => {
       live = false;
     };
-  }, [asset, second, width, height, read]);
+  }, [asset, second, width, height, read, shown]);
   return <canvas ref={canvas} aria-hidden="true" className="h-full shrink-0" style={{ width }} />;
 }
 
-const VideoTiles = memo(function VideoTiles({ asset, from, dur, px, height }: { asset: string; from: number; dur: number; px: number; height: number }): ReactElement | null {
+const VideoTiles = memo(function VideoTiles({
+  asset: name,
+  from,
+  dur,
+  px,
+  height,
+}: {
+  asset: string;
+  from: number;
+  dur: number;
+  px: number;
+  height: number;
+}): ReactElement | null {
   const playing = usePlayback((s) => s.playing);
   const dragging = useLaidUi((s) => s.draft !== null);
+  const file = useFilm((s) => s.film?.assets.find((item) => item.name === name));
+  const asset = file ? playbackRef(file) : name;
   const [ratio, setRatio] = useState<number | null>(() => tileRatio(asset));
   useEffect(() => {
     if (ratio !== null) return;
@@ -243,15 +436,55 @@ const VideoTiles = memo(function VideoTiles({ asset, from, dur, px, height }: { 
     };
   }, [asset, from, ratio]);
   const tiles = laidTiles(px, height, ratio ?? Number.NaN, from, dur);
+  const [flats, setFlats] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const flatKey = (tile: { left: number; second: number }): string => `${asset}@${tile.second}:${Math.round(tile.left)}`;
   if (tiles.length === 0) return null;
+  const plain = plainBar(tiles.map((tile) => flats.get(flatKey(tile))));
   return (
-    <div aria-hidden="true" data-laid-tiles="" className="pointer-events-none absolute inset-0 flex overflow-hidden opacity-60">
+    <div
+      aria-hidden="true"
+      data-laid-tiles=""
+      data-flat={plain ? '' : undefined}
+      className={cn('pointer-events-none absolute inset-0 flex overflow-hidden opacity-60', plain && 'outline outline-1 -outline-offset-1 outline-chrome-fg/50')}
+    >
       {tiles.map((tile) => (
-        <Tile key={tile.left} asset={asset} second={tile.second} width={tile.width} height={height} read={!playing && !dragging} />
+        <Tile
+          key={tile.left}
+          asset={asset}
+          second={tile.second}
+          width={tile.width}
+          height={height}
+          read={!playing && !dragging}
+          shown={(px - tile.left) / tile.width}
+          onFlat={(flat) => setFlats((was) => (was.get(flatKey(tile)) === flat ? was : new Map(was).set(flatKey(tile), flat)))}
+        />
       ))}
     </div>
   );
 });
+
+/** Hidden, locked and (a video) muted, as small icons before the name. */
+function StateIcons({ item }: { item: LaidItem }): ReactElement | null {
+  const states = [item.hidden === true && 'hide', item.locked === true && 'lock', item.kind === 'video' && item.level === 0 && 'mute'].filter((each): each is 'hide' | 'lock' | 'mute' => each !== false);
+  if (states.length === 0) return null;
+  return (
+    <span aria-hidden="true" data-states={states.join(' ')} className="relative inline-flex shrink-0 items-center gap-0.5 [&_svg]:size-3">
+      {states.map((state) => (state === 'hide' ? <EyeOff key={state} /> : state === 'lock' ? <Lock key={state} /> : <VolumeX key={state} />))}
+    </span>
+  );
+}
+
+/** The name, its number kept in sight when the rest is cut short ("Rectan… 2"). */
+function BarName({ name }: { name: string }): ReactElement {
+  const split = /^(.+?)(\s*\d+)$/.exec(name);
+  if (split === null) return <span className="min-w-0 truncate">{name}</span>;
+  return (
+    <>
+      <span className="min-w-0 truncate">{split[1]}</span>
+      <span className="shrink-0">{split[2]!.replace(/^\s+/, '\u00a0')}</span>
+    </>
+  );
+}
 
 function Bar({
   item,
@@ -260,6 +493,7 @@ function Bar({
   locked,
   track = 0,
   tracks = 1,
+  box,
   height,
   leftOut = false,
   ink,
@@ -271,17 +505,21 @@ function Bar({
   locked: boolean;
   track?: number;
   tracks?: number;
+  /** Where on its lane the bar sits, when not on a track of it. */
+  box?: RowBox;
   height: number;
   leftOut?: boolean;
   ink?: string;
   children?: ReactElement | null;
 }): ReactElement | null {
   const selected = useLaidUi((s) => s.selected === item.id);
+  const tip = useBarTip((s) => (s.id === item.id ? s.what : null));
   const time = usePlayback((s) => s.time);
   const clockParts = useFilm((s) => s.clock?.parts ?? null);
   const driftId = useId();
   const drift = clockParts !== null && soundOutOfStep(item, clockParts);
-  const span = laidSpan(item, parts);
+  const end = useLaidEnd();
+  const span = laidSpan(item, parts, end);
   if (span === null) return null;
   const name = nameOf(item);
   const playing = time >= span.start && time < span.end;
@@ -300,32 +538,53 @@ function Bar({
       data-now={playing ? '' : undefined}
       data-left-out={leftOut ? '' : undefined}
       data-drift={drift ? '' : undefined}
-      aria-label={label}
+      data-hidden={item.hidden === true ? '' : undefined}
+      data-locked={item.locked === true ? '' : undefined}
+      aria-label={nameWithStates(label, item)}
       aria-describedby={drift ? driftId : undefined}
       aria-pressed={selected}
-      aria-keyshortcuts={locked ? undefined : words.ROW_KEYS}
+      aria-keyshortcuts={locked || item.locked === true ? undefined : words.ROW_KEYS}
       className={cn(
-        'absolute flex touch-none select-none items-center gap-1 overflow-hidden rounded-md border bg-chrome px-1.5 text-left text-[10px] text-chrome-fg outline-none',
+        'pointer-events-auto absolute flex touch-none select-none items-center gap-1 overflow-hidden rounded-md border bg-chrome px-1.5 text-left text-[10px] text-chrome-fg outline-none',
         'focus-visible:ring-2 focus-visible:ring-chrome-ring',
         selected ? 'border-chrome-accent' : 'border-chrome-line',
         leftOut && 'border-dashed opacity-60',
-        locked ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
+        item.hidden === true && 'border-dashed [&_[data-laid-tiles]]:opacity-30 [&_[data-laid-ink]]:opacity-30',
+        item.locked === true ? 'cursor-default' : locked ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
       )}
-      style={{ ...spanStyle(span.start, span.end, context.total), top: `calc(${(track / tracks) * 100}% + 1px)`, height: `calc(${100 / tracks}% - 2px)` }}
+      style={{
+        ...spanStyle(span.start, span.end, context.total),
+        ...(box === undefined
+          ? { top: `calc(${(track / tracks) * 100}% + 1px)`, height: `calc(${100 / tracks}% - 2px)` }
+          : { top: box.top + 1, height: box.height - 2 }),
+      }}
       onPointerDown={(event) => pressBar(event, item, parts, context, locked)}
       onKeyDown={(event) => barKeys(event, item, parts, locked)}
       onBlur={() => {
         if (held?.id === item.id) commitHeld();
       }}
       onClick={(event) => {
-        // A keyboard press (detail 0) picks the bar; a pointer press already did.
-        if (event.detail === 0) selectLaid(item.id);
+        // A keyboard press (detail 0) picks the bar; a pointer press already did, and a drag opens nothing.
+        if (event.detail === 0) {
+          barDragged = false;
+          pressedOpen = cardOpenOn(item.id);
+        }
+        if (barDragged) {
+          barDragged = false;
+          return;
+        }
+        pressLaidRow(item, pressedOpen);
       }}
     >
       {item.kind === 'video' && item.asset !== undefined ? <VideoTiles asset={item.asset} from={item.from ?? 0} dur={span.end - span.start} px={px} height={height - 2} /> : null}
       {children}
       {ink !== undefined ? <span aria-hidden="true" data-laid-ink="" className="relative size-2 shrink-0 rounded-full border border-chrome-line" style={{ background: ink }} /> : null}
-      <span className="relative truncate">{name}</span>
+      <StateIcons item={item} />
+      <span className="relative flex min-w-0 whitespace-nowrap" aria-hidden="true">
+        <BarName name={name} />
+        {leftOut ? <span className="shrink-0">{` · ${words.NOT_PLAYING_SHOWN}`}</span> : null}
+        {tip === null ? null : <span className="shrink-0 tabular-nums" data-laid-tip="">{` · ${formatTenthsTime(tip === 'end' ? span.end - span.start : span.start)}`}</span>}
+      </span>
       {drift ? (
         <span id={driftId} hidden>
           {words.OUT_OF_STEP}
@@ -335,32 +594,110 @@ function Bar({
   );
 }
 
-/** The videos, photos and shapes on one side of the titles. */
-export function PictureRow({ layer, context }: { layer: LaidLayer; context: LaneContext }): ReactElement | null {
+/**
+ * The videos, photos and shapes, and the titles among them, on the rows of the stack: those in front of the titles
+ * first, then the titles, then those behind.
+ */
+export function PictureRows({ context }: { context: LaneContext }): ReactElement | null {
   const record = useLaidRecord();
   const parts = useLaidParts();
   const locked = useLocked();
   const inks = useLaidInks();
-  const items = record.items.filter((item) => item.kind !== 'sound' && (item.layer ?? 'back') === layer && laidSpan(item, parts) !== null);
+  const titles = useTimelineSeams((s) => s.rowTitles);
+  const mark = useRowDrop((s) => s.mark);
+  const titleIds = useTitleIds();
+  const least = context.pxPerSecond > 0 ? ROW_ROOM_PX / context.pxPerSecond : 0;
+  useLayoutEffect(() => {
+    if (useLaidUi.getState().least !== least) useLaidUi.setState({ least });
+  }, [least]);
+  const rows = useMemo(() => drawnRows(laidRows(record, parts, titles?.titles ?? null, titleIds, least)), [record, parts, titles, titleIds, least]);
   const leftOut = useMemo(() => laidVideosLeftOut(record.items, parts), [record, parts]);
-  const { track, count } = rowTracks(items.map((item) => laidSpan(item, parts)));
-  if (items.length === 0 || !(context.total > 0)) return null;
+  const lane = useRef<HTMLDivElement | null>(null);
+  const room = useStripForm((s) => s.rowsRoom);
+  const selected = useLaidUi((s) => s.selected);
+  const pickedTitle = useTitles((s) => s.picked);
+  const { full, shown } = rowsLaneHeight(rows, room);
+  const capped = shown < full;
+  const more = useMoreRows(lane, capped, full);
+  useLayoutEffect(() => {
+    const element = lane.current;
+    if (!capped || element === null || useLaidUi.getState().draft !== null) return;
+    const active = document.activeElement;
+    const row =
+      active instanceof HTMLElement && element.contains(active)
+        ? active
+        : selected !== null
+          ? element.querySelector<HTMLElement>(`[data-laid-id="${CSS.escape(selected)}"]`)
+          : element.querySelector<HTMLElement>('[data-title-chip][data-on]');
+    if (row !== null) keepRowInSight(element, row);
+  }, [capped, selected, pickedTitle, rows]);
+  if (rows.length === 0 || !(context.total > 0)) return null;
+  const heights = rows.map(rowHeight);
+  const tops = heights.map((_, i) => heights.slice(0, i).reduce((sum, h) => sum + h, 0));
+  const boxes = new Map<string, RowBox>(rows.flatMap((row, i) => row.shown.map((entry): [string, RowBox] => [entry.key, { top: tops[i]!, height: heights[i]! }])));
+  const byId = new Map(record.items.map((item) => [item.id, item]));
+  const itemsOf = (front: boolean): LaidItem[] =>
+    rows
+      .filter((row) => row.front === front)
+      .flatMap((row) => row.shown.filter((entry) => !isTitleStackId(entry.key)).toSorted((a, b) => a.span[0] - b.span[0]))
+      .flatMap((entry) => byId.get(entry.key) ?? []);
+  const [front, back] = [itemsOf(true), itemsOf(false)];
+  const lastTitleRow = rows.findLastIndex((row) => row.shown.some((entry) => isTitleStackId(entry.key)));
+  const mixed = rows.some((row, index) => !row.front && index <= lastTitleRow && row.shown.some((entry) => !isTitleStackId(entry.key)));
+  const bar = (item: LaidItem): ReactElement => (
+    <Bar
+      key={item.id}
+      item={item}
+      parts={parts}
+      context={context}
+      locked={locked}
+      box={boxes.get(item.id)}
+      height={PICTURE_ROW_HEIGHT}
+      leftOut={leftOut.has(item.id)}
+      ink={item.kind === 'shape' ? laidInkValue(item.ink, inks) : undefined}
+    />
+  );
+  const moreMark = (side: 'above' | 'below'): ReactElement => (
+    <span
+      aria-hidden="true"
+      data-more-rows={side}
+      className={cn(
+        'pointer-events-none sticky z-20 block h-3 from-chrome-line to-transparent',
+        side === 'above' ? 'top-0 -mb-3 bg-gradient-to-b' : 'bottom-0 -mt-3 bg-gradient-to-t',
+        !more[side] && 'invisible',
+      )}
+    />
+  );
   return (
-    <div role="group" aria-label={layer === 'front' ? words.FRONT_ROW : words.BACK_ROW} data-laid-row={layer} className="relative h-full min-w-0">
-      {items.map((item, index) => (
-        <Bar
-          key={item.id}
-          item={item}
-          parts={parts}
-          context={context}
-          locked={locked}
-          track={track[index]}
-          tracks={count}
-          height={PICTURE_TRACK_HEIGHT}
-          leftOut={leftOut.has(item.id)}
-          ink={item.kind === 'shape' ? laidInkValue(item.ink, inks) : undefined}
-        />
-      ))}
+    <div
+      ref={lane}
+      data-capped={capped || undefined}
+      tabIndex={capped ? -1 : undefined}
+      className={cn('relative h-full min-w-0 outline-none', capped && 'overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden')}
+    >
+      {capped ? moreMark('above') : null}
+      <div data-laid-rows="" className="relative min-w-0" style={{ height: full }}>
+        {front.length > 0 ? (
+          <div role="group" aria-label={words.FRONT_ROW} data-laid-row="front" className="pointer-events-none absolute inset-0">
+            {front.map(bar)}
+          </div>
+        ) : null}
+        {titles === null ? null : titles.render(context, (id) => boxes.get(titleStackId(id)) ?? null)}
+        {back.length > 0 ? (
+          <div role="group" aria-label={mixed ? words.MIXED_ROW : words.BACK_ROW} data-laid-row="back" className="pointer-events-none absolute inset-0">
+            {back.map(bar)}
+          </div>
+        ) : null}
+        {mark === null ? null : (
+          <span
+            aria-hidden="true"
+            data-row-drop={mark.join ? 'join' : 'gap'}
+            className={cn('pointer-events-none absolute inset-x-0 z-10', mark.join ? 'rounded-sm bg-chrome-accent/15 ring-1 ring-chrome-accent' : 'h-0.5 bg-chrome-accent')}
+            style={mark.join ? { top: mark.top, height: mark.height } : { top: mark.top }}
+          />
+        )}
+      </div>
+      {capped ? moreMark('below') : null}
     </div>
   );
 }
@@ -409,16 +746,33 @@ export function SoundRow({ context }: { context: LaneContext }): ReactElement | 
   const parts = useLaidParts();
   const locked = useLocked();
   const items = record.items.filter((item) => item.kind === 'sound');
-  const { track, count } = rowTracks(items.map((item) => laidSpan(item, parts)));
+  const end = useLaidEnd();
+  const { track, count } = rowTracks(items.map((item) => laidSpan(item, parts, end)));
   if (items.length === 0 || !(context.total > 0)) return null;
   return (
     <div role="group" aria-label={words.SOUND_ROW} data-laid-row="sound" className="relative h-full min-w-0">
       {items.map((item, index) => {
-        const span = laidSpan(item, parts);
+        const span = laidSpan(item, parts, end);
         const px = span === null ? 0 : (span.end - span.start) * context.pxPerSecond;
         return (
-          <Bar key={item.id} item={item} parts={parts} context={context} locked={locked} track={track[index]} tracks={count} height={SOUND_TRACK_HEIGHT}>
-            <Wave asset={item.asset} from={item.from ?? 0} dur={span === null ? 0 : span.end - span.start} px={px} level={item.level ?? 1} />
+          <Bar
+            key={item.id}
+            item={item}
+            parts={parts}
+            context={context}
+            locked={locked}
+            track={track[index]}
+            tracks={count}
+            height={SOUND_TRACK_HEIGHT}
+          >
+            <Wave
+              original
+              asset={item.asset}
+              from={item.from ?? 0}
+              dur={span === null ? 0 : (span.end - span.start) * semitoneRate(item.pitch)}
+              px={px}
+              level={item.level ?? 1}
+            />
           </Bar>
         );
       })}
@@ -477,7 +831,18 @@ function ClipSoundBar({ row, context, locked }: { row: ClipSoundRowItem; context
       {row.off ? null : <Wave asset={row.source.asset} from={row.source.from} dur={row.end - row.start} px={px} level={row.source.level} />}
       <span className="relative truncate">{row.off ? words.NOT_PLAYING : words.soundOf(row.source.label)}</span>
       {locked ? null : row.off ? (
-        detached === undefined ? null : (
+        detached === undefined ? (
+          <button
+            type="button"
+            data-laid-unmute=""
+            aria-label={`${UNMUTE}: ${words.soundOf(row.source.label)}`}
+            title={UNMUTE}
+            className="relative ml-auto shrink-0 rounded p-0.5 hover:bg-chrome-hover"
+            onClick={() => unmuteClipSound(row)}
+          >
+            <Volume2 className="size-3" />
+          </button>
+        ) : (
           <button
             type="button"
             data-laid-restore=""
@@ -490,16 +855,33 @@ function ClipSoundBar({ row, context, locked }: { row: ClipSoundRowItem; context
           </button>
         )
       ) : (
-        <button
-          type="button"
-          data-laid-detach=""
-          aria-label={`${words.DETACH}: ${words.soundOf(row.source.label)}`}
-          title={words.DETACH}
-          className="relative ml-auto shrink-0 rounded p-0.5 hover:bg-chrome-hover"
-          onClick={() => void detachSound(row)}
-        >
-          <AudioLines className="size-3" />
-        </button>
+        <>
+          <button
+            type="button"
+            data-laid-mute=""
+            aria-label={`${MUTE}: ${words.soundOf(row.source.label)}`}
+            title={MUTE}
+            className="relative ml-auto shrink-0 rounded p-0.5 hover:bg-chrome-hover"
+            onClick={(event) => {
+              const bar = event.currentTarget.closest('[data-clip-sound]');
+              if (!muteClipSound(row)) return;
+              // The bar comes back silent: Unmute takes the focus Mute had.
+              requestAnimationFrame(() => bar?.querySelector<HTMLElement>('[data-laid-unmute]')?.focus());
+            }}
+          >
+            <VolumeX className="size-3" />
+          </button>
+          <button
+            type="button"
+            data-laid-detach=""
+            aria-label={`${words.DETACH}: ${words.soundOf(row.source.label)}`}
+            title={words.DETACH}
+            className="relative shrink-0 rounded p-0.5 hover:bg-chrome-hover"
+            onClick={() => void detachSound(row)}
+          >
+            <AudioLines className="size-3" />
+          </button>
+        </>
       )}
     </div>
   );

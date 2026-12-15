@@ -328,10 +328,21 @@ struct Resolved {
 /// What a column of the body holds: each row's key, and what conditions on the whole column need.
 struct Column {
     keys: Vec<Key>,
+    /// Each row's options picked, when its cell holds several of a dropdown's: their labels as values and
+    /// their keys, in the dropdown's order.
+    picks: Vec<Option<Vec<(Value, Key)>>>,
     /// The records' numbers, largest first.
     numbers: Vec<f64>,
     /// How many records hold each key.
     counts: HashMap<Group, usize>,
+}
+
+impl Column {
+    /// Whether a row's key, or one of the options it picks, is among these keys.
+    fn is_one_of(&self, keys: &[Key], i: usize) -> bool {
+        let among = |key: &Key| keys.iter().any(|k| k.group() == key.group());
+        among(&self.keys[i]) || self.picks[i].iter().flatten().any(|(_, key)| among(key))
+    }
 }
 
 struct Filtered<'a> {
@@ -490,7 +501,8 @@ impl<'a> Filtered<'a> {
     fn column(&self, column: usize) -> Column {
         let first = self.table.body.0;
         let rows = first..=self.table.body.1;
-        let keys: Vec<Key> = rows.map(|r| key_of(self.shown_at(r, column), self.locale)).collect();
+        let keys: Vec<Key> = rows.clone().map(|r| key_of(self.shown_at(r, column), self.locale)).collect();
+        let picks = rows.map(|r| self.picks_at(r, column)).collect();
         let mut numbers = Vec::new();
         let mut counts = HashMap::new();
         for (_, key) in keys.iter().enumerate().filter(|(i, _)| self.is_record[*i]) {
@@ -500,7 +512,23 @@ impl<'a> Filtered<'a> {
             *counts.entry(key.group()).or_insert(0) += 1;
         }
         numbers.sort_by(|a, b| b.total_cmp(a));
-        Column { keys, numbers, counts }
+        Column { keys, picks, numbers, counts }
+    }
+
+    /// The options a cell picks, when it holds several of a dropdown's, read where `shown_at` reads it.
+    fn picks_at(&self, row: usize, column: usize) -> Option<Vec<(Value, Key)>> {
+        let hiding = self.merged.iter().find(|&&(t, b, l, r)| (t..=b).contains(&row) && (l..=r).contains(&column));
+        let (row, column) = match hiding {
+            Some(&(t, _, l, _)) if column == l => (t, l),
+            Some(_) => return None,
+            None => (row, column),
+        };
+        let sheet = self.table.sheet;
+        let at = (sheet.rows.line(row)?, sheet.columns.line(column)?);
+        let Input::DropdownOptions { options } = &sheet.cells.get(&at)?.input else { return None };
+        let picked = sheet.picked_in_order(options);
+        let value = |label: &str| Value::text(label);
+        Some(picked.iter().map(|p| (value(p.label), key_of(&value(p.label), self.locale))).collect())
     }
 
     fn number_of(&self, operand: Operand, i: usize) -> Option<f64> {
@@ -568,10 +596,8 @@ impl<'a> Filtered<'a> {
                     && column.counts.get(&key.group()).is_some_and(|&count| count > 1)
             }
             Check::IsAnError => matches!(key, Key::Error(_)),
-            Check::OneOf(keys, one_of) => {
-                let group = key.group();
-                keys.iter().any(|k| k.group() == group) == *one_of
-            }
+            // A cell holding several options is one of the values when it is as a whole or one of them is.
+            Check::OneOf(keys, one_of) => column.is_one_of(keys, i) == *one_of,
         }
     }
 
@@ -678,17 +704,25 @@ pub(crate) fn values_of_filtered_column(
     let column = &filtered.columns[&c];
     let (on_others, on_its_own): (Vec<&Vec<Resolved>>, Vec<&Vec<Resolved>>) =
         filtered.lines.iter().partition(|line| line.iter().all(|t| t.column != c));
-    // Each value: its key, the first row that holds it, how many records hold it in view of the other lines.
-    let mut groups: Vec<(Key, usize, usize)> = Vec::new();
+    // Each value: its key, the first row that holds it, how many records hold it in view of the other lines, and
+    // what it shows as with its place among the options that row picks, when it is one of them. A cell
+    // holding several options holds each of them, not the text they read as.
+    let mut groups: Vec<(Key, usize, usize, Option<(Value, usize)>)> = Vec::new();
     let mut index: HashMap<Group, usize> = HashMap::new();
     for i in (0..=last - first).filter(|&i| filtered.is_record[i]) {
-        let key = &column.keys[i];
-        let g = *index.entry(key.group()).or_insert_with(|| {
-            groups.push((key.clone(), i, 0));
-            groups.len() - 1
-        });
-        if on_others.iter().all(|line| filtered.passes_line(line, i)) {
-            groups[g].2 += 1;
+        let held: Vec<(&Key, Option<(Value, usize)>)> = match &column.picks[i] {
+            Some(picks) => picks.iter().enumerate().map(|(k, (value, key))| (key, Some((value.clone(), k)))).collect(),
+            None => vec![(&column.keys[i], None)],
+        };
+        let in_view = on_others.iter().all(|line| filtered.passes_line(line, i));
+        for (key, pick) in held {
+            let g = *index.entry(key.group()).or_insert_with(|| {
+                groups.push((key.clone(), i, 0, pick));
+                groups.len() - 1
+            });
+            if in_view {
+                groups[g].2 += 1;
+            }
         }
     }
     let rank = |key: &Key| match key {
@@ -711,14 +745,26 @@ pub(crate) fn values_of_filtered_column(
     let values: Vec<Json> = order
         .iter()
         .map(|&g| {
-            let (key, i, records) = &groups[g];
-            let meets = on_its_own.iter().all(|line| filtered.passes_line(line, *i));
-            json!({
-                "value": shown(filtered.shown_at(first + i, c), key),
+            let (key, i, records, pick) = &groups[g];
+            // Whether the value is one of some values is asked of the value itself; other tests of the row.
+            let passes = |test: &Resolved| match &test.check {
+                Check::OneOf(keys, one_of) if test.column == c => {
+                    keys.iter().any(|k| k.group() == key.group()) == *one_of
+                }
+                _ => filtered.passes(test, *i),
+            };
+            let meets = on_its_own.iter().all(|line| line.iter().any(passes));
+            let value = pick.as_ref().map_or_else(|| filtered.shown_at(first + i, c), |(value, _)| value);
+            let mut value = json!({
+                "value": shown(value, key),
                 "firstInRow": filtered.row_id(workbook, first + i),
-                "records": records,
-                "meetsTheLinesOfItsColumn": meets,
-            })
+            });
+            if let Some((_, k)) = pick {
+                value["indexAmongPicks"] = json!(k);
+            }
+            value["records"] = json!(records);
+            value["meetsTheLinesOfItsColumn"] = json!(meets);
+            value
         })
         .collect();
     Ok(json!({"kind": "valuesOfFilteredColumn", "values": values, "areMoreLeftOut": false}))

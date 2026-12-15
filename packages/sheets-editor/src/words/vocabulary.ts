@@ -98,7 +98,6 @@ export const RANGE_DIRECTION_PHRASES: PhraseMeaning<SortDirection>[] = [
   ...phrasesMeaning('descending', 'high to low, highest to lowest, largest to smallest, biggest to smallest, newest to oldest, latest to earliest'),
   ...phrasesMeaning('ascending', 'low to high, lowest to highest, smallest to largest, smallest to biggest, oldest to newest, earliest to latest'),
 ];
-export const MOST_DAYS_FROM_TODAY_FOR_DATES = 92;
 export const DUE_WORDS = wordSetWith('due deadline');
 export const RANK_WORDS = wordSetWith('priority prio sev severity rank ranking place position tier');
 export const COMMAND_WORDS = new Set<string>([

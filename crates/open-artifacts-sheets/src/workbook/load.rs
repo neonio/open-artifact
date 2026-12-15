@@ -59,8 +59,14 @@ pub enum Op {
     UndeleteRows { sheet_id: String, rows: crate::ids::listed_runs::RowRuns },
     #[serde(rename_all = "camelCase")]
     UndeleteColumns { sheet_id: String, columns: Vec<IdRun> },
+    /// With `removedAs` (format 59, the sheet's name then), the sheet is removed for good: its id and its lines' ids
+    /// are free again, and only operations that make it anew bring it back. Without, it is kept deleted.
     #[serde(rename_all = "camelCase")]
-    DeleteSheet { sheet_id: String },
+    DeleteSheet {
+        sheet_id: String,
+        #[serde(default, deserialize_with = "crate::workbook::layout::written::not_null", skip_serializing_if = "Option::is_none")]
+        removed_as: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     UndeleteSheet { sheet_id: String },
     #[serde(rename_all = "camelCase")]
@@ -160,6 +166,7 @@ impl Op {
                         Some(Input::Formula { formula }) => formula.text_between_references.len() == formula.references.len() + 1,
                         Some(Input::User { user_id, label }) => super::rich::is_user_id(user_id) && !label.is_empty(),
                         Some(Input::Users { users }) => super::rich::are_people(users),
+                        Some(Input::DropdownOptions { options }) => super::objects::are_picked_options(options),
                         Some(Input::RichText { paragraphs }) => super::rich::fault(paragraphs).is_none(),
                         _ => true,
                     })
@@ -362,12 +369,76 @@ impl Workbook {
     /// Applies operations in order to the workbook itself, as `apply` does, but not all or none: refused, those before
     /// stay applied (for a workbook put back or thrown away then, with no copy made of it).
     pub(crate) fn apply_in_place(&mut self, ops: &[Op]) -> Result<Vec<Op>, Refusal> {
+        self.apply_in_place_as(ops, true)
+    }
+
+    /// Applies operations as `apply` does, but a sheet's removal is taken back by its undeletion, as an `apply` asked
+    /// for answers (a page's history rebuilds the sheet instead).
+    pub fn apply_plain(&mut self, ops: &[Op]) -> Result<Vec<Op>, Refusal> {
+        let mut next = self.clone();
+        let reverse = next.apply_in_place_as(ops, false)?;
+        *self = next;
+        Ok(reverse)
+    }
+
+    /// Applies operations in place. With `rebuilds` (a page's history), the reverse of a sheet's removal is the
+    /// sheet made again as it was before them (`rebuild`), what they did to it before is not taken back on its own,
+    /// and a connected sheet is kept deleted, not removed, by a reverse: only those operations can make it again.
+    fn apply_in_place_as(&mut self, ops: &[Op], rebuilds: bool) -> Result<Vec<Op>, Refusal> {
         if !ops.iter().all(Op::is_well_formed) {
             return Err(Refusal::UnreadableRequest);
         }
+        let removes = |op: &Op| matches!(op, Op::DeleteSheet { removed_as: Some(_), .. });
+        let start = (rebuilds && ops.iter().any(removes)).then(|| self.clone());
         let mut reverse = Vec::with_capacity(ops.len());
+        // Each sheet removed, with how many reverses came before its rebuild.
+        let mut removed: Vec<(String, usize)> = Vec::new();
         for op in ops {
-            reverse.push(self.apply_one(op)?);
+            let rebuilt = match (op, &start) {
+                (Op::DeleteSheet { sheet_id, removed_as: Some(_) }, Some(start)) => match start.sheet_index(sheet_id) {
+                    Some(i) => Some(super::rebuild::rebuild(start, i)),
+                    None => self.sheet_index(sheet_id).map(|i| super::rebuild::rebuild(self, i)),
+                }
+                .map(|mut ops| {
+                    // After the sheet before it when it is removed (one removed before it in the edit is not).
+                    if let Some(Op::InsertSheet { after, .. }) = ops.first_mut() {
+                        *after = self
+                            .sheet_order
+                            .iter()
+                            .position(|other| other == sheet_id)
+                            .and_then(|at| self.sheet_order[..at].iter().rev().find(|other| self.sheet_index(other).is_some()))
+                            .cloned();
+                    }
+                    (sheet_id.clone(), ops)
+                }),
+                _ => None,
+            };
+            let undo = self.apply_one(op)?;
+            match rebuilt {
+                Some((sheet_id, ops)) => {
+                    removed.push((sheet_id, reverse.len()));
+                    reverse.extend(ops.into_iter().rev());
+                }
+                None => reverse.push(undo),
+            }
+        }
+        if !removed.is_empty() {
+            let on = |op: &Op, sheet_id: &str| super::rebuild::sheet_of(op).as_deref() == Some(sheet_id);
+            let mut i = 0;
+            reverse.retain(|op| {
+                let kept = !removed.iter().any(|(sheet_id, before)| i < *before && on(op, sheet_id));
+                i += 1;
+                kept
+            });
+        }
+        if rebuilds {
+            for op in &mut reverse {
+                if let Op::DeleteSheet { sheet_id, removed_as } = op {
+                    if self.sheet_index(sheet_id).is_some_and(|i| self.sheets[i].connected.table.is_some()) {
+                        *removed_as = None;
+                    }
+                }
+            }
         }
         reverse.reverse();
         self.needs_calculation = true;
@@ -393,12 +464,27 @@ impl Workbook {
                 self.sheet_order.insert(at, sheet_id.clone());
                 self.sheets.push(Sheet { id: sheet_id.clone(), name: name.clone(), ..Sheet::default() });
                 self.order_sheets();
-                Ok(Op::DeleteSheet { sheet_id: sheet_id.clone() })
+                Ok(Op::DeleteSheet { sheet_id: sheet_id.clone(), removed_as: Some(name.clone()) })
             }
-            Op::DeleteSheet { sheet_id } => {
+            Op::DeleteSheet { sheet_id, removed_as } => {
                 let i = self.sheet_index(sheet_id).ok_or(Refusal::UnknownSheet)?;
                 let sheet = self.sheets.remove(i);
-                self.deleted_sheets.push(sheet);
+                if removed_as.is_some() {
+                    // Removed for good: nothing keeps its id or its lines' (the reverse still names an undelete,
+                    // though nothing is left to undelete).
+                    self.sheet_order.retain(|id| id != sheet_id);
+                    // The views it alone showed go with it.
+                    let shown_elsewhere: hashbrown::HashSet<&str> =
+                        self.sheets.iter().chain(&self.deleted_sheets).flat_map(Sheet::shown_views).collect();
+                    let gone: Vec<String> = sheet
+                        .shown_views()
+                        .filter(|id| !shown_elsewhere.contains(id))
+                        .map(str::to_owned)
+                        .collect();
+                    self.views.retain(|_, (id, _)| !gone.contains(id));
+                } else {
+                    self.deleted_sheets.push(sheet);
+                }
                 Ok(Op::UndeleteSheet { sheet_id: sheet_id.clone() })
             }
             Op::UndeleteSheet { sheet_id } => {
@@ -406,7 +492,7 @@ impl Workbook {
                 let sheet = self.deleted_sheets.remove(i);
                 self.sheets.push(sheet);
                 self.order_sheets();
-                Ok(Op::DeleteSheet { sheet_id: sheet_id.clone() })
+                Ok(Op::DeleteSheet { sheet_id: sheet_id.clone(), removed_as: None })
             }
             Op::MoveSheets { moves } => {
                 let mut seen = hashbrown::HashSet::new();

@@ -242,6 +242,16 @@ describe("the library's sharing", () => {
     assert.deepEqual(sharedOn(item('both', { shared: true, webShare: { url: 'u', manage: '' } })), ['local', 'web']);
   });
 
+  it('keeps sync records out of the shared filter and treats offline access as unknown', () => {
+    const sync = { site: 'work', sync: 'live', url: null } as const;
+    const only = item('sync', { shares: [{ ...sync, shared: false }] });
+    const offline = item('offline', { shares: [{ ...sync, shared: null }] });
+    assert.deepEqual(sharedOn(only), []);
+    assert.deepEqual(sharedOn(offline), []);
+    assert.deepEqual(visibleArtifacts([only, offline], { ...query, filters: { ...NO_FILTERS, sharing: 'private' } }), [only]);
+    assert.deepEqual(sharedOn(item('both', { shares: [{ ...sync, shared: true }, { ...sync, site: 'local', shared: false }] })), ['work']);
+  });
+
   it('names the sites in the words of the page', () => {
     assert.equal(siteLabel(t, 'local'), 'This network');
     assert.equal(siteLabel(t, 'official'), 'Open Artifacts');

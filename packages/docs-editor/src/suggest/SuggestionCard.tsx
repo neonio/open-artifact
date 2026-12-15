@@ -2,17 +2,21 @@
  * One suggestion's card: who made it and when, what it does, Accept and Reject (Withdraw for your own), Reply, and,
  * while it is the looked-at one, the way to the previous and next suggestion and Accept all / Reject all.
  */
+import { getToolbarKeyTarget } from '@openartifactsai/editor-kit';
+import { copyText } from '../selbar/links.ts';
+import { docLinkUrl } from '../selbar/navigate.ts';
 import { ChromeMenu, ChromeMenuItem, TipButton, TipGroup, timeAgo } from '@openartifactsai/editor-kit/react';
 import { cn } from '@openartifactsai/ui';
-import { Bot, Check, ChevronDown, ChevronUp, MessageSquareReply, MoreHorizontal, Undo2, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, Link2, MessageSquareReply, MoreHorizontal, Undo2, User, X } from 'lucide-react';
 import { type CSSProperties, forwardRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { useDocs } from '../app/store.ts';
 import { currentView } from '../editor/format.ts';
 import { decide, decideAll, revealSuggestion, stepSuggestion } from './decide.ts';
 import type { SuggestionCard as CardModel } from './model.ts';
+import { FOCUSED_CARD_WORDS, useChangedCard } from './focused-card.ts';
 import { useSuggestionReply } from './reply.ts';
 import { setSuggest, useSuggest, type Verdict } from './store.ts';
-import { sentenceText, type Sentence } from './summary.ts';
+import { decisionLabel, sentenceText, type Sentence } from './summary.ts';
 import { nameOfPerson } from '../app/people.ts';
 
 const ICON = { className: 'size-4', strokeWidth: 1.75 } as const;
@@ -74,6 +78,20 @@ export function CardAvatar({ card }: { card: CardModel }): ReactNode {
   );
 }
 
+function moveInActions(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const bar = event.currentTarget;
+  const buttons = [...bar.querySelectorAll<HTMLButtonElement>('button:enabled:not([aria-disabled=true])')];
+  const index = buttons.findIndex(button => button === event.target);
+  const rtl = getComputedStyle(bar).direction === 'rtl';
+  const key = !rtl ? event.key : event.key === 'ArrowLeft' ? 'ArrowRight' : event.key === 'ArrowRight' ? 'ArrowLeft' : event.key;
+  const target = getToolbarKeyTarget(key, index, buttons.length);
+  if (target === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  buttons[target]!.focus();
+}
+
 export interface SuggestionCardProps {
   card: CardModel;
   tab: string;
@@ -98,6 +116,7 @@ export const SuggestionCardView = forwardRef<HTMLDivElement, SuggestionCardProps
   const text = sentenceText(card.sentence);
   const withdraws = card.mine && !card.agent;
   const shown = selected || floating;
+  const changed = useChangedCard(state => state.id === card.id);
 
   const run = (verdict: Verdict) => (event: MouseEvent) => {
     event.stopPropagation();
@@ -161,9 +180,10 @@ export const SuggestionCardView = forwardRef<HTMLDivElement, SuggestionCardProps
             <div
               role="toolbar"
               aria-label="Suggestion actions"
+              onKeyDown={moveInActions}
               className={cn('flex items-center gap-0.5 transition-opacity', !shown && 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100')}
             >
-              <TipButton square tip="Accept suggestion" aria-label="Accept suggestion" disabled={busy} onClick={run('accept')}>
+              <TipButton square tip="Accept suggestion" aria-label={decisionLabel('Accept', card.sentence)} disabled={busy} onClick={run('accept')}>
                 <Check {...ICON} />
               </TipButton>
               {withdraws ? (
@@ -171,11 +191,11 @@ export const SuggestionCardView = forwardRef<HTMLDivElement, SuggestionCardProps
                   <Undo2 {...ICON} />
                 </TipButton>
               ) : (
-                <TipButton square tip="Reject suggestion" aria-label="Reject suggestion" disabled={busy} onClick={run('reject')}>
+                <TipButton square tip="Reject suggestion" aria-label={decisionLabel('Reject', card.sentence)} disabled={busy} onClick={run('reject')}>
                   <X {...ICON} />
                 </TipButton>
               )}
-              {total > 1 ? <AllMenu total={total} /> : null}
+              <AllMenu total={total} tab={tab} id={card.id} />
             </div>
           </TipGroup>
         ) : null}
@@ -186,6 +206,11 @@ export const SuggestionCardView = forwardRef<HTMLDivElement, SuggestionCardProps
         ) : null}
       </div>
       <SentenceView sentence={card.sentence} />
+      {changed ? (
+        <div className="text-[13px] text-chrome-muted" data-testid="suggestion-changed-line">
+          {FOCUSED_CARD_WORDS.changed}
+        </div>
+      ) : null}
       {shown && (total > 1 || (reply && commentable)) ? (
         <div className="-mb-1 -ml-1 flex items-center gap-0.5">
           {total > 1 ? (
@@ -220,7 +245,7 @@ export const SuggestionCardView = forwardRef<HTMLDivElement, SuggestionCardProps
   );
 });
 
-function AllMenu({ total }: { total: number }): ReactNode {
+function AllMenu({ total, tab, id }: { total: number; tab: string; id: string }): ReactNode {
   return (
     <ChromeMenu
       align="end"
@@ -236,12 +261,19 @@ function AllMenu({ total }: { total: number }): ReactNode {
         </button>
       }
     >
-      <ChromeMenuItem icon={<Check {...ICON} />} onSelect={() => void decideAll('accept')}>
-        Accept all {total}
+      <ChromeMenuItem icon={<Link2 {...ICON} />} onSelect={() => void copyText(docLinkUrl(`#${tab}.suggestion~${id}`))}>
+        Copy link
       </ChromeMenuItem>
-      <ChromeMenuItem icon={<X {...ICON} />} onSelect={() => void decideAll('reject')}>
-        Reject all {total}
-      </ChromeMenuItem>
+      {total > 1 ? (
+        <>
+          <ChromeMenuItem icon={<Check {...ICON} />} onSelect={() => void decideAll('accept')}>
+            Accept all {total}
+          </ChromeMenuItem>
+          <ChromeMenuItem icon={<X {...ICON} />} onSelect={() => void decideAll('reject')}>
+            Reject all {total}
+          </ChromeMenuItem>
+        </>
+      ) : null}
     </ChromeMenu>
   );
 }

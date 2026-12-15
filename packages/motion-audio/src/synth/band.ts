@@ -5,7 +5,7 @@
  * these same samples, so the band sounds the same everywhere and twice alike.
  */
 
-import { bandInstrument } from '@openartifactsai/motion-core';
+import { bandInstrument, isInterfaceSound } from '@openartifactsai/motion-core';
 import type { BandInstrument, BandTrack } from '@openartifactsai/motion-core';
 import { AIR_FADE_SECONDS, HUM_NOTE, airGain, renderAir } from './band-air.ts';
 import { drumGain, renderDrum } from './band-drums.ts';
@@ -103,15 +103,18 @@ export function bandRender(patch: BandPatch, sound: Sound, rate: number): BandRe
       return { ...base, midi, layer: round(vel, 1 / 8), dur, bend: bendsPitch(instrument.name) ? round(bend, 1) : 0, variant: 0 };
     case 'drum':
       return { ...base, midi: 0, layer: round(vel, 1 / 4), dur: 0, bend: 0, variant: patch.variant };
-    case 'effect':
+    case 'effect': {
+      const take = VARIED_EFFECTS.has(instrument.name) ? patch.variant : 0;
+      const family = isInterfaceSound(instrument.name) ? Math.round(sound.settings.deal ?? 0) % 5 : 0;
       return {
         ...base,
         midi,
         layer: round(vel, 1 / 4),
         dur: isTimedEffect(instrument.name) ? dur : 0,
         bend: 0,
-        variant: VARIED_EFFECTS.has(instrument.name) ? patch.variant : 0,
+        variant: family * 3 + take,
       };
+    }
     case 'air':
       return { ...base, midi: instrument.name === 'hum' ? midi : 0, layer: 1, dur: 0, bend: 0, variant: 0, cut: null };
     default: {

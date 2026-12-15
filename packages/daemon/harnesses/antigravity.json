@@ -25,6 +25,7 @@
     "ANTIGRAVITY_CONVERSATION_ID"
   ],
   "hookDialect": "antigravity",
+  "sessionInfo": "antigravity",
   "nudge": {
     "command": [
       "${env:OPEN_ARTIFACTS_ANTIGRAVITY_AGENTAPI}",

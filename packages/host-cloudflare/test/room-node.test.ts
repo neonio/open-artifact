@@ -8,11 +8,13 @@
  * the assets mount, as from the platform's static assets.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join, relative } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CHUNK_SIZE } from '../src/fs/sql.ts';
 import { testStorage } from './sqlite.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -183,6 +185,25 @@ describe('the room in Node, on the SQLite file system', { skip: POSIX_ROOM }, ()
   const live: { room: InstanceType<RoomModule['ArtifactRoom']> }[] = [];
   after(async () => {
     for (const { room } of live) await room.destroy().catch(() => undefined);
+  });
+
+  test('a player can seek across storage chunks in an uploaded clip', async () => {
+    const made = makeRoom(undefined, 'clip');
+    live.push(made);
+    const { room } = made;
+    const start = CHUNK_SIZE - 2;
+    const bytes = new Uint8Array(3 * CHUNK_SIZE);
+    bytes.set([19, 30, 42, 56], start);
+    const id = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
+    await room.seed('clip', { ...folderFiles(SLIDES), [`_blobs/${id}.mp4`]: bytes });
+    const referer = page('clip', 'slides/owner/index.html').url;
+    assert.equal((await room.fetch(page('clip', 'slides/owner/_api/session'))).status, 200);
+    const before = (await room.stats()).storage.chunkRowsRead;
+    const part = await room.fetch(page('clip', `_blob/${id}`, { headers: { referer, range: `bytes=${start}-${start + 3}` } }));
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-range'), `bytes ${start}-${start + 3}/${bytes.length}`);
+    assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.slice(start, start + 4));
+    assert.equal((await room.stats()).storage.chunkRowsRead - before, 2);
   });
 
   test('seeds, answers the page API, streams events and notices a page leave', async () => {

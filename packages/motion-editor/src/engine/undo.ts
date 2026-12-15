@@ -22,10 +22,49 @@ export const useUndo = create<{ canUndo: boolean; canRedo: boolean }>()(() => ({
 
 const publish = (): void => useUndo.setState({ canUndo: stack.canUndo, canRedo: stack.canRedo });
 
+/** Entries pushed while {@link joinUndo} runs, gathered into one. */
+let joining: UndoEntry[] | null = null;
+
 /** Records a change made by hand, after it was written. */
 export function pushUndo(entry: UndoEntry): void {
+  if (joining !== null) return void joining.push(entry);
   stack.push(entry);
   publish();
+}
+
+/**
+ * Runs `change`, whose writes (by any feature) become one undo step named `label`. A change that returns false has
+ * failed: what it already wrote is taken back.
+ */
+export function joinUndo(label: string, change: () => boolean | void): boolean {
+  if (joining !== null) return change() !== false;
+  const gathered: UndoEntry[] = [];
+  joining = gathered;
+  let ok = false;
+  try {
+    ok = change() !== false;
+  } finally {
+    joining = null;
+  }
+  if (!ok) {
+    for (const entry of [...gathered].reverse()) entry.undo();
+    return false;
+  }
+  if (gathered.length === 0) return true;
+  pushUndo(
+    gathered.length === 1
+      ? { ...gathered[0]!, label, undid: undefined, redid: undefined }
+      : {
+          label,
+          undo: () => {
+            for (const entry of [...gathered].reverse()) entry.undo();
+          },
+          redo: () => {
+            for (const entry of gathered) entry.redo();
+          },
+        },
+  );
+  return true;
 }
 
 /** The entry an undo would take back, or `null`. */

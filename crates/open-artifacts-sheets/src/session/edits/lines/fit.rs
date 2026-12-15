@@ -8,7 +8,7 @@
 //! checkbox is as wide as a checkbox, whatever it holds; a merged range across columns is left out. A column a
 //! conditional format may make bold is measured all in bold, whether the condition holds or not, and so is text with
 //! looks with a bold run anywhere in it. A dropdown option shows its label in a chip: in bold, on one line, with more
-//! room beside it. A cell with a dropdown keeps room for its arrow beside whatever it shows. Text with lines of lists is measured line by line, each line of a list with room for its mark and
+//! room beside it; several options are as many chips side by side. A cell with a dropdown keeps room for its arrow beside whatever it shows. Text with lines of lists is measured line by line, each line of a list with room for its mark and
 //! its level before it (`LIST_INDENT` an em for each, the mark taking one).
 
 use hashbrown::{HashMap, HashSet};
@@ -54,6 +54,8 @@ const WIDTH_OF_ANY_OTHER_CHARACTER: f64 = 1.75;
 const AROUND_THE_TEXT: u32 = 8;
 /// The room beside a dropdown option's label: the chip's, and the cell's around it.
 const AROUND_A_CHIP: u32 = 19;
+/// The room each chip after the first takes beside its label, in a cell holding several options.
+const BESIDE_ANOTHER_CHIP: u32 = 20;
 /// The room a cell with a dropdown keeps for its arrow, beside what it shows.
 const WIDTH_OF_A_DROPDOWN_ARROW: u32 = 15;
 /// The room beside a dropdown option's label held to a width, in a cell with a dropdown: the chip's and the arrow's.
@@ -182,13 +184,14 @@ fn widest_word_and_line(text: &str, bold: bool) -> (u32, u32) {
 }
 
 /// How wide a cell's column must be to show a dropdown option's label (the option's now, or the one it had when it
-/// is gone); `None` when the label shows nothing.
-fn needed_by_chip(sheet: &Sheet, cell: (LineId, LineId), label: &str) -> Option<u32> {
-    if label.trim().is_empty() {
+/// is gone); `None` when the label shows nothing. Several options are so many chips side by side: their
+/// labels measured together, with `BESIDE_ANOTHER_CHIP` for each chip after the first.
+fn needed_by_chip(sheet: &Sheet, cell: (LineId, LineId), labels: &str, chips: u32) -> Option<u32> {
+    if labels.trim().is_empty() {
         return None;
     }
     let font = Font { bold: true, ..Font::of(sheet, cell, false) };
-    Some(font.text(label).ceil() as u32 + AROUND_A_CHIP)
+    Some(font.text(labels).ceil() as u32 + AROUND_A_CHIP + BESIDE_ANOTHER_CHIP * chips.saturating_sub(1))
 }
 
 /// How wide a cell's column must be to show its value, in its format; `None` when it shows nothing to measure.
@@ -339,7 +342,8 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
         let w = widths.entry(column).or_insert(0);
         *w = (*w).max(width);
     };
-    let mut measure = |cell: (LineId, LineId), value: &Value, is_chip: bool, has_bold_run: bool, lists: Option<&[Paragraph]>| {
+    let mut measure = |cell: (LineId, LineId), value: &Value, chips: u32, has_bold_run: bool, lists: Option<&[Paragraph]>| {
+        let is_chip = chips > 0;
         if shows(cell).is_none() || is_checkbox(cell) {
             return;
         }
@@ -347,7 +351,7 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
             _ if lists.is_some() => {
                 lists.map(|p| needed_by_lists(sheet, cell, p, width_of(cell.1), has_bold_run || bold.contains(&cell.1)))
             }
-            Value::Text(label) if is_chip => needed_by_chip(sheet, cell, label),
+            Value::Text(label) if is_chip => needed_by_chip(sheet, cell, label, chips),
             _ => needed(sheet, cell, value, width_of(cell.1), has_bold_run || bold.contains(&cell.1), locale),
         };
         if let Some(width) = width {
@@ -365,7 +369,11 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
         }
     };
     for (&cell, contents) in &sheet.cells {
-        let is_chip = matches!(contents.input, Input::DropdownOption { .. });
+        let chips = match &contents.input {
+            Input::DropdownOption { .. } => 1,
+            Input::DropdownOptions { options } => options.len() as u32,
+            _ => 0,
+        };
         let value = match &contents.input {
             Input::Number { value } => Value::Number(*value),
             Input::Text { value } => Value::Text(value.as_str().into()),
@@ -376,6 +384,11 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
             },
             Input::DropdownOption { option_id, label } => {
                 Value::Text(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).as_str().into())
+            }
+            // Several options are measured as their labels together, each in a chip of its own.
+            Input::DropdownOptions { options } => {
+                let labels: String = sheet.picked_in_order(options).iter().map(|p| p.label).collect();
+                Value::Text(labels.as_str().into())
             }
             Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
                 Value::Text(contents.input.reads_as_text().unwrap_or_default().into())
@@ -391,7 +404,7 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
             Input::RichText { paragraphs } if paragraphs.iter().any(|p| p.list != List::None) => Some(&paragraphs[..]),
             _ => None,
         };
-        measure(cell, &value, is_chip, has_bold_run, lists);
+        measure(cell, &value, chips, has_bold_run, lists);
     }
     // What spilled arrays fill.
     for ((sheet_id, r, c), outcome) in &workbook.outcomes {
@@ -406,7 +419,7 @@ pub fn widths_needed_with_texts_held_to(workbook: &Workbook, sheet: &Sheet, colu
                 continue;
             }
             let Some(row) = sheet.rows.line(top + i) else { continue };
-            measure((row, column), value, false, false, None);
+            measure((row, column), value, 0, false, None);
         }
     }
     drop(measure);

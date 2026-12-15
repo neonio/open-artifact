@@ -840,7 +840,6 @@ export const SLIDE_PACE_START: SlidePace = {
 };
 export const MARKS_THAT_SLIDE = [
   'selection',
-  'selection-summary',
   'active-cell-outline',
   'edge-to-move-cells-by',
   'fill-handle',

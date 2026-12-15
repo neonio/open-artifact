@@ -56,15 +56,13 @@ export function chartProblemOfFault(fault: ChartFrameFault): ChartProblem {
   if (fault === 'tookCaret') return 'cantBeShownBeforeReload';
   return fault === 'tooManyRows' ? 'tooMuchData' : 'cantBeShown';
 }
-export function chartProblemWords(problem: ChartProblem): { title: string; advice: string } {
+/** The title of a chart that cannot be shown, and the advice under it when there is some. */
+export function chartProblemWords(problem: ChartProblem): { title: string; advice: string | null } {
   switch (problem) {
     case 'cantBeShown':
       return {
         title: chartCantBeShownTitle(),
-        advice: translateMessage({
-          defaultMessage: 'Ask Agent to fix it.',
-          id: 'YMy04+hUO6',
-        }),
+        advice: null,
       };
     case 'cantBeShownBeforeReload':
       return {
@@ -78,18 +76,15 @@ export function chartProblemWords(problem: ChartProblem): { title: string; advic
       return {
         title: translateMessage({
           defaultMessage: 'Too much data for this chart',
-          id: 'EC1uMtnUz3',
+          id: 'TwuI9W7+Zs',
         }),
-        advice: translateMessage({
-          defaultMessage: 'Ask Agent to use fewer rows.',
-          id: '2ztD46c/YG',
-        }),
+        advice: null,
       };
     case 'notLoaded':
       return {
         title: translateMessage({
           defaultMessage: 'This chart didn’t load',
-          id: '8jYA5tk+zU',
+          id: 'l1lZGgAa0L',
         }),
         advice: translateMessage({
           defaultMessage: 'Reload the page to try again.',
@@ -335,10 +330,20 @@ export const chartMessages = {
       defaultMessage: 'Ask Agent to fix',
       id: 'WvKcpc7yCN',
     }),
+  retry: () =>
+    translateMessage({
+      defaultMessage: 'Retry',
+      id: 'fDt46c43KX',
+    }),
   menuOfChart: () =>
     translateMessage({
       defaultMessage: 'Chart actions',
-      id: 'ElIIWP/XYn',
+      id: 'jfcjhKIEzc',
+    }),
+  goToData: () =>
+    translateMessage({
+      defaultMessage: 'Go to cells',
+      id: 're4e3Ci4SH',
     }),
   copyChart: () =>
     translateMessage({
@@ -354,7 +359,7 @@ export const chartMessages = {
 export const chartCantBeShownTitle = () =>
   translateMessage({
     defaultMessage: 'This chart can’t be shown',
-    id: 'hdBogsDJMx',
+    id: 'RzKFCtkodw',
   });
 export const chartCellsProblemWords = (problem: ChartCellsProblem): string =>
   problem === 'cellsHaveNoNumbers'

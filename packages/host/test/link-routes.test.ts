@@ -30,6 +30,7 @@ test('every Link route wants a Link token, and reaches only the token user\'s ow
     { path: url('files', { id: mine.id, path: 'index.html' }), method: 'GET' },
     { path: url('files'), method: 'POST', body: { id: mine.id, writes: [{ path: 'a.txt', content: b64('a') }] } },
     { path: url('call'), method: 'POST', body: { id: mine.id, action: 'context' } },
+    { path: url('rename'), method: 'POST', body: { id: mine.id, title: 'New' } },
     { path: url('unpublish'), method: 'POST', body: { id: mine.id } },
     { path: url('ack'), method: 'POST', body: { ids: [] } },
     { path: url('requests'), method: 'POST', body: { states: [] } },
@@ -56,6 +57,7 @@ test('every Link route wants a Link token, and reaches only the token user\'s ow
     { path: url('files', { id: bobs.id, path: 'index.html' }), method: 'GET' },
     { path: url('files'), method: 'POST', body: { id: bobs.id, writes: [{ path: 'a.txt', content: b64('a') }] } },
     { path: url('call'), method: 'POST', body: { id: bobs.id, action: 'context' } },
+    { path: url('rename'), method: 'POST', body: { id: bobs.id, title: 'New' } },
     { path: url('unpublish'), method: 'POST', body: { id: bobs.id } },
     { path: url('manifest', { id: 'art_doesnotexist0' }), method: 'GET' },
   ];
@@ -110,6 +112,12 @@ test('import: a new id, the detected type and title, clashes and refusals', asyn
   assert.equal(response.status, 201);
   assert.equal(((await response.json()) as LinkArtifact).title, 'Docs Browser QA');
   assert.equal((await host.catalog.getArtifact('art_linkimport006'))?.title, 'Docs Browser QA');
+
+  // A linked Page that was named by hand has an explicit title separate from its HTML.
+  const page = 'art_linkimport007';
+  response = await post({ id: page, title: 'Library name', manualTitle: '1' }, zip({ type: 'page', files: { 'index.html': '<title>Source</title>' } }));
+  assert.equal(((await response.json()) as LinkArtifact).title, 'Library name');
+  assert.equal((await host.catalog.getArtifact(page))?.titleSource, 'Source');
 
   // The id is taken.
   response = await post({ id: 'art_linkimport001' }, zip({}));

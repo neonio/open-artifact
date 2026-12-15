@@ -230,6 +230,7 @@ export function walkTextFamilies(slide: Slide, visit: (node: SlideNode, family: 
       const own = node.style['font-family'];
       const family = own ? familyKeyOf(own) : inherited;
       if (node.kind === 'box') walk(node.children, family);
+      else if (node.kind === 'shape' && node.label) walk([node.label], family);
       else if (node.kind === 'text' || node.kind === 'textbox' || node.kind === 'list' || node.kind === 'table') visit(node, family, isHeadingNode(node));
     }
   };

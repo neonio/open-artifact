@@ -25,7 +25,7 @@ describe('Prototype view screens', () => {
     assert.deepEqual(readingOrder(canvas, ['d', 'c', 'b', 'a']), ['a', 'b', 'c', 'd']);
   });
 
-  it('takes the interactive framed artboards when the design has any, page by page', () => {
+  it('includes still screens next to prototypes and on other pages, skipping frameless boards', () => {
     const canvas = canvasOf(
       {
         home: board(0, 0, { is_interactive: true, page: 'p1' }),
@@ -37,8 +37,9 @@ describe('Prototype view screens', () => {
       [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }, { id: 'p3', name: 'Three' }],
     );
     assert.deepEqual(prototypeScreens(canvas), [
-      { page: 'p1', name: 'One', screens: ['home'] },
+      { page: 'p1', name: 'One', screens: ['home', 'still'] },
       { page: 'p2', name: 'Two', screens: ['cart'] },
+      { page: 'p3', name: 'Three', screens: ['empty'] },
     ]);
   });
 
@@ -47,16 +48,21 @@ describe('Prototype view screens', () => {
     assert.deepEqual(prototypeScreens(canvas), [{ page: null, name: 'Page 1', screens: ['a', 'b'] }]);
   });
 
-  it('starts on a selected screen, else the last one, else the page’s first, else the first of all', () => {
+  it('chooses the running or selected board before a recent or interactive screen on this page', () => {
     const groups = [
       { page: 'p1', name: 'One', screens: ['a', 'b'] },
       { page: 'p2', name: 'Two', screens: ['c'] },
     ];
     assert.equal(startScreen(groups, ['x', 'b'], 'c', 'p1'), 'b');
-    assert.equal(startScreen(groups, [], 'c', 'p1'), 'c');
+    assert.equal(startScreen(groups, [], 'c', 'p1'), 'a');
     assert.equal(startScreen(groups, [], 'gone', 'p2'), 'c');
     assert.equal(startScreen(groups, [], null, 'p9'), 'a');
     assert.equal(startScreen([], [], null, null), undefined);
+    const boards = { a: board(0, 0), b: board(500, 0, { is_interactive: true }), c: board(0, 0) };
+    assert.equal(startScreen(groups, [], 'c', 'p1', boards), 'b');
+    assert.equal(startScreen(groups, ['a'], 'c', 'p1', boards), 'a');
+    assert.equal(startScreen(groups, [], 'a', 'p1', boards), 'a');
+    assert.equal(startScreen(groups, [], 'a', 'p1', boards, 'b'), 'b');
   });
 
   it('keeps the screen on its page, else moves to the page’s first', () => {

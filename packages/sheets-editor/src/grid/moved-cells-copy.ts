@@ -148,7 +148,6 @@ export function viewOfHeldCells(
     dragging: null,
     selectionsOfOthers: [],
     changesByAgent: [],
-    marksOfImport: null,
     sidePane: null,
     ownCollapsing: NO_OWN_COLLAPSING,
     rowsOutOfViewByOwnFilters: new Map<SheetId, Set<RowId>>(),
@@ -163,6 +162,7 @@ export function viewOfHeldCells(
       scrollTop,
       gridWidth: ROW_HEADER_WIDTH + columnEdges.startOf(columns.firstIndex + columns.count) - scrollLeft + COPY_ROOM_AT_RIGHT,
       gridHeight: COLUMN_HEADER_HEIGHT + rowEdges.startOf(rows.firstIndex + rows.count) - scrollTop,
+      widthUnderSideCard: 0,
     },
   };
 }

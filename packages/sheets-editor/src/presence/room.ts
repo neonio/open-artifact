@@ -19,6 +19,8 @@ export interface CursorInPresence {
   activeCell: CellIdsOnSheet;
   selectionCorner: CellIdsOnSheet;
   at: number;
+  /** The viewer is typing in a cell, told only while the tab has focus. */
+  isEntryOpen?: boolean;
 }
 /** Another viewer's selection, heard from the room. */
 export interface HeardSelection {
@@ -26,6 +28,7 @@ export interface HeardSelection {
   userId: string;
   colorClaimed: string | null;
   selection: SelectionCorners;
+  isEntryOpen?: boolean;
 }
 /** A heard selection and when that viewer's tab was last at the page. */
 export interface PeerCursor {
@@ -34,7 +37,7 @@ export interface PeerCursor {
 }
 /** What the page tells the room about itself, and hears from it about the other viewers. */
 export interface RoomPresence {
-  tellOwnSelection(selection: SelectionCorners | null): void;
+  tellOwnSelection(selection: SelectionCorners | null, isEntryOpen?: boolean): void;
   tellAgentWhatIsSelected(selected: SelectedToldToAgent): void;
   tellWhomViewFollows(tabKey: string | null): void;
   personWithTab(tabKey: string): string | null;
@@ -192,12 +195,16 @@ export function readPeerCursor(peer: unknown): PeerCursor | null {
   let selection = readPresenceSelection(cursor);
   if (selection === null) return null;
   let at = isNonNullObject(cursor) && Number.isFinite(cursor.at) ? Number(cursor.at) : 0;
+  let isEntryOpen = isNonNullObject(cursor) && cursor.isEntryOpen === true;
   return {
     heard: {
       tabKey,
       userId,
       colorClaimed: claimedColorOfPresence(presence),
       selection,
+      ...(isEntryOpen && {
+        isEntryOpen,
+      }),
     },
     at,
   };
@@ -256,6 +263,7 @@ export function createRoomPresence(
     }
   };
   let ownSelection: SelectionCorners | null = null;
+  let isOwnEntryOpen = false;
   let timeAtPage: number | null = null;
   let markTimeAtPage = () => {
     timeAtPage = now();
@@ -278,18 +286,22 @@ export function createRoomPresence(
     timeAtPage ??= 0;
     return timeAtPage;
   };
+  let isBlurred = true;
   let publishCursor = () =>
     void publishPresence({
-      [CURSOR_PRESENCE_KEY]: ownSelection === null ? null : cursorPresence(ownSelection, currentTimeAtPage()),
+      [CURSOR_PRESENCE_KEY]:
+        ownSelection === null ? null : cursorPresence(ownSelection, currentTimeAtPage(), isOwnEntryOpen && !isBlurred),
     });
-  let isBlurred = true;
   let onFocus = () => {
     if (!isBlurred || !hostWindow.document.hasFocus()) return;
     isBlurred = false;
     markTimeAtPage();
     if (ownSelection !== null) publishCursor();
   };
-  hostWindow.addEventListener('blur', () => void (isBlurred = true));
+  hostWindow.addEventListener('blur', () => {
+    isBlurred = true;
+    if (isOwnEntryOpen) publishCursor();
+  });
   hostWindow.addEventListener('focus', onFocus, true);
   let userByTab = new Map<string, string>();
   let startColorKeeper = async (room: PageRoom): Promise<PeerColorKeeping | null | undefined> => {
@@ -313,11 +325,12 @@ export function createRoomPresence(
     }
   };
   return {
-    tellOwnSelection(selection) {
+    tellOwnSelection(selection, isEntryOpen = false) {
       ownSelection = selection;
+      isOwnEntryOpen = isEntryOpen;
       publishCursor();
     },
-    tellAgentWhatIsSelected: (selected) => void publishPresence(contextPresence(selected)),
+    tellAgentWhatIsSelected: (selected) => void publishPresence(presenceOfSelection(selected)),
     tellWhomViewFollows: (followed) =>
       void publishPresence({
         [FOLLOW_PRESENCE_KEY]:
@@ -375,7 +388,11 @@ export const guardCallback =
       reportErrorSoftly(error, 'ownColor');
     }
   };
-export const cursorPresence = ({ activeCell, selectionCorner }: SelectionCorners, at: number): CursorInPresence => ({
+export const cursorPresence = (
+  { activeCell, selectionCorner }: SelectionCorners,
+  at: number,
+  isEntryOpen = false,
+): CursorInPresence => ({
   sheetId: activeCell.sheetId,
   activeCell: {
     rowId: activeCell.rowId,
@@ -386,12 +403,15 @@ export const cursorPresence = ({ activeCell, selectionCorner }: SelectionCorners
     columnId: selectionCorner.columnId,
   },
   at,
+  ...(isEntryOpen && {
+    isEntryOpen,
+  }),
 });
 export const CURSOR_PRESENCE_KEY = 'cursor';
 export const FOLLOW_PRESENCE_KEY = 'follow';
 export const CONTEXT_PRESENCE_KEY = 'context';
-export const contextPresence = ({ byAddress, chartId, ownSort }: SelectedToldToAgent) => ({
-
+/** What is selected, as the agent reads it from presence: the range, the chart, the own sort, the pieces and the words. */
+export const presenceOfSelection = ({ byAddress, chartId, ownSort, inPieces, words }: SelectedToldToAgent) => ({
   [CONTEXT_PRESENCE_KEY]: {
     sheetNumber: byAddress?.sheetNumber ?? null,
     range: byAddress?.range ?? null,
@@ -400,6 +420,11 @@ export const contextPresence = ({ byAddress, chartId, ownSort }: SelectedToldToA
     chartId: chartId !== null && isViewId(chartId) ? chartId : null,
     ownSortSheetNumber: ownSort?.sheetNumber ?? null,
     ownSortBy: ownSort?.by ?? null,
+    ...inPieces,
+    ...(words !== undefined && {
+      textFrom: words.start,
+      textTo: words.end,
+    }),
   },
 });
 export const TIME_AT_PAGE_STORAGE_KEY = 'sheets-time-at-page';

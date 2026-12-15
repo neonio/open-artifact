@@ -4,12 +4,14 @@
  * way the browser draws them, the keys that open the bar and step through
  * matches, and what the bar's counter says.
  *
- * Matching ignores case, treats the no-break spaces as spaces, final sigma
- * as sigma and curly quotes as straight ones. A run whose white space
+ * Matching ignores case, accents, full and half width and the two kana,
+ * treats the no-break spaces as spaces, final sigma as sigma and curly
+ * quotes as straight ones. A run whose white space
  * collapses (normal CSS text) is searched with the query's own space runs
  * collapsed to one space too.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { shortcutLetter } from '@openartifactsai/ui/keys';
 
 /** Most matches counted; the counter shows "+" past it. */
@@ -19,17 +21,20 @@ export const MAX_FIND_QUERY_CHARS = 200;
 /** How long typing settles before a search, ms. */
 export const FIND_DEBOUNCE_MS = 120;
 
+/** Selected text longer than this does not fill the field when the bar opens. */
+export const MAX_FIND_PREFILL_CHARS = 200;
+
 /** Name of the bar, its field and placeholder. */
-export const FIND_IN_PAGE_LABEL = 'Find in page';
+export const FIND_IN_PAGE_LABEL = uiText('Find in page');
 /** The step buttons. */
-export const PREVIOUS_MATCH_LABEL = 'Previous match';
-export const NEXT_MATCH_LABEL = 'Next match';
+export const PREVIOUS_MATCH_LABEL = uiText('Previous match');
+export const NEXT_MATCH_LABEL = uiText('Next match');
 /** The close button. */
-export const CLOSE_FIND_BAR_LABEL = 'Close find bar';
+export const CLOSE_FIND_BAR_LABEL = uiText('Close find bar');
 /** Why the step buttons do nothing yet. */
-export const TYPE_TO_SEARCH_LABEL = 'Type to search';
+export const TYPE_TO_SEARCH_LABEL = uiText('Type to search');
 /** Said when nothing matches. */
-export const NO_MATCHES_LABEL = 'No matches';
+export const NO_MATCHES_LABEL = uiText('No matches');
 
 /** Characters folded to another before comparing. */
 const FIND_FOLD_MAP: ReadonlyMap<string, string> = new Map([
@@ -49,11 +54,69 @@ const NEEDS_SLOW_FOLD = /[Σ\ud800-\udfff]/;
 const FIND_SPACE_RUN = /[ \t\n\r\f   ]+/g;
 
 /**
+ * The code units whose accents, width or kana find looks past: Latin
+ * letters with marks, Greek with tonos, Cyrillic Io, the extended Latin
+ * and Greek blocks, katakana, and the full- and half-width forms.
+ */
+const LOOSE_UNITS: readonly (readonly [number, number])[] = [
+  [0x00c0, 0x024f],
+  [0x0386, 0x03ce],
+  [0x0401, 0x0401],
+  [0x0451, 0x0451],
+  [0x1e00, 0x1fff],
+  [0x30a1, 0x30f6],
+  [0xff01, 0xff9d],
+];
+/** Katakana that has a hiragana twin this far below it. */
+const KATAKANA_FIRST = 0x30a1;
+const KATAKANA_LAST = 0x30f6;
+const KANA_DISTANCE = 0x60;
+/** Half-width voiced and semi-voiced sound marks: the kana before one is left alone. */
+const HALF_WIDTH_SOUND_MARKS = new Set([0xff9e, 0xff9f]);
+const COMBINING_MARK = /\p{Mn}/gu;
+/** Text with a unit at or past the first loose one (most text has none, and skips the walk). */
+const MAY_BE_LOOSE = /[\u00c0-\uffff]/;
+
+const isLooseUnit = (code: number): boolean => LOOSE_UNITS.some(([first, last]) => code >= first && code <= last);
+const isKatakana = (code: number): boolean => code >= KATAKANA_FIRST && code <= KATAKANA_LAST;
+
+/** One loose unit as find compares it: no accent, ordinary width, katakana as hiragana; always one unit. */
+function plainUnit(unit: string): string {
+  let plain = unit;
+  if (!isKatakana(unit.charCodeAt(0))) {
+    const bare = unit.normalize('NFKD').replace(COMBINING_MARK, '');
+    if (bare.length === 1 && bare !== ' ') plain = bare;
+  }
+  const code = plain.charCodeAt(0);
+  return isKatakana(code) ? String.fromCharCode(code - KANA_DISTANCE) : plain;
+}
+
+/** `text` with every loose unit made plain (see {@link plainUnit}), unit for unit. */
+function plainLetters(text: string): string {
+  let plain = '';
+  let changed = false;
+  for (let at = 0; at < text.length; at++) {
+    const unit = text[at]!;
+    const code = unit.charCodeAt(0);
+    const next = isLooseUnit(code) && !HALF_WIDTH_SOUND_MARKS.has(text.charCodeAt(at + 1)) ? plainUnit(unit) : unit;
+    changed ||= next !== unit;
+    plain += next;
+  }
+  return changed ? plain : text;
+}
+
+/**
  * Text folded for comparing, one UTF-16 unit per unit of the input (so
  * offsets into the folded text are offsets into the original).
  */
-export function foldForFind(text: string): string {
-  const fold = (value: string): string => value.replace(FIND_FOLD_PATTERN, (char) => FIND_FOLD_MAP.get(char) ?? char);
+export function foldForFind(raw: string, matchCase = false): string {
+  const fold = (value: string): string => value.replace(FIND_FOLD_PATTERN, (char) => {
+    const substitute = FIND_FOLD_MAP.get(char) ?? char;
+    return matchCase && substitute !== ' ' ? char : substitute;
+  });
+  // Case-sensitive search still treats a non-breaking space as a space.
+  if (matchCase) return fold(raw);
+  const text = MAY_BE_LOOSE.test(raw) ? plainLetters(raw) : raw;
   const lower = text.toLowerCase();
   if (lower.length === text.length && !NEEDS_SLOW_FOLD.test(text)) return fold(lower);
   let folded = '';
@@ -65,10 +128,10 @@ export function foldForFind(text: string): string {
 }
 
 /** Where `needle` starts in `haystack` (folded, not overlapping). */
-export function findOffsets(haystack: string, needle: string): number[] {
+export function findOffsets(haystack: string, needle: string, matchCase = false): number[] {
   if (needle === '') return [];
-  const text = foldForFind(haystack);
-  const query = foldForFind(needle);
+  const text = foldForFind(haystack, matchCase);
+  const query = foldForFind(needle, matchCase);
   const offsets: number[] = [];
   for (let at = text.indexOf(query); at !== -1; at = text.indexOf(query, at + query.length)) offsets.push(at);
   return offsets;
@@ -166,10 +229,10 @@ export interface FindRunMatch<N> {
 }
 
 /** The matches of a query in a run (`limit` most). */
-export function matchesInRun<N>(run: FindTextRun<N>, query: string, limit = Number.POSITIVE_INFINITY): FindRunMatch<N>[] {
+export function matchesInRun<N>(run: FindTextRun<N>, query: string, limit = Number.POSITIVE_INFINITY, matchCase = false): FindRunMatch<N>[] {
   const needle = run.collapses ? collapseFindSpaces(query) : query;
   const out: FindRunMatch<N>[] = [];
-  for (const at of findOffsets(run.text, needle)) {
+  for (const at of findOffsets(run.text, needle, matchCase)) {
     if (out.length >= limit) break;
     const last = at + needle.length - 1;
     out.push({
@@ -209,6 +272,11 @@ export function isFindShortcut(event: FindKeyPress, apple: boolean): boolean {
   return hasPrimaryModifier(event, apple) && !event.shiftKey && keyMatchesLetter(event, 'f');
 }
 
+/** ⌘⇧H or Ctrl+H opens both fields. */
+export function isReplaceShortcut(event: FindKeyPress, apple: boolean): boolean {
+  return hasPrimaryModifier(event, apple) && event.shiftKey === apple && keyMatchesLetter(event, 'h');
+}
+
 /** ⌘G / ⇧⌘G (Ctrl elsewhere) and F3 / ⇧F3 step forward or back. */
 export function findStepDirection(event: FindKeyPress, apple: boolean): 1 | -1 | undefined {
   const step = event.key === 'F3' ? !event.altKey && !event.metaKey && !event.ctrlKey : hasPrimaryModifier(event, apple) && keyMatchesLetter(event, 'g');
@@ -226,6 +294,17 @@ export function ownsFindStepChord(event: FindKeyPress, state: { selected: number
   return state.selected === 0 || !state.editable || state.typing;
 }
 
+/**
+ * The text a find opened over a selection starts with: the selection
+ * trimmed, its space runs as one space; nothing when it is longer than
+ * {@link MAX_FIND_PREFILL_CHARS} or runs over more than one line.
+ */
+export function findPrefill(selected: string): string {
+  const text = selected.trim();
+  if (text.length > MAX_FIND_PREFILL_CHARS || /[\r\n]/.test(text)) return '';
+  return collapseFindSpaces(text);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Status                                                                   */
 /* ------------------------------------------------------------------------ */
@@ -240,6 +319,8 @@ export interface FindStatus {
   capped: boolean;
   /** A search is waiting or running. */
   searching: boolean;
+  /** Where the current match is (a page's name), read after the count. */
+  place?: string;
 }
 
 /** Nothing searched. */
@@ -251,10 +332,11 @@ export function findCountText(status: FindStatus): string {
   return `${status.current}/${status.total}${status.capped ? '+' : ''}`;
 }
 
-/** The counter as read out: "3 of 12", "3 of 1000 or more", "No matches". */
-export function findCountMessage(current: number, total: number, capped: boolean): string {
+/** The counter as read out: "3 of 12", "3 of 1000 or more", "No matches", then where the match is: "3 of 12, Details". */
+export function findCountMessage(current: number, total: number, capped: boolean, place?: string): string {
   if (total === 0) return NO_MATCHES_LABEL;
-  return capped ? `${current} of ${total} or more` : `${current} of ${total}`;
+  const count = capped ? uiFormat`${current} of ${total} or more` : uiFormat`${current} of ${total}`;
+  return place === undefined ? count : `${count}, ${place}`;
 }
 
 /** Why the step buttons are off: nothing typed, or nothing found (none while searching). */

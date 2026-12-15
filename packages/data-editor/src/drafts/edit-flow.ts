@@ -15,6 +15,7 @@
  * makes the edits live.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import { announce } from '@openartifactsai/editor-kit';
 import { documentSha256 } from '@openartifactsai/live-store/doc-hash';
@@ -28,7 +29,7 @@ import { holdLeaveLosesWork, writeFile } from '../sync/index.ts';
 import { EDIT_OFF, changedElsewhere, reduceEditState, type EditAnswer, type EditDialogKind, type EditEvent, type EditState } from './edit-state.ts';
 import { sendPageRequest } from './request.ts';
 import { STATUS_MS } from './draft-state.ts';
-import { SHARED_KEEP_MS, beginJointEdits, discardShared, endJointEdits, isJointEditing, keepJointPage, prepareJointEdits, publishShared, useSharedDraft } from './shared-flow.ts';
+import { SHARED_KEEP_MS, beginJointEdits, discardShared, endJointEdits, isJointEditing, keepJointPage, prepareJointEdits, publishJointEdit, publishShared, useSharedDraft } from './shared-flow.ts';
 import { getShownContent } from '../state/shown.ts';
 import { SHARED_AGENT_WORKING_MESSAGE } from './words.ts';
 import {
@@ -53,6 +54,8 @@ export type { EditAnswer, EditDialogKind, EditState } from './edit-state.ts';
 export interface PageEditSession {
   /** The page's HTML as edited now (ends any typing first). */
   text(): string;
+  /** A validated keyboard save that leaves an active text edit and its history alone. */
+  snapshot?(): { html: string; matches(): boolean } | null;
   /** True while words are being typed: reading `text()` then would end the typing. */
   typing?(): boolean;
   /** Unsaved changes. */
@@ -86,6 +89,8 @@ export interface EditFlowState extends EditState {
   joint: boolean;
   /** Joint mode: edits wait to be written to the draft. */
   pending: boolean;
+  /** A keyboard save leaves the active text field open. */
+  continuing: boolean;
 }
 
 export const useEditFlow = create<EditFlowState>()(() => ({
@@ -98,6 +103,7 @@ export const useEditFlow = create<EditFlowState>()(() => ({
   behind: false,
   joint: false,
   pending: false,
+  continuing: false,
 }));
 
 /** How long a save waits for the dashboard to show the saved page, ms. */
@@ -108,6 +114,8 @@ let unsubscribe: () => void = () => {};
 /** The stored page when the edit began, and the text this edit last saved. */
 let base: string | null = null;
 let saved: string | null = null;
+let savedHere: (() => boolean) | null = null;
+let keyboardWrite: Promise<SaveOutcome> | null = null;
 /** The text whose save stopped because the stored page had changed. */
 let stopped: string | null = null;
 /** Changes the session made, and how many it had made when a save stopped (the behind notice shows until the next). */
@@ -124,6 +132,8 @@ let keepTimer: ReturnType<typeof setTimeout> | undefined;
 let keeping: Promise<boolean> = Promise.resolve(true);
 let kept: string | null = null;
 let jointBegun = false;
+/** The current editor still has local text, but another writer owns the newer draft. */
+let jointConflict = false;
 
 /** The stored entry page's text, or `null` without one. */
 export function storedEntryText(): string | null {
@@ -169,7 +179,7 @@ function refreshBehind(): void {
 }
 
 function readSession(): void {
-  const count = current?.count() ?? 0;
+  const count = current === null ? 0 : savedHere === null ? current.count() : savedHere() ? 0 : Math.max(1, current.count());
   useEditFlow.setState({ count, canUndo: current?.canUndo?.() ?? false, canRedo: current?.canRedo?.() ?? false });
   const { joint, pending } = useEditFlow.getState();
   const unkept = joint ? pending : count > 0;
@@ -185,13 +195,14 @@ function readSession(): void {
 export function registerPageEditSession(session: PageEditSession | null): void {
   unsubscribe();
   current = session;
+  savedHere = null;
   unsubscribe =
     session === null
       ? () => {}
       : session.subscribe(() => {
           changes += 1;
           if (useEditFlow.getState().status !== null) say(null);
-          if (useEditFlow.getState().joint) scheduleKeep();
+          if (useEditFlow.getState().joint && useEditFlow.getState().phase !== 'off') scheduleKeep();
           readSession();
         });
   readSession();
@@ -210,10 +221,12 @@ export function startPageEdit(options: { editable: () => boolean; misparsed?: bo
   useEditFlow.setState({ converting: null });
   base = storedEntryText();
   saved = null;
+  savedHere = null;
   stopped = null;
   // Joint mode: the page as shown is what the edits start from, so writing it unchanged is no change.
   kept = getShownContent().content.files.find((file) => file.name === DASHBOARD_ENTRY_FILENAME)?.text ?? null;
   jointBegun = false;
+  jointConflict = false;
   const joint = isJointEditing();
   if (joint) prepareJointEdits();
   useEditFlow.setState({ joint, pending: false });
@@ -238,25 +251,21 @@ function scheduleKeep(): void {
 }
 
 /** Joint mode: writes the page as edited now to the draft (after any write under way). Resolves false when it wasn't kept. */
-function keepNow(): Promise<boolean> {
+function keepNow(prepared?: string, at = changes): Promise<boolean> {
   const write = async (): Promise<boolean> => {
     if (current === null) return true;
-    const html = current.text();
+    const html = prepared ?? current.text();
     if (html === kept) return true;
-    if (html !== storedEntryText() && current.readsBack?.(html) === false) {
+    if (prepared === undefined && html !== storedEntryText() && current.readsBack?.(html) === false) {
       failToast(CANCEL_AND_ASK_MESSAGE);
       return false;
     }
     const outcome = await keepJointPage(html);
-    if (outcome === 'clash') {
-      current?.revert();
-      dispatch(useEditFlow.getState().phase === 'saving' ? { type: 'saved' } : { type: 'leave', dirty: false });
-      return false;
-    }
+    jointConflict = outcome === 'clash';
+    if (jointConflict) return false;
     kept = html;
     return true;
   };
-  const at = changes;
   keeping = keeping
     .then(write)
     .catch(() => {
@@ -288,6 +297,7 @@ function leaveJoint(pause = true): Promise<boolean> {
 
 /** Leaves edit mode when nothing is unsaved (joint mode: once the edits are in the draft). */
 export function leavePageEdit(): void {
+  if (jointConflict) return cancelPageEdits();
   if (useEditFlow.getState().joint) return void leaveJoint();
   dispatch({ type: 'leave', dirty: useEditFlow.getState().count > 0 });
 }
@@ -315,8 +325,74 @@ export function savePageEdits(): Promise<SaveOutcome> {
   return current === null ? Promise.resolve('failed') : saveEditedPage(current.text());
 }
 
+async function saveJointSnapshot(html: string, at: number): Promise<SaveOutcome> {
+  const shared = useSharedDraft.getState();
+  if (shared.turn || shared.publishing || shared.looks || !useDocument.getState().canWrite) {
+    toast.add({ title: shared.turn ? SHARED_AGENT_WORKING_MESSAGE : TRY_AGAIN_LABEL });
+    return 'failed';
+  }
+  clearTimeout(keepTimer);
+  keepTimer = undefined;
+  dispatch({ type: 'save' });
+  try {
+    if (!(await keepNow(html, at))) return 'failed';
+    jointBegun = false;
+    await publishJointEdit();
+    if (storedEntryText() !== html) return 'failed';
+    say(SAVED_LABEL);
+    return 'saved';
+  } catch {
+    failToast(TRY_AGAIN_LABEL);
+    return 'failed';
+  } finally {
+    if (useEditFlow.getState().phase === 'saving') dispatch({ type: 'saved', keepEditing: true });
+  }
+}
+
+/** Snapshot when the keys are pressed. Only the write waits for the preceding save. */
+export async function saveFromKeyboard(): Promise<SaveOutcome> {
+  const session = current;
+  const previous = keyboardWrite;
+  const { joint, count, pending, phase } = useEditFlow.getState();
+  if (!session || (phase !== 'editing' && !previous)) return 'failed';
+  if (!previous && !count && !pending && (!joint || !useSharedDraft.getState().view.ready)) return 'unchanged';
+  const at = changes;
+  const snapshot = session.snapshot?.();
+  if (!snapshot) {
+    failToast(CANCEL_AND_ASK_MESSAGE);
+    return 'failed';
+  }
+  const write = async (): Promise<SaveOutcome> => {
+    if (previous) {
+      const result = await previous;
+      if (result !== 'saved' && result !== 'unchanged') return result;
+    }
+    if (session !== current || useEditFlow.getState().phase !== 'editing') return 'failed';
+    const outcome = await (joint ? saveJointSnapshot(snapshot.html, at) : saveEditedPage(snapshot.html, { keepEditing: true }));
+    if (current === session && (outcome === 'saved' || outcome === 'unchanged')) {
+      savedHere = snapshot.matches;
+      base = snapshot.html;
+      readSession();
+      if (!savedHere()) say(null);
+    }
+    return outcome;
+  };
+  useEditFlow.setState({ continuing: true });
+  const writing = write();
+  keyboardWrite = writing;
+  try {
+    return await writing;
+  } finally {
+    if (keyboardWrite === writing) {
+      keyboardWrite = null;
+      useEditFlow.setState({ continuing: false });
+    }
+  }
+}
+
 /** Joint mode: the draft's Discard while editing drops the edits, leaves edit mode and asks about the draft. */
 export function discardFromEdit(): void {
+  if (jointConflict) return cancelPageEdits();
   if (keepTimer !== undefined) clearTimeout(keepTimer);
   keepTimer = undefined;
   current?.revert();
@@ -362,16 +438,17 @@ function stopBehind(html: string): SaveOutcome {
  * behind notice already showed, or `beforeAsk` (the save before asking the
  * agent) says to go on.
  */
-export async function saveEditedPage(html: string, options: { beforeAsk?: boolean } = {}): Promise<SaveOutcome> {
+export async function saveEditedPage(html: string, options: { beforeAsk?: boolean; keepEditing?: boolean } = {}): Promise<SaveOutcome> {
   const state = useEditFlow.getState();
   if (state.phase !== 'editing' || state.dialog !== null) return 'failed';
-  if (current?.readsBack?.(html) === false) {
+  const keepEditing = options.keepEditing === true;
+  if (!keepEditing && current?.readsBack?.(html) === false) {
     failToast(CANCEL_AND_ASK_MESSAGE);
     return 'failed';
   }
   if (html === storedEntryText()) {
     dispatch({ type: 'save' });
-    dispatch({ type: 'saved' });
+    dispatch({ type: 'saved', keepEditing });
     say(SAVED_LABEL);
     return 'unchanged';
   }
@@ -393,7 +470,7 @@ export async function saveEditedPage(html: string, options: { beforeAsk?: boolea
     saved = html;
     stopped = null;
     await waitForEntry(html);
-    dispatch({ type: 'saved' });
+    dispatch({ type: 'saved', keepEditing });
     say(SAVED_LABEL);
     return 'saved';
   } catch (error) {
@@ -446,6 +523,12 @@ export function answerEdit(choice: EditAnswer): void {
     return;
   }
   current?.revert();
+  if (jointConflict) {
+    jointConflict = jointBegun = false;
+    clearTimeout(keepTimer);
+    keepTimer = undefined;
+    useEditFlow.setState({ pending: false });
+  }
   if (dialog === 'ask') afterAsk();
   say(CHANGES_DISCARDED_LABEL);
 }
@@ -458,7 +541,7 @@ function step(forward: boolean): void {
     if (!could) say(forward ? NOTHING_TO_REDO_LABEL : NOTHING_TO_UNDO_LABEL);
     return;
   }
-  say(`${forward ? 'Redid' : 'Undid'} ${verb}`);
+  say(`${forward ? uiText('Redid') : uiText('Undid')} ${verb}`);
 }
 
 export function undoPageEdit(): void {

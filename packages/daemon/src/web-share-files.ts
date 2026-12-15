@@ -2,7 +2,8 @@
  * What of an artifact folder goes to the share service: the manifest of one revision (the protocol's `share.ts`).
  *
  * The folder as the export archive carries it (`archiveIncludes`, the protocol's mirror of the archive's own rule: no
- * `_agent/`, no temp files or junk), minus the version history (`history/`) and the comments (`comments.json`), and
+ * `_agent/`, no temp files or junk), minus the version history (`history/`) and the comments (`comments.json`, and the
+ * pictures of annotated comments under `_comments/`), and
  * with no dot file at all (`.artifact.json`, `.gitignore` and a Doc's `doc/.sessions.json` included: the service
  * refuses a path step that starts with a dot, and writes what the viewer needs itself). Symbolic links are not
  * followed, as the archive does not follow them.
@@ -16,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
-import { BLOB_RECORD_MEDIA_TYPES, archiveIncludes, blobFileNames, mediaTypeOf, webSharePathKey, webSharePathProblem, type WebShareLeftOut, type WebShareManifestFile } from '@openartifactsai/protocol';
+import { ANNOTATION_DIR, BLOB_RECORD_MEDIA_TYPES, archiveIncludes, blobFileNames, mediaTypeOf, webSharePathKey, webSharePathProblem, type WebShareLeftOut, type WebShareManifestFile } from '@openartifactsai/protocol';
 
 /** The most paths {@link WebShareLeftOut.unservable} names. */
 const UNSERVABLE_KEEP = 50;
@@ -120,7 +121,12 @@ export function listSharedFiles(root: string, cache: HashCache = new Map()): Sha
         continue;
       }
       if (!rel && entry.name === 'comments.json') {
-        leftOut.comments = entry.isFile();
+        leftOut.comments ||= entry.isFile();
+        continue;
+      }
+      // The pictures of annotated comments go where the comments go: not to the web.
+      if (!rel && entry.name === ANNOTATION_DIR) {
+        leftOut.comments ||= entry.isDirectory() && count(full) > 0;
         continue;
       }
       // What no export carries, and every dot file (the service refuses a step that starts with a dot).

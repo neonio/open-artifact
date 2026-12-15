@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it, mock } from 'node:test';
 import { playSeconds } from '@openartifactsai/motion-core';
 import { OFFLINE_CHUNK_STALL_MS, OFFLINE_RENDER_CHUNK_SECONDS, renderInChunks } from '../src/offline.ts';
-import type { ChunkedContext, ScheduleHeard } from '../src/offline.ts';
+import type { ChunkWatch, ChunkedContext, ScheduleHeard } from '../src/offline.ts';
 import type { VoiceBus } from '../src/synth/nodes.ts';
 import type { HeardSpan } from '../src/window.ts';
 
@@ -143,7 +143,7 @@ function setUp(seconds: number, spans: HeardSpan[], options: FakeOptions = {}, r
     on.track(source as unknown as AudioScheduledSourceNode);
     return true;
   };
-  const run = () => renderInChunks(context as unknown as ChunkedContext, bus, spans, contextTime, schedule);
+  const run = (watch?: ChunkWatch) => renderInChunks(context as unknown as ChunkedContext, bus, spans, contextTime, schedule, watch);
   return { context, bus, dry, reverb, tracked, built, run };
 }
 
@@ -257,6 +257,41 @@ describe('rendering a score in chunks', () => {
     } finally {
       mock.timers.reset();
     }
+  });
+
+  it('tells the time it has reached at the start and at each stop', async () => {
+    const { run } = setUp(ORIGIN + 12, [span(0, 1), span(6, 7)]);
+    const reached: number[] = [];
+    const done = await run({ onStop: (at) => reached.push(at) });
+    assert.ok(done !== null);
+    assert.deepEqual(reached, [0, 2, 4, 6, 8, 10]);
+  });
+
+  it('gives up at the next stop once stopped, building nothing more', async () => {
+    const controller = new AbortController();
+    const spans = [span(0, 1), span(3, 3.5), span(6, 7), span(9, 9.5)];
+    const { context, built, run } = setUp(ORIGIN + 12, spans);
+    const done = await run({
+      signal: controller.signal,
+      onStop: (at) => {
+        if (at === 2) controller.abort();
+      },
+    });
+    assert.equal(done, null);
+    assert.deepEqual(
+      built.map((b) => b.index),
+      [0, 1],
+      'the sounds after the stop are not built',
+    );
+    assert.deepEqual(context.stops, [2, 4], 'no stop is asked for after it');
+  });
+
+  it('builds nothing when it is stopped before it starts', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { built, run } = setUp(ORIGIN + 12, [span(0, 1), span(6, 7)]);
+    assert.equal(await run({ signal: controller.signal }), null);
+    assert.deepEqual(built, []);
   });
 
   it('schedules a short score all at once, with no stop', async () => {

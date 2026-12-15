@@ -203,6 +203,28 @@ describe('words for changes', () => {
     assert.equal(shortLink('mailto:me@example.com'), 'mailto:me@example.com');
   });
 
+  it('words a size, a font and raised or lowered text', () => {
+    assert.equal(marksSummary(undefined, { fontSize: '14' }), 'Font size 14 added');
+    assert.equal(marksSummary({ fontSize: '10.5' }, undefined), 'Font size 10.5 removed');
+    assert.equal(marksSummary({ fontSize: '11' }, { fontSize: '18' }), 'Font size 11 → 18');
+    assert.equal(marksSummary(undefined, { fontSize: 'huge' }), 'Font size added');
+    assert.equal(marksSummary({ fontSize: '11' }, { fontSize: '10.3' }), 'Font size changed');
+    assert.equal(marksSummary(undefined, { fontFamily: 'times' }), 'Times New Roman font added');
+    assert.equal(marksSummary({ fontFamily: 'helvetica' }, { fontFamily: 'mono' }), 'Font Helvetica → Mono');
+    assert.equal(marksSummary({ fontFamily: 'comic' }, undefined), 'Font removed');
+    assert.equal(marksSummary(undefined, { baseline: 'super' }), 'Superscript added');
+    assert.equal(marksSummary({ baseline: 'sub' }, undefined), 'Subscript removed');
+    assert.equal(marksSummary({ baseline: 'super' }, { baseline: 'sub' }), 'Superscript → Subscript');
+    assert.equal(marksSummary(undefined, { bold: true, fontSize: '12', baseline: 'sub' }), 'Bold added, Font size 12 added, Subscript added');
+  });
+
+  it('names a changed table look and paragraph spacing when comparing versions', () => {
+    const cell = (id: string, text: string): Block => ({ id, type: 'cell', children: [para(`${id}p`, text)] });
+    const table = (attrs?: Record<string, unknown>): Block => ({ id: 't', type: 'table', ...(attrs ? { attrs } : {}), children: [{ id: 'r', type: 'tableRow', children: [cell('c1', 'a'), cell('c2', 'b')] }] });
+    const compared = compareVersions(doc(para('p', 'Hello'), table()), doc(para('p', 'Hello', { lineSpacing: 150 }), table({ align: 'full', borders: 'none' })));
+    assert.deepEqual(summaries(compared), ['chg: Line spacing: default → 1.5', 'chg: Table alignment: none → full page width; Table borders: all → none']);
+  });
+
   it('words block settings', () => {
     assert.equal(attrsSummary({ type: 'codeBlock' }, { type: 'codeBlock', attrs: { language: 'js' } }), 'Code language: plain → js');
     assert.equal(attrsSummary({ type: 'codeBlock', attrs: { language: 'js' } }, { type: 'codeBlock', attrs: { language: 'toc' } }), 'Code block → Table of contents');
@@ -211,6 +233,11 @@ describe('words for changes', () => {
     assert.equal(attrsSummary({ type: 'cell', attrs: { colspan: 1 } }, { type: 'cell', attrs: { colspan: 2, header: true } }), 'Made header cell; Merged cells');
     assert.equal(attrsSummary({ type: 'embed', attrs: { src: 'a' } }, { type: 'embed', attrs: { src: 'b' } }), 'Embed changed');
     assert.equal(attrsSummary({ type: 'paragraph', attrs: {} }, { type: 'paragraph' }), null);
+    assert.equal(attrsSummary({ type: 'paragraph' }, { type: 'paragraph', attrs: { align: 'justify', lineSpacing: 115 } }), 'Text alignment: none → justified; Line spacing: default → 1.15');
+    assert.equal(attrsSummary({ type: 'paragraph', attrs: { lineSpacing: 100, indent: 36 } }, { type: 'paragraph', attrs: { lineSpacing: 200, indent: 40 } }), 'Indent: 1 → 40 pt; Line spacing: single → double');
+    assert.equal(attrsSummary({ type: 'paragraph', attrs: { spaceBefore: 0 } }, { type: 'paragraph', attrs: { spaceBefore: 12, spaceAfter: 6 } }), 'Space before: default → 12 pt; Space after: default → 6 pt');
+    assert.equal(attrsSummary({ type: 'table' }, { type: 'table', attrs: { align: 'full', borders: 'horizontal' } }), 'Table alignment: none → full page width; Table borders: all → row lines only');
+    assert.equal(attrsSummary({ type: 'table', attrs: { borders: 'none' } }, { type: 'table', attrs: { borders: 'odd' } }), 'Table changed');
   });
 });
 
@@ -379,5 +406,15 @@ describe('naming blocks in a comparison', () => {
   it('calls a picture with its caption a captioned block', () => {
     assert.equal(nodeLabel({ type: 'figure' }), 'Captioned block');
     assert.equal(nodeLabel({ type: 'paragraph', attrs: { heading: 2 } }), 'Heading 2');
+  });
+});
+
+describe('toggles in a change', () => {
+  it('names a list of toggles and says when an item became one', () => {
+    const item = (toggle?: true) => ({ id: 'i', type: 'listItem' as const, ...(toggle ? { attrs: { toggle } } : {}), children: [] });
+    assert.equal(nodeLabel({ type: 'list', attrs: { kind: 'bullet' }, children: [item(true), item(true)] }), 'Toggle list');
+    assert.equal(nodeLabel({ type: 'list', attrs: { kind: 'bullet' }, children: [item(true), item()] }), 'Bulleted list');
+    assert.equal(attrsSummary(item(), item(true)), 'Made toggle');
+    assert.equal(attrsSummary(item(true), item()), 'Made bullet');
   });
 });

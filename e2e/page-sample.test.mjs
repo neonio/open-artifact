@@ -500,7 +500,7 @@ describe('a page asks a model (sample)', { skip: skip() }, () => {
     // The address the Shell frames: the inner shell of the artifact's page.
     const shell = await openShell(lone);
     const inner = await shell.evaluate("document.querySelector('iframe')?.src");
-    assert.match(inner ?? '', /^http:\/\/127\.0\.0\.1:\d+\/f\//, 'the inner shell, on frame-host');
+    assert.match(inner ?? '', /^http:\/\/page\.type\.localhost:\d+\/f\//, "the inner shell, on frame-host by its name on the daemon's port");
     // Every Shell tab goes, so none listens to the daemon's events.
     for (const tab of ctx.tabs) await tab.close();
     ctx.tabs.clear();

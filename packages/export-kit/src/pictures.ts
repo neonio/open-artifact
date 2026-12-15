@@ -111,6 +111,11 @@ export const SHRINK_MIN_BYTES = 512 * 1024;
  * smaller in bytes.
  */
 export async function shrinkPicture(blob: Blob, maxEdge: number, quality: number, minBytes = SHRINK_MIN_BYTES): Promise<Blob | null> {
+  return (await shrinkPictureWithScale(blob, maxEdge, quality, minBytes))?.blob ?? null;
+}
+
+/** Include the pixel density so CSS can keep the original intrinsic size of a resized picture. */
+export async function shrinkPictureWithScale(blob: Blob, maxEdge: number, quality: number, minBytes = SHRINK_MIN_BYTES): Promise<{ blob: Blob; scale: number } | null> {
   if (!/^image\/(png|jpeg|jpg|webp|avif|bmp)$/.test(blob.type)) return null;
   const bitmap = await decodePicture(blob);
   if (!bitmap) return null;
@@ -121,7 +126,7 @@ export async function shrinkPicture(blob: Blob, maxEdge: number, quality: number
     const canvas = drawScaled(bitmap, width, height, scale, { smoothing: 'high' });
     if (!canvas) return null;
     const out = await encodePreferringWebp(canvas, quality, () => (blob.type === 'image/png' ? 'image/png' : 'image/jpeg'));
-    return out && out.size < blob.size ? out : null;
+    return out && out.size < blob.size ? { blob: out, scale } : null;
   } finally {
     if ('close' in bitmap) bitmap.close();
   }

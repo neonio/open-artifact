@@ -48,6 +48,7 @@ export function whatCellHolds(reads: WorkbookReads, sheetId: SheetId, position: 
     case 'boolean':
       return 'trueOrFalse';
     case 'dropdownOption':
+    case 'dropdownOptions':
       return 'option';
     case 'user':
     case 'users':

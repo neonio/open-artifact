@@ -10,6 +10,7 @@
  * wrap the selection in bold and italic marks.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { TextEditTarget } from '../state/selection.ts';
 import type { TextKeyAction } from '@openartifactsai/whiteboard-core';
 
@@ -45,7 +46,7 @@ export interface KeyChordInput {
  * is ⌘ on Apple platforms and Ctrl elsewhere.
  */
 export function keyChord(event: KeyChordInput, apple: boolean): string {
-  const names: Record<string, string> = { Enter: 'Return', ContextMenu: 'Menu', Esc: 'Escape' };
+  const names: Record<string, string> = { Enter: 'Return', ContextMenu: uiText('Menu'), Esc: 'Escape' };
   const key = names[event.key] ?? (event.key.length === 1 ? event.key.toUpperCase() : event.key);
   const mod = apple ? event.metaKey : event.ctrlKey;
   return [mod && 'Mod', event.altKey && 'Alt', event.shiftKey && 'Shift', key].filter(Boolean).join('+');

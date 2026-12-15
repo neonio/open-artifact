@@ -1,7 +1,8 @@
 /**
  * The title button and the artifact's menu under it (Switch artifact,
  * Share, Export, AI models, the page's own actions, Pin, Rename, Edit thumbnail, Duplicate, Version
- * history, Storage, Delete…), or the rename field in its place.
+ * history, Open in new tab or, for a host that opens pages in the browser, Open in browser, Storage, Delete…), or the
+ * rename field in its place.
  */
 
 import {
@@ -37,28 +38,27 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator, MenuSubmenu, TextInput, cn, isComposingKey } from '@openartifactsai/ui';
 import { ago, bytesText } from '../../lib/format.ts';
 import { t } from '../../lib/i18n.ts';
-import { command, openExternal, reloadPage, runAction } from '../bridge.ts';
+import { command, openExternal, openInBrowser, reloadPage, runAction } from '../bridge.ts';
 import {
-  copyGivenLink,
+  copyShellLink,
   copyPath,
   deleteArtifact,
   duplicate,
-  loadGivenLink,
   loadLibrary,
   openSession,
-  refreshArtifact,
-  rename,
+  saveDetails,
   togglePin,
 } from '../actions.ts';
-import { mayEdit } from '../../lib/cloud.ts';
+import { mayEdit, ownsOnSite } from '../../lib/cloud.ts';
 import { useAgentName, useCanOpenSession, useCloud, useOwner, useRole, useTitle } from '../hooks.ts';
 import { actionLabel, whyText } from '../labels.ts';
-import { actionOf, hasExportTab, menuActions, offersSwitch, switchPool } from '../model.ts';
-import { useBoot, useShell } from '../store.ts';
+import { actionOf, hasExportTab, menuActions, offersBrowser, offersSwitch, switchPool } from '../model.ts';
+import { exportAllowed, useBoot, useShell } from '../store.ts';
 import { manageUrl } from '../../lib/web-share.ts';
 
 import { DocCopyDialog } from './DocCopyDialog.tsx';
 import { useDetailsRights } from './ShareDetails.tsx';
+import { useTitleFolder } from './TitleFolder.tsx';
 
 /** Icons of the built-in page actions. */
 const ACTION_ICON: Record<string, ReactNode> = {
@@ -76,8 +76,9 @@ const ACTION_ICON: Record<string, ReactNode> = {
 
 /** The title in place, as a field: Enter or leaving it saves, Escape cancels. */
 function RenameField() {
+  const docs = useBoot().type === 'docs';
   const title = useTitle();
-  const [draft, setDraft] = useState(title);
+  const [draft, setDraft] = useState<string>();
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   const mountedAt = useRef(0);
@@ -95,25 +96,27 @@ function RenameField() {
       });
       return;
     }
-    finish(true);
+    finish(draft !== undefined);
   };
   const finish = (save: boolean): void => {
     if (done.current) return;
     done.current = true;
     useShell.getState().setRenaming(false);
-    if (save) void rename(draft);
+    const next = (draft ?? title).trim();
+    if (save && next) void saveDetails({ title: next });
   };
   return (
     <TextInput
       ref={ref}
-      value={draft}
+      value={draft ?? title}
       maxLength={200}
-      aria-label={t('artifactName')}
-      className="h-8 w-[min(360px,50vw)] text-sm font-medium"
+      aria-label={t(docs ? 'documentName' : 'artifactName')}
+      className="h-8 min-w-0 w-[min(360px,50vw)] text-sm font-medium"
       onChange={(event) => setDraft(event.target.value)}
       onBlur={onBlur}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' && !isComposingKey(event.nativeEvent)) {
+        if (isComposingKey(event.nativeEvent)) return;
+        if (event.key === 'Enter') {
           event.preventDefault();
           finish(true);
         } else if (event.key === 'Escape') {
@@ -167,23 +170,27 @@ export function TitleMenu() {
   const [copying, setCopying] = useState(false);
   const confirming = useShell((state) => state.confirmingDelete);
   const artifact = useShell((state) => state.artifact);
+  const canExport = useShell(exportAllowed);
   const webShare = artifact?.webShare ?? null;
   const report = useShell((state) => state.report);
   const library = useShell((state) => state.library);
   // A host with its own way between artifacts (`caps.switcher`): no Switch artifact, which would navigate its view.
-  const switches = useShell((state) => offersSwitch(state.host));
+  const switches = useShell((state) => offersSwitch(state.host) && (!boot.cloud || !!boot.cloud.user));
+  // A host that opens pages in the computer's browser, whose view opens no tabs (`caps.browser`): Open in browser.
+  const browser = useShell((state) => offersBrowser(state.host));
   const owner = useOwner();
   const canOpen = useCanOpenSession();
   const agent = useAgentName();
-  // On a cloud host: no folder, and no duplicate or delete (not offered there yet); renaming by role, and pinning for
-  // anyone signed in (the host keeps pins per person; a link guest has nowhere to keep one).
+  // A site keeps pins per person. Moving to the trash is reserved for the signed-in owner.
   const cloudInfo = useCloud();
   const cloud = !!cloudInfo;
   const role = useRole();
   const local = !cloud;
   const canRename = mayEdit(role);
   const details = useDetailsRights();
+  const folder = useTitleFolder();
   const canPin = local || !!cloudInfo?.user;
+  const canDelete = !boot.typeServer && !boot.snapshot && (local || (ownsOnSite(boot) && (artifact?.role ?? role) === 'owner'));
   const pageActions = menuActions(report).filter(action => boot.type !== 'docs' || (action.id !== 'rename_doc' && action.id !== 'open_page_list'));
   const hasPage = !!boot.page && !boot.empty && !boot.problem;
   const store = useShell.getState();
@@ -197,8 +204,7 @@ export function TitleMenu() {
     if (next) {
       // Open at once on what is known; refresh behind it.
       if (useShell.getState().library === null) void loadLibrary();
-      void refreshArtifact();
-      void loadGivenLink();
+      folder.refresh();
     }
   };
 
@@ -206,9 +212,9 @@ export function TitleMenu() {
     <ConfirmDialog
       open={confirming}
       onOpenChange={(next) => store.setConfirmingDelete(next)}
-      title={t('deleteTitle', { title })}
+      title={t(cloud ? 'siteTrashTitle' : 'deleteTitle', { title })}
       description={
-        webShare ? (
+        cloud ? t('siteTrashBody') : webShare ? (
           <>
             <span className="block [overflow-wrap:anywhere]">{t('deleteBody', { root: boot.root })}</span>
             {/* Deleting is undone by a restore, so a share to the web stays live: say so, and where to stop it. */}
@@ -220,10 +226,12 @@ export function TitleMenu() {
           <span className="[overflow-wrap:anywhere]">{t('deleteBody', { root: boot.root })}</span>
         )
       }
-      confirmLabel={t('delete')}
+      confirmLabel={t(cloud ? 'moveToTrash' : 'delete')}
       cancelLabel={t('cancel')}
       danger
-      onConfirm={() => void deleteArtifact()}
+      onConfirm={() => {
+        if (canDelete) void deleteArtifact(title);
+      }}
     />
   );
 
@@ -264,6 +272,7 @@ export function TitleMenu() {
         trigger={
           <button
             type="button"
+            ref={folder.trigger}
             title={`${title} · ${boot.typeTitle}`}
             aria-label={t('artifactOptions')}
             className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-control px-2.5 text-sm font-medium text-fg outline-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent data-[popup-open]:bg-hover"
@@ -296,9 +305,9 @@ export function TitleMenu() {
         <MenuItem icon={<Share className="size-3.5" />} onSelect={() => store.openShare('share')}>
           {t('share')}
         </MenuItem>
-        <MenuItem icon={<Download className="size-3.5" />} disabled={!hasExportTab(report)} onSelect={() => store.openShare('export')}>
+        {canExport ? <MenuItem icon={<Download className="size-3.5" />} disabled={!hasExportTab(report)} onSelect={() => store.openShare('export')}>
           {t('export')}
-        </MenuItem>
+        </MenuItem> : null}
         {canOpen && owner ? (
           <MenuItem icon={<MessageSquare className="size-3.5" />} shortcut={owner.live || owner.wakes ? (owner.harnessTitle ?? owner.harness) : `${owner.harnessTitle ?? owner.harness} · ${t('offline')}`} onSelect={openSession}>
             {t('openSession')}
@@ -317,7 +326,7 @@ export function TitleMenu() {
           </MenuItem>
         ) : null}
         {canRename ? (
-          <MenuItem icon={<Pencil className="size-3.5" />} disabled={boot.type === 'docs' && !actionOf(report, 'rename_doc')} onSelect={() => boot.type === 'docs' ? runAction('rename_doc') : store.setRenaming(true)}>
+          <MenuItem icon={<Pencil className="size-3.5" />} disabled={boot.type === 'docs' && !actionOf(report, 'rename_doc')} onSelect={() => store.setRenaming(true)}>
             {t('rename')}
           </MenuItem>
         ) : null}
@@ -326,6 +335,7 @@ export function TitleMenu() {
             {t('detailsEditThumbnail')}
           </MenuItem>
         ) : null}
+        {folder.items}
         {local ? (
           <MenuItem icon={<Copy className="size-3.5" />} disabled={boot.type === 'docs' && report.leaveLosesWork} onSelect={() => boot.type === 'docs' ? setCopying(true) : void duplicate()}>
             {t('duplicate')}
@@ -337,7 +347,11 @@ export function TitleMenu() {
           </MenuItem>
         ) : null}
         <MenuSeparator />
-        {hasPage ? (
+        {browser ? (
+          <MenuItem icon={<ExternalLink className="size-3.5" />} onSelect={openInBrowser}>
+            {t('openInBrowser')}
+          </MenuItem>
+        ) : hasPage ? (
           <MenuItem
             icon={<ExternalLink className="size-3.5" />}
             onSelect={() => openExternal(boot.pageUrl || new URL(boot.page!, location.href).href)}
@@ -345,8 +359,8 @@ export function TitleMenu() {
             {t('openInNewTab')}
           </MenuItem>
         ) : null}
-        <MenuItem icon={<Link className="size-3.5" />} onSelect={() => void copyGivenLink()}>
-          {t('copyLink')}
+        <MenuItem icon={<Link className="size-3.5" />} onSelect={() => void copyShellLink()}>
+          {t('copyArtifactAddress')}
         </MenuItem>
         {hasPage ? (
           <MenuItem icon={<RefreshCw className="size-3.5" />} onSelect={reloadPage}>
@@ -354,37 +368,40 @@ export function TitleMenu() {
           </MenuItem>
         ) : null}
         {local ? (
+          <MenuSubmenu
+            icon={<Database className="size-3.5" />}
+            label={
+              <span className="flex items-center justify-between gap-4">
+                {t('storage')}
+                <span className="text-xs text-fg-subtle">{bytesText(artifact?.bytes)}</span>
+              </span>
+            }
+          >
+            <MenuLabel>
+              <span className="flex max-w-72 items-start gap-2 break-all" title={boot.root}>
+                <Folder className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {boot.root}
+                  {artifact ? <span className="block text-fg-subtle">{t('inThisFolder', { size: bytesText(artifact.bytes) })}</span> : null}
+                </span>
+              </span>
+            </MenuLabel>
+            <MenuSeparator />
+            <MenuItem icon={<Copy className="size-3.5" />} onSelect={() => void copyPath()}>
+              {t('copyPath')}
+            </MenuItem>
+          </MenuSubmenu>
+        ) : null}
+        {canDelete ? (
           <>
-            <MenuSubmenu
-              icon={<Database className="size-3.5" />}
-              label={
-                <span className="flex items-center justify-between gap-4">
-                  {t('storage')}
-                  <span className="text-xs text-fg-subtle">{bytesText(artifact?.bytes)}</span>
-                </span>
-              }
-            >
-              <MenuLabel>
-                <span className="flex max-w-72 items-start gap-2 break-all" title={boot.root}>
-                  <Folder className="mt-0.5 size-3.5 shrink-0" />
-                  <span>
-                    {boot.root}
-                    {artifact ? <span className="block text-fg-subtle">{t('inThisFolder', { size: bytesText(artifact.bytes) })}</span> : null}
-                  </span>
-                </span>
-              </MenuLabel>
-              <MenuSeparator />
-              <MenuItem icon={<Copy className="size-3.5" />} onSelect={() => void copyPath()}>
-                {t('copyPath')}
-              </MenuItem>
-            </MenuSubmenu>
             <MenuSeparator />
             <MenuItem icon={<Trash2 className="size-3.5" />} danger onSelect={() => store.setConfirmingDelete(true)}>
-              {t('delete')}
+              {t(cloud ? 'moveToTrash' : 'delete')}
             </MenuItem>
           </>
         ) : null}
       </Menu>
+      {folder.dialog}
       {copying && <DocCopyDialog title={title} close={() => setCopying(false)} />}
       {confirm}
     </>

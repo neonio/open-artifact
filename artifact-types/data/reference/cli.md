@@ -27,6 +27,8 @@ before the data work, since the person sees it at once.
 | `open-artifacts archive <root> [--out file.zip]` | Zips the dashboard (documents, uploads, comments, history) beside its folder, without `_agent/` and this machine's files. |
 | `open-artifacts wait <root> [--timeout 600]` | Waits for a request or comment sent from the page and prints it; exit 2 on timeout. |
 | `open-artifacts context <root>` | What the viewer has on screen and selected right now. |
+| `open-artifacts show <root> --at traffic --in breakdown --filters '{"season":"winter"}'` | Reveal the chart on an open dashboard. Omit any argument you do not need. |
+| `open-artifacts show <root> --done` | Stop directing the view. |
 | `open-artifacts share <root> [--off] [--json]` | Shares it on the local network when the person asks (Sharing below); prints a link per role. |
 
 A refused call prints `{"error": "<CODE>", "message": …}`, exits 1 and writes nothing: fix what the message names
@@ -40,6 +42,17 @@ that `open-artifacts open` printed, once (if you have a built-in browser or prev
 **Requests from the page.** Standalone, `open-artifacts wait <root>` (in the background if your environment can tell
 you when it exits) prints each request; run it again after answering. What a request carries is in
 `reference/changing.md`.
+
+## Pointing to a result
+
+Give `show` an element id with `--at`, its containing section with `--in`, or a JSON object with `--filters`.
+You can repeat `--at` for alternatives (up to 64). The first visible match wins. A container can open a
+hidden panel. Each filter request starts from the dashboard defaults. Values go only to the owner's page,
+where they can trigger live queries. Use `--filters '{}'` to restore the defaults. A reader can change any
+value or interrupt navigation. `--done` stops locating the target and leaves the current filters in place.
+
+`check <root> --json` includes static findings and, for a page, `pageCheck`. Read its `status`, `note` and
+optional `stale` flag before deciding whether to wait for the open page. See `reference/checking.md`.
 
 ## Comments
 

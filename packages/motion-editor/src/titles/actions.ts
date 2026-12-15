@@ -165,6 +165,24 @@ export function previewTitle(id: string, change: TitleChange | null): void {
   if (title !== undefined) showLive(id, changedTitle(title, change));
 }
 
+/**
+ * Shows several titles changed at once (a group being dragged), unwritten; with `copy` the changes show as copies and
+ * the titles stay. `null` takes it away.
+ */
+export function previewTitles(changes: ReadonlyMap<string, TitleChange> | null, copy = false): void {
+  settleTitle();
+  if (changes === null) return dropLive();
+  const titles = readTitles();
+  const shown = titles.flatMap((title, index): HandTitle[] => {
+    const change = changes.get(title.id);
+    if (change === undefined) return [title];
+    const moved = changedTitle(title, change);
+    return copy ? [title, { ...moved, id: `${title.id.slice(0, 8)}c${index % 100}` }] : [moved];
+  });
+  useTitles.setState({ live: null });
+  showOnStage(serializeHandTitles(shown));
+}
+
 // ---- adding, deleting, picking ------------------------------------------------------------------------------------
 
 /** A title just added waits to be seen: when the stage says it is covered (a scene coming on), the playhead moves past. */
@@ -177,23 +195,63 @@ export function takeCoverPending(): boolean {
 }
 
 /** Picks title `id` (`null`: none); `ask` puts the focus in its words. */
+/** Each ask to put a title's words in focus, numbered: a number is never asked twice. */
+let asks = 0;
+
 export function pickTitle(id: string | null, ask = false): void {
-  useTitles.setState((state) => (state.picked === id && !ask ? state : { picked: id, asked: ask ? (state.asked ?? 0) + 1 : null }));
+  useTitles.setState((state) => (state.picked === id && !ask ? state : { picked: id, asked: ask ? ++asks : null }));
 }
 
-/** Adds a title to the scene at the playhead, timed by `times` when given; it is picked with its words in focus. */
-export function addTitle(times?: { from: number; to: number }): boolean {
+/**
+ * Adds a title to the scene at the playhead, timed by `times` when given and saying `text` when given; it is picked,
+ * its words in focus unless `typing` is false.
+ */
+export function addTitle(times?: { from: number; to: number }, text?: string, typing = true): boolean {
   settleTitle();
   const scene = titleSceneAt(usePlayback.getState().time);
   if (!titlesOffered() || scene === null) return false;
   const titles = readTitles();
   const id = freshTitleId(titles);
   const title = newHandTitle(id, scene, titles.filter((each) => each.scene === scene).length, defaultTitleInk(currentInks()), times);
+  if (text !== undefined && text.trim() !== '') title.text = text;
   if (!changeTitles(id, undefined, title, titles.length)) return false;
   coverPending = true;
   pushTitleStep(id, undefined, title, titles.length);
-  pickTitle(id, true);
+  pickTitle(id, typing);
   return true;
+}
+
+/** A copy of title `id` a little down and to the right of it, picked; its id, or `null` when there is no room. */
+export function copyTitle(id: string, nudge: { x: number; y: number }): string | null {
+  settleTitle();
+  const titles = readTitles();
+  const index = titles.findIndex((title) => title.id === id);
+  const title = titles[index];
+  if (!titlesOffered() || title === undefined) return null;
+  const copy: HandTitle = { ...title, id: freshTitleId(titles), x: Math.min(1, title.x + nudge.x), y: Math.min(1, title.y + nudge.y) };
+  if (!changeTitles(copy.id, undefined, copy, index + 1)) return null;
+  pushTitleStep(copy.id, undefined, copy, index + 1);
+  pickTitle(copy.id);
+  requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-title-handle="${copy.id}"]`)?.focus({ preventScroll: true }));
+  return copy.id;
+}
+
+/** Copies of several titles, each changed by its `change`; the copies' ids, or null when one could not be made. */
+export function copyTitles(list: readonly { id: string; change: TitleChange }[]): string[] | null {
+  settleTitle();
+  if (!titlesOffered()) return null;
+  const ids: string[] = [];
+  for (const { id, change } of list) {
+    const titles = readTitles();
+    const index = titles.findIndex((title) => title.id === id);
+    const title = titles[index];
+    if (title === undefined) return null;
+    const copy: HandTitle = { ...changedTitle(title, change), id: freshTitleId(titles) };
+    if (!changeTitles(copy.id, undefined, copy, index + 1)) return null;
+    pushTitleStep(copy.id, undefined, copy, index + 1);
+    ids.push(copy.id);
+  }
+  return ids;
 }
 
 export function removeTitle(id: string): void {

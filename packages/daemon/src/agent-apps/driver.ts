@@ -179,6 +179,12 @@ export interface AgentDriver {
    * cannot do this): PATH is not looked at. `OPEN_ARTIFACTS_<PROGRAM>_BIN` still names one.
    */
   programInPlacesOnly?: boolean;
+  /**
+   * Says why the command line found cannot be used (OpenCode 1 also installs `opencode`: only OpenCode 2 has `plugin`),
+   * as a note, or `null`. Asked once the app and its command line are found (it may run the command line, `--version`);
+   * with a note, no action is offered, as when the command line is not found.
+   */
+  programIssue?(ctx: AgentsContext, cli: string): Promise<AgentMessage | null>;
   /** Its own places are looked at before PATH: the command line inside the app is preferred to another of the name. */
   programPlacesFirst?: boolean;
   /**

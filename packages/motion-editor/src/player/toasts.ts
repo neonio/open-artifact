@@ -21,7 +21,7 @@ export function toastOnce(title: string): void {
   if (once(title)) toast.add({ title });
 }
 
-const LIFTING = '[data-video-transport]:not([data-play-row])';
+const LIFTING = '[data-video-transport]:not([data-play-row]), [data-video-timeline] + [data-edit-tools-place]';
 const COVERED = '[data-timeline-lane^="laid-"], [data-timeline-lane="voiceover"]';
 
 /** How high the bars and rows in the page's lower half reach from its bottom edge. */

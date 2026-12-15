@@ -19,6 +19,13 @@ export interface ChooseFilePaneProps {
   onChoose: () => void;
   onDropped: (dropped: File | 'folder' | 'notRead') => void;
 }
+/** Where a list of records is scrolled to, a step at a time, and how tall its view and its records are. */
+export interface RecordsInView {
+  topOfStep: number;
+  heightInView: number;
+  heightOfRecord: number;
+  recordCount: number;
+}
 export function scrollChildIntoBox(box: HTMLElement | null, child: HTMLElement | null) {
   if (box === null || child === null) return;
   let { top: boxTop, bottom: boxBottom } = box.getBoundingClientRect();
@@ -74,7 +81,7 @@ export function ChooseFilePane({
   React.useLayoutEffect(scrollToChoose, [scrollToChoose]);
   let scrollToChild = React.useCallback(
     (child: HTMLElement | null) => {
-      scrollChildIntoBox(paneRef.current, child);
+      scrollChildIntoBox(paneRef.current, child?.parentElement ?? null);
       scrollToChoose();
     },
     [scrollToChoose],
@@ -88,6 +95,21 @@ export function ChooseFilePane({
                 }}>{chooseFileLabel()}</Button></div><output aria-live="polite" className="row-start-3">{whyNot !== null &&
               <span key={refusedCount} ref={scrollToChild} className="sr-only">{noticeText(whyNot)}</span>}</output></div><DropZone.Overlay dragState={filePicker.dragState} /></div>;
 }
+/** Rounds a scroll offset down to a whole step of rows, so the rows drawn change a step at a time. */
+export function roundDownToStep(offset: number, rowHeight: number): number {
+  let stepHeight = 8 * rowHeight;
+  return Math.max(0, Math.floor(offset / stepHeight) * stepHeight);
+}
+/** The records to draw for a step in view: those in view, with some more above and below. */
+export function recordRunInView({ topOfStep, heightInView, heightOfRecord, recordCount }: RecordsInView): { first: number; end: number } {
+  let first = Math.floor(topOfStep / heightOfRecord) - 12,
+    end = Math.ceil((topOfStep + heightInView) / heightOfRecord) + 8 + 12;
+  return {
+    first: Math.min(recordCount, Math.max(0, first)),
+    end: Math.min(recordCount, end),
+  };
+}
+export const ROWS_IN_A_STEP = 8;
 export const CHOOSE_BUTTON_SCROLL_MARGIN_PX = 8;
 export const fileAwaitedMessages = csvFileMessages;
 /** The words for a file not imported, but for one that is not text: those depend on its name. */

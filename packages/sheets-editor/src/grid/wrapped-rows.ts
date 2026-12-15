@@ -1,4 +1,4 @@
-import { listLinesOfCell, cellValueOf, usersOfCell, richTextBoldItalic, levelInList, cellPlainText } from '../model/cell-values.ts';
+import { listLinesOfCell, cellValueOf, usersOfCell, richTextBoldItalic, levelInList, cellPlainText, isPeopleOrOptionsInput } from '../model/cell-values.ts';
 import { cellTextLayout, wrappingOfWrapText } from './text-overflow.ts';
 import { readCellLink } from '../links/cell-links.ts';
 import { shownCellText } from '../format/shown-text.ts';
@@ -7,8 +7,9 @@ import { hasRoomForText, textRoomInWidth, lineCountWithListGaps } from './cell-m
 import { isInSpan } from './geometry.ts';
 import { rowHeightForLinesAtDensity } from './cell-metrics-values.ts';
 import { personChipLinesNeeded } from '../chips/person-chip-lines.ts';
-import { rowHeightForPersonChipLines } from './chip-metrics.ts';
-import type { RowId, SheetId } from '@openartifactsai/sheets-core';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
+import { rowHeightForPersonChipLines, type ChipsOf } from './chip-metrics.ts';
+import type { DropdownOption, RowId, SheetId } from '@openartifactsai/sheets-core';
 import type { WholeCellFormat, IndexRunsOfEntry } from '../model/cell-format.ts';
 import type { CellId, RowAsItStands, SheetSummary, WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer, TextMeasurer } from '../state/controller.ts';
@@ -39,7 +40,7 @@ export type RowGrowthCache = WeakMap<RowAsItStands, TallRow>;
 /** Of a row, the wrapped texts to measure and the height its people's chips need. */
 export interface WrappedTextsAndPeopleOfRow {
   texts: WrappedTextToMeasure[];
-  heightForPeople: number;
+  heightForChips: number;
 }
 /** A row whose wrapped texts are yet to be measured. */
 export interface RowToMeasure extends WrappedTextsAndPeopleOfRow {
@@ -121,13 +122,24 @@ export function areCellLinesCut(cellId: CellId, layout: Pick<GridLayout, 'column
   return lineCount > (measured.levelsInLists?.length ?? 1);
 }
 export function heightForPeopleInCell(cellId: CellId, cellWidth: number, reads: ReadsWithTextMeasurer, density: CellDensity): number {
-  let users = usersOfCell(reads.cellOf(cellId));
-  if (users.length < 2) return 0;
+  let cell = reads.cellOf(cellId);
+  if (!isPeopleOrOptionsInput(cell)) return 0;
+  let users = usersOfCell(cell);
+  let chipsOf: ChipsOf = users.length > 0 ? 'people' : 'options';
   let { font, alignment } = reads.formatOf(cellId);
   if (wrappingOfWrapText(alignment.wrap) !== 'wrap') return 0;
   let lineCount = personChipLinesNeeded({
+    chipsOf,
     cellWidth,
-    nameWidths: users.map(({ label }) => reads.widthOfCharacters(label, font)),
+    nameWidths:
+      chipsOf === 'people'
+        ? users.map(({ label }) => reads.widthOfCharacters(label, font))
+        : dropdownOptionsOfCell(cell).map(({ label }: DropdownOption) =>
+            reads.widthOfCharacters(label, {
+              ...font,
+              bold: true,
+            }),
+          ),
     fontSizeInPoints: font.size,
     opensList: true,
   });
@@ -174,7 +186,7 @@ export function wrappedTextsAndPeopleInRow(
     );
   let texts = cellsInWrapAreas.flatMap((cellId: CellId) => wrappedTextToMeasure(cellId, sheet, reads) ?? []);
   let heightsForPeople = cellsInWrapAreas.map((cellId: CellId) => {
-    if (usersOfCell(reads.cellOf(cellId)).length < 2) return 0;
+    if (!isPeopleOrOptionsInput(reads.cellOf(cellId))) return 0;
     let position = reads.positionOfCell(cellId);
     if (position === null || reads.mergedAreaAt(cellId.sheetId, position) !== null) return 0;
     let columnWidth = sheet.columnEdges.sizeOf(position.columnIndex);
@@ -182,7 +194,7 @@ export function wrappedTextsAndPeopleInRow(
   });
   return {
     texts: [...texts, ...listTexts],
-    heightForPeople: Math.max(0, ...heightsForPeople),
+    heightForChips: Math.max(0, ...heightsForPeople),
   };
 }
 export function wrappedRowsInSight(
@@ -259,7 +271,7 @@ export function measureWrappedRowGrowth(
       continue;
     }
     let textsAndPeople = wrappedTextsAndPeopleInRow(rowId, rowIndex, wrapAreas, sheet, book, density);
-    if (textsAndPeople.texts.length === 0 && textsAndPeople.heightForPeople === 0) cache.set(row, NO_ROW_GROWTH);
+    if (textsAndPeople.texts.length === 0 && textsAndPeople.heightForChips === 0) cache.set(row, NO_ROW_GROWTH);
     else
       toMeasure.push({
         row,
@@ -273,10 +285,10 @@ export function measureWrappedRowGrowth(
     density,
   );
   let countIndex = 0;
-  for (let { row, rowIndex, texts, heightForPeople } of toMeasure) {
+  for (let { row, rowIndex, texts, heightForChips } of toMeasure) {
     let growthsOfRow = rowGrowths.slice(countIndex, countIndex + texts.length);
     countIndex += texts.length;
-    let heightInPixels = Math.max(heightForPeople, ...growthsOfRow);
+    let heightInPixels = Math.max(heightForChips, ...growthsOfRow);
     let growth =
       heightInPixels === 0
         ? NO_ROW_GROWTH

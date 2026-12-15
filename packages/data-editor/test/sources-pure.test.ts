@@ -61,6 +61,7 @@ import {
   getNumericColumns,
   getResultHighlightTarget,
   getShownDatasetResult,
+  resultPreview,
 } from '../src/sources/result.ts';
 import {
   formatCodeForDisplay,
@@ -138,6 +139,28 @@ const ok: DatasetRun = { status: 'ok', at: NOW - 300_000, table } as DatasetRun;
 const idle: DatasetRun = { status: 'idle' } as DatasetRun;
 const failed: DatasetRun = { status: 'failed', at: NOW, message: 'boom' } as DatasetRun;
 const reauth: DatasetRun = { status: 'reauth', at: NOW, message: 'Reconnect' } as DatasetRun;
+
+describe('calculation previews', () => {
+  const preview = (data: unknown, marks: string[] = []) => resultPreview({ data, table: null, text: null }, marks);
+
+  it('reads the finest matching number with its units and avoids a misleading zero', () => {
+    assert.equal(preview(1200, ['1.2K', '$1,200.00', '$1,200']), '$1,200.00');
+    assert.equal(preview(0.125, ['12.5%', '10%']), '12.5%');
+    assert.equal(preview(0.0001625, ['0.00', '100%']), '0.000162');
+    assert.equal(preview(0, ['0.00']), '0.00');
+    assert.equal(preview(-4, ['4', '-4.0']), '-4.0');
+  });
+
+  it('summarizes rows without exposing nested content in a label', () => {
+    assert.equal(preview([]), '0 rows');
+    assert.equal(preview(true), 'true');
+    assert.equal(preview(['a', 'b']), '');
+    assert.equal(preview({ item: 'x' }), '');
+    assert.equal(preview('Hello \n there'), 'Hello there');
+    assert.equal(resultPreview({ data: null, table, text: null }), '2 rows');
+    assert.equal(resultPreview(null), '');
+  });
+});
 
 describe('result rows', () => {
   it('downloads rows as CSV named after the source, cells safe from spreadsheet formulas', () => {

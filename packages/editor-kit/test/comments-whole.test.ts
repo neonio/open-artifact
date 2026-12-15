@@ -131,6 +131,60 @@ describe('comments on the whole artifact', () => {
     assert.equal(state().draftText, 'Too small');
   });
 
+  it('saves a late response without replacing a second comment or its draft text', async () => {
+    const fake = fakeCapability();
+    let finish!: (value: CommentThread) => void;
+    const response = new Promise<CommentThread>((resolve) => { finish = resolve; });
+    const comments = createComments(adapter([]));
+    await comments.start({ ...fake.capability, create: () => response });
+    const state = () => comments.store.getState();
+    const first = { at: 'box' };
+    state().setDraft(first);
+    state().setDraftText('On the box');
+    const posted = comments.create(first, 'On the box');
+    state().setDraft(null);
+    state().setDraft({ at: 'empty spot' });
+    state().setDraftText('Another thought');
+    finish(thread('a', 'box'));
+    assert.equal(await posted, true);
+    assert.equal(state().threads[0]?.id, 'a');
+    assert.equal(state().active, null);
+    assert.deepEqual(state().draft, { at: 'empty spot' });
+    assert.equal(state().draftText, 'Another thought');
+    assert.deepEqual(state().writing, []);
+  });
+
+  it('drops the copy set aside of a comment posted while a card opened, and keeps it when the post fails', async () => {
+    const fake = fakeCapability();
+    let finish!: (value: CommentThread) => void;
+    let refuse!: (error: Error) => void;
+    const comments = createComments(adapter([]));
+    await comments.start({ ...fake.capability, create: () => new Promise<CommentThread>((resolve, reject) => ((finish = resolve), (refuse = reject))) });
+    const state = () => comments.store.getState();
+    const spot = { at: 'box' };
+    state().setDraft(spot);
+    state().setDraftText('On the box');
+    const posted = comments.create(spot, 'On the box');
+    // A pin pressed before the answer comes back: the comment on its way is set aside with its words.
+    state().setActive('t1');
+    assert.deepEqual(state().parked, { anchor: spot, text: 'On the box', send: false });
+    finish(thread('a', 'box'));
+    assert.equal(await posted, true);
+    // Posted: nothing is held aside, and a comment can start anywhere.
+    assert.equal(state().parked, null);
+    assert.equal(state().active, 't1');
+    state().setDraft({ at: 'elsewhere' });
+    assert.deepEqual(state().draft, { at: 'elsewhere' });
+    // A post that fails keeps its words aside, to take up again from its spot.
+    state().setDraft(spot);
+    state().setDraftText('Again');
+    const failing = comments.create(spot, 'Again');
+    state().setActive('t1');
+    refuse(new Error('down'));
+    assert.equal(await failing, false);
+    assert.deepEqual(state().parked, { anchor: spot, text: 'Again', send: false });
+  });
+
   it('keeps the panel composer shut while a write is on its way or an edit has changes, and says why', async () => {
     const fake = fakeCapability([thread('t1', 'here')]);
     let answer: (value: CommentThread) => void = () => {};

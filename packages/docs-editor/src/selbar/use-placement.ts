@@ -18,15 +18,25 @@ export function rangeBox(view: EditorView, range: TextRange): Box | null {
   }
 }
 
-const sameSpot = (a: Placement | null, b: Placement | null) =>
-  a === b || (!!a && !!b && Math.round(a.left) === Math.round(b.left) && Math.round(a.top) === Math.round(b.top) && a.below === b.below);
+interface LayerPlacement extends Placement {
+  maxWidth: number;
+}
+
+const sameSpot = (a: LayerPlacement | null, b: LayerPlacement | null) =>
+  a === b || (!!a && !!b && Math.round(a.left) === Math.round(b.left) && Math.round(a.top) === Math.round(b.top) && a.below === b.below && a.maxWidth === b.maxWidth);
 
 /**
  * Where `element` goes in `.doc-page` (its offset parent) to sit over the range, or below it when there's no room in
  * the visible part of the scroll area; null while it can't be placed (the range is out of sight).
  */
-export function useLayerPlacement(view: EditorView | null, range: TextRange | null, element: RefObject<HTMLElement | null>, key: unknown): Placement | null {
-  const [placement, setPlacement] = useState<Placement | null>(null);
+export function useLayerPlacement(
+  view: EditorView | null,
+  range: TextRange | null,
+  element: RefObject<HTMLElement | null>,
+  key: unknown,
+  kind: 'toolbar' | 'link' = 'link',
+): LayerPlacement | null {
+  const [placement, setPlacement] = useState<LayerPlacement | null>(null);
   const from = range?.from ?? -1;
   const to = range?.to ?? -1;
 
@@ -45,12 +55,21 @@ export function useLayerPlacement(view: EditorView | null, range: TextRange | nu
     }
     const pageBox = page.getBoundingClientRect();
     const viewport: Box = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-    const across = intersect(pageBox, viewport, 8);
-    const down = intersect(scroller.getBoundingClientRect(), viewport, 8);
-    const placed = placeBeside(target, { width: node.offsetWidth, height: node.offsetHeight }, { left: across.left, right: across.right, top: down.top, bottom: down.bottom });
-    const next = placed ? { left: placed.left - pageBox.left, top: placed.top - pageBox.top, below: placed.below } : null;
+    // The toolbar can extend into the margins, up to the tab and comment panels.
+    const scrollBox = scroller.getBoundingClientRect();
+    const left = scrollBox.left + scroller.clientLeft;
+    const bounds = intersect({ left, right: left + scroller.clientWidth, top: scrollBox.top, bottom: scrollBox.bottom }, viewport, 8);
+    const maxWidth = Math.max(0, bounds.right - bounds.left);
+    if (kind === 'link') {
+      const across = intersect(pageBox, viewport, 8);
+      bounds.left = across.left;
+      bounds.right = across.right;
+    }
+    const cards = kind === 'toolbar' ? [...node.ownerDocument.querySelectorAll('[data-doc-page-card]')].map(card => card.getBoundingClientRect()) : [];
+    const placed = placeBeside(target, { width: node.offsetWidth, height: node.offsetHeight }, bounds, kind === 'toolbar' ? 10 : 8, cards);
+    const next = placed ? { left: placed.left - pageBox.left, top: placed.top - pageBox.top, below: placed.below, maxWidth } : null;
     setPlacement(before => (sameSpot(before, next) ? before : next));
-  }, [view, from, to, element]);
+  }, [view, from, to, element, kind]);
 
   useLayoutEffect(measure, [measure, key]);
 
@@ -69,6 +88,8 @@ export function useLayerPlacement(view: EditorView | null, range: TextRange | nu
     window.addEventListener('resize', later);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(later);
     if (element.current) observer?.observe(element.current);
+    observer?.observe(scroller);
+    if (view) observer?.observe(view.dom);
     return () => {
       cancelAnimationFrame(frame);
       scroller.removeEventListener('scroll', later);

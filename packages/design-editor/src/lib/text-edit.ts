@@ -5,6 +5,7 @@
  * them, and the logic script's string literals.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import {
   hasTextHoles,
   importTextTargets,
@@ -70,7 +71,7 @@ export function importTargets(source: string, element: HtmlElement, overrides?: 
 }
 
 /** Attributes of an instance that are never words it shows. */
-const NOT_SHOWN = /^(component(-from-global-scope)?|from|class|style|style-.*|id|slot|key|ref|href|src|srcset|srcdoc|hint-size|data-.*|on.*)$/i;
+const NOT_SHOWN = /^(component(-from-global-scope)?|from|class|style|style-.*|id|slot|dc-slot|key|ref|href|src|srcset|srcdoc|hint-size|data-.*|on.*)$/i;
 /** A hole holding a quoted string, a number or a boolean. */
 const LITERAL = /^\s*\{\{\s*(?:(-?\d+(?:\.\d+)?|true|false)|(['"])([^{}]*)\2)\s*\}\}\s*$/;
 
@@ -120,6 +121,6 @@ export function instanceWordsSource(element: HtmlElement, words: string | null):
 /** What the canvas says when instance words can't be retyped. */
 export function instanceWordsMessage(source: InstanceWords): string {
   return source.kind === 'prop'
-    ? `This text is set per instance — edit it under ${source.component} props.`
-    : `This text sits directly in the ${source.component} component and can’t be edited on the canvas — ask the agent in chat to change it.`;
+    ? uiFormat`This text is set per instance \u2014 edit it under ${source.component} props.`
+    : uiFormat`This text sits directly in the ${source.component} component and can\u2019t be edited on the canvas \u2014 ask the agent in chat to change it.`;
 }

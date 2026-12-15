@@ -6,17 +6,31 @@
  * Tab turns the line into a request to the agent about that spot (presence
  * `chatAsk`, so colleagues see it is a request): Enter then sends it with a
  * point target. Escape while asking keeps the words for the Ask panel.
+ *
+ * The line stays when the keyboard leaves it: `/` goes back to it, Escape
+ * (outside a text field) closes it and Enter (on the board) sends it. Left
+ * alone it fades and closes, sooner as a chat line than as a request.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import { isComposingKey } from '@openartifactsai/ui/keys';
+import { describeElement } from '../elements/describe.ts';
+import { lineIdle } from '../lib/line-idle.ts';
 import { useAgent } from '../services/agent.ts';
+import { announceIfIdle, notify } from '../services/announce.ts';
 import { useAsk } from '../state/ask.ts';
 import { useSelection } from '../state/selection.ts';
 import { useTool } from '../state/tool.ts';
 import { announce } from './announce.ts';
 import { askAgent } from './asks.ts';
 import { hasRoom, pointerOnBoard, publishPresence } from './presence.ts';
+import { boardComments, useComments } from './comments.ts';
+import { pointCommentDraft } from './comment-places.ts';
+import { useBoard } from '../state/board.ts';
+import { useCamera } from '../state/camera.ts';
+import { currentMeasures } from '../state/measures.ts';
+import { countCursorAsk, cursorAskAboutWords, cursorAskItems, cursorAskSendHint, mentionsName, NOT_SENT_TO_AGENT } from '../lib/cursor-ask.ts';
 import type { Point } from '../lib/camera.ts';
 
 /** Most characters of a chat line. */
@@ -34,6 +48,15 @@ export const CHAT_FADE_MS = 600;
 /** How long a peer's request at the cursor stays up after it stops changing (ms). */
 export const CHAT_ASK_HOLD_MS = 15_000;
 
+/** Said when the line closes by itself while the keyboard is in it. */
+export const CURSOR_CHAT_CLOSED = uiText('Cursor chat closed');
+
+/** The name a chat line mentions the agent by. */
+const AGENT_TAG_NAME = 'Agent';
+
+/** Keys on these take Enter themselves (it does not send a line left open). */
+const TAKES_ENTER = 'button, a[href], select, summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"]';
+
 interface CursorChatState {
   /** The line is open for typing. */
   open: boolean;
@@ -44,10 +67,12 @@ interface CursorChatState {
   at: Point | null;
   /** A sent line still showing (board units), fading after its hold. */
   sent: { text: string; at: Point; fading: boolean } | null;
+  /** The open line was left alone and is fading before it closes. */
+  leaving: boolean;
 }
 
 /** The cursor chat line. */
-export const useCursorChat = create<CursorChatState>()(() => ({ open: false, text: '', asking: false, at: null, sent: null }));
+export const useCursorChat = create<CursorChatState>()(() => ({ open: false, text: '', asking: false, at: null, sent: null, leaving: false }));
 
 let sentTimers: Array<ReturnType<typeof setTimeout>> = [];
 
@@ -56,13 +81,41 @@ function clearSentTimers(): void {
   sentTimers = [];
 }
 
+/** The field of the open line, when the keyboard is in it. */
+function lineHasFocus(): boolean {
+  return typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('wb-own-chat-field');
+}
+
+/** The open line's wait for typing: it fades, then closes (saying so when the keyboard is in it). */
+const idle = lineIdle(
+  CHAT_FADE_MS,
+  () => useCursorChat.setState({ leaving: true }),
+  () => {
+    if (!useCursorChat.getState().open) return;
+    if (lineHasFocus()) announceIfIdle(CURSOR_CHAT_CLOSED);
+    closeCursorChat();
+  },
+);
+
+/** Starts the open line's wait for typing again. */
+export function keepCursorChatOpen(): void {
+  const { open, asking, leaving } = useCursorChat.getState();
+  if (!open) {
+    idle.stop();
+    return;
+  }
+  if (leaving) useCursorChat.setState({ leaving: false });
+  idle.keep(asking);
+}
+
 /** Opens the line at the pointer; false when it cannot open now. */
 export function openCursorChat(): boolean {
   const at = pointerOnBoard();
   if (!at || !hasRoom()) return false;
   clearSentTimers();
-  useCursorChat.setState({ open: true, text: '', asking: false, at, sent: null });
+  useCursorChat.setState({ open: true, text: '', asking: false, at, sent: null, leaving: false });
   publishPresence({ chat: null, chatAsk: null });
+  keepCursorChatOpen();
   return true;
 }
 
@@ -72,27 +125,60 @@ export function setCursorChatText(text: string): void {
   const clipped = [...text.replace(/[\r\n]+/g, ' ')].slice(0, asking ? MAX_CHAT_ASK_CHARS : MAX_CHAT_CHARS).join('');
   useCursorChat.setState({ text: clipped });
   publishPresence({ chat: clipped.trim() === '' ? null : clipped, chatAsk: asking && clipped.trim() !== '' ? true : null });
+  keepCursorChatOpen();
+}
+
+/** "Your comment is about …" while asking about one item at the line (else undefined). */
+export function cursorAskAbout(): string | undefined {
+  const { at } = useCursorChat.getState();
+  if (at === null) return undefined;
+  const { board, byId } = useBoard.getState();
+  const measures = currentMeasures();
+  const items = cursorAskItems(board.content.elements, useSelection.getState().ids, at, measures);
+  const element = items.length === 1 ? byId.get(items[0]!) : undefined;
+  return element === undefined ? undefined : cursorAskAboutWords(describeElement(element, byId, measures));
 }
 
 /** Turns asking the agent on or off (Tab). */
 export function toggleCursorChatAsking(): void {
   const { asking, text } = useCursorChat.getState();
   if (!asking && !useAgent.getState().available) {
-    announce('No agent is connected to this board.');
+    announce(uiText('No agent is connected to this board.'));
     return;
   }
   const next = !asking;
   const clipped = next ? text : [...text].slice(0, MAX_CHAT_CHARS).join('');
   useCursorChat.setState({ asking: next, text: clipped });
   publishPresence({ chat: clipped.trim() === '' ? null : clipped, chatAsk: next && clipped.trim() !== '' ? true : null });
-  announce(next ? 'Ready to ask the agent. Colleagues still read this. Enter sends. Tab stops asking. Escape keeps it for the chat box.' : 'Chat with colleagues.');
+  keepCursorChatOpen();
+  const about = next ? cursorAskAbout() : undefined;
+  announce(next ? uiFormat`Ready to ask the agent. Colleagues still read this. ${about !== undefined ? `${about} ` : ''}${cursorAskSendHint()} Tab stops asking. Escape keeps it for the chat box.` : uiText('Chat with colleagues.'));
+}
+
+/** What Tab on the line does, said to screen readers: asks the agent, opens a comment, or nothing. */
+export function cursorChatTabHint(agent: boolean, comments: boolean): string | undefined {
+  return agent ? uiText('Tab asks the agent') : comments ? uiText('Tab opens a comment') : undefined;
+}
+
+/** Tab on the line: asking the agent on or off when one is here, otherwise a comment at the spot (the line closes once it opens). */
+export function cursorChatTab(): void {
+  const { asking, at } = useCursorChat.getState();
+  if (asking || useAgent.getState().available || !boardComments.canComment() || at === null) {
+    toggleCursorChatAsking();
+    return;
+  }
+  const before = useComments.getState().draft;
+  useComments.getState().setDraft(pointCommentDraft(at, useBoard.getState().board.content.elements, currentMeasures(), useCamera.getState().camera.zoom));
+  // Refused while another comment is being written: the line stays.
+  if (useComments.getState().draft !== before) closeCursorChat();
 }
 
 /** Closes the line. While asking, the words move to the Ask panel's draft. */
 export function closeCursorChat(): void {
   const { asking, text } = useCursorChat.getState();
+  idle.stop();
   if (asking && text.trim() !== '') useAsk.getState().setDraft(text);
-  useCursorChat.setState({ open: false, text: '', asking: false, at: null });
+  useCursorChat.setState({ open: false, text: '', asking: false, at: null, leaving: false });
   publishPresence({ chat: null, chatAsk: null });
 }
 
@@ -104,15 +190,20 @@ export function sendCursorChat(): void {
     closeCursorChat();
     return;
   }
-  useCursorChat.setState({ open: false, text: '', asking: false, at: null });
+  idle.stop();
+  useCursorChat.setState({ open: false, text: '', asking: false, at: null, leaving: false });
   if (asking) {
     publishPresence({ chat: null, chatAsk: null });
-    void askAgent({ text: body, target: { kind: 'point', point: at }, via: 'cursor-chat' });
+    countCursorAsk();
+    const about = cursorAskItems(useBoard.getState().board.content.elements, useSelection.getState().ids, at, currentMeasures());
+    const several = useSelection.getState().ids.length > 0 || about.length > 1;
+    void askAgent({ text: body, target: several ? { kind: 'selection', ids: about } : { kind: 'point', point: at }, via: 'cursor-chat' });
     return;
   }
   clearSentTimers();
   useCursorChat.setState({ sent: { text: body, at, fading: false } });
   publishPresence({ chat: body, chatAsk: null });
+  if (!useAgent.getState().available && mentionsName(body, AGENT_TAG_NAME)) notify(NOT_SENT_TO_AGENT);
   sentTimers.push(
     setTimeout(() => {
       useCursorChat.setState((state) => (state.sent ? { sent: { ...state.sent, fading: true } } : state));
@@ -130,19 +221,51 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]') !== null;
 }
 
+/** A dialog or menu is open over the board (it takes Escape and Enter). */
+function overlayOpen(): boolean {
+  return document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open], [role="menu"][data-open], [role="listbox"][data-open]') !== null;
+}
+
+/** Escape or Enter on the board while the line is open but the keyboard is elsewhere: closes or sends it. */
+function onLeftLineKey(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' && event.key !== 'Enter') return;
+  const { open, text } = useCursorChat.getState();
+  if (!open || event.defaultPrevented || event.repeat || isComposingKey(event) || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (isTypingTarget(event.target) || overlayOpen()) return;
+  if (event.key === 'Enter') {
+    if (text.trim() === '' || useSelection.getState().editing !== null || useTool.getState().commentMode) return;
+    if (event.target instanceof Element && event.target.closest(TAKES_ENTER) !== null) return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Enter') sendCursorChat();
+  else closeCursorChat();
+}
+
 /** Listens for `/` over the board; returns a function that stops. */
 export function startCursorChat(): () => void {
   if (!hasRoom()) return () => {};
   const onKey = (event: KeyboardEvent): void => {
     if (event.key !== '/' || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isComposingKey(event)) return;
     if (isTypingTarget(event.target) || useSelection.getState().editing !== null || useTool.getState().commentMode) return;
-    if (useCursorChat.getState().open) return;
+    if (useCursorChat.getState().open) {
+      if (event.repeat || lineHasFocus()) return;
+      const field = document.querySelector<HTMLInputElement>('.wb-own-chat-field');
+      if (field === null) return;
+      event.preventDefault();
+      field.focus();
+      keepCursorChatOpen();
+      return;
+    }
     if (openCursorChat()) event.preventDefault();
   };
   window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', onLeftLineKey, true);
   return () => {
     window.removeEventListener('keydown', onKey);
+    window.removeEventListener('keydown', onLeftLineKey, true);
     clearSentTimers();
+    idle.stop();
     if (useCursorChat.getState().open) closeCursorChat();
     useCursorChat.setState({ sent: null });
   };

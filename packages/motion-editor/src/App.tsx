@@ -1,40 +1,41 @@
+import { videoFlags } from './host/flags.ts';
 import { useEffect, useRef, type ReactElement } from 'react';
-import { TIMELINE_SETTINGS } from '@openartifactsai/motion-core';
 import { LoaderCircle } from 'lucide-react';
-import { AllComments, Announcer } from '@openartifactsai/editor-kit/react';
+import { Announcer } from '@openartifactsai/editor-kit/react';
+import { FilmAllComments } from './comments/CommentPages.tsx';
 import { useAppPhase } from './app/start.ts';
 import { OPEN_FAILED, OPENING } from './app/words.ts';
 import { useAgentBadge } from './comments/CommentLayer.tsx';
-import { filmComments } from './comments/comments.ts';
 import { COMMENTS_HINT } from './comments/words.ts';
 import { SidePanel } from './panels/SidePanel.tsx';
 import { EditTools } from './edit-tools/EditTools.tsx';
 import { Notices } from './player/Notices.tsx';
 import { Player } from './player/Player.tsx';
 import { useAutoplay } from './player/autoplay.ts';
+import { useFollowChanges } from './player/follow-changes.ts';
 import { useToastPlacement } from './player/toasts.ts';
 import { SceneWords } from './reading/SceneWords.tsx';
 import { Timeline } from './timeline/Timeline.tsx';
-import { useFloatingTools, useStripFit } from './timeline/strip-fit.ts';
+import { useFilmStrip, useFloatingTools, useStripFit } from './timeline/strip-fit.ts';
 import { useStripGrowth } from './timeline/strip-height.ts';
 import { useUi } from './stores/ui.ts';
+import { useWorking } from './stores/working.ts';
 import { setFullscreenTarget } from './transport/fullscreen.ts';
+import { useToolbarWidths, viewStripInset } from './transport/placement.ts';
 import { PlayRow } from './transport/PlayRow.tsx';
 import { TopBars, Transport, useToolbarPlace, useToolbarRoom } from './transport/Transport.tsx';
 import { SpokenLines } from './voiceover/SpokenLines.tsx';
+import { PageDialog } from './versions/Pages.tsx';
 import { RenameDialog } from './versions/RenameDialog.tsx';
+import { ShortcutHelp } from './keyboard/ShortcutHelp.tsx';
+import { FilmFind } from './find/FilmFind.tsx';
+import { ObjectMenu } from './objects/ObjectMenu.tsx';
+import { FilmHistoryDialog } from './history/FilmHistoryDialog.tsx';
+import { CustomRatioDialog } from './versions/CustomRatioDialog.tsx';
 import { ViewGrid } from './versions/ViewGrid.tsx';
 import { ViewStrip } from './versions/ViewStrip.tsx';
-
-/**
- * Film mode, with the floating tools on: the editing tools float under the stage and the play row sits over the
- * timeline, while the top bars have room (the actions bar stays on top). Otherwise, and in full screen, the one bar
- * at the bottom carries everything as before.
- */
-function useFilmMode(): boolean {
-  const floating = useFloatingTools();
-  return useToolbarPlace() === 'top' && floating;
-}
+import { Storyboard } from './storyboard/Storyboard.tsx';
+import { useBoardShown } from './storyboard/board.ts';
 
 function VideoPage(): ReactElement {
   const root = useRef<HTMLDivElement>(null);
@@ -44,8 +45,15 @@ function VideoPage(): ReactElement {
   useToolbarRoom(root);
   useToastPlacement();
   useAutoplay();
-  useStripFit(root, stage, TIMELINE_SETTINGS.strip, fullscreen, useStripGrowth());
-  const filmMode = useFilmMode();
+  useFollowChanges();
+  useStripFit(root, stage, videoFlags().timelineRows, fullscreen, useStripGrowth());
+  const floating = useFloatingTools();
+  const strip = useFilmStrip();
+  const wide = useToolbarPlace() === 'top';
+  const watching = useWorking((s) => s.watching);
+  const board = useBoardShown();
+  const tools = wide && floating && !board ? <EditTools zoom={!strip} /> : null;
+  const inset = useToolbarWidths(viewStripInset);
   useEffect(() => {
     setFullscreenTarget(document.documentElement);
     return () => setFullscreenTarget(null);
@@ -53,24 +61,34 @@ function VideoPage(): ReactElement {
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-chrome text-chrome-fg">
       <main ref={root} className="relative flex min-w-0 flex-1 flex-col bg-chrome">
-        <TopBars />
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)] items-center">
+          <TopBars />
+          <ViewStrip inset={wide && !strip ? inset : undefined} />
+        </div>
         <Notices />
-        <ViewStrip />
         <div ref={stage} className="relative flex min-h-0 flex-1 flex-col">
           <Player />
           <ViewGrid />
+          <Storyboard />
+          <FilmFind />
+          <ObjectMenu />
         </div>
-        {filmMode ? <EditTools /> : null}
-        {filmMode ? <PlayRow /> : null}
+        {strip ? tools : null}
+        {wide && strip ? <PlayRow /> : null}
         <Timeline />
+        {strip ? null : tools}
         <Transport />
         <SceneWords />
         <SpokenLines />
       </main>
-      <SidePanel />
-      <AllComments comments={filmComments} agent={agent} top={8} hint={COMMENTS_HINT} />
+      {watching ? null : <SidePanel />}
+      <FilmAllComments agent={agent} top={8} hint={COMMENTS_HINT} />
       <Announcer />
       <RenameDialog />
+      <PageDialog />
+      <ShortcutHelp />
+      <CustomRatioDialog />
+      <FilmHistoryDialog />
     </div>
   );
 }

@@ -299,9 +299,11 @@ describe('Agent plugins, as the main process keeps them', () => {
   it('a read asked for after an action, while one is under way, is one more read once it is done', async () => {
     let lists = 0;
     let finish = () => {};
-    const { agents } = fake();
+    const changes: { generation: number; reading: boolean }[] = [];
+    const { agents } = fake(undefined, LIST, { onChange: ({ generation, reading }) => changes.push({ generation, reading }) });
     await agents.open();
     const before = agents.view().generation;
+    changes.length = 0;
     agents.cli = async ({ args }) => {
       if (args[1] !== 'list') return ok({ ok: true, steps: [] });
       lists += 1;
@@ -309,6 +311,7 @@ describe('Agent plugins, as the main process keeps them', () => {
       return ok(LIST);
     };
     const reading = agents.refresh();
+    assert.deepEqual(changes, [{ generation: before, reading: true }]);
     const after = agents.refresh(true);
     // Another action done meanwhile waits for that same second read.
     assert.equal(agents.refresh(true), after);
@@ -316,6 +319,21 @@ describe('Agent plugins, as the main process keeps them', () => {
     await Promise.all([reading, after]);
     assert.equal(lists, 2);
     assert.equal(agents.view().generation, before + 2);
+    // Re-detect must stay disabled until the read queued by the second action has finished.
+    assert.deepEqual(changes.filter((change) => !change.reading), [{ generation: before + 2, reading: false }]);
+  });
+
+  it('a synchronous list failure releases the read and a subsequent refresh can recover', async () => {
+    const { agents } = fake();
+    const cli = agents.cli;
+    agents.cli = () => { throw new Error('could not launch the CLI'); };
+    await agents.refresh();
+    assert.equal(agents.view().failure, 'could not launch the CLI');
+    assert.equal(agents.view().reading, false);
+    agents.cli = cli;
+    await agents.refresh();
+    assert.equal(agents.view().generation, 1);
+    assert.equal(agents.view().failure, null);
   });
 
   it('uninstall, migrate and remove-legacy are asked first; only the ticket runs them', async () => {

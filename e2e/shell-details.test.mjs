@@ -14,6 +14,7 @@
 //      it goes when the drag leaves.
 //  (g) A doc keeps its own title: Edit details waits for the doc to save it. When the doc cannot, the form stays open
 //      with the typed title and one message, from the Shell; saved again, the card and the doc show it.
+//  (h) A board keeps its title in its own files too: Edit details writes it to db/board/meta.json as well.
 //
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -79,6 +80,7 @@ describe('Edit details in the Share panel', { skip: skip() }, () => {
     for (const dir of [builtin, ctx.workspace, user, userHome, ctx.home]) fs.mkdirSync(dir, { recursive: true });
     fs.cpSync(typePath('slides'), path.join(builtin, 'slides'), { recursive: true });
     fs.cpSync(typePath('docs'), path.join(builtin, 'docs'), { recursive: true });
+    fs.cpSync(typePath('whiteboard'), path.join(builtin, 'whiteboard'), { recursive: true });
     fs.writeFileSync(path.join(ctx.home, 'settings.json'), JSON.stringify({ share: { enabled: false } }, null, 2));
     ctx.env = {
       ...process.env,
@@ -339,6 +341,30 @@ describe('Edit details in the Share panel', { skip: skip() }, () => {
       assert.ok(await page.waitFor(`document.querySelector('[data-details-card] span[dir=auto]')?.textContent === 'Field notes, December'`, 10000), await pageBody());
       assert.equal(await page.evaluate(`document.querySelector('[data-details-card] + [role=status]')?.textContent`), 'Saved.');
       assert.ok(await until(() => page.evaluate(`document.querySelector('header')?.innerText.includes('Field notes, December')`), 10000), 'the bar shows the doc’s new name');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close?.();
+    }
+  });
+
+  it('writes a board’s new title to the board itself', async () => {
+    const made = await ctx.call({ action: 'publish', type_url: 'open-artifacts://type/whiteboard', title: 'Planning board', open: 'never' });
+    const viewUrl = (await ctx.call({ action: 'open', url: made.url })).view_url;
+    const meta = path.join(made.root, 'db', 'board', 'meta.json');
+    const page = await ctx.browser.load(viewUrl, { ready: "document.querySelector('iframe')", ignore: [/favicon/] });
+    try {
+      assert.ok(await until(async () => (await page.evaluateAll(`document.querySelector('.wb-surface') ? true : undefined`).catch(() => [])).some(Boolean), 30000), 'the board did not show');
+      const pageBody = () => page.evaluate('document.body.innerText');
+      await page.evaluate(`document.querySelector('header button[aria-label="Share"]').click()`);
+      assert.ok(await page.waitFor(`document.querySelector('[data-details-card]')`, 10000), await pageBody());
+      await page.evaluate(`document.querySelector('[data-details-edit]').click()`);
+      assert.ok(await page.waitFor(`document.activeElement?.hasAttribute('data-details-title')`, 5000), await pageBody());
+      await page.evaluate(`document.querySelector('[data-details-title]').select()`);
+      await page.type('Planning board, Q1');
+      await page.press('Enter');
+      assert.ok(await page.waitFor(`document.querySelector('[data-details-card] span[dir=auto]')?.textContent === 'Planning board, Q1'`, 10000), await pageBody());
+      const title = () => (fs.existsSync(meta) ? JSON.parse(fs.readFileSync(meta, 'utf8')).title : undefined);
+      assert.ok(await until(() => title() === 'Planning board, Q1', 10000), `board/meta holds ${title()}`);
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close?.();

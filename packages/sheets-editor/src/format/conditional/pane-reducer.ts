@@ -34,6 +34,7 @@ import {
   rulesOfAgentToKeep,
   isAgentOfferPendingOrAsked,
 } from './pane-state.ts';
+import { formatsGivenIfWorkedOut } from './agent-prompts.ts';
 import { asNewRules, askAgentForRulesFromWords, sumMatches, doRulesTouchColumns, isAgentAnswerForCells } from './agent-rules.ts';
 import { closeSidePane } from '../../chips/dropdowns.ts';
 import { withNoEffects } from '../../state/transitions.ts';
@@ -132,7 +133,7 @@ export function inWordsOfPane(
       read: keptRead,
       stillTried: null,
     };
-  let given = reads.formatsGivenAsIf(sheetId, asNewRules(read.rules));
+  let given = formatsGivenIfWorkedOut(reads, sheetId, asNewRules(read.rules));
   if (given === null)
     return {
       words,
@@ -442,7 +443,7 @@ export function actInRulesList(state: PageState, reads: WorkbookReads, pane: Con
 export function actInConditionalFormats(state: PageState, reads: WorkbookReads, action: RulesPaneAction): PageTransition {
   let pane: ConditionalFormatsPane | null = conditionalRulesOfPane(state);
   if (pane === null) return withNoEffects(state);
-  if (pane.drawnAs === 'menu' && !isActionForMenu(pane, action)) return withNoEffects(state);
+  if (pane.drawnAs === 'menu' && !PANE_ACTIONS_IN_MENU.has(action.kind)) return withNoEffects(state);
   if (action.kind === 'previewRested') {
     let { sheetId, tried } = pane;
     return withNoEffects(
@@ -451,7 +452,7 @@ export function actInConditionalFormats(state: PageState, reads: WorkbookReads, 
             ...pane,
             previewed: {
               asIf: tried,
-              gives: reads.formatsGivenAsIf(sheetId, tried),
+              gives: formatsGivenIfWorkedOut(reads, sheetId, tried),
             },
           })
         : state,
@@ -497,7 +498,7 @@ export function keepTestBeingAddedIfFits(reads: WorkbookReads, { effect }: Pick<
   return tested !== null &&
     testBeingAdded?.condition === null &&
     effect.kind === 'formatWhere' &&
-    effect.allOf.length < reads.limitsOfConditionalFormats().mostTestsInAConditionalFormat &&
+    effect.allOf.length < reads.limits.mostTestsInAConditionalFormat &&
     (tested.kind === 'theCellItself' || table?.columns.some(({ c }) => c === tested.c) === true)
     ? editor
     : {
@@ -555,7 +556,8 @@ export function refreshConditionalFormatsPane(
         : isPreviewOfTried || isOnlyWords
           ? {
               asIf: tried,
-              gives: (isOnlyWords && pane.offer === null ? inWords?.read?.gives : undefined) ?? reads.formatsGivenAsIf(sheetId, tried),
+              gives: (isOnlyWords && pane.offer === null ? inWords?.read?.gives : undefined) ??
+                formatsGivenIfWorkedOut(reads,sheetId, tried),
             }
           : null;
   let isPreviewCurrent = previewed?.asIf === tried;
@@ -856,8 +858,7 @@ export function settleConditionalFormatsPane(
   let agentAsked = paneBefore?.agent.kind === 'isAsked' ? paneBefore.agent : null;
   let isAnswerMoot =
     agentAsked !== null && pane?.agent === agentAsked && (agentAsked.about === 'change' ? isEditorLeft : pane.editor !== null);
-  let isMenuToCard = paneBefore?.drawnAs === 'menu' && paneBefore.wordsOfMenu !== null && pane?.drawnAs === 'card';
-  let shouldStopAsking = agentAsked !== null && (pane === null || !isSameSheet || isAnswerMoot || isMenuToCard);
+  let isMenuToCard = agentAsked !== null && (pane === null || !isSameSheet || isAnswerMoot);
   let isFailureStale =
     pane?.agent.kind === 'hasFailed' &&
     pane.agent === paneBefore?.agent &&
@@ -939,7 +940,7 @@ export function settleConditionalFormatsPane(
           : stateWithChange
         : withConditionalFormatsPane(stateWithChange, paneDone),
     effects: [
-      ...((shouldStopAsking && !isKeptStillAsked) || isMoreAskMoot || isKeptAskMoot
+      ...((isMenuToCard && !isKeptStillAsked) || isMoreAskMoot || isKeptAskMoot
         ? [
             {
               kind: 'stopAskingAgentAboutConditionalFormats',
@@ -1073,8 +1074,12 @@ export const withTakenCleared = (pane: ConditionalFormatsPane, taken: TakenFromR
       },
     }),
 });
-export const ACTIONS_IN_ANY_MENU = new Set<RulesPaneAction['kind']>(['keepOffer', 'discardOffer', 'stepBack', 'previewRested']);
-export const ACTIONS_IN_PLAIN_MENU = new Set<RulesPaneAction['kind']>(['pointAtSuggestion', 'takeSuggestion', 'startRule', 'showInPane']);
-export const isActionForMenu = ({ wordsOfMenu }: Pick<ConditionalFormatsPane, 'wordsOfMenu'>, { kind }: Pick<RulesPaneAction, 'kind'>): boolean =>
-  ACTIONS_IN_ANY_MENU.has(kind) || (wordsOfMenu === null && ACTIONS_IN_PLAIN_MENU.has(kind));
+
+export let PANE_ACTIONS_IN_MENU = new Set([
+  'previewRested',
+  'pointAtSuggestion',
+  'takeSuggestion',
+  'startRule',
+  'showInPane',
+]);
 export const isPreviewBehind = ({ tried, previewed }: Pick<ConditionalFormatsPane, 'tried' | 'previewed'>): boolean => tried.length > 0 && previewed?.asIf !== tried;

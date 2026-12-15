@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import {
   getReportedCalculationStatus,
   getStoppedCalculationStatus,
@@ -134,7 +135,7 @@ export function createCalculationEngine(context: CalculationContext): Calculatio
       const input = context.input(id);
       return {
         status: input.status,
-        stopped: `${id}${input.status === 'missing' ? ' isn’t in this dashboard' : ' didn’t load'}`,
+        stopped: `${id}${input.status === 'missing' ? uiText(' isn\u2019t in this dashboard') : uiText(' didn\u2019t load')}`,
         give: () => (input.value === undefined || typeof input.value === 'string' ? [...input.rows] : structuredClone(input.value)),
       };
     });
@@ -156,7 +157,7 @@ export function createCalculationEngine(context: CalculationContext): Calculatio
     } catch (error) {
       if (readDataUndeclared()) return calcTakesSpecResult();
       const message = sanitizeText(errorToMessage(error));
-      return calculationErrorResult(message.trim() === '' ? 'It threw an error with no message.' : message);
+      return calculationErrorResult(message.trim() === '' ? uiText('It threw an error with no message.') : message);
     }
     if (readDataUndeclared()) return calcTakesSpecResult();
     return { data: { status: 'ok', value, message: '' }, ...tryCloneCalculationValue(value) };

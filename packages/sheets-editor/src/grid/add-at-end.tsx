@@ -1,4 +1,5 @@
 import { TextInput } from '../kit/text-input.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
 import { Button } from '../kit/button.tsx';
 import { Tooltip, TooltipGroup } from '../kit/tooltip.tsx';
 import { Icon } from '../kit/icon.tsx';
@@ -102,9 +103,8 @@ export function AddRowsAtFoot({ most, onAdd }: AddRowsAtFootProps) {
         }} onMouseUp={(event) => {
           if (isSelectedOnFocusRef.current) event.preventDefault();
           isSelectedOnFocusRef.current = false;
-        }} onBlur={() => setCountTyped(count === null ? defaultCountTyped : formatIndexForInput(count))} onKeyDown={({ key, keyCode, repeat, nativeEvent }) => {
-          let isComposing = nativeEvent.isComposing || keyCode === 229;
-          if (key === 'Enter' && !repeat && !isComposing) addRows();
+        }} onBlur={() => setCountTyped(count === null ? defaultCountTyped : formatIndexForInput(count))} onKeyDown={({ key, repeat, nativeEvent }) => {
+          if (key === 'Enter' && !repeat && !isAddressComposing(nativeEvent)) addRows();
         }} /><span id={hintId}>{isCountInvalid ? enterNumberUpToHint(most) : countHint}</span><LiveAnnouncer words={isCountInvalid && enterNumberUpToHint(most)} /></>;
 }
 export function AddColumnsButtons({

@@ -139,13 +139,20 @@
 }
 
 .dash-edit-grip {
-  width: 14px;
+  appearance: none;
+  background: none;
+  padding: 0;
   height: 24px;
+  border-radius: 7px;
+  touch-action: none;
   cursor: grab;
   pointer-events: auto;
   animation: dash-edit-in var(--dash-e-snap) var(--dash-e-ease);
 }
 
+.dash-edit-grip:focus-visible {
+  outline: 2px solid var(--dash-edit-accent);
+}
 .dash-edit-grip::before {
   content: "";
   position: absolute;
@@ -158,7 +165,9 @@
 .dash-edit-grip::after {
   content: "";
   position: absolute;
-  inset: 7px 4px;
+  inset: 6px auto 6px 50%;
+  width: 8px;
+  transform: translateX(-50%);
   background: radial-gradient(circle, var(--dash-e-muted) 1px, transparent 1.25px) -1px -1px / 4px 4px;
   opacity: 0.5;
   transition: opacity var(--dash-e-snap);
@@ -364,6 +373,21 @@
   position: fixed;
   z-index: 900;
   width: max-content;
+}
+
+.dash-ask-pill .dash-ask-action {
+  flex-shrink: 1;
+  min-width: 28px;
+  min-height: 28px;
+  height: auto;
+  padding-block: 4px;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.dash-ask-action > svg {
+  flex-shrink: 0;
 }
 
 .dash-ask-box {

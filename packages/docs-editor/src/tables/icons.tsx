@@ -10,6 +10,7 @@ import {
   BetweenHorizontalStart,
   BetweenVerticalEnd,
   BetweenVerticalStart,
+  Columns3,
   type LucideIcon,
   PanelLeft,
   PanelTop,
@@ -25,6 +26,7 @@ import type { ReactNode } from 'react';
 import type { TableIcon } from './table-menu.ts';
 
 const ICONS: Record<TableIcon, LucideIcon> = {
+  distribute: Columns3,
   rowAbove: BetweenHorizontalStart,
   rowBelow: BetweenHorizontalEnd,
   colLeft: BetweenVerticalStart,

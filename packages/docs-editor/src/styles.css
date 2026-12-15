@@ -1,6 +1,7 @@
 @import "@openartifactsai/ui/styles.css";
 @import "@openartifactsai/editor-kit/styles.css";
 @import "./editor/text.css";
+@import "./tabs/tabs.css";
 @source "./";
 
 @theme {
@@ -58,6 +59,14 @@
   --doc-callout-success-fg: #3c7a36;
   --doc-callout-warning-fg: #a15c00;
   --doc-mark: #fff3a3;
+  --doc-mark-green: #d3f0d0;
+  --doc-mark-blue: #d4e6fa;
+  --doc-mark-pink: #fadbe8;
+  --doc-mark-purple: #e4ddfb;
+  --doc-mark-grey: #e6e4df;
+  --doc-mark-red: #f9dcdc;
+  --doc-mark-orange: #fbe2d5;
+  --doc-mark-teal: #cff1e8;
   --doc-ins: #1f7a3d;
   --doc-ins-bg: rgb(46 160 67 / 0.12);
   --doc-del: #b42318;
@@ -77,6 +86,9 @@
   --doc-text-green: #17803d;
   --doc-text-teal: #0b7a6b;
   --doc-text-purple: #6a4bc4;
+  --doc-text-grey: #5e5e5e;
+  --doc-text-orange: #90370f;
+  --doc-text-pink: #902552;
   --doc-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
   --doc-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --doc-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -113,6 +125,14 @@
     --doc-callout-success-fg: #94d18c;
     --doc-callout-warning-fg: #f2c072;
     --doc-mark: rgb(255 214 0 / 0.3);
+    --doc-mark-green: rgb(60 170 80 / 0.3);
+    --doc-mark-blue: rgb(70 140 230 / 0.32);
+    --doc-mark-pink: rgb(230 90 150 / 0.3);
+    --doc-mark-purple: rgb(140 110 230 / 0.32);
+    --doc-mark-grey: rgb(160 160 160 / 0.28);
+    --doc-mark-red: rgb(236 70 71 / 0.3);
+    --doc-mark-orange: rgb(241 138 89 / 0.3);
+    --doc-mark-teal: rgb(43 198 165 / 0.3);
     --doc-ins: #6fd08c;
     --doc-ins-bg: rgb(46 160 67 / 0.2);
     --doc-del: #ff8a80;
@@ -126,6 +146,9 @@
     --doc-text-green: #6fd08c;
     --doc-text-teal: #5fd3c0;
     --doc-text-purple: #b49cff;
+    --doc-text-grey: #a4a4a4;
+    --doc-text-orange: #f18a59;
+    --doc-text-pink: #ee7fac;
   }
 }
 
@@ -160,6 +183,14 @@
     --doc-callout-success-fg: #94d18c;
     --doc-callout-warning-fg: #f2c072;
     --doc-mark: rgb(255 214 0 / 0.3);
+    --doc-mark-green: rgb(60 170 80 / 0.3);
+    --doc-mark-blue: rgb(70 140 230 / 0.32);
+    --doc-mark-pink: rgb(230 90 150 / 0.3);
+    --doc-mark-purple: rgb(140 110 230 / 0.32);
+    --doc-mark-grey: rgb(160 160 160 / 0.28);
+    --doc-mark-red: rgb(236 70 71 / 0.3);
+    --doc-mark-orange: rgb(241 138 89 / 0.3);
+    --doc-mark-teal: rgb(43 198 165 / 0.3);
     --doc-ins: #6fd08c;
     --doc-ins-bg: rgb(46 160 67 / 0.2);
     --doc-del: #ff8a80;
@@ -173,7 +204,17 @@
     --doc-text-green: #6fd08c;
     --doc-text-teal: #5fd3c0;
     --doc-text-purple: #b49cff;
+    --doc-text-grey: #a4a4a4;
+    --doc-text-orange: #f18a59;
+    --doc-text-pink: #ee7fac;
   }
+}
+
+[data-selbar], [data-selbar-more] {
+  box-shadow: 0 0 0 1px var(--doc-line), 0 0 16px rgb(0 0 0 / 0.08);
+
+  button { cursor: pointer; }
+  button[data-popup-open] { background-color: var(--doc-hover); }
 }
 
 /* On a touch phone the shell opens the tab popover. Its trigger still anchors the list. */

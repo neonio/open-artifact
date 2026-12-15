@@ -10,6 +10,20 @@ describe('find', () => {
     assert.deepEqual(occurrences('abc', ''), []);
   });
 
+  it('can match case and reports positions in the original text', () => {
+    assert.deepEqual(occurrences('ABC def abc', 'abc', true), [8]);
+    assert.deepEqual(occurrences('\u0130 x.y X.Y xzy', 'x.y'), [2, 6]);
+    assert.deepEqual(occurrences('\u00c9 (A+B) [a+b]', '(a+b)'), [2]);
+  });
+
+  it('limits literal matches at the requested number of original offsets', () => {
+    assert.deepEqual(occurrences('PaPaPa', 'pa', false, 2), [0, 2]);
+    assert.deepEqual(occurrences('\u0130\u{1f30a}Aab aAb A\u00c1B', 'aab', false, 1), [3]);
+    assert.deepEqual(occurrences('A\u{1f570}\ufe0fA\u{1f570}\ufe0fA', 'A', true, 2), [0, 4]);
+    assert.deepEqual(occurrences('AAAA', 'A', false, 0), []);
+    assert.deepEqual(occurrences('\u9752\u9752', '\u9752', false, 0), []);
+  });
+
   it('steps around', () => {
     assert.equal(stepIndex(6, 7, 1), 0);
     assert.equal(stepIndex(0, 7, -1), 6);

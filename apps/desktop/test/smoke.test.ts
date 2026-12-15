@@ -124,17 +124,19 @@ describe('the app, in test mode', () => {
     const none = 'undefined,undefined,undefined,undefined,undefined,undefined,undefined';
     assert.equal(await view.evaluate<string>(probe), none);
     // In the editor's own frame, in its own world (not an isolated one).
-    const frame = (await view.frames()).find((f) => inDocs(f.url));
+    // An out-of-process editor reports its own execution contexts, separately from the Shell's.
+    const target = (await view.frameTarget(inDocs)) ?? view;
+    const frame = present((await target.frames()).find((f) => inDocs(f.url)));
     const contexts: import('devtools-protocol').Protocol.Runtime.ExecutionContextDescription[] = [];
     const stop = app.cdp.on(
-      (message) => message.method === 'Runtime.executionContextCreated' && message.sessionId === view.sessionId && contexts.push(message.params.context),
+      (message) => message.method === 'Runtime.executionContextCreated' && message.sessionId === target.sessionId && contexts.push(message.params.context),
     );
-    await view.send('Runtime.disable');
-    await view.send('Runtime.enable');
+    await target.send('Runtime.disable');
+    await target.send('Runtime.enable');
     stop();
-    const main = contexts.find((c) => objectOf(c.auxData).frameId === present(frame).id && objectOf(c.auxData).isDefault === true);
+    const main = contexts.find((c) => objectOf(c.auxData).frameId === frame.id && objectOf(c.auxData).isDefault === true);
     assert.ok(main, 'no main world for the editor frame');
-    assert.equal(await view.evaluate<string>(probe, main.id), none);
+    assert.equal(await target.evaluate<string>(probe, main.id), none);
     // The bar itself has its bridge (so the check above checks something).
     assert.equal(
       await app.chrome.evaluate<'string' | 'number' | 'bigint' | 'boolean' | 'symbol' | 'undefined' | 'object' | 'function'>('typeof window.desktop'),

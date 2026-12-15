@@ -20,7 +20,7 @@ import { arrowLabelBox, offLineArrowLabelBox, type ArrowLabelBox, type LabelMeas
 import { arrowGeometry, type ArrowGeometry, type ElementLayoutBoxResolver } from './arrows/layout.ts';
 import { edgeCode, encodePoints } from './geom-codec.ts';
 import {
-  LINK_CARD_SIZE,
+  linkCardSize,
   MAX_ELEMENT_SIZE,
   TEXT_LINE_HEIGHT,
   TEXT_SIZE_STYLES,
@@ -87,6 +87,8 @@ export interface ElementMeasure {
   w?: number;
   h?: number;
   sectionH?: number;
+  /** Per-row heights, keyed by row id so reordering cannot swap them. */
+  rows?: Readonly<Record<string, number>>;
   titleMost?: number;
   label?: LabelMeasure;
 }
@@ -169,7 +171,8 @@ export function arrowHeadFlags(heads: readonly [ArrowHeadKind, ArrowHeadKind]): 
 
 /** The extent of an arrow's line or route, as min and max corners. */
 export function arrowLineBounds(line: ArrowGeometry): { x0: number; y0: number; x1: number; y1: number } {
-  const coords = line.elbow ? encodePoints(line.elbow) : Float64Array.of(line.x1, line.y1, line.x2, line.y2);
+  const route = line.elbow ?? line.curve?.points;
+  const coords = route ? encodePoints(route) : Float64Array.of(line.x1, line.y1, line.x2, line.y2);
   const [x0, y0, x1, y1] = wbGeom().arrow_line_bounds(coords) as unknown as [number, number, number, number];
   return { x0, y0, x1, y1 };
 }
@@ -179,7 +182,7 @@ export function arrowLineBounds(line: ArrowGeometry): { x0: number; y0: number; 
  * route corners become three points each.
  */
 export function arrowPolyline(line: ArrowGeometry, heads: readonly [ArrowHeadKind, ArrowHeadKind]): number[] {
-  if (!line.elbow) return [line.x1, line.y1, line.x2, line.y2];
+  if (!line.elbow) return line.curve ? line.curve.points.flat() : [line.x1, line.y1, line.x2, line.y2];
   // An empty route has no first or last point.
   if (line.elbow.length === 0) return [undefined, undefined] as unknown as number[];
   const [headFrom, headTo] = arrowHeadFlags(heads);
@@ -418,7 +421,7 @@ export function elementLayoutBox(element: BoardElement, measures?: ElementMeasur
     case 'timer':
       return { x: element.x, y: element.y, w: TIMER_WIDTH, h: TIMER_HEIGHT };
     case 'link':
-      return { x: element.x, y: element.y, ...LINK_CARD_SIZE };
+      return { x: element.x, y: element.y, ...linkCardSize(element) };
     case 'table':
       return { x: element.x, y: element.y, w: tableWidth(element), h: measures?.get(element.id)?.h ?? tableTotalHeight(element) };
     case 'text': {
@@ -610,9 +613,11 @@ export function elementBoundsWithTitle(element: BoardElement, measures?: Element
 /* -------------------------------------------------------------------------- */
 
 /**
- * Arranges rectangles in a near-square grid (reading order: rows, then
- * columns), each centered in a cell as large as the largest item, starting
- * at the top-left of their current bounds. Returns new top-left positions.
+ * Tidies rectangles into a grid, each centered in a cell as large as the
+ * largest item, starting at the top-left of their current bounds. Items
+ * level with each other form a row: when the rows read as a table they
+ * keep their rows and order along them; otherwise they fill a near-square
+ * grid in that reading order. Returns new top-left positions.
  */
 export function gridLayoutOfRects(items: ReadonlyArray<{ id: ElementId; rect: Box }>, gap = 24): Map<ElementId, Point> {
   const positions = new Map<ElementId, Point>();

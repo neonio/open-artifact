@@ -8,7 +8,8 @@
 import { useState, type ReactElement } from 'react';
 import { Sparkles } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
-import { Button, Section, type Option } from '@openartifactsai/ui';
+import { Button, type Option } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
 import {
   animateLayerRequest,
   hasLayerMotionChoice,
@@ -93,7 +94,7 @@ export function AnimateGroup({ row, at, stretch }: { row: LayerRow; at: number; 
   };
 
   return (
-    <Section title={words.ANIMATE_TITLE}>
+    <FoldSection fold="animate" title={words.ANIMATE_TITLE}>
       <div className="flex flex-col gap-1.5" role="group" aria-label={words.ANIMATE_TITLE}>
         <AnimatePicker label={words.COMES_IN} value={choice.enter} options={enterOptions} onPick={(enter) => set({ enter })} />
         {choice.enter === 'slide' ? (
@@ -170,6 +171,6 @@ export function AnimateGroup({ row, at, stretch }: { row: LayerRow; at: number; 
           ) : null}
         </div>
       )}
-    </Section>
+    </FoldSection>
   );
 }

@@ -20,15 +20,19 @@
  * it lists come from `lib/export-formats.ts`.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { SUPPORT_SCRIPT_TAG, supportScriptTag, escapeAttribute, escapeText, type BoardBoot } from '@openartifactsai/dc';
-import { boardsOnPage, pageOf, type BoardEntry } from '@openartifactsai/design-core';
-import { saveFile } from '@openartifactsai/editor-kit';
+import { boardsOnPage, pageOf, serializeCanvas, type BoardEntry } from '@openartifactsai/design-core';
+import { announce, assertMayExport, saveFile } from '@openartifactsai/editor-kit';
+import { beginExport, exportSignal, finishExport, progress, reading, writing } from '../state/export-progress.ts';
+export { exportBusy } from '../state/export-progress.ts';
 import { toast } from '@openartifactsai/ui';
 import { contentBottom, groupLines, maxCaptureScale } from '@openartifactsai/export-kit';
 import { buildPdf, optimizePng, packZip, PT_PER_PX, type PdfPage, type ZipEntry } from '@openartifactsai/wasm-export';
 import { ExportFonts } from '../lib/export-fonts.ts';
-import { blankTail, blankTailNotice, type BlankTail } from '../lib/export-notices.ts';
+import { blankTail, blankTailNotice, exportNotesTitle, type BlankTail } from '../lib/export-notices.ts';
 import { FAILED, INCOMPLETE, keptInProjectZip, leftOutNotice, OVER_LIMIT, planZipParts, PREPARING, preparingPart, PROJECT_ZIP_LIMITS, projectReadme, readmeName, savedAll, savedSome, UNREADABLE, WAITING, zipPartName, type LeftOut } from '../lib/project-zip.ts';
+import { exportStem, fileName, pngNames } from '../lib/export-names.ts';
 import type { ExportJob } from '../lib/export-formats.ts';
 import { assetName, blobRefs, canvasIndexHtml, dataUrl, exportReadme, relativePath, rewriteRefs, standaloneCanvas, standaloneDocument, TEXT_FILE, type ExportedBoard } from '../lib/export-html.ts';
 import { componentFiles, dirOf, frameDocument } from '../lib/frame.ts';
@@ -37,6 +41,7 @@ import { readUploadFiles, SKIP_REASONS, type ReadUpload } from '../lib/upload-re
 import { pageBookmark, pageLinks, pageRuns } from '../lib/pdf-text.ts';
 import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
+import { useExportNotes } from '../state/export-notes.ts';
 import { captureFigmaHtml, captureLimits, pageImage } from './capture.ts';
 import { documentBackground, documentBands, documentHeight, documentKeepBlocks, documentLinks, documentWords } from './print.ts';
 import { artifactPath, projectPath, session } from './session.ts';
@@ -90,7 +95,7 @@ const BOOT_TIMEOUT = 15000;
  */
 async function withBoard<T>(path: string, size: { width: number; height: number; fullLength?: boolean }, capture: (doc: Document, width: number, height: number) => Promise<T>): Promise<T> {
   const source = useDocument.getState().boards[path]?.source;
-  if (source == null) throw new Error('The artboard has not loaded.');
+  if (source == null) throw new Error(uiText('The artboard has not loaded.'));
   const iframe = document.createElement('iframe');
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
   iframe.setAttribute('aria-hidden', 'true');
@@ -98,8 +103,12 @@ async function withBoard<T>(path: string, size: { width: number; height: number;
   // In the viewport (browsers pause frames far off screen), but invisible.
   Object.assign(iframe.style, { position: 'fixed', left: '0', top: '0', width: `${size.width}px`, height: `${size.height}px`, border: '0', opacity: '0', pointerEvents: 'none', zIndex: '-1' });
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('The artboard took too long to render.')), BOOT_TIMEOUT);
+    exportSignal()?.throwIfAborted();
+    await reading(new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(uiText('The artboard took too long to render.'))), BOOT_TIMEOUT);
+      const signal = exportSignal();
+      const abandon = () => clearTimeout(timer);
+      signal?.addEventListener('abort', abandon, { once: true });
       const boot: BoardBoot = {
         path,
         source,
@@ -109,22 +118,23 @@ async function withBoard<T>(path: string, size: { width: number; height: number;
         report: (event) => {
           if (event.type !== 'booted') return;
           clearTimeout(timer);
+          signal?.removeEventListener('abort', abandon);
           resolve();
         },
       };
       iframe.__dcBoot = boot;
       iframe.srcdoc = frameDocument(path, source, urls());
       document.body.appendChild(iframe);
-    });
+    }));
     const doc = iframe.contentDocument!;
-    await settle(doc);
+    await reading(settle(doc));
     let height = size.height;
     if (size.fullLength) {
       unfoldPage(doc);
-      await settle(doc);
+      await reading(settle(doc));
       height = Math.max(size.height, Math.ceil(doc.documentElement.scrollHeight));
       iframe.style.height = `${height}px`;
-      await settle(doc);
+      await reading(settle(doc));
       height = Math.max(height, Math.ceil(doc.documentElement.scrollHeight));
       iframe.style.height = `${height}px`;
     }
@@ -160,31 +170,25 @@ async function settle(doc: Document): Promise<void> {
 
 const entryOf = (path: string): BoardEntry => {
   const entry = useDocument.getState().canvas.boards[path];
-  if (!entry) throw new Error('This artboard is no longer on the canvas.');
+  if (!entry) throw new Error(uiText('This artboard is no longer on the canvas.'));
   return entry;
 };
 
-/** A file name from a title (no path separators or reserved characters). */
-function fileName(base: string, extension: string): string {
-  const clean = base.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Artboard';
-  return `${clean}.${extension}`;
-}
-
-const boardName = (path: string): string => useDocument.getState().canvas.boards[path]?.title || path.replace(/^.*\//, '').replace(/\.dc\.html$/, '');
+const boardBase = (path: string) => path.replace(/^.*\//, '').replace(/(?:\.dc)?\.html?$/i, '');
+const boardName = (path: string): string => useDocument.getState().canvas.boards[path]?.title || boardBase(path);
+const boardStem = (path: string): string => exportStem(boardName(path), { fallback: boardBase(path) });
 
 /** Hands a file to the host, or the browser, to save. */
 async function save(name: string, data: Blob): Promise<void> {
-  const saved = await saveFile(session().downloads, name, data, 10_000);
+  const saved = await writing(() => saveFile(session().downloads, name, data, 10_000));
   const where = saved.to === 'host' ? { description: saved.savedTo } : {};
-  if (drewSmaller) toast.add({ title: `Saved “${name}” smaller than the size asked for: this browser can’t draw it that large.`, ...where });
-  else if (saved.to === 'host') toast.add({ title: `Exported ${name}`, ...where });
+  if (drewSmaller) toast.add({ title: uiFormat`Saved \u201c${name}\u201d smaller than the size asked for: this browser can\u2019t draw it that large.`, ...where });
+  else if (saved.to === 'host') toast.add({ title: uiFormat`Exported ${name}`, ...where });
 }
 
 const blobOf = (bytes: Uint8Array, type: string) => new Blob([bytes as Uint8Array<ArrayBuffer>], { type });
 
 /* --------------------------------- exports --------------------------------- */
-
-let busy = false;
 
 /** Font families an export's pictures had to leave out (see `pageImage`). */
 const lostFonts = new Set<string>();
@@ -217,37 +221,54 @@ function noteTail(path: string, doc: Document, height: number): void {
   if (tail !== null) tails.push({ name: boardName(path), tail });
 }
 
-/** True while an export runs. */
-export const exportBusy = (): boolean => busy;
+/** One toast for what an export could not do as asked; its Details lists every note. */
+function showExportNotes(list: readonly string[]): void {
+  const title = exportNotesTitle(list);
+  if (title === null) return;
+  toast.add({ title, actionProps: { children: uiText('Details'), onClick: () => useExportNotes.getState().show(list) } });
+}
 
 /** What became of an export. */
-export type ExportOutcome = { state: 'done' } | { state: 'busy' } | { state: 'failed'; reason: string };
+export type ExportOutcome = { state: 'done' } | { state: 'declined' } | { state: 'busy' } | { state: 'failed'; reason: string };
 
 /**
  * Runs one export at a time, reporting failures. The progress notice reads
  * `Exporting {label}…` unless `title` says otherwise; `work` can change it.
  */
-async function run(label: string, work: (status: (title: string) => void) => Promise<void>, title = `Exporting ${label}…`): Promise<ExportOutcome> {
-  if (busy) return { state: 'busy' };
-  busy = true;
-  const progress = toast.add({ title, timeout: 0 });
+async function run(label: string, work: (status: (title: string) => void) => Promise<void>, title = uiFormat`Exporting ${label}\u2026`): Promise<ExportOutcome> {
+  const owner = beginExport(title);
+  if (!owner) return { state: 'busy' };
+  const previous = document.activeElement;
+  const restoreFocus = () => {
+    if (document.activeElement?.closest('[data-export-progress]') && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+  };
   lostFonts.clear();
   notes.clear();
   tails.length = 0;
   drewSmaller = false;
   try {
-    await work((next) => toast.update(progress, { title: next }));
-    if (lostFonts.size) toast.add({ title: 'Some fonts could not be embedded', description: `Drawn in a fallback font: ${[...lostFonts].join(', ')}` });
+    await reading(assertMayExport(session().downloads));
+    await reading(new Promise(resolve => setTimeout(resolve, 40)));
+    await work(progress);
+    owner.signal.throwIfAborted();
     const tail = blankTailNotice(tails);
-    if (tail) toast.add({ title: tail });
-    for (const text of notes) toast.add({ title: text });
+    showExportNotes([
+      ...(lostFonts.size ? [uiFormat`Some fonts could not be embedded and are drawn in a fallback font: ${[...lostFonts].join(', ')}.`] : []),
+      ...(tail ? [tail] : []),
+      ...notes,
+    ]);
     return { state: 'done' };
   } catch (error) {
+    if (owner.signal.aborted) {
+      announce(uiText('Export cancelled'));
+      toast.add({ title: uiText('Export cancelled') });
+      return { state: 'declined' };
+    }
     const reason = error instanceof Error ? error.message : String(error);
     return { state: 'failed', reason };
   } finally {
-    toast.close(progress);
-    busy = false;
+    restoreFocus();
+    finishExport(owner);
   }
 }
 
@@ -289,7 +310,7 @@ export function exportPng(path: string, scale: number, width?: number): Promise<
       return pageImage(doc, w, h, { scale, onSkippedFonts: noteLostFonts, onSmaller: noteSmaller });
     });
     const suffix = width ? ` ${width}w` : '';
-    await save(fileName(`${boardName(path)}${suffix}${scale > 1 ? `@${scale}x` : ''}`, 'png'), blobOf(await optimizePng(blob), 'image/png'));
+    await save(fileName(`${boardStem(path)}${suffix}${scale > 1 ? `@${scale}x` : ''}`, 'png'), blobOf(await optimizePng(blob), 'image/png'));
   });
 }
 
@@ -301,7 +322,7 @@ export function exportJpeg(path: string, scale: number): Promise<ExportOutcome> 
       noteTail(path, doc, h);
       return pageImage(doc, w, h, { scale, type: 'image/jpeg', onSkippedFonts: noteLostFonts, onSmaller: noteSmaller });
     });
-    await save(fileName(`${boardName(path)}${scale > 1 ? `@${scale}x` : ''}`, 'jpg'), blob);
+    await save(fileName(`${boardStem(path)}${scale > 1 ? `@${scale}x` : ''}`, 'jpg'), blob);
   });
 }
 
@@ -328,7 +349,8 @@ const MAX_PDF_PAGES = 2000;
  */
 async function pdfPages(paths: readonly string[]): Promise<PdfPage[]> {
   const pages: PdfPage[] = [];
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
+    progress(uiText('Preparing to print'), index, paths.length);
     if (pages.length >= MAX_PDF_PAGES) break;
     const entry = entryOf(path);
     const title = boardName(path);
@@ -347,6 +369,7 @@ async function pdfPages(paths: readonly string[]): Promise<PdfPage[]> {
       const made: PdfPage[] = [];
       for (const [index, slice] of slices.entries()) {
         let drawnAt = scale;
+        exportSignal()?.throwIfAborted();
         const jpeg = await pageImage(doc, w, pageHeight, {
           scale,
           type: 'image/jpeg',
@@ -382,7 +405,7 @@ async function pdfPages(paths: readonly string[]): Promise<PdfPage[]> {
 export function exportPdf(path: string): Promise<ExportOutcome> {
   return run('PDF', async () => {
     const name = boardName(path);
-    await save(fileName(name, 'pdf'), blobOf(await buildPdf(await pdfPages([path]), { title: name }), 'application/pdf'));
+    await save(fileName(boardStem(path), 'pdf'), blobOf(await buildPdf(await pdfPages([path]), { title: name }), 'application/pdf'));
   });
 }
 
@@ -390,9 +413,9 @@ export function exportPdf(path: string): Promise<ExportOutcome> {
 export function exportAllPdf(page: string | null): Promise<ExportOutcome> {
   return run('PDF', async () => {
     const paths = pageArtboards(page);
-    if (!paths.length) throw new Error('This page has no artboards.');
+    if (!paths.length) throw new Error(uiText('This page has no artboards.'));
     const title = pageTitle(page);
-    await save(fileName(title, 'pdf'), blobOf(await buildPdf(await pdfPages(paths), { title }), 'application/pdf'));
+    await save(fileName(pageStem(page), 'pdf'), blobOf(await buildPdf(await pdfPages(paths), { title }), 'application/pdf'));
   });
 }
 
@@ -401,9 +424,9 @@ export function exportSelectedPdf(paths: readonly string[]): Promise<ExportOutco
   return run('PDF', async () => {
     const { canvas, title } = useDocument.getState();
     const placed = inCanvasOrder(paths.filter((path) => canvas.boards[path] && !canvas.boards[path].frameless));
-    if (!placed.length) throw new Error('Select two or more artboards to export only those.');
+    if (!placed.length) throw new Error(uiText('Select two or more artboards to export only those.'));
     const name = title || 'Design';
-    await save(fileName(name, 'pdf'), blobOf(await buildPdf(await pdfPages(placed), { title: name }), 'application/pdf'));
+    await save(fileName(`${exportStem(name)}-selection`, 'pdf'), blobOf(await buildPdf(await pdfPages(placed), { title: name }), 'application/pdf'));
   });
 }
 
@@ -411,23 +434,26 @@ export function exportSelectedPdf(paths: readonly string[]): Promise<ExportOutco
 export function exportAllPng(page: string | null): Promise<ExportOutcome> {
   return run('PNGs', async () => {
     const paths = pageArtboards(page);
-    if (!paths.length) throw new Error('This page has no artboards.');
+    if (!paths.length) throw new Error(uiText('This page has no artboards.'));
     const entries: ZipEntry[] = [];
-    const taken = new Set<string>();
-    for (const path of paths) {
+    const entryName = pngNames();
+    for (const [index, path] of paths.entries()) {
+      progress(uiText('Exporting PNGs\u2026'), index, paths.length);
       const entry = entryOf(path);
       const scale = maxCaptureScale(entry.w, entry.h, captureLimits()) >= 2 ? 2 : 1;
       const blob = await withBoard(path, { width: entry.w, height: entry.h }, (doc, w, h) => {
         noteTail(path, doc, h);
         return pageImage(doc, w, h, { scale, onSkippedFonts: noteLostFonts, onSmaller: noteSmaller });
       });
-      let name = fileName(boardName(path), 'png');
-      for (let n = 2; taken.has(name); n++) name = fileName(`${boardName(path)} ${n}`, 'png');
-      taken.add(name);
-      entries.push({ name, data: blob });
+      entries.push({ name: entryName(boardName(path), boardBase(path)), data: blob });
     }
-    await save(fileName(pageTitle(page), 'zip'), blobOf(await packZip(entries, { optimizePng: true }), 'application/zip'));
+    await save(fileName(`${pageStem(page)}-png`, 'zip'), blobOf(await packZip(entries, { optimizePng: true }), 'application/zip'));
   });
+}
+
+function pageStem(page: string | null): string {
+  const { canvas, title } = useDocument.getState();
+  return exportStem(title, { detail: canvas.pages.length > 1 ? canvas.pages.find(p => p.id === page)?.name : undefined });
 }
 
 function pageTitle(page: string | null): string {
@@ -440,7 +466,7 @@ function pageTitle(page: string | null): string {
 
 /** Every project file (not the index), as project paths. */
 async function projectFiles(): Promise<string[]> {
-  const listing = await session().artifact.list();
+  const listing = await reading(session().artifact.list());
   return Object.keys(listing)
     .map(projectPath)
     .filter((file): file is string => file !== null && file !== 'canvas.json');
@@ -468,8 +494,9 @@ async function usedFiles(path: string): Promise<Map<string, Uint8Array | string>
     if (entries.has(file)) continue;
     let data: Uint8Array | string;
     try {
-      data = await readProjectFile(file);
+      data = await reading(readProjectFile(file));
     } catch {
+      exportSignal()?.throwIfAborted();
       continue;
     }
     entries.set(file, data);
@@ -486,7 +513,7 @@ async function usedFiles(path: string): Promise<Map<string, Uint8Array | string>
 
 /** The board runtime's code. */
 const runtimeCode = (): Promise<string> =>
-  fetch(urls().runtime).then((response) => (response.ok ? response.text() : Promise.reject(new Error('The board runtime could not be read.'))));
+  fetch(urls().runtime, { signal: exportSignal() }).then((response) => (response.ok ? response.text() : Promise.reject(new Error(uiText('The board runtime could not be read.')))));
 
 /**
  * A `fetch` for reading uploads one at a time against a byte budget: an
@@ -505,7 +532,7 @@ export function budgetedRequest(budget: number, overLimit: Map<string, string | 
     const type = response.headers.get('content-type');
     const stop = (): Error => {
       overLimit.set(url, type);
-      return new Error('The upload is larger than what is left of the export’s limit.');
+      return new Error(uiText('The upload is larger than what is left of the export\u2019s limit.'));
     };
     const length = Number(response.headers.get('content-length') ?? NaN);
     if (Number.isFinite(length) && length > left) {
@@ -554,10 +581,13 @@ async function readUploads(
   }
   const refs = [...usedIn.keys()];
   const tooLarge = new Map<string, string | null>();
-  const read = await readUploadFiles(
+  const signal = exportSignal();
+  signal?.throwIfAborted();
+  const request: typeof fetch = (input, init) => fetch(input, { ...init, signal: signal && init?.signal ? AbortSignal.any([signal, init.signal]) : signal ?? init?.signal });
+  const read = await reading(readUploadFiles(
     refs.map((ref) => new URL(ref, location.href).href),
-    budget === undefined ? {} : { request: budgetedRequest(budget, tooLarge), concurrency: 1 },
-  );
+    budget === undefined ? { request } : { request: budgetedRequest(budget, tooLarge, request), concurrency: 1 },
+  ));
   const found = new Map<string, ReadUpload>();
   const missing: { ref: string; usedIn: string[]; why: string }[] = [];
   const overLimit: { ref: string; type: string | null }[] = [];
@@ -637,7 +667,7 @@ export function exportHtmlZip(path: string): Promise<ExportOutcome> {
         runtimes: folders,
       }),
     });
-    await save(fileName(boardName(path), 'zip'), blobOf(await packZip(zipped), 'application/zip'));
+    await save(fileName(boardStem(path), 'zip'), blobOf(await packZip(zipped), 'application/zip'));
   });
 }
 
@@ -650,15 +680,15 @@ export function exportSingleHtml(path: string): Promise<ExportOutcome> {
   return run('HTML', async () => {
     const fonts = new ExportFonts();
     const html = await withFontNotices(await standaloneBoard(path, await runtimeCode(), fonts), fonts);
-    await save(fileName(boardName(path), 'html'), new Blob([html], { type: 'text/html' }));
+    await save(fileName(boardName(path), 'html', { fallback: boardBase(path) }), new Blob([html], { type: 'text/html' }));
   });
 }
 
 async function withFontNotices(html: string, fonts: ExportFonts): Promise<string> {
   const notice = await fonts.notice();
-  if (fonts.missing.size) toast.add({ title: 'Some fonts need a network connection', description: [...fonts.missing].join(', ') });
+  if (fonts.missing.size) toast.add({ title: uiText('Some fonts need a network connection'), description: [...fonts.missing].join(', ') });
   if (!notice) return html;
-  toast.add({ title: 'Fonts embedded', description: 'Please check their licenses before redistributing.' });
+  toast.add({ title: uiText('Fonts embedded'), description: uiText('Please check their licenses before redistributing.') });
   return html.replace(/<!doctype html>/i, tag => tag + '\n' + notice);
 }
 
@@ -668,11 +698,11 @@ async function standaloneBoard(path: string, runtime: string, fonts: ExportFonts
   for (const data of files.values()) if (typeof data === 'string') for (const char of data) points.add(char.codePointAt(0)!);
   for (const [file, data] of files) if (typeof data === 'string' && /\.(?:html|css)$/i.test(file)) files.set(file, await fonts.inline(data, points));
   const source = files.get(path);
-  if (typeof source !== 'string') throw new Error(`Could not read ${path}.`);
+  if (typeof source !== 'string') throw new Error(uiFormat`Could not read ${path}.`);
   const uploads = await readUploads(files);
   const urls = new Map([...uploads.found].map(([ref, upload]) => [ref, dataUrl(assetName(ref, upload.type), upload.data)]));
   files.delete(path);
-  if (uploads.missing.length) toast.add({ title: 'Some uploads could not be included', description: uploads.missing.map(m => m.ref).join(', ') });
+  if (uploads.missing.length) toast.add({ title: uiText('Some uploads could not be included'), description: uploads.missing.map(m => m.ref).join(', ') });
   const { html, warnings } = standaloneDocument({ path, source, files, uploads: urls, runtime });
   warnings.forEach(note);
   return html;
@@ -682,7 +712,7 @@ async function standaloneBoard(path: string, runtime: string, fonts: ExportFonts
 export function exportStandalonePage(page: string | null): Promise<ExportOutcome> {
   return run('HTML', async () => {
     const paths = pageArtboards(page);
-    if (!paths.length) throw new Error('This page has no artboards.');
+    if (!paths.length) throw new Error(uiText('This page has no artboards.'));
     const title = pageTitle(page);
     const fonts = new ExportFonts();
     const runtime = await runtimeCode();
@@ -691,10 +721,13 @@ export function exportStandalonePage(page: string | null): Promise<ExportOutcome
     else {
       const boards = [];
       const marker = `/*runtime-${crypto.randomUUID()}*/`;
-      for (const path of paths) boards.push({ ...exportedBoard(path), html: await standaloneBoard(path, marker, fonts) });
+      for (const [index, path] of paths.entries()) {
+        progress(uiText('Exporting HTML\u2026'), index, paths.length);
+        boards.push({ ...exportedBoard(path), html: await standaloneBoard(path, marker, fonts) });
+      }
       html = standaloneCanvas(title, boards, marker, runtime);
     }
-    await save(fileName(title, 'html'), new Blob([await withFontNotices(html, fonts)], { type: 'text/html' }));
+    await save(fileName(pageStem(page), 'html'), new Blob([await withFontNotices(html, fonts)], { type: 'text/html' }));
   });
 }
 
@@ -724,7 +757,7 @@ export function exportCanvasZip(): Promise<ExportOutcome> {
   );
 }
 
-const NO_ARTBOARDS = 'This canvas has no artboards.';
+const NO_ARTBOARDS = uiText('This canvas has no artboards.');
 
 /** The project's zips, saved one after another; `status` updates the progress notice. */
 async function projectZips(status: (title: string) => void): Promise<void> {
@@ -732,8 +765,9 @@ async function projectZips(status: (title: string) => void): Promise<void> {
   let listing: Record<string, { size: number }> = {};
   let complete = true;
   try {
-    listing = await session().artifact.list();
+    listing = await reading(session().artifact.list());
   } catch {
+    exportSignal()?.throwIfAborted();
     complete = false;
   }
   const sizes = new Map<string, number>();
@@ -743,6 +777,7 @@ async function projectZips(status: (title: string) => void): Promise<void> {
   }
   const loaded = Object.keys(boards).filter((path) => boards[path]?.source != null && path in canvas.boards);
   const names = [...new Set([...(sizes.has('canvas.json') || !complete ? ['canvas.json'] : []), ...sizes.keys(), ...loaded])].filter((file) => keptInProjectZip(file) && !trash.includes(file));
+  if (!names.includes('canvas.json') && !useDocument.getState().canvasError) names.push('canvas.json');
   if (!names.some((file) => file in canvas.boards)) throw new Error(NO_ARTBOARDS);
   const pages = canvas.pages.length ? canvas.pages.map((p) => p.id) : [null];
   const ordered = pages.flatMap((page) => pageArtboards(page)).filter((path) => names.includes(path));
@@ -753,8 +788,10 @@ async function projectZips(status: (title: string) => void): Promise<void> {
   const leftOut: LeftOut[] = [];
   const notUtf8: string[] = [];
   let total = 0;
-  for (const file of [...ordered, ...others]) {
-    const source = boards[file]?.source;
+  const filesToRead = [...ordered, ...others];
+  for (const [index, file] of filesToRead.entries()) {
+    progress(PREPARING, index, filesToRead.length);
+    const source = file === 'canvas.json' && !useDocument.getState().canvasError ? serializeCanvas(canvas) : boards[file]?.source;
     const known = source != null ? new TextEncoder().encode(source).length : sizes.get(file);
     if (known !== undefined && total + known > PROJECT_ZIP_LIMITS.totalBytes) {
       leftOut.push({ path: file, why: OVER_LIMIT });
@@ -762,8 +799,9 @@ async function projectZips(status: (title: string) => void): Promise<void> {
     }
     let data: Uint8Array | string;
     try {
-      data = source ?? (await session().artifact.readBytes(artifactPath(file)));
+      data = source ?? (await reading(session().artifact.readBytes(artifactPath(file))));
     } catch {
+      exportSignal()?.throwIfAborted();
       if (sizes.has(file)) leftOut.push({ path: file, why: UNREADABLE });
       continue;
     }
@@ -826,7 +864,7 @@ async function projectZips(status: (title: string) => void): Promise<void> {
   const readmePages = pages
     .map((page) => ({ name: page === null ? 'Page 1' : pageNames.get(page) || 'Untitled page', boards: exported.filter((board) => packed.has(board.path) && pageOfBoard(board.path) === page).map((board) => ({ path: board.path, title: canvas.boards[board.path]?.title })) }))
     .filter((page) => page.boards.length);
-  const base = fileName(title, 'zip').replace(/\.zip$/, '');
+  const base = exportStem(title);
   let saved = 0;
   for (const [i, names] of plan.parts.entries()) {
     const part = i + 1;
@@ -849,14 +887,14 @@ async function projectZips(status: (title: string) => void): Promise<void> {
     try {
       await save(zipPartName(base, part, parts), blobOf(await packZip(entries), 'application/zip'));
     } catch (error) {
-      if (!saved) throw error;
+      if (exportSignal()?.aborted || !saved) throw error;
       note(savedSome(saved, parts));
       return;
     }
     saved++;
     if (part < parts) {
       status(WAITING);
-      await new Promise((resolve) => setTimeout(resolve, BETWEEN_ZIPS));
+      await reading(new Promise((resolve) => setTimeout(resolve, BETWEEN_ZIPS)));
     }
   }
   if (leftOut.length) note(leftOutNotice(leftOut.length, parts));
@@ -882,10 +920,13 @@ async function figmaBoard(path: string, fonts: ExportFonts) {
 }
 
 async function saveFigma(title: string, paths: string[]): Promise<void> {
-  if (!paths.length) throw new Error('This page has no artboards.');
+  if (!paths.length) throw new Error(uiText('This page has no artboards.'));
   const boards = [];
   const fonts = new ExportFonts();
-  for (const path of paths) boards.push(await figmaBoard(path, fonts));
+  for (const [index, path] of paths.entries()) {
+    progress(uiText('Exporting for Figma\u2026'), index, paths.length);
+    boards.push(await figmaBoard(path, fonts));
+  }
   const placed = boards.sort((a, b) => a.entry.y - b.entry.y || a.entry.x - b.entry.x);
   const left = Math.min(...boards.map(b => b.entry.x));
   const top = placed[0]!.entry.y;

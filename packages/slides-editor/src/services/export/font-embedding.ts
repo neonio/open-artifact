@@ -18,11 +18,8 @@
  * be a variable font. The families with the most text get the size budget
  * first; what is left out is reported per family as an export note.
  *
- * Why Fontsource: Google Fonts serves browsers WOFF2 only (the format is
- * chosen by user agent, which a page cannot set), and this editor ships no
- * WOFF2 decoder (Brotli plus glyph transforms). Fontsource's CDN serves the
- * same families as plain `.ttf`, cross-origin readable. A WOFF2 decoder can
- * be passed in (`unpackWoff2`) for files that come as WOFF2.
+ * Local WOFF2 files are decoded on demand off the main thread. For catalog
+ * families we request static files without transmitting any slide text.
  *
  * Network access goes through the injected `fetchJson` / `fetchBytes`, so
  * the selection logic is unit-tested without a network.
@@ -31,6 +28,7 @@
 import { parseUnicodeRange } from '@openartifactsai/export-kit';
 import { fetchRetrying } from './assets.ts';
 import { fontClass, fontFamilies } from './css.ts';
+import { checkWoff2, fontDecoder, FontWorkerError } from './woff2.ts';
 import { containsGlyph, fsTypeAllowsEmbedding, panoseHex, readFontTables, wrapEot, type FontTables } from './font-tables.ts';
 import type { ExportNotes } from './notes.ts';
 import type { PptxSlide, TextBody, TextRun } from './ooxml.ts';
@@ -54,7 +52,7 @@ export interface EmbeddedFont {
 }
 
 /** What became of one family. */
-export type FontOutcome = 'carried' | 'licence' | 'variable' | 'format' | 'budget' | 'slow' | 'fetch';
+export type FontOutcome = 'carried' | 'licence' | 'variable' | 'format' | 'budget' | 'slow' | 'fetch' | 'decoder' | 'corrupt';
 
 export interface FamilyOutcome {
   family: string;
@@ -106,7 +104,7 @@ export interface EmbeddingOptions {
 }
 
 /** Default size budget of embedded fonts. */
-export const FONT_BUDGET = 8 * 1024 * 1024;
+export const FONT_BUDGET = 16 * 1024 * 1024;
 /** Default time allowed for fetching fonts. */
 const DEADLINE_MS = 20_000;
 /** Licenses (SPDX-style ids) that allow embedding a font in a document. */
@@ -319,18 +317,20 @@ export function wantedCuts(family: Pick<CatalogFamily, 'weights' | 'styles'>, it
 /* Embedding                                                                   */
 /* -------------------------------------------------------------------------- */
 
-type Attempt = { style: EmbeddedStyle; data: Uint8Array; info: FontTables; partial: boolean } | { style: EmbeddedStyle; failed: Exclude<FontOutcome, 'carried' | 'budget'> };
+type Attempt = { style: EmbeddedStyle; data: Uint8Array; info: FontTables; partial: boolean } | { style: EmbeddedStyle; failed: Exclude<FontOutcome, 'carried'> };
 
 /** Checks fetched bytes: TrueType, not variable, embedding allowed. Unpacks WOFF2 when it can. */
-async function vetFace(bytes: Uint8Array, unpack: EmbeddingOptions['unpackWoff2']): Promise<{ data: Uint8Array; info: FontTables } | { failed: 'format' | 'variable' | 'licence' }> {
+async function vetFace(bytes: Uint8Array, unpack: NonNullable<EmbeddingOptions['unpackWoff2']>, budget: number): Promise<{ data: Uint8Array; info: FontTables } | { failed: Exclude<FontOutcome, 'carried'> }> {
   let data = bytes;
   let info = readFontTables(data);
-  if (info.flavor === 'woff2' && unpack) {
+  if (info.flavor === 'woff2') {
+    if (info.extent && info.extent > budget) return { failed: 'budget' };
     try {
+      checkWoff2(data);
       data = await unpack(data);
       info = readFontTables(data);
-    } catch {
-      return { failed: 'format' };
+    } catch (error) {
+      return { failed: error instanceof FontWorkerError ? 'decoder' : 'corrupt' };
     }
   }
   if (info.flavor !== 'truetype' || !info.tables.includes('glyf') || !info.os2) return { failed: 'format' };
@@ -342,7 +342,7 @@ async function vetFace(bytes: Uint8Array, unpack: EmbeddingOptions['unpackWoff2'
 
 /** The most telling reason a family with no usable face was left out. */
 function worstOutcome(failed: readonly FontOutcome[]): FontOutcome {
-  return (['licence', 'variable', 'format', 'slow'] as const).find((reason) => failed.includes(reason)) ?? 'fetch';
+  return (['licence', 'variable', 'format', 'budget', 'decoder', 'corrupt', 'slow'] as const).find((reason) => failed.includes(reason)) ?? 'fetch';
 }
 
 /**
@@ -356,7 +356,14 @@ export async function embedDeckFonts(uses: ReadonlyMap<string, FontUse>, faces: 
   if (wanted.length === 0) return result;
 
   const overall = new AbortController();
-  const timer = setTimeout(() => overall.abort(), options.deadlineMs ?? DEADLINE_MS);
+  const decoder = fontDecoder();
+  const unpack = options.unpackWoff2 ?? decoder.decode;
+  // Uploaded files, the worker and custom readers need the same deadline as HTTP.
+  // Let finished families survive a timeout in another family.
+  let timer: ReturnType<typeof setTimeout>;
+  const expired = new Promise<void>(resolve => {
+    timer = setTimeout(() => { resolve(); overall.abort(); }, options.deadlineMs ?? DEADLINE_MS);
+  });
   const budget = options.budget ?? FONT_BUDGET;
 
   const gather = async (use: FontUse): Promise<{ use: FontUse; attempts: Attempt[]; licence?: string; catalogFailed?: FontOutcome }> => {
@@ -365,7 +372,7 @@ export async function embedDeckFonts(uses: ReadonlyMap<string, FontUse>, faces: 
       // An uploaded file: one cut, carried as it is when it may be.
       const bytes = options.readFile ? await options.readFile(face.src).catch(() => null) : null;
       if (!bytes) return { use, attempts: [], catalogFailed: 'fetch' };
-      const vetted = await vetFace(bytes, options.unpackWoff2);
+      const vetted = await vetFace(bytes, unpack, budget);
       if ('failed' in vetted) return { use, attempts: [], catalogFailed: vetted.failed };
       const style = styleOf(vetted.info.os2!.weightClass, vetted.info.os2!.italic);
       return { use, attempts: [{ style, data: vetted.data, info: vetted.info, partial: false }] };
@@ -386,7 +393,7 @@ export async function embedDeckFonts(uses: ReadonlyMap<string, FontUse>, faces: 
         const style = styleOf(cut.weight, cut.style === 'italic');
         try {
           const bytes = await options.fetchBytes(family.ttf(cut.weight, cut.style, subset.subset), overall.signal);
-          const vetted = await vetFace(bytes, options.unpackWoff2);
+          const vetted = await vetFace(bytes, unpack, budget);
           if ('failed' in vetted) return { style, failed: vetted.failed };
           return { style, data: vetted.data, info: vetted.info, partial: subset.partial };
         } catch {
@@ -399,9 +406,13 @@ export async function embedDeckFonts(uses: ReadonlyMap<string, FontUse>, faces: 
 
   let gathered: Awaited<ReturnType<typeof gather>>[];
   try {
-    gathered = await Promise.all(wanted.map(gather));
+    gathered = await Promise.all(wanted.map(use => Promise.race([
+      gather(use),
+      expired.then(() => ({ use, attempts: [], catalogFailed: 'slow' as const })),
+    ])));
   } finally {
-    clearTimeout(timer);
+    clearTimeout(timer!);
+    decoder.close();
   }
 
   // The families with the most text get the budget first.
@@ -459,6 +470,12 @@ export function noteFontEmbedding(notes: Pick<ExportNotes, 'family'>, embedding:
         break;
       case 'format':
         notes.family('fontFormat', family);
+        break;
+      case 'decoder':
+        notes.family('fontDecoder', family);
+        break;
+      case 'corrupt':
+        notes.family('fontCorrupt', family);
         break;
       case 'budget':
         notes.family(afterOthers ? 'fontBudgetAfter' : 'fontBudget', family);

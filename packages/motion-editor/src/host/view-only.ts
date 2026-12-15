@@ -5,6 +5,7 @@
  * Installed as `window.openartifacts` before the page connects (`session.ts`).
  */
 
+import { videoFlags } from './flags.ts';
 import { ArtifactError, type CapabilityMap, type CapabilityName, type CapabilityProvider, type DbCapability, type UserCapability } from '@openartifactsai/runtime';
 import { EDITING_UNAVAILABLE, EMBEDDED_VIEW_ONLY, READ_ONLY_VIEWER } from './words.ts';
 
@@ -44,6 +45,8 @@ export function viewOnlyProvider(inner: CapabilityProvider): CapabilityProvider 
 
 /** Why the page cannot write once it reached the store, or `null` when it can. */
 export function readOnlyReasonFor(inline: boolean, canEdit: boolean): string | null {
-  if (inline) return EDITING_UNAVAILABLE;
+  const agent = globalThis.navigator?.userAgent ?? '';
+  const phone = /iPhone|Android.*Mobile/.test(agent);
+  if (inline || (phone && !videoFlags().phoneEditing)) return EDITING_UNAVAILABLE;
   return canEdit ? null : READ_ONLY_VIEWER;
 }

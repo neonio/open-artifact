@@ -12,6 +12,7 @@ import {
   isFlatSlideHtml,
   matchesMedia,
   newDeckIndex,
+  nudgeLayer,
   normalizeDeckIndex,
   parseClipPath,
   parseSelectorList,
@@ -56,6 +57,60 @@ describe('deck.json format and size', () => {
     assert.equal(source.v, 5);
     assert.equal(deckFormatKind(source), 'source');
     assert.equal(source.size, '4:3');
+  });
+});
+
+describe('source text and pinned dimensions', () => {
+  it('keeps preformatted lines and indents through a nested tag and drops only the link on a relative address', () => {
+    const input = '<section id="s"><pre>\n  alpha\n    <code>beta</code>\n\tlast</pre><p><a href="#s">More</a></p></section>';
+    const { slide } = readSourceSlide(input, createSourceDeck(''), { id: 's', index: 0 });
+    const [code, link] = slide.children;
+    assert.ok(code?.kind === 'text' && link?.kind === 'text');
+    assert.equal(code.style['font-family'], 'monospace');
+    const { slide: custom } = readSourceSlide(input, createSourceDeck('pre {font-family:serif}'), { id: 's', index: 0 });
+    assert.equal(custom.children[0]!.style['font-family'], 'serif');
+    assert.equal(code.runs.map(r => r.text).join('').replace(/\u00a0/g, ' '), '  alpha\n    beta\n last');
+    assert.deepEqual(link.runs, [{ text: 'More' }]);
+  });
+
+  it('retains mixed percentage and pixel offsets from every edge', () => {
+    for (const edge of ['top', 'left', 'bottom', 'right'] as const) {
+      const input = `<section id="s"><p style="position:absolute;${edge}:calc(12.5% - 3px);width:220px">Port</p></section>`;
+      const { slide } = readSourceSlide(input, createSourceDeck(''), { id: 's', index: 0 });
+      assert.equal(slide.children[0]!.style[edge], 'calc(12.5% - 3px)', edge);
+      assert.equal(compileSlide(input).slide.children[0]!.style[edge], 'calc(12.5% - 3px)', edge);
+      assert.equal(compileSlide(input.replace('12.5', '4..2')).slide.children[0]!.style[edge], undefined);
+    }
+  });
+
+  it('nudges from the same edges while keeping relative size and automatic text height', () => {
+    const read = (style: string) => compileSlide(`<section id="s"><p style="position:absolute;${style}">Time</p></section>`).slide.children[0]!;
+    const caption = read('right:20%;bottom:calc(10% - 8px);width:25%');
+    const moved = nudgeLayer(caption, -10, -1);
+    assert.equal(moved.style.right, 'calc(20% + 10px)');
+    assert.equal(moved.style.bottom, 'calc(10% - 7px)');
+    assert.equal(moved.style.height, undefined);
+    assert.deepEqual(nudgeLayer(moved, 10, 1).style, caption.style);
+    const stretched = nudgeLayer(read('left:4%;right:20px;top:5px'), 13, 0);
+    assert.equal(stretched.style.left, 'calc(4% + 13px)');
+    assert.equal(stretched.style.right, '7px');
+    const fallback = nudgeLayer(read('width:40%'), 0, 5, { x: 12, y: 28 });
+    assert.equal(fallback.style.top, '33px');
+    assert.equal(fallback.style.left, undefined);
+    assert.equal(nudgeLayer(read('top:auto;bottom:30px'), 0, -10).style.bottom, '40px');
+  });
+
+  it('keeps percentage positions and text sizes inside a host that sizes itself', () => {
+    const source = '<section id="s"><div style="position:relative;height:480px"><p>Anchor</p>' +
+      '<p style="position:absolute;right:30%;bottom:10%;width:40%">Text</p>' +
+      '<img alt="" style="position:absolute;left:25%;top:5%;width:60%;height:50%"></div></section>';
+    const host = compileSlide(source, { id: 's' }).slide.children[0];
+    assert.ok(host?.kind === 'box');
+    assert.equal(host.children[1]?.style.right, '30%');
+    assert.equal(host.children[1]?.style.width, '40%');
+    assert.equal(host.children[2]?.style.left, '25%');
+    assert.equal(host.children[2]?.style.width, '60px');
+    assert.equal(host.children[2]?.style.height, '50%');
   });
 });
 

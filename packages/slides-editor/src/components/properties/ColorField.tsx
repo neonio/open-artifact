@@ -18,13 +18,15 @@
  * the picker commits as it goes (callers coalesce those into one undo step).
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
+import { announce } from '@openartifactsai/editor-kit';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { Tabs } from '@base-ui/react/tabs';
 import { Check, Pipette, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { toRgba, walkNodes, type Rgba, type Run, type Slide, type SlideNode, type StyleMap } from '@openartifactsai/slides-core';
-import { cn } from '@openartifactsai/ui';
-import { colorLabel, formatPicked, hsvaToRgba, rgbaToHsva, sameColor, type Hsva } from '../../lib/colorspace.ts';
+import { cn, isComposingKey } from '@openartifactsai/ui';
+import { colorLabel, colorNames, formatPicked, hsvaToRgba, labelIsColorCode, rgbaToHsva, sameColor, type Hsva } from '../../lib/colorspace.ts';
 import { useDeck } from '../../state/deck.ts';
 import { useView } from '../../state/view.ts';
 import { useDesignSystems } from '../../services/design-systems.ts';
@@ -131,7 +133,7 @@ export function useColorGroups(): ColorGroup[] {
     const tokens = new Set(systems.flatMap((s) => s.colors.map((c) => colorLabel(c.value))));
     const slide = current ? slides[current]?.slide : undefined;
     const here = slide ? mostUsed([slide], tokens) : [];
-    if (here.length) groups.push({ title: 'In this slide', choices: here });
+    if (here.length) groups.push({ title: uiText('In this slide'), choices: here });
     for (const system of systems) {
       if (system.colors.length) groups.push({ title: system.title, choices: system.colors.map((c) => ({ label: c.name, value: c.value })) });
     }
@@ -170,11 +172,11 @@ export interface ContrastInfo {
 export function ContrastLockup({ info }: { info: ContrastInfo }): ReactNode {
   const good = info.ratio >= info.target;
   return (
-    <span className="flex min-w-0 items-center gap-1.5" title={`${info.ratio.toFixed(1)}:1 on ${info.where}`}>
+    <span className="flex min-w-0 items-center gap-1.5" title={uiFormat`${info.ratio.toFixed(1)}:1 on ${info.where}`}>
       <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-[4px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)]" style={{ background: info.ground, color: info.text }}>
         <TypeScaleIcon className="size-3" />
       </span>
-      <span className={cn('truncate text-[12px]', good ? 'text-chrome-fg' : 'text-warning')}>{good ? 'Good contrast' : 'Poor contrast'}</span>
+      <span className={cn('truncate text-[12px]', good ? 'text-chrome-fg' : 'text-warning')}>{good ? uiText('Good contrast') : uiText('Poor contrast')}</span>
     </span>
   );
 }
@@ -231,11 +233,11 @@ export interface ColorFieldProps {
 
 /** A color field that opens the Theme / Custom panel. */
 export function ColorField(props: ColorFieldProps): ReactNode {
-  const { value, mixed = false, effective, emptyLabel = 'None', groups, preview, disabled, title } = props;
+  const { value, mixed = false, effective, emptyLabel = uiText('None'), groups, preview, disabled, title } = props;
   const [open, setOpen] = useState(false);
   const rgba = value ? toRgba(value) : null;
   const choice = choiceFor(groups, value);
-  const text = mixed ? 'Mixed' : preview ? preview.label : value === null ? emptyLabel : (choice?.label ?? colorLabel(value));
+  const text = mixed ? uiText('Mixed') : preview ? preview.label : value === null ? emptyLabel : (choice?.label ?? colorLabel(value));
   const color = value ?? effective ?? null;
   const swatchBackground = mixed ? MIXED_SWATCH : preview ? preview.swatch : color ? `linear-gradient(${color}, ${color}), ${CHECKER}` : CHECKER;
   const alpha = !mixed && !preview && rgba && rgba.a < 1 ? `${Math.round(rgba.a * 100)}%` : null;
@@ -315,7 +317,7 @@ export function ColorPanel({ value, fallback, groups, allowNone, opaque, contras
   const isColor = !kinds || kinds.value === 'color';
   const [source, setSource] = useState<Source>(hasChoices && isColor ? 'system' : 'custom');
   const close = (
-    <button type="button" aria-label="Close" title="Close" onClick={onClose} className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-[8px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:outline-2 focus-visible:outline-chrome-accent">
+    <button type="button" aria-label={uiText('Close')} title={uiText('Close')} onClick={onClose} className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-[8px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:outline-2 focus-visible:outline-chrome-accent">
       <X className="size-4" strokeWidth={1.5} />
     </button>
   );
@@ -323,8 +325,8 @@ export function ColorPanel({ value, fallback, groups, allowNone, opaque, contras
     <div className="flex flex-col gap-3">
       {kinds ? (
         <div className="flex items-center gap-2">
-          <span className="w-10 shrink-0 text-[12px] text-chrome-muted">Type</span>
-          <Segmented aria-label="Fill type" value={kinds.value} options={kinds.options} onChange={kinds.onChange} />
+          <span className="w-10 shrink-0 text-[12px] text-chrome-muted">{uiText('Type')}</span>
+          <Segmented aria-label={uiText('Fill type')} value={kinds.value} options={kinds.options} onChange={kinds.onChange} />
         </div>
       ) : null}
       {isColor ? <Picker value={value} fallback={fallback ?? null} opaque={opaque} contrast={contrast ?? null} onPick={onPick} /> : kinds?.content}
@@ -335,7 +337,7 @@ export function ColorPanel({ value, fallback, groups, allowNone, opaque, contras
     return (
       <div className="flex flex-col gap-3">
         <div className="-mt-1 flex items-center">
-          <span className="text-[13px] font-[520]">Color</span>
+          <span className="text-[13px] font-[520]">{uiText('Color')}</span>
           {close}
         </div>
         {custom}
@@ -345,14 +347,14 @@ export function ColorPanel({ value, fallback, groups, allowNone, opaque, contras
   return (
     <Tabs.Root value={source} onValueChange={(next) => setSource(next as Source)} className="flex flex-col gap-3">
       <div className="-mt-1 flex items-center gap-1">
-        <Tabs.List aria-label="Source" className="flex items-center gap-1">
+        <Tabs.List aria-label={uiText('Source')} className="flex items-center gap-1">
           {(['system', 'custom'] as const).map((tab) => (
             <Tabs.Tab
               key={tab}
               value={tab}
               className="h-7 rounded-[8px] px-2.5 text-[13px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg data-[selected]:text-chrome-fg focus-visible:outline-2 focus-visible:outline-chrome-accent data-[selected]:bg-chrome-selected"
             >
-              {tab === 'system' ? 'Theme' : 'Custom'}
+              {tab === 'system' ? uiText('Theme') : uiText('Custom')}
             </Tabs.Tab>
           ))}
         </Tabs.List>
@@ -374,8 +376,17 @@ function ThemeList({ value, groups, allowNone, onPick }: { value: string | null;
   const total = groups.reduce((n, g) => n + g.choices.length, 0);
   const searchable = total > USED_MAX || groups.some((g) => g.title);
   const q = query.trim().toLowerCase();
+  const named = useMemo(() => {
+    const codes = groups.flatMap((g) => g.choices).filter((c) => labelIsColorCode(c.label));
+    const names = colorNames(
+      codes.map((c) => c.value),
+      groups.flatMap((g) => g.choices.filter((c) => !labelIsColorCode(c.label)).map((c) => c.label)),
+    );
+    return new Map(codes.map((c, i) => [c, names[i]]));
+  }, [groups]);
+  const nameOf = (choice: ColorChoice): string => named.get(choice) ?? choice.label;
   const shown = groups
-    .map((g) => ({ ...g, choices: q ? g.choices.filter((c) => c.label.toLowerCase().includes(q) || colorLabel(c.value).toLowerCase().includes(q)) : g.choices }))
+    .map((g) => ({ ...g, choices: q ? g.choices.filter((c) => nameOf(c).toLowerCase().includes(q) || colorLabel(c.value).toLowerCase().includes(q)) : g.choices }))
     .filter((g) => g.choices.length > 0);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-color-row]')];
@@ -385,12 +396,14 @@ function ThemeList({ value, groups, allowNone, onPick }: { value: string | null;
     event.preventDefault();
     rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus();
   };
-  const row = (key: string, label: string, swatch: ReactNode, pressed: boolean, pick: () => void): ReactNode => (
+  const row = (key: string, label: string, swatch: ReactNode, pressed: boolean, pick: () => void, code?: string): ReactNode => (
     <button
       key={key}
       type="button"
       data-color-row
       aria-pressed={pressed}
+      title={code}
+      aria-label={code ? `${label}, ${code}` : undefined}
       onClick={pick}
       className={cn('flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2 text-left text-[13px] outline-none hover:bg-chrome-hover focus-visible:bg-chrome-hover', pressed && 'bg-chrome-hover')}
     >
@@ -403,26 +416,27 @@ function ThemeList({ value, groups, allowNone, onPick }: { value: string | null;
     <div className="-mx-2 flex flex-col gap-1">
       {searchable ? (
         <div className="px-2 pb-1">
-          <TextInput aria-label="Search colors" placeholder="Search colors" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <TextInput aria-label={uiText('Search colors')} placeholder={uiText('Search colors')} value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
       ) : null}
       <div className="max-h-72 overflow-y-auto" onKeyDown={onKeyDown}>
-        {allowNone && !q ? row('none', 'None', <span className="size-4 shrink-0 rounded-[4px] border border-dashed border-chrome-muted" />, value === null, () => onPick(null)) : null}
+        {allowNone && !q ? row('none', uiText('None'), <span className="size-4 shrink-0 rounded-[4px] border border-dashed border-chrome-muted" />, value === null, () => onPick(null)) : null}
         {shown.map((group, i) => (
           <div key={group.title ?? i}>
             {group.title ? <div className="px-2 pb-1 pt-2 text-[11px] font-[520] text-chrome-muted">{group.title}</div> : null}
             {group.choices.map((choice) =>
               row(
                 `${group.title ?? ''}:${choice.label}:${choice.value}`,
-                choice.label,
+                nameOf(choice),
                 <span className="size-4 shrink-0 rounded-[4px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)]" style={{ background: choice.value }} />,
                 sameColor(choice.value, value),
                 () => onPick(choice.value),
+                named.get(choice) !== undefined ? colorLabel(choice.value) : undefined,
               ),
             )}
           </div>
         ))}
-        {q && shown.length === 0 ? <p className="px-2 py-2 text-[12px] text-chrome-muted">No matches</p> : null}
+        {q && shown.length === 0 ? <p className="px-2 py-2 text-[12px] text-chrome-muted">{uiText('No matches')}</p> : null}
       </div>
     </div>
   );
@@ -477,10 +491,10 @@ function Picker({ value, fallback, opaque, contrast, onPick }: { value: string |
   return (
     <div className="flex flex-col gap-3">
       <SaturationSquare hsva={hsva} onChange={change} />
-      <Track label="Hue" value={hsva.h / 360} background="linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" thumb={`hsl(${hsva.h} 100% 50%)`} valueText={`${Math.round(hsva.h)}°`} onChange={(t) => change({ ...hsva, h: t * 360 })} />
+      <Track label={uiText('Hue')} value={hsva.h / 360} background="linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)" thumb={`hsl(${hsva.h} 100% 50%)`} valueText={`${Math.round(hsva.h)}\u00b0`} onChange={(t) => change({ ...hsva, h: t * 360 })} />
       {!opaque ? (
         <Track
-          label="Opacity"
+          label={uiText('Opacity')}
           value={hsva.a}
           background={`linear-gradient(to right, transparent, ${solid}), ${CHECKER}`}
           thumb={formatPicked({ ...rgb, a: hsva.a })}
@@ -492,8 +506,8 @@ function Picker({ value, fallback, opaque, contrast, onPick }: { value: string |
         {canDrop ? (
           <button
             type="button"
-            aria-label="Pick color from screen"
-            title="Pick color from screen"
+            aria-label={uiText('Pick color from screen')}
+            title={uiText('Pick color from screen')}
             className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:outline-2 focus-visible:outline-chrome-accent"
             onClick={() => {
               const Dropper = (window as unknown as { EyeDropper: new () => { open(): Promise<{ sRGBHex: string }> } }).EyeDropper;
@@ -510,7 +524,7 @@ function Picker({ value, fallback, opaque, contrast, onPick }: { value: string |
           </button>
         ) : null}
         <CommitInput
-          aria-label="Hex color"
+          aria-label={uiText('Hex color')}
           staysOnCommit
           value={hex}
           className="min-w-0 flex-1 font-mono text-[12px] uppercase"
@@ -518,11 +532,12 @@ function Picker({ value, fallback, opaque, contrast, onPick }: { value: string |
             const raw = text.trim();
             const rgba = toRgba(/^[0-9a-f]{3,8}$/i.test(raw) ? `#${raw}` : raw);
             if (rgba) change(rgbaToHsva({ ...rgba, a: opaque ? 1 : rgba.a < 1 ? rgba.a : hsva.a }, hsva.h));
+            else if (raw) announce(uiText('Not a color. Enter a hex code, such as #336699.'));
           }}
         />
         {!opaque ? (
           <NumberInput
-            aria-label="Opacity percent"
+            aria-label={uiText('Opacity percent')}
             staysOnCommit
             className="w-[64px] shrink-0"
             value={Math.round(hsva.a * 100)}
@@ -539,7 +554,7 @@ function Picker({ value, fallback, opaque, contrast, onPick }: { value: string |
           <ContrastLockup info={contrast} />
           {contrast.ratio < contrast.target && contrast.fix ? (
             <Button size="sm" className="self-start" onClick={() => contrast.fix && onPick(contrast.fix)}>
-              Use a readable shade
+              {uiText('Use a readable shade')}
             </Button>
           ) : null}
         </div>
@@ -569,19 +584,25 @@ function SaturationSquare({ hsva, onChange }: { hsva: Hsva; onChange: (next: Hsv
     onChange({ ...hsva, s: x, v: 1 - y });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.altKey || event.metaKey || event.ctrlKey || isComposingKey(event.nativeEvent)) return;
     const d = keyStep(event);
     const next =
       event.key === 'ArrowLeft' ? { s: hsva.s - d } : event.key === 'ArrowRight' ? { s: hsva.s + d } : event.key === 'ArrowUp' ? { v: hsva.v + d } : event.key === 'ArrowDown' ? { v: hsva.v - d } : null;
     if (!next) return;
     event.preventDefault();
+    event.stopPropagation();
     onChange({ ...hsva, s: Math.max(0, Math.min(1, next.s ?? hsva.s)), v: Math.max(0, Math.min(1, next.v ?? hsva.v)) });
   };
   return (
     <div
       role="slider"
       tabIndex={0}
-      aria-label="Saturation and brightness"
-      aria-valuetext={`Saturation ${Math.round(hsva.s * 100)}%, brightness ${Math.round(hsva.v * 100)}%`}
+      aria-label={uiText('Saturation and brightness')}
+      aria-description={uiText('Left and Right adjust saturation. Up and Down adjust brightness. Hold Shift for a larger step.')}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(hsva.s * 100)}
+      aria-valuetext={uiFormat`Saturation ${Math.round(hsva.s * 100)}%, brightness ${Math.round(hsva.v * 100)}%`}
       className="relative aspect-[3/2] w-full cursor-crosshair touch-none rounded-[8px] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-chrome-accent"
       style={{ background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent), hsl(${hsva.h} 100% 50%)` }}
       onPointerDown={(event) => {
@@ -605,6 +626,7 @@ function SaturationSquare({ hsva, onChange }: { hsva: Hsva; onChange: (next: Hsv
 function Track({ label, value, background, thumb, valueText, onChange }: { label: string; value: number; background: string; thumb: string; valueText: string; onChange: (value: number) => void }): ReactNode {
   const move = (event: PointerEvent<HTMLDivElement>): void => onChange(relative(event, event.currentTarget).x);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.altKey || event.metaKey || event.ctrlKey || isComposingKey(event.nativeEvent)) return;
     const d = keyStep(event);
     const next =
       event.key === 'ArrowLeft' || event.key === 'ArrowDown'
@@ -622,6 +644,7 @@ function Track({ label, value, background, thumb, valueText, onChange }: { label
                   : null;
     if (next === null) return;
     event.preventDefault();
+    event.stopPropagation();
     onChange(Math.max(0, Math.min(1, next)));
   };
   return (

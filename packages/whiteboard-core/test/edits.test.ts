@@ -12,6 +12,8 @@ import {
   newArrowEnds,
   nextNoteBeside,
   normalizeBoardContent,
+  arrowsLeftHanging,
+  embedAccessKeys,
   pasteElements,
   pastePlacementOffset,
   patchElement,
@@ -33,7 +35,11 @@ import {
   applyResizeDrag,
   captureRotationStart,
   collectMoveIds,
+  distributeOffsets,
+  distributeSelection,
+  elementsToCopy,
   findFreePasteOffset,
+  idsTakenAlong,
   rotatableSelection,
   rotateElements,
   rotationKeyStep,
@@ -171,6 +177,55 @@ describe('copies', () => {
     assert.equal((next.elements[0] as NoteElement).x, 5);
   });
 
+  it('joins the arrows a cut left hanging to the pasted copies, only when pasting the cut', () => {
+    const board: BoardElement[] = [note('a', 0, 0), note('b', 300, 0), arrow('ab', 'a', 'b')];
+    const hanging = arrowsLeftHanging(board, [board[1]!]);
+    assert.deepEqual(hanging.map((element) => element.id), ['ab']);
+    const left: BoardContent = { elements: [note('a', 0, 0)] };
+    const moved = pasteElements(left, [note('b', 300, 0)], 10, 10, true, {}, { hanging });
+    const [pasted] = moved.newIds;
+    assert.equal(moved.rejoined.length, 1);
+    const joined = moved.content.elements.find((element) => element.id === moved.rejoined[0]) as ArrowElement;
+    assert.deepEqual([joined.from, joined.to], ['a', pasted]);
+    assert.equal(pasteElements(left, [note('b', 300, 0)], 10, 10, false, {}, { hanging }).rejoined.length, 0);
+  });
+
+  it('keeps an embed\'s board access only where the board already grants it or when the cut is pasted back', () => {
+    const embed: HtmlElement = { type: 'html', id: 'e', x: 0, y: 0, w: 200, h: 100, html: '<p>hi</p>', board: 'change' };
+    const access = (result: { content: BoardContent; newIds: string[] }): unknown =>
+      (result.content.elements.find((element) => element.id === result.newIds[0]) as HtmlElement).board;
+    assert.equal(access(pasteElements({ elements: [] }, [embed], 0, 0)), undefined);
+    assert.equal(access(pasteElements({ elements: [embed] }, [embed], 20, 20)), 'change');
+    assert.equal(access(pasteElements({ elements: [] }, [embed], 0, 0, true, {}, { access: embedAccessKeys([embed]) })), 'change');
+    assert.equal(access(pasteElements({ elements: [] }, [embed], 0, 0, false, {}, { access: embedAccessKeys([embed]) })), undefined);
+  });
+
+  it('checks an embedded page\u2019s saved input and the destination before retaining a grant', () => {
+    const form: HtmlElement = { type: 'html', id: 'form', x: 10, y: 0, w: 120, h: 120, html: '<p>Menu</p>', state: '{"sort":true}', board: 'change' };
+    const other = { ...form, state: '{"sort":false}' };
+    const paste = (here: HtmlElement[], copy: HtmlElement) => pasteElements({ elements: here }, [copy], 0, 0).content.elements.at(-1) as HtmlElement;
+    assert.equal(paste([form], form).board, 'change');
+    assert.equal(paste([form], other).board, undefined);
+    assert.equal(paste([form], other).state, other.state);
+    const clipboard = { access: embedAccessKeys([form]) };
+    const away = pasteElements({ elements: [] }, [form], 0, 0, true, { from: 'old', here: 'new' }, clipboard);
+    assert.equal((away.content.elements[0] as HtmlElement).board, undefined);
+  });
+
+  it('pastes an inline preview as a card until that exact preview has been allowed here', () => {
+    const card = { type: 'link' as const, id: 'ref', href: 'open-artifacts://artifact/123456789012345678901234567890ab',
+      title: 'Report', x: 20, y: 50, preview: { w: 560, h: 360, editable: true } };
+    const paste = (here: BoardElement[], copy = card) => pasteElements({ elements: here }, [copy], 20, 20).content.elements.at(-1);
+    assert.equal(Object.hasOwn(paste([])!, 'preview'), false);
+    const allowed = paste([card]);
+    assert.deepEqual(allowed?.type === 'link' && allowed.preview, card.preview);
+    const reader = { ...card, preview: { ...card.preview, editable: false } };
+    const fresh = paste([reader]);
+    assert.equal(fresh?.type === 'link' && fresh.preview, undefined);
+    assert.equal(fresh?.type === 'link' && fresh.title, 'Report');
+    assert.equal(Object.hasOwn(paste([card], { ...card, href: card.href + '#sheet-2' })!, 'preview'), false);
+  });
+
   it('restamps pasted stickers and drops copied votes', () => {
     const host = note('n', 0, 0);
     const vote: StickerElement = { type: 'sticker', id: 'v', x: 10, y: 10, w: 48, h: 48, glyph: '🙂', art: FACE_STICKER_ART, authorId: 'u1' };
@@ -239,6 +294,18 @@ describe('selection', () => {
     assert.deepEqual([...collectMoveIds(elements, new Set(['sec']))].sort(), ['a', 'b', 'sec', 'x']);
   });
 
+  it('copies the arrows running between two copied items, not ones to items left out', () => {
+    const elements: BoardElement[] = [note('a', 0, 0), note('b', 300, 0), note('c', 600, 0), arrow('ab', 'a', 'b'), arrow('bc', 'b', 'c'), arrow('aa', 'a', 'a')];
+    assert.deepEqual(elementsToCopy(elements, new Set(['a', 'b'])).map((element) => element.id), ['a', 'b', 'ab']);
+  });
+
+  it('leaves locked items and the stickers on them out of a cut or delete', () => {
+    const vote: StickerElement = { type: 'sticker', id: 'k', x: 70, y: 70, w: 48, h: 48, glyph: '👍', on: ['a', 0, 0, 20, 20] };
+    const elements: BoardElement[] = [section('sec', 0, 0, 800, 600), note('a', 50, 50, { locked: true }), vote, note('b', 300, 50)];
+    assert.deepEqual([...idsTakenAlong(elements, new Set(['sec']), undefined, true)].sort(), ['b', 'sec']);
+    assert.deepEqual([...idsTakenAlong(elements, new Set(['sec']))].sort(), ['a', 'b', 'k', 'sec']);
+  });
+
   it('drops a sticker riding on a selected host from the top level', () => {
     const vote: StickerElement = { type: 'sticker', id: 'k', x: 20, y: 20, w: 48, h: 48, glyph: '👍', on: ['a', 0, 0, 20, 20] };
     const elements: BoardElement[] = [note('a', 0, 0), vote];
@@ -252,6 +319,29 @@ describe('selection', () => {
     assert.equal(moved.x, 0);
     assert.equal(moved.tilt, 0);
     assert.equal(alignSelection(content, new Set(['a']), 'left'), undefined);
+  });
+
+  it('spreads boxes at equal gaps between the outermost two', () => {
+    const boxes = [
+      { x: 0, y: 0, w: 100, h: 50 },
+      { x: 500, y: 0, w: 100, h: 50 },
+      { x: 120, y: 0, w: 60, h: 50 },
+      { x: 150, y: 0, w: 40, h: 50 },
+    ];
+    // Free length 600 - 300 = 300 over three gaps: 100 each, laid out by center.
+    assert.deepEqual(distributeOffsets('x', boxes), [[0, 0], [0, 0], [80, 0], [210, 0]]);
+    assert.deepEqual(distributeOffsets('y', boxes.slice(0, 2)), [[0, 0], [0, 0]]);
+  });
+
+  it('distributes units vertically, only along that axis, and says nothing moved when already even', () => {
+    const content: BoardContent = { elements: [note('a', 0, 0), note('b', 40, 100), note('c', 80, 600)] };
+    const result = distributeSelection(content, new Set(['a', 'b', 'c']), 'y')!;
+    const middle = result.after.elements[1] as NoteElement;
+    assert.equal(middle.x, 40);
+    assert.equal(middle.y, 300);
+    assert.deepEqual([...result.scope], ['b']);
+    assert.equal(distributeSelection(result.after, new Set(['a', 'b', 'c']), 'y'), undefined);
+    assert.equal(distributeSelection(content, new Set(['a']), 'y'), undefined);
   });
 
   it('steps a pasted section clear of an existing one', () => {

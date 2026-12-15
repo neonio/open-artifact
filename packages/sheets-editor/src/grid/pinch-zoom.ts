@@ -49,8 +49,8 @@ export type FingerMoveInPinch = 'isOfPinch' | 'isFirstAfterPinch' | 'isOfNoPinch
 export interface PinchZoom {
   firstCameDown(finger: Finger): void;
   secondCameDown(finger: Finger, canPinch: boolean): boolean;
-  fingerMovedTo(finger: Finger, atMs: number): FingerMoveInPinch;
-  fingerLifted(pointerId: number, atMs: number): void;
+  fingerMovedTo(finger: Finger): FingerMoveInPinch;
+  fingerLifted(pointerId: number): void;
   onlyFingerDown(): Finger | null;
   forget(): void;
   isOn(): boolean;
@@ -73,94 +73,76 @@ export function pinchZoomAndScroll(pinchStart: PinchStart, firstFinger: GridPoin
   };
 }
 export function createPinchZoom(view: PinchZoomView, getWindow: () => FrameScheduler | null): PinchZoom {
-  let fingers = new Map<number, Finger>();
-  let pinch: PinchUnderWay | null = null;
-  let fingerLeft: FingerLeftAfterPinch | null = null;
-  let frame: { of: FrameScheduler; id: number } | null = null;
-  let cancelFrame = () => {
-    frame?.of.cancelAnimationFrame(frame.id);
-    frame = null;
-  };
-  let fingersOnGrid = () => [...fingers.values()].map((finger: Finger) => view.placeOnGrid(finger));
-  let startPinch = () => {
-    let [firstFinger, secondFinger] = fingersOnGrid();
-    let place = view.place();
-    pinch =
-      firstFinger === undefined || firstFinger === null || secondFinger === undefined || secondFinger === null || place === null
-        ? null
-        : {
-            ...pinchStartOf(firstFinger, secondFinger, view.zoom(), place.scroll),
-            sheetId: place.sheetId,
-          };
-  };
-  let askFrame = () => {
-    if (frame !== null) return;
-    let frameWindow = getWindow();
-    if (frameWindow === null) followPinch();
-    else
-      frame = {
-        of: frameWindow,
-        id: frameWindow.requestAnimationFrame(followPinch),
-      };
-  };
+  let fingers = new Map<number, Finger>(),
+    pinch: PinchUnderWay | null = null,
+    fingerLeft: number | null = null,
+    frame: { of: FrameScheduler; id: number } | null = null,
+    cancelFrame = () => {
+      (frame?.of.cancelAnimationFrame(frame.id), (frame = null));
+    },
+    fingersOnGrid = () => [...fingers.values()].map((finger: Finger) => view.placeOnGrid(finger)),
+    startPinch = () => {
+      let [firstFinger, secondFinger] = fingersOnGrid(),
+        place = view.place();
+      pinch =
+        firstFinger === void 0 || firstFinger === null || secondFinger === void 0 || secondFinger === null || place === null
+          ? null
+          : {
+              ...pinchStartOf(firstFinger, secondFinger, view.zoom(), place.scroll),
+              sheetId: place.sheetId,
+            };
+    },
+    askFrame = () => {
+      if (frame !== null) return;
+      let frameWindow = getWindow();
+      if (frameWindow === null) followPinch();
+      else
+        frame = {
+          of: frameWindow,
+          id: frameWindow.requestAnimationFrame(followPinch),
+        };
+    };
   function followPinch() {
-    cancelFrame();
-    if (pinch !== null && view.place()?.sheetId !== pinch.sheetId) startPinch();
+    if ((cancelFrame(), pinch !== null && view.place()?.sheetId !== pinch.sheetId)) startPinch();
     let [firstFinger, secondFinger] = fingersOnGrid();
-    if (pinch === null || firstFinger === undefined || firstFinger === null) return;
-    if (secondFinger === undefined || secondFinger === null) return;
+    if (pinch === null || firstFinger === void 0 || firstFinger === null) return;
+    if (secondFinger === void 0 || secondFinger === null) return;
     let { zoom, scroll } = pinchZoomAndScroll(pinch, firstFinger, secondFinger);
     if (!view.goTo(zoom, scroll) && getWindow() !== null) askFrame();
   }
   let forgetPinch = () => {
-    cancelFrame();
-    fingers.clear();
-    pinch = null;
-    fingerLeft = null;
+    (cancelFrame(), fingers.clear(), (pinch = null), (fingerLeft = null));
   };
   return {
     firstCameDown(finger: Finger) {
-      forgetPinch();
-      fingers.set(finger.pointerId, finger);
+      (forgetPinch(), fingers.set(finger.pointerId, finger));
     },
     secondCameDown(finger: Finger, canPinch: boolean) {
-      if (fingers.size !== 1) return false;
-      fingers.set(finger.pointerId, finger);
-      fingerLeft = null;
-      if (canPinch) startPinch();
+      if (fingers.size !== 1) return !1;
+      if ((fingers.set(finger.pointerId, finger), (fingerLeft = null), canPinch)) startPinch();
       return pinch !== null;
     },
-    fingerMovedTo(finger: Finger, atMs: number) {
+    fingerMovedTo(finger: Finger) {
       if (!fingers.has(finger.pointerId)) return 'isOfNoPinch';
       let { pointerId, clientX, clientY } = finger;
-      fingers.set(pointerId, {
-        pointerId,
-        clientX,
-        clientY,
-      });
-      if (fingerLeft?.pointerId === pointerId) {
-        if (atMs - fingerLeft.sinceMs <= PINCH_FINGER_LAG_MS) return 'isOfPinch';
-        fingerLeft = null;
-        return 'isFirstAfterPinch';
-      }
+      if (
+        (fingers.set(pointerId, {
+          pointerId,
+          clientX,
+          clientY,
+        }),
+        fingerLeft === pointerId)
+      )
+        return ((fingerLeft = null), 'isFirstAfterPinch');
       if (pinch === null) return 'isOfNoPinch';
-      askFrame();
-      return 'isOfPinch';
+      return (askFrame(), 'isOfPinch');
     },
-    fingerLifted(pointerId: number, atMs: number) {
+    fingerLifted(pointerId: number) {
       if (!fingers.has(pointerId)) return;
       if (frame !== null) followPinch();
-      cancelFrame();
-      fingers.delete(pointerId);
+      (cancelFrame(), fingers.delete(pointerId));
       let [fingerLeftId] = fingers.keys();
-      fingerLeft =
-        pinch !== null && fingerLeftId !== undefined
-          ? {
-              pointerId: fingerLeftId,
-              sinceMs: atMs,
-            }
-          : null;
-      pinch = null;
+      ((fingerLeft = pinch === null ? null : (fingerLeftId ?? null)), (pinch = null));
     },
     onlyFingerDown: () => (fingers.size === 1 ? ([...fingers.values()][0] ?? null) : null),
     forget: forgetPinch,
@@ -204,7 +186,6 @@ export function usePinchZoom({ store, grid, gridZoom }: PinchZoomProps): PinchZo
   React.useEffect(() => () => pinchZoom.forget(), [pinchZoom]);
   return pinchZoom;
 }
-export const PINCH_FINGER_LAG_MS = 150;
 export const fingersApartAndMiddle = (first: GridPoint, second: GridPoint): FingersApart => ({
   apart: Math.hypot(first.x - second.x, first.y - second.y),
   middle: {

@@ -7,6 +7,7 @@
  * import these names and shapes, so the two sides cannot drift apart.
  */
 
+import type { CommentAnnotationInput } from '@openartifactsai/protocol';
 import type {
   AgentDelivery,
   AgentRequest,
@@ -69,6 +70,11 @@ export const API = {
   commentsMove: '_api/comments/move',
   commentsRemove: '_api/comments/remove',
   commentsSend: '_api/comments/send',
+  /**
+   * `GET ?thread=&message=&file=` → the bytes of an annotated message's picture (`marked.png`) or thumbnail
+   * (`thumb.webp`), as `_api/history/file` answers a file; `not_found` when the message has none.
+   */
+  commentsAsset: '_api/comments/asset',
   history: '_api/history',
   historyFiles: '_api/history/files',
   historyFile: '_api/history/file',
@@ -77,6 +83,8 @@ export const API = {
   historyDismiss: '_api/history/dismiss',
   historyNote: '_api/history/note',
   systemCopy: '_api/design/system-copy',
+  /** `POST` {@link ArtifactInfoRequest} → {@link ArtifactInfoResponse}: the artifacts links on this one point at. */
+  artifactInfo: '_api/artifact-info',
   mcpTools: '_api/mcp/tools',
   mcpCall: '_api/mcp/call',
   /**
@@ -134,6 +142,8 @@ export interface DataSharesResponse {
 export interface DataShareRequest {
   connector: string;
   calls: SharedConnectorCall[];
+  /** A query save can update only the approval it was made under. */
+  ifSharedAt?: number;
 }
 
 export interface DataShareResponse {
@@ -156,7 +166,7 @@ export interface DataSharedRequest {
 }
 
 /** Why a shared call gave no result. */
-export type SharedCallCode = 'not_shared' | 'invalid_call' | 'not_approved' | 'value_refused' | 'tool_error' | 'too_large' | 'timeout' | 'connector_unavailable';
+export type SharedCallCode = 'not_shared' | 'invalid_call' | 'not_approved' | 'value_refused' | 'tool_error' | 'tool_missing' | 'too_large' | 'timeout' | 'connector_unavailable';
 
 export type SharedCallAnswer =
   | (ConnectorShareHolder & { ok: true; result: Record<string, unknown>; ranAt: number })
@@ -180,6 +190,16 @@ export interface DataRefreshResponse {
 /** Root-relative prefix every upload is served under. */
 export const BLOB_PREFIX = '/_blob/';
 
+/** `POST _api/artifact-info` */
+export interface ArtifactInfoRequest {
+  links: string[];
+}
+
+/** By each link as asked; links that name no artifact here are left out. */
+export interface ArtifactInfoResponse {
+  artifacts: Record<string, { title: string; type: string }>;
+}
+
 /** `GET _api/session` */
 export interface SessionResponse {
   artifact: { id: string; title: string; type: string };
@@ -190,6 +210,8 @@ export interface SessionResponse {
   /** Stores the type keeps beside its files; absent ones are not offered (`db` / `comments` resolve `null`). */
   stores?: {
     systemCopy?: boolean;
+    /** `_api/artifact-info` answers (the owner's, where a daemon knows the other artifacts). */
+    artifactInfo?: boolean;
     db?: boolean;
     comments?: boolean;
     history?: boolean;
@@ -298,6 +320,15 @@ export interface CommentReplyRequest {
   to?: string[];
   /** The reply assigns the thread to this person (`null`: unassigns it). */
   assignee?: string | null;
+  /** Marks drawn with the reply, and their picture (as {@link CommentCreate}'s `annotation`). */
+  annotation?: CommentAnnotationInput;
+}
+
+/** `GET _api/comments/asset` query: the thread, the message and the file (`marked.png` or `thumb.webp`). */
+export interface CommentAssetQuery {
+  thread: string;
+  message: string;
+  file: string;
 }
 
 /** `POST _api/comments/edit` request body. */

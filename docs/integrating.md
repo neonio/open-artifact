@@ -47,7 +47,7 @@ and how to check it.
 | 4. The library | Cards or a list from artifact events | Cards under messages, or your own artifact list | As above |
 
 The shipped integrations sit at these levels: Claude Code, Codex, Cursor, Copilot, Antigravity, Grok Build, ZCode,
-Devin, WorkBuddy, Kimi Work and MiniMax Code are level 1 with hooks; DeepSeek Harness (`plugins/dsh`), Pi (`plugins/pi`) and OMP (`plugins/omp`) are full adapters on the kit;
+Devin, WorkBuddy, Kimi Work and MiniMax Code are level 1 with hooks; DeepSeek Harness (`plugins/dsh`), Pi (`plugins/pi`), OMP (`plugins/omp`) and OpenCode (`plugins/opencode`) are full adapters on the kit;
 Hermes Agent (`plugins/hermes`) is a full adapter in Python over `open-artifacts harness --stdio`; Doubao Work
 (`plugins/doubao`) is level 0, a skill whose launcher runs the command line.
 [`plugins/README.md`](../plugins/README.md) lists them.
@@ -292,6 +292,10 @@ In a second terminal, `open-artifacts doctor --harness example-node` shows the a
 
 ## Level 3: show pages in your UI
 
+A dashboard can address a chart with a fragment such as `#traffic`. Opening a card address inside an outer iframe
+requests a read-only view. To keep the full editor, open the base address first and then use `goto(hash)`.
+See [embedding a view](integrating/embedding.md) for details.
+
 Pass an `open` callback and say how you embed. The daemon then calls `host.open` instead of handing the agent a link,
 and your app shows the Shell page.
 
@@ -331,9 +335,14 @@ Three rules decide whether this works safely:
 The page tells you where the person is (`onPlace`), what they selected (`context()`, feature `view.context`), and asks
 you to start or open sessions (`onNewSession`, `onOpenSession`). It also says its save state (`onSaved`), so your app
 can ask before closing a view that would lose work; `switcher: true` hides the Shell's own artifact switcher when your
-app has tabs. To show an artifact the person picked in your app, with no agent asking, call `oa.view(url)` (feature
-`view.open`). [Embedding](integrating/embedding.md) has the whole
+app has tabs. `home: true` puts a home button at the start of the Shell's bar, back to your library (it calls
+`onClose`), in place of its close button; with `onOpenBrowser`, the title menu's "Open in browser" hands you the address
+to open in the computer's browser, for a view that opens no tabs. To show an artifact the person picked in your app,
+with no agent asking, call `oa.view(url)` (feature `view.open`). [Embedding](integrating/embedding.md) has the whole
 list and a webview checklist; [embed reference](spec/embed.md) has every message.
+
+Save `onPlace` fragments by artifact. Passing the whole fragment to `goto` preserves the cut and
+watch mode of an embedded Motion film. Clear that artifact's saved place when the fragment is empty.
 
 - **What the person sees:** the page opens beside the chat; **Ask** goes to your session; thumbnails appear in the
   library.
@@ -457,8 +466,8 @@ session variable, its hook format, and more. Profiles come from three places:
 | `shipped` | `packages/daemon/harnesses/<name>.json` in the runtime | Open Artifacts' release | the defaults |
 
 Your adapter may report almost everything about itself. It may never set `nudge`, `start`, `mcp`, `skillsDir`,
-`sessionWorkspace`, `source` or `name`: `nudge`, `start` and `sessionWorkspace` make the daemon run a program or read
-files, so only a file on disk that ships with Open Artifacts or that the person added may say them. A reported profile
+`sessionWorkspace`, `sessionInfo`, `source` or `name`: `nudge`, `start`, `sessionWorkspace` and `sessionInfo` make the
+daemon run a program or read files, so only a file on disk that ships with Open Artifacts or that the person added may say them. A reported profile
 never overwrites the person's own file. [Profile reference](spec/profile.md) lists every field.
 
 An app with no adapter can still be offered as "New session" for an artifact no session owns: its profile's `start`
@@ -513,5 +522,5 @@ and the Shell still take the older names, and send them to a peer that speaks on
 | Every host ↔ Shell message | [spec/embed.md](spec/embed.md) |
 | Every profile field | [spec/profile.md](spec/profile.md) |
 | Runnable examples | [examples/README.md](../examples/README.md) |
-| A full adapter of a terminal agent, on the kit (Pi, OMP) | [plugins/pi](../plugins/pi/README.md), [plugins/omp](../plugins/omp/README.md) |
+| A full adapter of a terminal agent, on the kit (Pi, OMP, OpenCode) | [plugins/pi](../plugins/pi/README.md), [plugins/omp](../plugins/omp/README.md), [plugins/opencode](../plugins/opencode/README.md) |
 | A full adapter in Python, over `harness --stdio` (Hermes Agent) | [plugins/hermes](../plugins/hermes/README.md) |

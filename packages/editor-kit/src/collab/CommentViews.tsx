@@ -12,22 +12,35 @@
 
 
 
+import { uiFormat, uiText } from './language.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type UIEvent, type WheelEvent } from 'react';
-import { isComposingKey } from '@openartifactsai/ui';
-import type { CommentMessage, CommentThread } from '@openartifactsai/runtime';
-import { Avatar, Button, cn, Icon, Menu, MenuItems, MenuPopup, Tooltip, type MenuItemSpec } from './cds/cds.tsx';
+import { isComposingKey, useControlLabels } from '@openartifactsai/ui';
+import type { AgentSessionInfo, CommentMessage, CommentThread } from '@openartifactsai/runtime';
+import { type AuthorColor, useAuthorColor } from './author-colors.tsx';
+import { Avatar, Button, cn, Icon, initials, Menu, MenuItems, MenuPopup, RobotGlyph, Tooltip, type MenuItemSpec } from './cds/cds.tsx';
 import { Actions, Comment, CommentCard, DeleteConfirm, EditField, MoreMenu, Replies, ReplyField, ResolveAction, useLayerMenu, type WorkingState } from './cds/comment-card.tsx';
 import { CommentComposer as CdsComposer } from './cds/comment-composer.tsx';
 import { type MentionsSpec } from './mentions/mention-list.tsx';
 import { EdgePiles, edgePiles, stackPins } from './cds/edge-piles.tsx';
 import { CommentsLayer, InLayer } from './cds/layer.tsx';
 import { commentMarkdown } from './cds/markdown.tsx';
-import { commentTime } from './cds/time.ts';
+import { commentTime } from './time.ts';
 import { openMessageCount, queuedNote, WAIT_FOR_STATUS_CHANGE, type CommentsController } from './comments.ts';
 import { ALL_COMMENTS_RIGHT } from './CommentList.tsx';
-import { draftedText } from '../agent.ts';
+import { agentSessionLine, draftedText } from '../agent.ts';
 import { AGENT_KEY, leadsWithAgent, mentionName, sentMentionNames } from './mentions.ts';
-import { screenBox, toScreenPoint, toWorldPoint, type AnchorState, type Box, type Camera, type PinPlace, type Point } from './pins.ts';
+import { pinsUnderBars, screenBox, toScreenPoint, toWorldPoint, type AnchorState, type Box, type Camera, type PinPlace, type Point } from './pins.ts';
+import { authorColors, pinBadgeColors, pinBadgeText, pinBadgeWidth, pinBox, pinColors, pinTooltip, pinWidth, PIN_BADGE_HEIGHT, PIN_BADGE_LEFT, PIN_STACK_GAP, threadNumber, type PinBox } from './pin-face.ts';
+import { AnnotateLayer } from '../annotate/AnnotateLayer.tsx';
+import type { AnnotatePress } from '../annotate/controller.ts';
+import { cardBesideMarks, leastCovering, type CardBands, type CardBox } from './card-place.ts';
+import { AnnotationAttachment } from '../annotate/AnnotationPicture.tsx';
+import { MarksCanvas } from '../annotate/MarksCanvas.tsx';
+import { drawMarks } from '../annotate/draw.ts';
+import { marksBounds, markToScreen } from '../annotate/model.ts';
+import type { AnnotationBox } from '../annotate/types.ts';
+import { annotateWord } from '../annotate/words.ts';
+import { PenLine } from 'lucide-react';
 
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 5;
@@ -49,21 +62,15 @@ export interface AgentBadge {
   name: string;
   /** false: an idle agent is not woken (Cursor); what is sent waits until the person next talks to it. */
   wakesIdle?: boolean;
+  /** The owner session as its app shows it, said under "Working…" (`AgentStatus.session`). */
+  session?: AgentSessionInfo;
 }
 
 
 /** Stops surface gestures from starting inside comment UI. */
 const stop = (event: { stopPropagation(): void }): void => event.stopPropagation();
 
-/** A short "5m ago" style time. */
-export function timeAgo(iso: string, now = Date.now()): string {
-  const seconds = Math.max(0, (now - Date.parse(iso)) / 1000);
-  if (!Number.isFinite(seconds)) return '';
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString();
-}
+export { timeAgo } from './language.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Capture                                                                     */
@@ -87,15 +94,43 @@ export interface CommentCaptureProps<A> {
   onHover?(anchor: A | null): void;
   /** Changes when what lies under the pointer may have changed without it moving (e.g. an artboard finished loading). */
   revision?: unknown;
+  /** Drags that draw marks instead of areas; without it every drag draws an area. */
+  ink?: CommentInk;
 }
 
-/** In comment mode: clicks place threads, drags draw areas. */
-export function CommentCapture<A>({ comments, enabled, panning = false, camera, anchorAt, areaAnchor, highlight, onHover, revision }: CommentCaptureProps<A>): ReactNode {
+/** Freehand marks drawn in comment mode. */
+export interface CommentInk {
+  /** Whether a press draws a mark (the rest draw areas). */
+  draws(event: { pointerType: string; altKey: boolean }): boolean;
+  /** A mark drawn, in this layer's pixels. */
+  stroke(points: Point[]): void;
+  /** The pen went down: what waits on the drawing waits on this mark too. */
+  pressed?(): void;
+  /** The press came to nothing (a click, Esc, or the pen lost). */
+  nothing?(): void;
+}
+
+/** Marks keep a point at least this far (layer pixels) from the last, and this many points at most. */
+const INK_SPACING = 2;
+const INK_MOST_POINTS = 1500;
+
+/** In comment mode: clicks place threads, drags draw areas (or marks, with `ink`). */
+export function CommentCapture<A>({ comments, enabled, panning = false, camera, anchorAt, areaAnchor, highlight, onHover, revision, ink }: CommentCaptureProps<A>): ReactNode {
   const on = comments.store((s) => s.on);
+  // The annotation tools, when the comments have them (the same for the controller's life, so the hook stays put).
+  const annotate = comments.annotate;
+  const tool = annotate ? annotate.store((s) => s.tool) : 'pick';
+  /** The press the annotation tools took, and the pointer that holds it (others are ignored until it ends). */
+  const annotating = useRef<{ pointerId: number; mouse: boolean } | null>(null);
+  /** The cursor the tools want over the resting pointer. */
+  const [toolCursor, setToolCursor] = useState<string | null>(null);
   const open = comments.store((s) => s.draft !== null || Boolean(s.active));
   const element = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number } | null>(null);
   const [area, setArea] = useState<Box | null>(null);
+  /** The mark being drawn (layer pixels), while the press draws one. */
+  const marking = useRef<Point[] | null>(null);
+  const [mark, setMark] = useState<Point[] | null>(null);
   // The box under the pointer, in this layer's pixels (one pick per frame).
   const [hover, setHover] = useState<Box | null>(null);
   const hoverFrame = useRef(0);
@@ -115,11 +150,14 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
       event.preventDefault();
       event.stopPropagation();
       press.current = null;
+      marking.current = null;
       setArea(null);
+      setMark(null);
+      ink?.nothing?.();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [area !== null]);
+  }, [area !== null || mark !== null]);
   // Leaving comment mode forgets the pointer.
   useEffect(() => {
     if (live) return;
@@ -132,11 +170,48 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
     const bounds = element.current!.getBoundingClientRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
+  /** A pointer event as the tools read it: where (layer px), the keys, which pointer. */
+  const pressOf = (event: ReactPointerEvent<HTMLDivElement>): AnnotatePress => ({
+    ...local(event),
+    shift: event.shiftKey,
+    pointerId: event.pointerId,
+    pointerType: event.pointerType,
+    primary: event.isPrimary,
+  });
+  /** The tools' cursor where the pointer is now (a move grabs, a handle resizes). */
+  const pointAt = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const cursor = annotate ? annotate.cursorAt(pressOf(event)) : null;
+    if (cursor !== toolCursor) setToolCursor(cursor);
+  };
   const onDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // A second pointer while the tools hold a press (a second finger) is nobody's.
+    if (annotating.current && event.pointerId !== annotating.current.pointerId) {
+      event.stopPropagation();
+      event.preventDefault();
+      return;
+    }
     if (event.button !== 0 || panning) return;
+    if (annotate?.pointerDown(pressOf(event))) {
+      event.stopPropagation();
+      event.preventDefault();
+      annotating.current = { pointerId: event.pointerId, mouse: event.pointerType === 'mouse' };
+      clearHover();
+      pointAt(event);
+      // The press's default is prevented, so nothing took focus: the layer takes it, so the tools' keys (undo, Delete,
+      // the arrows, the tool letters) reach this page and not the one framing it. A label being typed keeps it.
+      if (!annotate.store.getState().text) element.current!.focus({ preventScroll: true });
+      try {
+        element.current!.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic events carry no capturable pointer.
+      }
+      return;
+    }
     event.stopPropagation();
     event.preventDefault();
     press.current = local(event);
+    marking.current = ink?.draws(event) ? [press.current] : null;
+    if (marking.current) ink?.pressed?.();
     try {
       element.current!.setPointerCapture(event.pointerId);
     } catch {
@@ -166,15 +241,50 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
   pickAgain.current = () => {
     if (resting.current && !press.current) trackHover(resting.current);
   };
+  /** The tools' press ends: at a release (`up`), or the pointer was cancelled and keeps what it drew. */
+  const endTools = (event: ReactPointerEvent<HTMLDivElement>, up: boolean): void => {
+    annotating.current = null;
+    if (up) annotate?.pointerUp(pressOf(event));
+    else annotate?.cancel(pressOf(event));
+    pointAt(event);
+  };
   const cancelDrag = (): void => {
+    if (marking.current) ink?.nothing?.();
     press.current = null;
+    marking.current = null;
     setArea(null);
+    setMark(null);
+  };
+  /** Adds the pointer's points (all of them since the last event) to the mark. */
+  const sampleMark = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const points = marking.current;
+    if (!points) return;
+    for (const each of [...(event.nativeEvent.getCoalescedEvents?.() ?? []), event.nativeEvent]) {
+      const point = local(each);
+      const last = points[points.length - 1]!;
+      if (points.length < INK_MOST_POINTS && Math.hypot(point.x - last.x, point.y - last.y) >= INK_SPACING) points.push(point);
+    }
   };
   const onMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (annotating.current) {
+      if (event.pointerId !== annotating.current.pointerId) return;
+      // The button came up out of sight (another window took the release): the press ends as a release would.
+      if (annotating.current.mouse && (event.buttons & 1) === 0) {
+        endTools(event, true);
+        return;
+      }
+      for (const each of event.nativeEvent.getCoalescedEvents?.() ?? []) annotate?.pointerMove({ ...pressOf(event), ...local(each) });
+      annotate?.pointerMove(pressOf(event));
+      return;
+    }
     const start = press.current;
     if (!start) {
-      if (panning || event.buttons) clearHover();
-      else trackHover(local(event));
+      const point = local(event);
+      const cursor = annotate ? annotate.cursorAt({ ...pressOf(event), ...point }) : null;
+      if (cursor !== toolCursor) setToolCursor(cursor);
+      // Over a mark, or with a drawing tool, nothing is outlined.
+      if (panning || event.buttons || cursor !== null || tool !== 'pick') clearHover();
+      else trackHover(point);
       return;
     }
     // The button came up out of sight (another window took the release): the drag is over.
@@ -185,10 +295,21 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
     const point = local(event);
     // Hidden while pressed; what lies under the pointer stays as it was (the release picks it).
     if (hover) setHover(null);
-    if (!area && Math.hypot(point.x - start.x, point.y - start.y) < DRAG_THRESHOLD) return;
+    sampleMark(event);
+    if (!area && !mark && Math.hypot(point.x - start.x, point.y - start.y) < DRAG_THRESHOLD) return;
+    if (marking.current) {
+      setMark([...marking.current]);
+      return;
+    }
     setArea({ x: Math.min(start.x, point.x), y: Math.min(start.y, point.y), w: Math.abs(point.x - start.x), h: Math.abs(point.y - start.y) });
   };
   const onUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (annotating.current) {
+      if (event.pointerId !== annotating.current.pointerId) return;
+      event.stopPropagation();
+      endTools(event, true);
+      return;
+    }
     const start = press.current;
     press.current = null;
     if (!start) return;
@@ -199,7 +320,16 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
     // Decided from the press and the release, not the drawn area: the last move may not have rendered yet.
     const w = Math.abs(point.x - start.x);
     const h = Math.abs(point.y - start.y);
-    if (area || Math.hypot(w, h) >= DRAG_THRESHOLD) {
+    const points = marking.current;
+    marking.current = null;
+    if (points && (mark || Math.hypot(w, h) >= DRAG_THRESHOLD)) {
+      sampleMark(event);
+      setMark(null);
+      ink?.stroke(points);
+      return;
+    }
+    if (points) ink?.nothing?.();
+    if (!points && (area || Math.hypot(w, h) >= DRAG_THRESHOLD)) {
       setArea(null);
       // Too small to be an area: dropped.
       if (w < AREA_MIN || h < AREA_MIN) return;
@@ -210,31 +340,74 @@ export function CommentCapture<A>({ comments, enabled, panning = false, camera, 
     state.setDraft(anchorAt(toWorldPoint(cam, point)));
   };
 
+  /** The pointer was cancelled (the browser took the touch) or lost its capture. */
+  const onLost = (event: ReactPointerEvent<HTMLDivElement>, lost: boolean): void => {
+    const held = annotating.current;
+    if (held) {
+      if (event.pointerId !== held.pointerId) return;
+      // A mouse that lost its capture was let go out of sight; any other pointer was cancelled.
+      endTools(event, lost && held.mouse);
+      return;
+    }
+    if (!lost) cancelDrag();
+  };
+
   return (
     <div
       ref={element}
       data-comment-capture=""
-      aria-label="Comment mode: click to comment, drag to comment on an area"
-      className="absolute inset-0 z-[2]"
-      style={{ cursor: panning ? 'grab' : COMMENT_CURSOR }}
+      // With the annotation tools it is a surface of its own: a Tab stop whose keys (Enter, the arrows) draw and move marks.
+      role={annotate ? 'application' : undefined}
+      aria-label={uiText('Comment mode: click to comment, drag to comment on an area')}
+      aria-roledescription={annotate ? annotateWord('layer') : undefined}
+      tabIndex={annotate ? 0 : -1}
+      className="absolute inset-0 z-[2] outline-none focus-visible:shadow-[inset_0_0_0_2px_#2370cd]"
+      // Fingers draw here: the browser neither pans nor zooms under them.
+      style={{ cursor: panning ? 'grab' : (toolCursor ?? COMMENT_CURSOR), touchAction: annotate ? 'none' : undefined }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
-      onPointerCancel={cancelDrag}
+      onPointerCancel={(event) => onLost(event, false)}
+      onLostPointerCapture={(event) => onLost(event, true)}
+      // A press the tools took moves no focus (a label's field, or the layer, has it).
+      onMouseDown={(event) => {
+        if (annotating.current) event.preventDefault();
+      }}
       onPointerLeave={clearHover}
       // The camera moves under a still pointer: the next move picks again.
       onWheel={clearHover}
-      onDoubleClick={stop}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        annotate?.doubleClick({ ...local(event) });
+      }}
       onContextMenu={(event) => event.preventDefault()}
     >
+      {annotate ? <AnnotateLayer annotate={annotate} /> : null}
       {hover && !area && !open && !panning ? (
         <div data-comment-hover="" className="pointer-events-none absolute rounded" style={{ left: hover.x, top: hover.y, width: hover.w, height: hover.h, border: `1.5px solid ${COMMENT_TARGET}` }} />
       ) : null}
       {area && press.current ? <AreaOutline area={area} start={press.current} /> : null}
+      {mark ? <InkLine points={mark} /> : null}
     </div>
   );
 }
 
+
+/** A mark as it is drawn: a line through its points (layer pixels). */
+export function InkLine({ points, className }: { points: readonly Point[]; className?: string }): ReactNode {
+  const d = points.map((point, i) => `${i === 0 ? 'M' : 'L'}${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join('');
+  return <InkPaths d={d} className={className} />;
+}
+
+/** Ink as it shows on the picture: a dark edge under a light core; `open` draws it thicker, `resolved` dashed. */
+export function InkPaths({ d, className, open = false, resolved = false }: { d: string; className?: string; open?: boolean; resolved?: boolean }): ReactNode {
+  return (
+    <svg data-comment-ink="" aria-hidden="true" fill="none" strokeLinecap="round" strokeLinejoin="round" className={cn('pointer-events-none absolute inset-0 size-full overflow-visible', className)}>
+      <path d={d} className="stroke-neutral-950" strokeWidth={open ? 7 : 5} />
+      <path d={d} className={resolved ? 'stroke-neutral-400' : 'stroke-amber-200'} strokeWidth={open ? 5 : 3} strokeDasharray={resolved ? '6 6' : undefined} strokeLinecap={resolved ? 'butt' : 'round'} />
+    </svg>
+  );
+}
 
 function AreaOutline({ area, start }: { area: Box; start: Point }): ReactNode {
   return (
@@ -251,7 +424,6 @@ function AreaOutline({ area, start }: { area: Box; start: Point }): ReactNode {
 
 
 const PIN = 36;
-const PIN_GAP = 4;
 const EDGE = 8;
 /** A thread's card and the composer: 330px wide, 6px from the pin. */
 const CARD_WIDTH = 330;
@@ -261,22 +433,7 @@ const CARD_MIN_ROOM = 48;
 
 type Size = { width: number; height: number };
 
-/** Where a pin goes for a point (surface px): below it, or above it when the room is there. */
-export interface PinBox {
-  left: number;
-  top: number;
-  /** Above the point. */
-  flip: boolean;
-}
-
-
-export function pinBox(point: Point, viewport: Size): PinBox {
-  const below = viewport.height - (point.y + PIN_GAP);
-  const above = point.y - PIN_GAP;
-  const flip = below < 320 && above > below && (above >= 240 || (below < 240 && above >= 48));
-  const left = Math.min(Math.max(point.x, 0), Math.max(0, viewport.width - (PIN + EDGE)));
-  return { left, top: flip ? point.y - (PIN + PIN_GAP) : point.y + PIN_GAP, flip };
-}
+export { pinBox, type PinBox } from './pin-face.ts';
 
 const cardCap = (height: number): number => Math.max(320, Math.round(height * 0.6));
 
@@ -285,7 +442,7 @@ function cardMaxHeight(pin: PinBox, viewport: Size): number {
   const top = EDGE;
   const bottom = viewport.height - EDGE;
   const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
-  const room = pin.flip
+  const room = pin.up
     ? clamp(pin.top + PIN + 2, Math.min(bottom, top + CARD_MIN_ROOM), bottom) - top
     : bottom - clamp(pin.top - 2, top, Math.max(top, bottom - CARD_MIN_ROOM));
   return Math.min(cardCap(viewport.height), Math.max(0, room));
@@ -303,10 +460,27 @@ export interface CommentPopoverProps {
   onEscape(): void;
   /** A function gets the height the card may take, and the popover keeps to it. */
   children: ReactNode | ((maxHeight: number) => ReactNode);
+  /** The box of the comment's marks as drawn (layer px): the card goes beside them, not over them. */
+  marks?: CardBox | null;
+  /** Bars across the surface's top and bottom (px): a card beside marks stays between them. */
+  bands?: CardBands;
+  /** Other bars on the surface (px), such as a zoom bar: a card beside marks keeps its header clear of them. */
+  avoid?: readonly Box[];
+}
+
+/** The annotation toolbar's box in the layer's pixels, when it shows over the layer. */
+function toolbarBoxes(card: HTMLElement): CardBox[] {
+  const layer = card.offsetParent;
+  if (!layer) return [];
+  const origin = layer.getBoundingClientRect();
+  return [...card.ownerDocument.querySelectorAll('[data-annotate-toolbar]')].map((bar) => {
+    const r = bar.getBoundingClientRect();
+    return { left: r.left - origin.left, top: r.top - origin.top, width: r.width, height: r.height };
+  });
 }
 
 
-export function CommentPopover({ pin, corner, viewport, width: wanted = CARD_WIDTH, onEscape, children }: CommentPopoverProps): ReactNode {
+export function CommentPopover({ pin, corner, viewport, width: wanted = CARD_WIDTH, onEscape, children, marks, bands, avoid: bars }: CommentPopoverProps): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
@@ -327,14 +501,25 @@ export function CommentPopover({ pin, corner, viewport, width: wanted = CARD_WID
     top = Math.max(EDGE, Math.min(at.y, viewport.height - EDGE - height));
     if (typeof children === 'function') maxHeight = Math.min(cardCap(viewport.height), Math.max(CARD_MIN_ROOM, viewport.height - EDGE - Math.max(EDGE, at.y)));
   } else {
-    left = pin.left + PIN + CARD_GAP;
+    left = pin.left + (pin.width ?? PIN) + CARD_GAP;
     if (left + width > viewport.width - EDGE) {
       const before = pin.left - CARD_GAP - width;
       left = before >= EDGE ? before : Math.max(EDGE, viewport.width - EDGE - width);
     }
-    top = pin.flip ? pin.top + PIN + 2 - height : pin.top - 2;
+    top = pin.up ? pin.top + PIN + 2 - height : pin.top - 2;
     top = Math.max(EDGE, Math.min(top, viewport.height - EDGE - height));
     if (typeof children === 'function') maxHeight = cardMaxHeight(pin, viewport);
+    if (marks && height > 0) {
+      // Beside the marks when the card fits there whole; else where it would go, covering the least of them. Either
+      // way it stays off the editor's bars and the annotation toolbar, and its header always shows.
+      const card = { width, height };
+      const avoid = [...(ref.current ? toolbarBoxes(ref.current) : []), ...(bars ?? []).map((b) => ({ left: b.x, top: b.y, width: b.w, height: b.h }))];
+      const place = { viewport, avoid, bands, edge: EDGE };
+      const beside = cardBesideMarks({ card, marks, pin: { left: pin.left, top: top }, gap: CARD_GAP * 2, ...place });
+      const before = pin.left - CARD_GAP - width;
+      const allowed = [{ left, top }, ...(before >= EDGE ? [{ left: before, top }] : [])];
+      ({ left, top } = beside ?? leastCovering(allowed, card, marks, place));
+    }
   }
   // Unmeasured, it is see-through rather than hidden: a hidden textarea can't take focus.
   const style: CSSProperties & { '--comment-card-room'?: string } = {
@@ -363,12 +548,40 @@ export function CommentPopover({ pin, corner, viewport, width: wanted = CARD_WID
 }
 
 const PIN_CLASS =
-  'cds-reset absolute flex items-center justify-center rounded-full rounded-tl-none border-0 p-0 cursor-[var(--cds-cursor-interactive)] outline-none focus-visible:outline-hidden focus-visible:shadow-focus';
+  'cds-reset absolute flex items-center justify-center rounded-full rounded-bl-none border-0 p-0 cursor-[var(--cds-cursor-interactive)] outline-none focus-visible:outline-hidden focus-visible:shadow-focus';
 
+
+/**
+ * What a numbered pin shows: the pin itself is the author's avatar (their colour here, else their name's; the agent's
+ * brand colour and glyph), with a badge for its thread's number and a dot when there is news.
+ */
+export interface PinFace {
+  n: number;
+  /** The author's colour and the initial's on it; `null` (no author name): the plain avatar's grey. */
+  colors: { fill: string; ink: string } | null;
+  /** One character of the author's name. */
+  initial: string;
+  agent: boolean;
+  resolved: boolean;
+  /** Something new since the viewer last opened it. */
+  fresh: boolean;
+}
+
+/** The number badge (`pinBadgeColors`): a white rim and a soft shadow in both themes. */
+const BADGE_SHADOW = '0 0 0 1.5px #ffffff, 0 1px 3px rgb(0 0 0 / 0.3), 0 2px 6px -1px rgb(0 0 0 / 0.2)';
+/** A numbered pin: a white rim round its whole shape and a soft shadow, in both themes. */
+const FACE_RIM_WIDTH = 2;
+const FACE_RIM = `${FACE_RIM_WIDTH}px solid #ffffff`;
+const FACE_SHADOW = 'shadow-[0_0_0_0.5px_rgb(0_0_0/0.14),0_2px_6px_-1px_rgb(0_0_0/0.28)]';
+/** The plain avatar's grey, made opaque on the surface. */
+const FACE_NEUTRAL = 'linear-gradient(var(--cds-fill-control), var(--cds-fill-control)), var(--cds-surface-1)';
+/** An open thread's pin: a gap of the surface, then the accent, round it (the focus ring still wins). */
+const PIN_OPEN_RING = 'aria-expanded:shadow-[0_0_0_2px_var(--cds-surface-1),0_0_0_4px_var(--cds-fill-accent)] aria-expanded:focus-visible:shadow-focus';
 
 function PinButton({
   pin,
   avatar,
+  face,
   draft = false,
   parked = false,
   label,
@@ -379,7 +592,10 @@ function PinButton({
   ...handlers
 }: {
   pin: PinBox;
-  avatar: ReactNode;
+  /** An avatar pin (a thread without a number). */
+  avatar?: ReactNode;
+  /** A numbered pin. */
+  face?: PinFace;
   draft?: boolean;
   /** A comment set aside: drawn like the one being written, and pressed to take it up again. */
   parked?: boolean;
@@ -394,9 +610,12 @@ function PinButton({
   onPointerUp?(event: ReactPointerEvent<HTMLButtonElement>): void;
   onPointerCancel?(event: ReactPointerEvent<HTMLButtonElement>): void;
   onLostPointerCapture?(event: ReactPointerEvent<HTMLButtonElement>): void;
+  onPointerEnter?(event: ReactPointerEvent<HTMLButtonElement>): void;
+  onPointerLeave?(event: ReactPointerEvent<HTMLButtonElement>): void;
   pinId?: string;
 }): ReactNode {
   const { pinId, ...events } = handlers;
+  const pencil = draft || parked;
   const style: CSSProperties = {
     ...(screenTransform
       ? { left: 0, top: 0, transform: `translate3d(${pin.left}px, ${pin.top}px, 0)` }
@@ -405,24 +624,64 @@ function PinButton({
     height: PIN,
     pointerEvents: draft ? 'none' : 'auto',
     touchAction: 'none',
-    ...(pin.flip ? { borderRadius: '9999px 9999px 9999px 0' } : {}),
+    ...(pin.flip ? { borderRadius: '0 9999px 9999px 9999px' } : {}),
+    // A numbered pin is filled with its author's colour (grey once resolved) inside a white rim.
+    ...(face && !pencil
+      ? {
+          border: FACE_RIM,
+          background: face.colors && !face.resolved ? face.colors.fill : FACE_NEUTRAL,
+          color: face.resolved ? 'var(--cds-text-secondary)' : (face.colors?.ink ?? 'var(--cds-text-primary)'),
+        }
+      : {}),
     ...(faded ? { opacity: 0.7 } : {}),
+    // The pencil pin keeps a 2px ring of the surface apart from what is under it.
+    ...(pencil ? { boxShadow: '0 0 0 2px var(--cds-surface-1)' } : {}),
   };
   return (
     <button
       type="button"
       data-comment-pin={pinId}
       data-comment-parked={parked ? '' : undefined}
+      data-comment-number={face ? face.n : undefined}
+      data-comment-fresh={face?.fresh ? '' : undefined}
       aria-label={label}
       title={title}
       aria-expanded={expanded}
       tabIndex={draft ? -1 : undefined}
-      className={cn(PIN_CLASS, draft || parked ? 'bg-fill-accent' : 'bg-surface-2 shadow-panel-sm')}
+      className={cn(PIN_CLASS, pencil ? 'bg-fill-accent text-on-primary' : cn(face ? FACE_SHADOW : 'bg-surface-2 shadow-panel-sm', PIN_OPEN_RING))}
       style={style}
       {...events}
     >
-      {/* A surface-colored backing makes the translucent avatar opaque, so it reads the same on the accent (draft) pin as on a plain one. */}
-      <span className="flex rounded-full bg-surface-1">{avatar}</span>
+      {pencil ? (
+        <PenLine size={16} strokeWidth={2} aria-hidden="true" />
+      ) : face ? (
+        <>
+          {face.agent ? (
+            <span aria-hidden="true" className="flex size-7 items-center justify-center">
+              <RobotGlyph />
+            </span>
+          ) : (
+            <span aria-hidden="true" className="font-sans font-medium leading-none" style={{ fontSize: 15 }}>
+              {face.initial}
+            </span>
+          )}
+          {/* The thread's number at the bottom-right corner (placed from inside the rim): its left edge stays put, a longer number grows right. */}
+          <span
+            aria-hidden="true"
+            data-comment-pin-badge=""
+            className="absolute flex items-center justify-center rounded-full font-sans font-semibold tabular-nums leading-none text-white"
+            style={{ left: PIN_BADGE_LEFT - FACE_RIM_WIDTH, top: PIN + 5 - PIN_BADGE_HEIGHT - FACE_RIM_WIDTH, width: pinBadgeWidth(face.n), height: PIN_BADGE_HEIGHT, fontSize: 11.5, background: pinBadgeColors(face.resolved).fill, color: pinBadgeColors(face.resolved).ink, boxShadow: BADGE_SHADOW }}
+          >
+            {pinBadgeText(face.n)}
+          </span>
+          {face.fresh ? (
+            <span aria-hidden="true" data-comment-pin-dot="" className="absolute rounded-full bg-fill-accent" style={{ width: 9, height: 9, top: -2, right: -2, boxShadow: '0 0 0 1.5px #ffffff' }} />
+          ) : null}
+        </>
+      ) : (
+        /* A surface-colored backing makes the translucent avatar opaque. */
+        <span className="flex rounded-full bg-surface-1">{avatar}</span>
+      )}
     </button>
   );
 }
@@ -430,7 +689,7 @@ function PinButton({
 /** A message's author as the cards name them. */
 function authorName(message: CommentMessage, agent: AgentBadge): string {
   if (message.author.kind === 'agent') return message.author.name || agent.name;
-  return message.author.name || 'Someone';
+  return message.author.name || uiText('Someone');
 }
 
 /**
@@ -439,6 +698,7 @@ function authorName(message: CommentMessage, agent: AgentBadge): string {
  */
 export function useMentionsSpec<A>(comments: CommentsController<A>, agent: AgentBadge, sendable: boolean, picked?: readonly string[]): MentionsSpec {
   const self = comments.store((s) => s.self);
+  const present = useAuthorColor();
   // The list draws from these: a change redraws it.
   comments.store((s) => s.known);
   comments.store((s) => s.threads);
@@ -449,7 +709,7 @@ export function useMentionsSpec<A>(comments: CommentsController<A>, agent: Agent
     self: self ?? { name: comments.viewerName() },
     onFirstUse: () => comments.followPeople(),
     avatar: (option) =>
-      option.kind === 'agent' ? <Avatar name={option.label} variant="agent" className="size-[14px]" /> : <Avatar name={option.label} className="size-[14px] text-[7px]" />,
+      option.kind === 'agent' ? <Avatar name={option.label} variant="agent" className="size-[14px]" /> : <Avatar name={option.label} colors={authorColors(option.label, false, present)} className="size-[14px] text-[7px]" />,
     ...(picked ? { picked: picked.filter((key) => key !== AGENT_KEY).map((key) => ({ key, name: mentionName(key) })) } : {}),
   };
 }
@@ -468,10 +728,10 @@ function messageText(message: CommentMessage, agent: AgentBadge, flat = false): 
   );
 }
 
-function threadAvatar(thread: CommentThread, agent: AgentBadge): ReactNode {
+function threadAvatar(thread: CommentThread, agent: AgentBadge, present?: AuthorColor): ReactNode {
   const first = thread.messages[0];
   if (!first) return <Avatar name="?" size="sm" />;
-  return <Avatar name={authorName(first, agent)} variant={first.author.kind === 'agent' ? 'agent' : 'default'} size="sm" />;
+  return <Avatar name={authorName(first, agent)} variant={first.author.kind === 'agent' ? 'agent' : 'default'} size="sm" colors={authorColors(first.author.name, first.author.kind === 'agent', present)} />;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -479,6 +739,8 @@ function threadAvatar(thread: CommentThread, agent: AgentBadge): ReactNode {
 /* -------------------------------------------------------------------------- */
 
 export interface CommentPinsProps<A> {
+  /** Outside comment mode only a thread opened on purpose and the draft keep their pins. */
+  hideIdle?: boolean;
   comments: CommentsController<A>;
   /** The surface's camera (pins re-place when it changes). */
   camera: Camera;
@@ -504,6 +766,13 @@ export interface CommentPinsProps<A> {
   piles?: boolean;
   /** Bars over the surface's edges (px): a toolbar at its top or its bottom, which the tabs keep clear of. */
   insets?: { top?: number; bottom?: number };
+  /**
+   * Boxes on the surface (px) that pins must not sit under, such as a zoom bar: a pin there (but the open thread's)
+   * joins the tab at the nearer of the top and bottom edges.
+   */
+  avoid?(): readonly Box[];
+  /** The colour a person has in this artifact, for the fill of their numbered pins; default: the one their name always gets. */
+  authorColor?(name: string): string | undefined;
 }
 
 interface Anchored<A> {
@@ -519,8 +788,26 @@ interface Anchored<A> {
 
 
 
-export function CommentPins<A>({ comments, camera, viewport, place, highlight, anchorAt, movable, onMove, agent, revision, screenTransform = false, piles = true, insets }: CommentPinsProps<A>): ReactNode {
+/** Per controller, how many messages of each thread the viewer has seen (its card open), for the new-activity dot. */
+const seenBy = new WeakMap<object, Map<string, number>>();
+
+/** Threads with messages the viewer has not seen: what was there when the page first had threads counts as seen. */
+function useFresh<A>(comments: CommentsController<A>, threads: readonly CommentThread[], active: string | null): (thread: CommentThread) => boolean {
+  let seen = seenBy.get(comments);
+  if (!seen) {
+    seen = new Map();
+    seenBy.set(comments, seen);
+  }
+  const counts = seen;
+  if (counts.size === 0 && threads.length > 0) for (const thread of threads) counts.set(thread.id, thread.messages.length);
+  const open = active ? threads.find((t) => t.id === active) : undefined;
+  if (open) counts.set(open.id, open.messages.length);
+  return (thread) => thread.id !== active && thread.messages.length > (counts.get(thread.id) ?? 0) && thread.messages.at(-1)?.author.name !== comments.viewerName();
+}
+
+export function CommentPins<A>({ comments, hideIdle = false, camera, viewport, place, highlight, anchorAt, movable, onMove, agent, revision, screenTransform = false, piles = true, insets, avoid, authorColor }: CommentPinsProps<A>): ReactNode {
   const canMove = movable !== false && Boolean(anchorAt || onMove);
+  const present = useAuthorColor();
   const movableThread = (thread: CommentThread): boolean => canMove && (typeof movable !== 'function' || movable(thread));
   const available = comments.store((s) => s.available);
   const threads = comments.store((s) => s.threads);
@@ -532,13 +819,17 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
   const listOpen = comments.store((s) => s.listOpen);
   // A dragged pin's offset from its place.
   const [drag, setDrag] = useState<{ id: string; x: number; y: number } | null>(null);
+  const fresh = useFresh(comments, threads, active);
+  const annotate = comments.annotate;
+  const shownMarks = annotate ? annotate.store((s) => s.shown) : null;
+  const draftHistory = annotate ? annotate.store((s) => s.history) : null;
 
   const placementCamera = screenTransform ? null : camera;
   const anchored = useMemo((): Anchored<A>[] => {
     if (!available) return [];
     const out: Anchored<A>[] = [];
     for (const thread of threads) {
-      if (thread.messages.length === 0) continue;
+      if (thread.messages.length === 0 || (hideIdle && !on && active !== thread.id)) continue;
       if (thread.status !== 'open' && !showResolved && thread.id !== active) continue;
       // On the whole artifact: no pin (its card opens by the list, or where the type puts it).
       if (comments.isWhole(thread)) continue;
@@ -555,7 +846,7 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
       if (at) out.push({ key: 'parked', thread: null, anchor: parked.anchor, state: at.state, world: at.world });
     }
     return out;
-  }, [available, threads, active, draft, parked, showResolved, place, revision, comments, placementCamera]);
+  }, [available, threads, active, draft, parked, showResolved, place, revision, comments, placementCamera, hideIdle, on]);
 
   const focusKey = draft !== null ? 'draft' : active;
   const focusedAnchor = anchored.find((p) => p.key === focusKey)?.anchor;
@@ -570,6 +861,17 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
   const lit = screenTransform ? cachedHighlight : focus && highlight ? highlight(focus.anchor) : null;
   const pinned = placed.filter((p) => p.thread);
 
+  const bars = piles ? (avoid?.() ?? []) : [];
+  const widthOf = (thread: CommentThread | null): number => (thread ? pinWidth(threadNumber(thread)) : PIN);
+  const covered = bars.length === 0 ? undefined : pinsUnderBars(
+    pinned.filter((p) => p.key !== active).map((p) => {
+      const width = widthOf(p.thread);
+      return { id: p.key, ...pinBox(p.screen, viewport, width), width };
+    }),
+    bars,
+    PIN,
+    viewport.height,
+  );
   const pileSet = piles
     ? edgePiles({
         points: pinned.map((p) => ({ id: p.key, x: p.screen.x, y: p.screen.y })),
@@ -579,19 +881,40 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
         floor: insets?.top ?? 0,
         foot: insets?.bottom ? insets.bottom + 8 : 0,
         reserveRight: listOpen ? ALL_COMMENTS_RIGHT : 0,
+        covered,
       })
     : null;
-  const shown = pinned.filter((p) => !pileSet?.piled.has(p.key)).map((p) => ({ ...p, box: pinBox(p.screen, viewport) }));
+  const shown = pinned.filter((p) => !pileSet?.piled.has(p.key)).map((p) => ({ ...p, box: pinBox(p.screen, viewport, widthOf(p.thread)) }));
+  const numbered = shown.some((p) => p.thread && threadNumber(p.thread) !== undefined);
   const stacked = stackPins(
-    shown.map((p) => ({ id: p.key, x: p.box.left, y: p.box.top, w: PIN })),
+    shown.map((p) => ({ id: p.key, x: p.box.left, y: p.box.top, w: widthOf(p.thread) })),
     viewport.width,
     PIN,
+    numbered ? PIN_STACK_GAP : undefined,
   );
+  // The marks of the open thread and of a hovered pin, drawn where their anchor is now.
+  const marked = annotate
+    ? [active, shownMarks]
+        .filter((id, i, all): id is string => id !== null && all.indexOf(id) === i)
+        .map((id) => threads.find((t) => t.id === id))
+        .map((thread) => (thread ? annotate.view(thread) : null))
+        .filter((view) => view?.kind === 'marks')
+    : [];
   const select = (id: string | null): void => comments.store.getState().setActive(id);
   const open = focus?.thread ? focus : undefined;
+  // The boxes of the marks the open card and the composer are about, as drawn now.
+  const asCard = (box: AnnotationBox | null): CardBox | null => (box ? { left: box.x, top: box.y, width: box.w, height: box.h } : null);
+  const openView = open?.thread && annotate ? annotate.view(open.thread) : null;
+  const openMarks = openView?.kind === 'marks' ? asCard(marksBounds(openView.marks)) : null;
+  const draftMarks = annotate && draftHistory && draftHistory.present.length > 0 ? asCard(marksBounds(draftHistory.present.map((mark) => markToScreen(mark, annotate.camera())))) : null;
 
   return (
     <>
+      {marked.length > 0 ? (
+        <div data-comment-marks="" className="pointer-events-none absolute inset-0 z-[3]">
+          <MarksCanvas draw={(ctx) => drawMarks(ctx, marked.flatMap((view) => (view?.kind === 'marks' ? view.marks : [])))} />
+        </div>
+      ) : null}
       {lit ? (
         // An area is drawn as it was dragged (dashed); an element, a board or a note gets the hover ring.
         <div
@@ -623,7 +946,10 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
               comments={comments}
               thread={thread}
               box={box}
-              avatar={threadAvatar(thread, agent)}
+              avatar={threadAvatar(thread, agent, authorColor ?? present)}
+              agent={agent}
+              fresh={fresh(thread)}
+              authorColor={authorColor ?? present}
               expanded={active === thread.id}
               detached={p.state === 'detached'}
               onDrag={(delta) => setDrag(delta ? { id: thread.id, ...delta } : null)}
@@ -649,7 +975,7 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
           </div>
         ) : null}
         {open ? (
-          <CommentPopover key={open.key} pin={pinBox(open.screen, viewport)} viewport={viewport} onEscape={() => select(null)}>
+          <CommentPopover key={open.key} pin={pinBox(open.screen, viewport, widthOf(open.thread))} viewport={viewport} marks={openMarks} bands={insets} avoid={avoid?.()} onEscape={() => select(null)}>
             {(maxHeight) => <ThreadCard comments={comments} agent={agent} thread={open.thread!} state={open.state} maxHeight={maxHeight} />}
           </CommentPopover>
         ) : null}
@@ -658,15 +984,14 @@ export function CommentPins<A>({ comments, camera, viewport, place, highlight, a
             pin={pinBox(waiting.screen, viewport)}
             parked
             screenTransform={screenTransform}
-            label="Your draft comment"
-            avatar={<Avatar name={comments.viewerName()} size="sm" />}
+            label={uiText('Your draft comment')}
             onClick={() => comments.store.getState().setDraft(parked.anchor)}
           />
         ) : null}
         {focus && !focus.thread && draft !== null ? (
           <>
-            <PinButton pin={pinBox(focus.screen, viewport)} draft screenTransform={screenTransform} label="New comment" avatar={<Avatar name={comments.viewerName()} size="sm" />} />
-            <CommentPopover pin={pinBox(focus.screen, viewport)} viewport={viewport} onEscape={() => comments.store.getState().setDraft(null)}>
+            <PinButton pin={pinBox(focus.screen, viewport)} draft screenTransform={screenTransform} label={uiText('New comment')} />
+            <CommentPopover pin={pinBox(focus.screen, viewport)} viewport={viewport} marks={draftMarks} bands={insets} avoid={avoid?.()} onEscape={() => comments.store.getState().setDraft(null)}>
               {() => <CommentComposer comments={comments} agent={agent} anchor={draft} />}
             </CommentPopover>
           </>
@@ -682,6 +1007,9 @@ function ThreadPin<A>({
   thread,
   box,
   avatar,
+  agent,
+  fresh,
+  authorColor,
   expanded,
   detached,
   movable,
@@ -693,6 +1021,9 @@ function ThreadPin<A>({
   thread: CommentThread;
   box: PinBox;
   avatar: ReactNode;
+  agent: AgentBadge;
+  fresh: boolean;
+  authorColor?: (name: string) => string | undefined;
   expanded: boolean;
   detached: boolean;
   movable: boolean;
@@ -704,6 +1035,14 @@ function ThreadPin<A>({
   /** The last press was a drag: the click that follows it does nothing. */
   const dragged = useRef(false);
   const resolved = thread.status === 'resolved';
+  const n = threadNumber(thread);
+  const first = thread.messages[0];
+  const author = first ? authorName(first, agent) : '';
+  const face: PinFace | undefined =
+    n === undefined
+      ? undefined
+      : { n, colors: pinColors(thread, authorColor), initial: initials(author, 1), agent: first?.author.kind === 'agent', resolved, fresh };
+  const numberedLabel = n === undefined ? undefined : annotateWord(resolved ? 'pinResolved' : fresh ? 'pinFresh' : 'pinOpen', thread.label, n, author);
   const dropUnmoved = (): void => {
     const p = press.current;
     press.current = null;
@@ -718,10 +1057,13 @@ function ThreadPin<A>({
       pin={box}
       screenTransform={screenTransform}
       avatar={avatar}
+      face={face}
       expanded={expanded}
       faded={detached}
-      label={`Comment: ${thread.label}${resolved ? ' (resolved)' : ''}`}
-      title={detached ? 'What this comment was on is gone' : thread.label}
+      label={numberedLabel ?? (resolved ? uiFormat`Comment: ${thread.label} (resolved)` : uiFormat`Comment: ${thread.label}`)}
+      title={detached ? uiText('What this comment was on is gone') : face ? pinTooltip(thread, author) : thread.label}
+      onPointerEnter={() => comments.annotate?.setShown(thread.id)}
+      onPointerLeave={() => comments.annotate?.setShown(null)}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         press.current = { x: event.clientX, y: event.clientY, moved: false };
@@ -734,7 +1076,7 @@ function ThreadPin<A>({
       }}
       onPointerMove={(event) => {
         const p = press.current;
-        if (!p || !movable || !comments.canComment()) return;
+        if (!p || !movable || !comments.canResolve(thread)) return;
         const dx = event.clientX - p.x;
         const dy = event.clientY - p.y;
         if (!p.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
@@ -830,6 +1172,8 @@ export function ThreadCard<A>(props: ThreadCardProps<A>): ReactNode {
 }
 
 function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose }: ThreadCardProps<A>): ReactNode {
+  const { uiText, uiFormat, lang } = useControlLabels();
+  const present = useAuthorColor();
   const [confirming, setConfirming] = useState(false);
   // What is being edited and what is on its way live in the store: the panel's composer waits for them.
   const editing = comments.store((s) => (s.editing?.thread === thread.id ? s.editing : null));
@@ -853,21 +1197,23 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
   const draft = comments.store((s) => s.replies[thread.id]) ?? { text: '', send: false };
   const sendable = comments.canSendToAgent() && agent.available;
   const commenting = comments.canComment();
+  const canResolve = comments.canResolve(thread);
   const [top, ...replies] = thread.messages;
   const mentions = useMentionsSpec(comments, agent, sendable);
   const editMentions = useMentionsSpec(comments, agent, sendable, thread.messages.find((m) => m.id === editing?.message)?.to);
   if (!top) return null;
   const close = onClose ?? (() => comments.store.getState().setActive(null));
   const note = comments.stateNote(state ?? comments.stateOf(comments.anchorOf(thread)));
-  const sendLabel = `Send to ${agent.name}`;
+  const sendLabel = uiFormat`Send to ${agent.name}`;
+  const deliveryNote = comments.deliveryNote?.(thread);
   const status = thread.status === 'open' ? thread.agent?.status : undefined;
   const working: WorkingState | undefined = status === 'pending' ? 'queued' : status === 'delivered' ? 'working' : undefined;
   const setDraft = (next: { text: string; send: boolean }): void => comments.store.getState().setReply(thread.id, next);
   const editItem = (message: CommentMessage): MenuItemSpec[] =>
-    comments.canEdit(message.author) ? [{ label: 'Edit', icon: 'Edit', onSelect: () => setEditing({ id: message.id, send: false }) }] : [];
+    comments.canEdit(message.author) ? [{ label: uiText('Edit'), icon: 'Edit', onSelect: () => setEditing({ id: message.id, send: false }) }] : [];
   const topItems: MenuItemSpec[] = [
     ...editItem(top),
-    ...(comments.canRemove() ? [{ label: 'Delete thread', icon: 'Trash' as const, variant: 'danger' as const, onSelect: () => setConfirming(true) }] : []),
+    ...(comments.canRemove(thread) ? [{ label: uiText('Delete thread'), icon: 'Trash' as const, variant: 'danger' as const, onSelect: () => setConfirming(true) }] : []),
   ];
   /** The edit box in place of a message's text, while it is the one being edited. */
   const editor = (message: CommentMessage): ReactNode =>
@@ -907,8 +1253,8 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
         commenting && (
           <ReplyField>
             <CdsComposer
-              label="Reply"
-              placeholder={thread.status === 'resolved' ? 'Reply to reopen…' : sendable && draft.send ? 'What do you want to edit?' : undefined}
+              label={uiText('Reply')}
+              placeholder={thread.status === 'resolved' ? uiText('Reply to reopen\u2026') : sendable && draft.send ? uiText('What do you want to edit?') : undefined}
               value={draft.text}
               onChange={(text) => setDraft({ ...draft, text })}
               sendBox={sendable ? { label: sendLabel, checked: draft.send, onCheckedChange: (send) => setDraft({ ...draft, send }) } : undefined}
@@ -928,7 +1274,8 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
         nameId={nameId}
         authorName={authorName(top, agent)}
         agent={top.author.kind === 'agent'}
-        timestamp={commentTime(top.at)}
+        colors={authorColors(top.author.name, top.author.kind === 'agent', present)}
+        timestamp={threadNumber(thread) !== undefined ? `#${threadNumber(thread)} \xb7 ${commentTime(top.at, undefined, lang)}` : commentTime(top.at, undefined, lang)}
         footnote={note ?? undefined}
         editor={editor(top)}
         confirm={
@@ -941,9 +1288,9 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
           ) : undefined
         }
         actions={
-          commenting || topItems.length > 0 ? (
+          canResolve || topItems.length > 0 ? (
             <Actions>
-              {commenting ? (
+              {canResolve ? (
                 <ResolveAction
                   resolved={thread.status === 'resolved'}
                   disabled={change !== null}
@@ -953,22 +1300,24 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
               <MoreMenu
                 items={topItems}
                 disabled={change !== null && change.id !== thread.id}
-                waitReason={change?.id === thread.id ? WAIT_FOR_STATUS_CHANGE : undefined}
+                waitReason={change?.id === thread.id ? uiText(WAIT_FOR_STATUS_CHANGE) : undefined}
               />
             </Actions>
           ) : undefined
         }
       >
         {messageText(top, agent)}
+        <AnnotationAttachment comments={comments} thread={thread} message={top} />
       </Comment>
-      {replies.length > 0 || working ? (
+      {replies.length > 0 || working || deliveryNote ? (
         <Replies>
           {replies.map((message) => (
             <Comment
               key={message.id}
               authorName={authorName(message, agent)}
               agent={message.author.kind === 'agent'}
-              timestamp={commentTime(message.at)}
+              colors={authorColors(message.author.name, message.author.kind === 'agent', present)}
+              timestamp={commentTime(message.at, undefined, lang)}
               editor={editor(message)}
               actions={
                 comments.canEdit(message.author) ? (
@@ -979,21 +1328,35 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose 
               }
             >
               {messageText(message, agent)}
+              <AnnotationAttachment comments={comments} thread={thread} message={message} />
             </Comment>
           ))}
-          {working ? <Comment authorName={agent.name} agent working={working} footnote={working === 'queued' ? queuedNote(agent) : thread.agent?.drafted ? draftedText(agent.name).label : 'Working…'} /> : null}
+          {working ? (
+            <Comment authorName={agent.name} agent working={working} footnote={working === 'queued' ? queuedNote(agent, { uiText, uiFormat }) : thread.agent?.drafted ? (lang ? uiText('In the conversation, for you to send') : draftedText(agent.name).label) : uiText('Working\u2026')}>
+              <SessionLine session={agent.session} />
+            </Comment>
+          ) : null}
+          {deliveryNote ? <p role="status" className="text-caption text-secondary">{deliveryNote}</p> : null}
         </Replies>
       ) : null}
     </CommentCard>
   );
 }
 
+/** Where the agent works on a thread: the session in its app, the model and its effort ({@link agentSessionLine}). */
+function SessionLine({ session }: { session: AgentSessionInfo | undefined }): ReactNode {
+  const line = agentSessionLine(session, useControlLabels());
+  if (!line) return null;
+  return (
+    <span data-agent-session="" title={line.tip} className="block truncate text-caption text-[color:var(--cds-text-stays-secondary,var(--cds-text-muted))]">
+      {line.text}
+    </span>
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /* The new comment's composer                                                  */
 /* -------------------------------------------------------------------------- */
-
-/** The panel composer's prompt and name. */
-const WHOLE_PLACEHOLDER = 'Add a comment';
 
 export interface CommentComposerProps<A> {
   comments: CommentsController<A>;
@@ -1014,34 +1377,87 @@ export function CommentComposer<A>(props: CommentComposerProps<A>): ReactNode {
 }
 
 function ComposerBody<A>({ comments, agent, anchor, onCancel }: CommentComposerProps<A>): ReactNode {
+  const { uiText, uiFormat } = useControlLabels();
   const text = comments.store((s) => s.draftText);
   const send = comments.store((s) => s.sendNew);
   const busy = comments.store((s) => s.writing.includes('new'));
   const field = useRef<HTMLTextAreaElement>(null);
   const sendable = comments.canSendToAgent() && agent.available;
   const mentions = useMentionsSpec(comments, agent, sendable);
+  const tools = comments.annotate;
+  // Each "Write comment" press, also with the composer already open, puts focus in the field, after its words.
+  const compose = tools ? tools.store((s) => s.compose) : 0;
   useEffect(() => {
-    field.current?.focus({ preventScroll: true });
-  }, [anchor]);
+    const element = field.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, [anchor, compose]);
   const cancel = (): void => (onCancel ? onCancel() : comments.store.getState().setDraft(null));
   // On the whole artifact (the panel's composer): no line saying what it is on.
   const whole = comments.isWholeAnchor(anchor);
+  // The marks of the comment being written (in the space showing) go with it; not with one on the whole artifact.
+  const history = tools ? tools.store((s) => s.history) : null;
+  const picture = tools ? tools.store((s) => s.picture) : null;
+  const annotate = whole ? undefined : tools;
+  const marks = history && annotate ? annotate.marks().length : 0;
+  const taking = picture?.status === 'busy';
   return (
     <CdsComposer
       textareaRef={field}
       context={whole ? undefined : comments.labelOf(anchor)}
-      {...(whole ? { placeholder: WHOLE_PLACEHOLDER, label: WHOLE_PLACEHOLDER } : {})}
+      contextAction={annotate && annotate.ready() ? <MarkButton annotate={annotate} count={marks} /> : undefined}
+      {...(whole ? { placeholder: uiText('Add a comment'), label: uiText('Add a comment') } : {})}
       value={text}
       onChange={(next) => comments.store.getState().setDraftText(next)}
-      sendBox={sendable ? { label: `Send to ${agent.name}`, checked: send, onCheckedChange: (on) => comments.store.getState().setSendNew(on) } : undefined}
+      sendBox={sendable ? { label: uiFormat`Send to ${agent.name}`, checked: send, onCheckedChange: (on) => comments.store.getState().setSendNew(on) } : undefined}
       mentions={mentions}
-      busy={busy}
+      busy={busy || taking}
+      allowEmpty={marks > 0}
+      extra={annotate && annotate.ready() ? <ComposerPicture annotate={annotate} picture={picture} /> : undefined}
       onSubmit={(body, how) => {
-        if (busy) return;
-        void comments.create(anchor, body, { send: sendable && how.send, to: how.to });
+        if (busy || taking) return;
+        const options = { send: sendable && how.send, to: how.to };
+        if (annotate && marks > 0) void annotate.post(anchor, body, options);
+        else void comments.create(anchor, body, options);
       }}
       onCancel={cancel}
     />
+  );
+}
+
+/** The composer's "Add marks" (with marks, "Marks · 3"), at the right of its header: it goes back to marking. */
+function MarkButton<A>({ annotate, count }: { annotate: NonNullable<CommentsController<A>['annotate']>; count: number }): ReactNode {
+  return (
+    <Button variant="ghost" data-comment-mark="" data-marks={count} className="-my-xs shrink-0" icon={<Icon name="Pen" size="sm" className="me-1 inline-flex" />} onClick={() => annotate.keepMarking()}>
+      {count === 0 ? annotateWord('addMarks') : annotateWord('markCount', count)}
+    </Button>
+  );
+}
+
+/** While the picture of the marks is taken, a line saying so; when it could not be, "Try again" and "Post without picture". */
+function ComposerPicture<A>({ annotate, picture }: { annotate: NonNullable<CommentsController<A>['annotate']>; picture: { status: string; error?: string } | null }): ReactNode {
+  if (picture?.status !== 'busy' && picture?.status !== 'failed') return null;
+  return (
+    <div data-comment-marks-line="" className="mb-md flex flex-col gap-xs">
+      {picture.status === 'busy' ? (
+        <span role="status" className="text-caption text-secondary">
+          {annotateWord('capturing')}
+        </span>
+      ) : (
+        <div role="alert" className="flex flex-col gap-xs">
+          <span className="text-caption text-danger">{annotateWord('captureFailed')}</span>
+          <div className="flex flex-wrap justify-end gap-sm">
+            <Button variant="secondary" onClick={() => void annotate.retry()}>
+              {annotateWord('tryAgain')}
+            </Button>
+            <Button variant="primary" onClick={() => void annotate.postWithoutPicture()}>
+              {annotateWord('postWithout')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1068,17 +1484,18 @@ export function CommentsButton<A>({ comments, shortcut = 'C', side = 'bottom' }:
 }
 
 function ButtonBody<A>({ comments, shortcut, side }: Required<CommentsButtonProps<A>>): ReactNode {
+  const { uiText, uiFormat } = useControlLabels();
   const [menuOpen, setMenuOpen] = useLayerMenu();
   const count = comments.store((s) => openMessageCount(s.threads));
   const on = comments.store((s) => s.on);
   const panelOpen = comments.store((s) => s.listOpen);
   const waiting = !on && count > 0;
-  const tip = on ? 'Done commenting' : count > 0 ? `${count} open ${count === 1 ? 'comment' : 'comments'}` : 'Comments';
+  const tip = on ? uiText('Done commenting') : count > 0 && !panelOpen ? uiFormat`Comment, ${count} open` : uiText('Comments');
   const setPanel = (open: boolean): void => {
     setMenuOpen(false);
     comments.store.getState().setListOpen(open);
   };
-  const item: MenuItemSpec = panelOpen ? { label: 'Hide comments', onSelect: () => setPanel(false) } : { label: 'Show all comments', trailing: count, onSelect: () => setPanel(true) };
+  const item: MenuItemSpec = panelOpen ? { label: uiText('Hide comments'), onSelect: () => setPanel(false) } : { label: uiText('Show all comments'), ...(count > 0 ? { name: uiFormat`Show all comments, ${count} open` } : {}), trailing: count, onSelect: () => setPanel(true) };
   return (
     <span className="flex shrink-0 items-center">
       {comments.canComment() ? (
@@ -1087,7 +1504,7 @@ function ButtonBody<A>({ comments, shortcut, side }: Required<CommentsButtonProp
             variant="ghost"
             iconOnly
             tooltip={false}
-            aria-label="Comments"
+            aria-label={uiText('Comments')}
             aria-pressed={on}
             icon={
               <span className="relative inline-flex">
@@ -1097,15 +1514,19 @@ function ButtonBody<A>({ comments, shortcut, side }: Required<CommentsButtonProp
                 ) : null}
               </span>
             }
-            onClick={() => comments.store.getState().setOn(!on)}
+            onClick={() => {
+              if (!on) comments.store.getState().setOn(true);
+              else if (comments.annotate) comments.annotate.requestClose();
+              else comments.store.getState().setOn(false);
+            }}
           />
         </Tooltip>
       ) : null}
       <Menu.Root open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
-        <Tooltip content="Comment options" disabled={menuOpen} side={side}>
+        <Tooltip content={uiText('More comment options')} disabled={menuOpen} side={side}>
           <Menu.Trigger
             render={
-              <Button variant="ghost" aria-label="Comment options" style={{ paddingInline: 2 }}>
+              <Button variant="ghost" aria-label={uiText('More comment options')} style={{ paddingInline: 2 }}>
                 <Icon name="CaretDown" size="xs" />
               </Button>
             }

@@ -22,3 +22,34 @@ export * from './doc-api.ts';
 export * from './shell.ts';
 export * from './untrusted.ts';
 export * from './sample.ts';
+export { isSavedMessage, mediaTypeOf } from '@openartifactsai/protocol';
+/** Comment annotations: the marks a person draws with a comment, their limits, and the picture's files. */
+export {
+  ANNOTATE_TOOLS,
+  ANNOTATION_COLORS,
+  ANNOTATION_DIR,
+  ANNOTATION_LIMITS,
+  ANNOTATION_PICTURE_FILE,
+  ANNOTATION_THUMB_FILE,
+  ANNOTATION_WIDTHS,
+  annotationColorName,
+  annotationMarkPhrase,
+  base64Bytes,
+  readAnnotationInput,
+  readStoredAnnotation,
+  type AnnotateTool,
+  type AnnotationBox,
+  type AnnotationInputResult,
+  type AnnotationMark,
+  type AnnotationPicture,
+  type AnnotationPictureUpload,
+  type AnnotationPoint,
+  type AnnotationReading,
+  type AnnotationShape,
+  type AnnotationSpace,
+  type AnnotationTarget,
+  type AnnotationTouch,
+  type CommentAnnotation,
+  type CommentAnnotationInput,
+  type CommentPlace,
+} from '@openartifactsai/protocol';

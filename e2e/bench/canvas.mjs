@@ -10,7 +10,7 @@
 //
 // What it measures (see docs/zh-CN/rust-wasm-core.md, P0):
 //   load      time from navigation until every artboard on screen shows its content (a booted frame or a snapshot),
-//             and until every artboard of the page does; live frames, documents and DOM nodes then
+//             and until every artboard of the page does; frame gaps and long tasks while previews are loading
 //   memory    the JS heap of the page (after a GC) and the resident memory of the whole Chrome process tree
 //   overview  wheel panning and Ctrl+wheel zooming with the whole page in view (zoom to fit)
 //   work      wheel panning at 100 %
@@ -121,7 +121,7 @@ const PAINT_STATE = `(() => {
   if (!surface) return null;
   const view = surface.getBoundingClientRect();
   let total = 0, shown = 0, visible = 0, visibleShown = 0, visibleLive = 0, live = 0, booted = 0, snapshots = 0;
-  for (const el of document.querySelectorAll('[data-board]')) {
+  for (const el of surface.querySelectorAll('div[data-board]')) {
     total++;
     const frame = el.querySelector('iframe');
     let ok = false, up = false;
@@ -139,7 +139,7 @@ const PAINT_STATE = `(() => {
       if (up) visibleLive++;
     }
   }
-  const layer = surface.children[1];
+  const layer = surface.querySelector('div[data-board]')?.parentElement;
   const m = /scale\\(([\\d.e-]+)\\)/.exec(layer?.style.transform ?? '');
   return { total, shown, visible, visibleShown, visibleLive, live, booted, snapshots, zoom: m ? Number(m[1]) : null };
 })()`;
@@ -240,20 +240,24 @@ async function main() {
   const root = path.join(tmpDir('bench-root'), 'artifact');
   makeDesign(root);
   const opened = await run.json(['open', root, '--json']);
-  const url = PARAMS ? `${opened.url}?${PARAMS}` : opened.url;
+  // The CLI opens the Shell. Benchmark the editor document that owns the canvas and its timing hooks.
+  const url = new URL('index.html', opened.url);
+  url.search = PARAMS;
 
   const browser = await launch();
   const result = { label: LABEL, boards: BOARDS, notes: NOTES, params: PARAMS };
   try {
     const t0 = Date.now();
-    const page = await browser.load(url, { ready: 'window.__openArtifactsCanvas || document.querySelector("[data-canvas-surface] [data-board]")', settle: 0, timeout: 60000 });
+    const page = await browser.load(url.href, { ready: 'window.__openArtifactsCanvas || document.querySelector("[data-canvas-surface] [data-board]")', settle: 0, timeout: 60000 });
     const loaded = Date.now() - t0;
     await page.evaluate(RECORDER);
     await page.cdp('Performance.enable');
+    await page.evaluate('window.__bench.start()');
     const visible = await settle(page);
     const visibleMs = visible.ms === null ? null : loaded + visible.ms;
     const all = await settle(page, { all: true });
     await sleep(1000);
+    const previewFrames = await page.evaluate('window.__bench.stop()');
     await page.cdp('HeapProfiler.enable').catch(() => {});
     await page.cdp('HeapProfiler.collectGarbage').catch(() => {});
     const metrics = await metricsOf(page);
@@ -262,7 +266,8 @@ async function main() {
       engine: Boolean(after.engine),
       pageMs: loaded,
       visiblePaintedMs: visibleMs,
-      allPaintedMs: all.ms === null ? null : visibleMs + all.ms,
+      allPaintedMs: visibleMs === null || all.ms === null ? null : visibleMs + all.ms,
+      previewFrames,
       liveFrames: after.live,
       snapshots: after.snapshots,
       zoom: after.zoom,

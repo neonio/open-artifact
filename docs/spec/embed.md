@@ -25,12 +25,17 @@ artifact as `open-artifact://artifact/<id>`.
 
 | Message | Fields | |
 | --- | --- | --- |
-| `host_hello` | `caps` (`sessions?`, `toolbar?`, `artifacts?`, `switcher?`), `agentName?`, `harness?`, `protocol?`, `theme?` (`scheme`, `accent?`), `destinations?` (`id`, `label`; at most 8), `library?` (`harness?`, `workspace?`) | the answer to `shell_hello` or `home_hello`; send it again when the theme changes (a theme without `accent` takes back the accent an earlier one set) |
+| `host_hello` | `caps` (`sessions?`, `toolbar?`, `artifacts?`, `switcher?`, `home?`, `browser?`), `agentName?`, `harness?`, `protocol?`, `theme?` (`scheme`, `accent?`), `destinations?` (`id`, `label`; at most 8), `library?` (`harness?`, `workspace?`), `sidebar?` (`true` shown, `false` hidden) | the answer to `shell_hello` or `home_hello`; send it again when the theme changes (a theme without `accent` takes back the accent an earlier one set) or your sidebar opens or closes |
 | `goto` | `hash` | show this place; the Shell answers with `place` |
 
 `caps.sessions`: you can start and open sessions. `caps.toolbar`: you draw your own toolbar, so the Shell hides its
 close button. `caps.switcher`: your app lists and switches artifacts itself, so the Shell's title menu has no
-"Switch artifact" (with "All artifacts"). `caps.artifacts` (home page only): a click on an artifact sends `open_artifact` instead of navigating.
+"Switch artifact" (with "All artifacts"). `caps.home`: your app has a home to go back to (its library), so the Shell's
+bar starts with a home button left of the title and has no close button at the right; the home button sends `close`,
+as the close button does (asking first when leaving loses work). It is ignored with `caps.toolbar`. `caps.browser`: you
+open pages in the computer's browser and your view opens no tabs of its own, so the title menu offers "Open in
+browser", which sends `open_browser`, in place of "Open in new tab". `caps.artifacts` (home page only): a click on an
+artifact sends `open_artifact` instead of navigating.
 `library` (home page only): list only that harness's artifacts (by the owner session's harness), or that folder's: the
 owner session works in it, the artifact's folder is under it, or the artifact was made for a project the folder is in
 or holds (so an artifact kept in the person's Open Artifacts folder is still listed for its project).
@@ -47,15 +52,35 @@ or holds (so an artifact kept in the person's Open Artifacts folder is still lis
 | `place` | `artifact`, `hash` | |
 | `comment_summon` | `text` | `text` is empty to an undeclared host |
 | `open_external` | `url` (`http(s)` only) | yes |
+| `open_browser` | `url` (`http(s)` only) | no: it goes to any host that set `caps.browser` |
+| `sidebar` | `show` (`true` or `false`) | no; only to a host whose `host_hello` had `sidebar` |
 | `saved_file` | `path` (absolute) | yes |
 | `saved` | `state` (`saved`, `saving`, `unsaved`, `reconnecting`, `readonly`, or `null`), `leaveLosesWork` | |
 | `model_use` | `artifact`, `source`, `running`, `calls`, `tokens` (or `null`), `approx` | yes |
 | `model_notice` | `artifact`, `source`, `scope` (`type` or `all`) | yes |
 
-`place` comes after `shell_ready`, whenever the place changes, and in answer to `goto`. `saved` comes after
+`place` comes after `shell_ready`, whenever the place changes, and in answer to `goto`. A place is the type's own
+fragment: a slide (`#slide-…`), a doc heading, a sheet (`#page=…`), a whiteboard element (`#element=…`), or for a page
+the `#name` of the view it shows (letters, digits and `._~-`; not `#comment-…` nor the Shell's own `#sidebar`,
+`#settings`, `#customize`, `#upgrade`, `#downloads`). `saved` comes after
 `host_hello` and whenever the page's save state or `leaveLosesWork` changes; `state` is `null` before the page reports
 one and while another page loads. `leaveLosesWork: true` means closing now loses work: ask before you close the view.
 An older Shell sends no `saved`.
+
+Data accepts `#<id>` with 1 to 128 ASCII letters, digits or characters from `._~-`. The Shell fragments above
+and the `#comment-` prefix are reserved. `#view-inline` and `#view-pieces` select embedded views. For a dashboard
+opened at a card fragment in an outer iframe, the Shell adds `dashboard_view=part` to the editor URL. In a normal
+browser tab or an already open full editor, the fragment navigates within the dashboard.
+
+Motion accepts `#page-<id>`, `#version-<id>`, `#watch` and moments such as `#t2.5`. A page or version
+can include a moment or watch mode, as in `#version-vnight1-watch-t3`. A page link opens a cut from
+that group. The film reports its selected version and watch mode in `place`. The time in a link is a
+one-time seek. Returning to the original with editing tools sends an empty `hash` to clear the old place.
+
+`open_browser` comes from "Open in browser" in the title menu (offered with `caps.browser`): open `url` in the computer's
+browser. `url` is the Shell's own address with the place the page shows (the last `place`, else the address's own
+fragment), without the view ticket `oa_view`. Unlike `open_external`, an undeclared host gets it too: it carries only the
+address you framed and the place that `place` already tells you.
 
 `model_use` and `model_notice` come only while the Shell bar is hidden (`?toolbar=0`, an inline view; `caps.toolbar` alone does not hide it),
 where the bar's AI mark and its notice cannot show. `model_use` comes when a page's model call starts and when it
@@ -80,6 +105,10 @@ declared host, the Shell shows that notice over the top of the page instead.
 The page's `connectShell()` connection from `@openartifactsai/runtime` sends `ChromeReport` with
 `report(...)` (chrome protocol 1). These reports are between the artifact page and the Shell, separately from the
 host messages above.
+
+- `peers` and `following` describe the people present and the selected guide. When `leading` is present the people menu can send `{cmd: "lead", on: true}` to invite others or `false` to withdraw. `{cmd: "follow", key}` selects a peer by key or stops with `null`.
+- `shareNotice` has `tone: "warning"`, `text` and an optional `action: {id, label}`. Choosing it closes Share and sends `{cmd: "share_notice", action: id}`. The only action ids are `publish` and `sources`. The page rechecks permissions and current state.
+- `comments.annotate: true` says comment mode offers mark tools (pen, box, ellipse, arrow, line, numbered step, text) as well as picking a place. The Shell then calls its button "Comment or mark" and may send `{cmd: "comments_mode", on: true, tool}` with `tool` one of `pick`, `pen`, `rect`, `ellipse`, `arrow`, `line`, `step`, `text` (`ANNOTATE_TOOLS`); a page that does not report it gets no `tool`.
 
 - `ready: false` keeps the Shell's loading cover over the initial view. Send it before the frame loads, then
   `ready: true` once the view is restored. Omitting `ready` also shows the page. Once a document is shown, later
@@ -127,14 +156,16 @@ A ticket ends with its adapter connection.
 | Option | |
 | --- | --- |
 | `url` | `viewUrl` (frame) or `embed_url` (view); set as the iframe's `src` when it differs |
-| `agentName`, `harness`, `toolbar`, `switcher`, `theme`, `destinations` | what `host_hello` says |
+| `agentName`, `harness`, `toolbar`, `switcher`, `home`, `theme`, `destinations`, `sidebar` | what `host_hello` says |
 | `onReady(info)` | `info`: `artifact`, `id`, `title`, `type`, `version`, `protocol` |
 | `onOpenSession({ session, harness, artifact })` | sets `caps.sessions` |
 | `onNewSession({ prompt, artifact })` | sets `caps.sessions` |
 | `onCommentSent({ text })` | |
 | `onPlace({ artifact, hash })` | |
-| `onClose()` | |
+| `onClose()` | the `close` message (with `home`, the home button sends it) |
 | `onOpenExternal(url)` | default: `window.open` |
+| `onOpenBrowser(url)` | sets `caps.browser`; the `open_browser` message |
+| `onSidebar(show)` | the `sidebar` message; only with `sidebar` set |
 | `onSavedFile(path)` | |
 | `onSaved({ state, leaveLosesWork })` | the `saved` message |
 | `onModelUse({ artifact, source, running, calls, tokens, approx })` | the `model_use` message (bar hidden, declared host) |
@@ -143,7 +174,8 @@ A ticket ends with its adapter connection.
 | `onError(error)` | a callback or a thumbnail failed |
 | `window` | the window to listen on |
 
-Returns `{ artifact, place, ready, saved, goto(hash), setTheme(theme), url(), destroy() }`. `url()` is the Shell's address with
+Returns `{ artifact, place, ready, saved, goto(hash), setTheme(theme), setSidebar(shown), url(), destroy() }`. `setSidebar` sends `host_hello`
+again when the sidebar's state changed. `url()` is the Shell's address with
 the last place and without a ticket.
 
 ## `embedLibrary(iframe, options)`

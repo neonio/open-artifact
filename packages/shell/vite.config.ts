@@ -9,6 +9,7 @@
 
 import tailwindcss from '@tailwindcss/vite';
 import { build } from 'esbuild';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin, type UserConfig } from 'vite';
 
@@ -51,13 +52,53 @@ function prebootScript(target: string): Plugin {
   };
 }
 
+/**
+ * The events worker (`src/lib/events-worker.ts`): the `SharedWorker` that holds the event stream for the pages that
+ * have no Web Locks. Bundled on its own as a classic script, it goes into the Shell's `assets/` under a name made of its
+ * contents, and both pages start it from there (`__OA_EVENTS_WORKER__`), so the Shell and the home page share one
+ * worker: a worker is one per script address. Every server of these pages serves the Shell's `assets/`.
+ */
+function eventsWorker(page: DaemonPage, target: string): Plugin {
+  let code = '';
+  let fileName = '';
+  return {
+    name: 'open-artifacts-events-worker',
+    async config() {
+      const out = await build({
+        entryPoints: [fileURLToPath(new URL('./src/lib/events-worker.ts', import.meta.url))],
+        bundle: true,
+        write: false,
+        format: 'iife',
+        platform: 'browser',
+        target,
+        minify: true,
+        legalComments: 'none',
+      });
+      code = out.outputFiles[0]!.text;
+      fileName = `assets/events-worker-${createHash('sha256').update(code).digest('hex').slice(0, 12)}.js`;
+      return { define: { __OA_EVENTS_WORKER__: JSON.stringify(`/_open-artifacts/shell/${fileName}`) } };
+    },
+    configureServer(server) {
+      // In dev the Shell's server answers the worker's address too.
+      if (page !== 'shell') return;
+      server.middlewares.use(`/_open-artifacts/shell/${fileName}`, (_req, res) => {
+        res.setHeader('Content-Type', 'text/javascript');
+        res.end(code);
+      });
+    },
+    generateBundle() {
+      if (page === 'shell') this.emitFile({ type: 'asset', fileName, source: code });
+    },
+  };
+}
+
 /** The Vite config of one daemon page: served under `/_open-artifacts/<page>/`, built into `dist/daemon/<page>/`. */
 export function pageConfig(page: DaemonPage): UserConfig {
   const daemon = process.env.OPEN_ARTIFACTS_DAEMON_URL ?? 'http://127.0.0.1:4800';
   return {
     root: fileURLToPath(new URL(`./src/${page}`, import.meta.url)),
     base: `/_open-artifacts/${page}/`,
-    plugins: [tailwindcss(), ...(page === 'shell' ? [prebootScript(TARGET)] : [])],
+    plugins: [tailwindcss(), eventsWorker(page, TARGET), ...(page === 'shell' ? [prebootScript(TARGET)] : [])],
     server: {
       port: page === 'shell' ? 5180 : 5181,
       proxy: {

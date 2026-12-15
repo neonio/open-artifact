@@ -10,6 +10,8 @@ import { DisabledReasonTooltip, Tooltip, useInsideTooltip, type TooltipSide } fr
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'accent' | 'onContent' | 'onAccent';
 export type ButtonSize = 'xxs' | 'xs' | 'sm' | 'lg';
 export type ButtonFlush = boolean | 'start' | 'end' | 'both';
+/** How a pressed ghost button looks: tinted with the accent, or marked as the one chosen. */
+export type ButtonPressedVariant = 'accent' | 'selected';
 
 const FOCUS_RING = 'focus-visible:shadow-focus [&[data-initial-focus]:focus]:shadow-focus';
 const DANGER_FOCUS_RING = 'focus-visible:shadow-focus-danger [&[data-initial-focus]:focus]:shadow-focus-danger';
@@ -46,6 +48,8 @@ const FILL_CLASSES: Readonly<Record<ButtonVariant, string>> = {
 const FILL_BASE =
   'absolute inset-0 rounded-[inherit] transition-[background-color,box-shadow,color] duration-fast ease-out group-focus-visible/btn:shadow-[inset_0_0_0_1px_var(--ui-page-bg)] group-[[data-initial-focus]:focus]/btn:shadow-[inset_0_0_0_1px_var(--ui-page-bg)]';
 const PRESSED_FILL = 'group-aria-pressed/btn:bg-accent-tint group-hover/btn:group-aria-pressed/btn:bg-accent-tint';
+/** A pressed ghost button that marks what is chosen: the hover fill and the plain text color, not the accent. */
+const SELECTED_PRESSED_FILL = 'group-aria-pressed/btn:bg-fill-ghost-hover group-hover/btn:group-aria-pressed/btn:bg-fill-ghost-hover';
 const FIELD_EDGE =
   'shadow-field group-aria-pressed/btn:shadow-field-pressed group-focus-visible/btn:group-aria-pressed/btn:shadow-[inset_0_0_0_1px_var(--ui-page-bg)]';
 
@@ -197,6 +201,8 @@ export interface ButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonE
   /** Announced while the button is busy. */
   busyLabel?: string;
   pressed?: boolean;
+  /** How the button looks while pressed; the accent tint unless said otherwise. */
+  pressedVariant?: ButtonPressedVariant;
   /** Lines a ghost button's content up with the content around it, outside its padding. */
   flush?: ButtonFlush;
   /** Why the button is disabled; shown in a tooltip from a wrapper that stays focusable. */
@@ -227,6 +233,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
     busy = false,
     busyLabel,
     pressed,
+    pressedVariant = 'accent',
     flush = false,
     style,
     disabled,
@@ -255,6 +262,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
   const outset = flush === true ? 'start' : flush === false ? undefined : flush;
   const outsetSide = outset !== undefined && variant === 'ghost' ? outset : undefined;
   const hasFieldEdge = variant === 'secondary' || variant === 'accent';
+  const isPressedAsSelected = pressedVariant === 'selected' && variant === 'ghost';
 
   const iconElement = (extra?: string): React.ReactNode =>
     isIconName(icon) ? (
@@ -299,7 +307,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
         <span
           ref={fill}
           data-ui-part="paint"
-          className={cn(FILL_BASE, FILL_CLASSES[variant], PRESSED_FILL, hasFieldEdge && FIELD_EDGE)}
+          className={cn(FILL_BASE, FILL_CLASSES[variant], isPressedAsSelected ? SELECTED_PRESSED_FILL : PRESSED_FILL, hasFieldEdge && FIELD_EDGE)}
         />
       </span>
       <span className={cn('inline-flex min-w-0 items-center gap-1', busy && 'opacity-0')}>{content}</span>
@@ -374,6 +382,7 @@ export const Button = React.forwardRef<HTMLElement, ButtonProps>(function Button
       className: cn(
         BASE_CLASSES,
         TEXT_CLASSES[variant],
+        isPressedAsSelected && 'aria-pressed:text-primary',
         iconOnly ? 'aspect-square w-control px-0' : 'px-md',
         blocksPresses && 'pointer-events-none',
         busy && BUSY_CURSOR,

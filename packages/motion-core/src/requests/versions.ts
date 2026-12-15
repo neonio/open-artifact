@@ -31,5 +31,23 @@ export function moreVersionsRequest(): VideoAgentRequest {
   return { title: MORE_VERSIONS_SAY, text: 'Make three more versions of this animation, each clearly different.' };
 }
 
+const COUNTED = ' of this animation, counting the original as 1.';
+
+/** What is said back for finishing a version: "Finish version 3". */
+export const finishVersionSay = (place: number): string => `Finish version ${place}`;
+
+/** Finish the version at `place` of `total`, the first counted as 1. */
+export function finishVersionRequest(place: number, total: number): VideoAgentRequest {
+  return { title: finishVersionSay(place), text: `Finish version ${place} of ${total}${COUNTED}` };
+}
+
+/** What is said back for variations: "Make variations of version 2". */
+export const varyVersionSay = (place: number): string => `Make variations of version ${place}`;
+
+/** Make variations of the version at `place` of `total` (the page has already copied it), the first counted as 1. */
+export function varyVersionRequest(place: number, total: number): VideoAgentRequest {
+  return { title: varyVersionSay(place), text: `${varyVersionSay(place)} of ${total}${COUNTED}` };
+}
+
 /** The start of a request for one more version, for the person to finish. */
 export const DIFFERENT_VERSION_START = 'Make a different version of this animation: ';

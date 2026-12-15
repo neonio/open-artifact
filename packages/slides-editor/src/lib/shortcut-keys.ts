@@ -3,6 +3,7 @@
  * layout: undo / redo, linking text and the stacking-order keys.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { ZMove } from '@openartifactsai/slides-core';
 import { shortcutLetter, type ShortcutKeyLike } from '@openartifactsai/ui/keys';
 
@@ -81,15 +82,15 @@ export function holdsLayerKeyInField(event: ModifiedKey, apple: boolean): boolea
 
 /** What is read out after a stacking-order change of `count` elements. */
 export function layerAnnouncement(move: ZMove, count: number): string {
-  const what = count === 1 ? 'Element' : `${count} elements`;
+  const what = count === 1 ? uiText('Element') : uiFormat`${count} elements`;
   switch (move) {
     case 'front':
-      return `${what} moved to the front`;
+      return uiFormat`${what} moved to the front`;
     case 'back':
-      return `${what} moved to the back`;
+      return uiFormat`${what} moved to the back`;
     case 'forward':
-      return `${what} moved up one layer`;
+      return uiFormat`${what} moved up one layer`;
     case 'backward':
-      return `${what} moved down one layer`;
+      return uiFormat`${what} moved down one layer`;
   }
 }

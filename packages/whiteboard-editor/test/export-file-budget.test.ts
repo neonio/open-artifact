@@ -7,9 +7,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   BOARD_FILE_IMAGE_MAX_PX,
+  BOARD_FILE_IMAGE_MAX_SCALE,
   BOARD_FILE_IMAGE_MIN_PX,
   embedLongEdges,
   embedPixelSize,
+  embedScale,
   fitBoardFileToBudget,
   utf8Length,
 } from '../src/export/file-budget.ts';
@@ -40,6 +42,19 @@ describe('embedPixelSize', () => {
 
   it('is never smaller than one pixel', () => {
     assert.deepEqual(embedPixelSize({ w: 5000, h: 1 }, 100), { w: 100, h: 1 });
+  });
+});
+
+describe('embedScale', () => {
+  it('draws a photo as sharp as its source, at least one pixel per unit and at most two', () => {
+    assert.equal(embedScale({ w: 130, h: 120 }, 2, false), 1);
+    assert.equal(embedScale({ w: 200, h: 100 }, 300, false), 1.5);
+    assert.equal(embedScale({ w: 200, h: 100 }, 4000, false), BOARD_FILE_IMAGE_MAX_SCALE);
+  });
+
+  it('draws a drawing at the most, and nothing past the longest edge', () => {
+    assert.equal(embedScale({ w: 300, h: 200 }, 10, true), BOARD_FILE_IMAGE_MAX_SCALE);
+    assert.equal(embedScale({ w: 4096, h: 100 }, 8192, false), BOARD_FILE_IMAGE_MAX_PX / 4096);
   });
 });
 

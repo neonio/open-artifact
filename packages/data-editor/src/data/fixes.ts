@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { AgentRequest } from '@openartifactsai/runtime';
 import type { ConnectionFix } from '@openartifactsai/data-core';
 
@@ -12,13 +13,13 @@ export function getConnectionFixAction(fix: ConnectionFix, canAskAgent: boolean)
 }
 
 export function connectionFixLabel(fix: ConnectionFix, canAskAgent: boolean): string {
-  if (getConnectionFixAction(fix, canAskAgent) === 'retry') return 'Try again';
-  return fix === 'reconnect' ? 'Reconnect' : 'Connect';
+  if (getConnectionFixAction(fix, canAskAgent) === 'retry') return uiText('Try again');
+  return fix === 'reconnect' ? uiText('Reconnect') : uiText('Connect');
 }
 
 export function connectionFixAriaLabel(fix: ConnectionFix, connector: string, canAskAgent: boolean): string {
-  if (getConnectionFixAction(fix, canAskAgent) === 'retry') return `Try ${connector} again`;
-  return fix === 'reconnect' ? `Reconnect ${connector}` : `Connect ${connector}`;
+  if (getConnectionFixAction(fix, canAskAgent) === 'retry') return uiFormat`Try ${connector} again`;
+  return fix === 'reconnect' ? uiFormat`Reconnect ${connector}` : uiFormat`Connect ${connector}`;
 }
 
 /** What the agent is asked to set up a connector the dashboard's queries need. */

@@ -1,5 +1,12 @@
-import type { DecimalSignName } from '@openartifactsai/sheets-core';
+import type { DecimalSignName, DropdownOption } from '@openartifactsai/sheets-core';
+import type { CellOnShow } from './workbook.ts';
 import { parsePlainNumber } from '../format/number-signs.ts';
+
+/** The options a dropdown's cell holds: the one it holds, or each of several. */
+export function dropdownOptionsOfCell(cell: CellOnShow | null): DropdownOption[] {
+  if (cell === null || !('input' in cell)) return NO_DROPDOWN_OPTIONS;
+  return cell.dropdownOption === void 0 ? (cell.dropdownOptions ?? NO_DROPDOWN_OPTIONS) : [cell.dropdownOption];
+}
 export const LONE_SURROGATE_PATTERN = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 export const REPLACEMENT_CHARACTER = String.fromCharCode(65533);
 export const CONTROL_CHARACTER_PATTERN = /[^\P{Cc}\t\n\r]/gu;
@@ -28,3 +35,5 @@ export const sanitizeTypedCellInput = (text: string): string => {
 };
 export const textAsTypedInput = (text: string, decimalSign: DecimalSignName): string =>
   isPlainTextInput(text, decimalSign) ? text : TEXT_PREFIX_QUOTE + text;
+
+export const NO_DROPDOWN_OPTIONS: DropdownOption[] = [];

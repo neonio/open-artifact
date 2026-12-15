@@ -270,9 +270,10 @@ export function namedRangesPaneOf(state: PageState, reads: WorkbookReads): Named
             address: addressOfNamedRangeForm(pane.form, reads),
           },
     namedRanges: reads.namedRanges(),
-    limits: reads.limitsOfNamedRanges(),
+    limits: reads.limits,
   };
-  return (namedRangesPaneBySidePane.set(pane, drawn), drawn);
+  namedRangesPaneBySidePane.set(pane, drawn);
+  return drawn;
 }
 /** Where a named range stands now, as seen on its sheet. */
 export function addressOfLiveNamedRange(reads: WorkbookReads, namedRange: NamedRangeRead): CellArea | null {
@@ -348,5 +349,42 @@ export const NAMED_RANGE_EDIT_OPTIONS: IfQueued = {
   leavesEntryOpen: true,
   done: null,
 };
+
+export const NAMED_RANGE_PATTERN =
+  /^(?!(?:true|false|[a-z]{1,3}\d+|r\d*(?:c\d*)?|c\d*)$|_xl)[\p{Alphabetic}_][\p{Alphabetic}\p{N}_.]*$/iu;
+
+/** Whether the selection can be saved under this name: a name a range may take, not a sheet's or another range's, and room for one more. */
+export const canNameRange = (state: PageState, reads: ReadsWithTextMeasurer, name: string): boolean =>
+  NAMED_RANGE_PATTERN.test(name.normalize('NFKC')) &&
+  name.length <= reads.limits.longestNameOfANamedRangeInCharacters &&
+  reads.namedRanges().length < reads.limits.mostNamedRanges &&
+  !/^[a-z]{1,2}$/i.test(name) &&
+  !reads.listSheets().some((sheet) => sheet.name.toUpperCase() === name.toUpperCase()) &&
+  !isNamedRangeFormChanged(state) &&
+  selectionAddressWithSheet(state, reads) !== '' &&
+  !reads.namedRanges().some((named) => named.namedRange.name.toUpperCase() === name.toUpperCase());
+
+/** Saves the selection as a new named range. */
+export const saveSelectionAsNamedRange = (state: PageState, reads: ReadsWithTextMeasurer, name: string): PageTransition =>
+  queueEdit(
+    {
+      ...state,
+      notice: null,
+    },
+    {
+      kind: 'saveNamedRange',
+      namedRangeId: null,
+      name,
+      sheetId: state.sheetId,
+      address: selectionAddressWithSheet(state, reads),
+    },
+    {
+      ...NAMED_RANGE_EDIT_OPTIONS,
+      done: {
+        what: 'namedRangeSaved',
+        name,
+      },
+    },
+  );
 export const namedRangesPaneBySidePane = new WeakMap<NamedRangesInPane, NamedRangesPaneShown>();
 const namedRangeColumnsCache = new WeakMap<readonly NamedRangeRead[], Map<string, NamedRangeRead[]>>();

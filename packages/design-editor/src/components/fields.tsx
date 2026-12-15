@@ -1,19 +1,20 @@
 /**
- * Properties-panel parts in the Design look: sections with a 40px
- * header, rows with a 76px label column, 24px fields on a soft inset ring,
- * selects that open chrome menus, and a 16px color well.
+ * The Design inspector uses a 40px section header, an 80px label column
+ * and 28px controls on a 32px row. Touch controls get a taller row.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { Select as BaseSelect } from '@base-ui/react/select';
 import { Check, ChevronDown, Palette } from 'lucide-react';
-import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { cn, isComposingKey, useSelectAnnouncement } from '@openartifactsai/ui';
+import { forwardRef, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { cn, isComposingKey, useSelectAnnouncement, type SliderLook } from '@openartifactsai/ui';
 import { historyKeyOf, stepLength } from '../lib/field-keys.ts';
 import { DESIGN_ENTRY_WORDS, refusesKey, settleField, stepField, type NumberFieldRule } from '../lib/number-field.ts';
 import { announce } from '../services/announce.ts';
 import { blurEndsCommitted, COMMITTED_ATTRIBUTE, endsCommitted } from '../lib/input-handoff.ts';
 import { isSaveKey } from '../lib/physical-keys.ts';
+import { setFromVariable } from '../lib/css-vars.ts';
 import { redo, undo } from '../services/commands.ts';
 import { ChromeMenu, ChromeMenuItem, ChromeMenuLabel, Tip } from '@openartifactsai/editor-kit/react';
 
@@ -32,10 +33,10 @@ export interface PSwatch {
 /** A titled group of rows; groups after the first get a hairline on top. */
 export function PSection({ title, action, children, className }: { title?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={cn('border-t border-chrome-sep pb-2 first:border-t-0', !title && 'pt-2', className)}>
+    <section className={cn('border-t border-chrome-sep pb-2 first:border-t-0 has-[>header:only-child]:pb-0', !title && 'pt-2', className)}>
       {title ? (
-        <header className="flex min-h-10 items-center gap-1 py-2 pl-3 pr-2">
-          <h3 className="min-w-0 flex-1 truncate text-[13px] font-[520] text-chrome-fg">{title}</h3>
+        <header className="flex min-h-10 select-none items-center gap-1.5 py-1.5 pl-4 pr-3">
+          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-chrome-fg">{title}</h3>
           {action}
         </header>
       ) : null}
@@ -44,11 +45,11 @@ export function PSection({ title, action, children, className }: { title?: React
   );
 }
 
-/** One labelled row: 76px label, then the controls. */
+/** Long labels can use two lines without moving the controls in adjacent rows. */
 export function PRow({ label, children, className, title }: { label?: ReactNode; children: ReactNode; className?: string; title?: string }) {
   return (
-    <div className={cn('grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-2 py-px pl-3 pr-2', className)}>
-      <span className="truncate text-[12px] text-chrome-muted" title={title}>
+    <div className={cn('grid min-h-8 grid-cols-[80px_minmax(0,1fr)] items-center gap-x-2 py-px pl-4 pr-3 text-[13px] leading-4 pointer-coarse:min-h-[38px]', className)}>
+      <span className="line-clamp-2 min-w-0 select-none text-balance leading-[1.15] text-chrome-secondary [overflow-wrap:anywhere]" title={title ?? (typeof label === 'string' ? label : undefined)}>
         {label}
       </span>
       <div className="flex min-w-0 items-center gap-1.5">{children}</div>
@@ -58,13 +59,13 @@ export function PRow({ label, children, className, title }: { label?: ReactNode;
 
 /** A small muted note inside the panel. */
 export function PNote({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('px-3 py-2 text-[12px] leading-[1.45] text-chrome-muted', className)}>{children}</div>;
+  return <div className={cn('py-2 pl-4 pr-3 text-[12px] leading-[1.45] text-chrome-secondary', className)}>{children}</div>;
 }
 
 /* --------------------------------- fields --------------------------------- */
 
 const FIELD =
-  'h-6 min-w-0 rounded-[6px] bg-chrome-field text-[13px] text-chrome-fg outline-none shadow-[inset_0_0_0_1px_var(--dc-field-ring)] transition-shadow hover:shadow-[inset_0_0_0_1px_var(--dc-field-ring-strong)] focus-within:shadow-[inset_0_0_0_1px_#257de0] has-[:disabled]:opacity-50';
+  'h-7 min-w-0 rounded-[8px] bg-chrome-hover text-[13px] leading-4 text-chrome-fg outline-none transition-colors hover:bg-chrome-ring focus-within:ring-1 focus-within:ring-inset focus-within:ring-chrome-accent has-[:disabled]:opacity-50 pointer-coarse:h-8';
 
 /** Fields fill their row unless given a width. */
 const fill = (className?: string) => (className?.includes('w-[') ? null : 'w-full flex-1');
@@ -73,6 +74,8 @@ const fill = (className?: string) => (className?.includes('w-[') ? null : 'w-ful
 export interface PInputProps {
   value: string;
   onCommit: (value: string) => void;
+  /** Clear feedback on a rejected draft when the user edits or discards it. */
+  onDraftChange?(): void;
   placeholder?: string;
   /** A unit shown at the end ("px"). Bare numbers are committed with it. */
   unit?: string;
@@ -91,6 +94,8 @@ export interface PInputProps {
   numeric?: boolean;
   /** The field's name in what is said about it; its label when not given. */
   name?: string;
+  /** The written value when the one shown comes from a variable: said on the field. */
+  source?: string;
   'aria-label'?: string;
 }
 
@@ -111,8 +116,11 @@ function numberRule({ min, max, unit, numeric }: Pick<PInputProps, 'min' | 'max'
  * canvas shortcuts with a modifier (⇧X, ⌘L, ⌘]) work from it until it is
  * typed in or left.
  */
-export function PInput({ value, onCommit, placeholder, unit, prefix, disabled, className, mono, step = 1, min, max, numeric, name, ...aria }: PInputProps) {
+export function PInput({ value, onCommit, onDraftChange, placeholder, unit, prefix, disabled, className, mono, step = 1, min, max, numeric, name, source, ...aria }: PInputProps) {
   const rule = numberRule({ min, max, unit, numeric });
+  const width = fill(className);
+  const describedBy = useId();
+  const fromVariable = source ? setFromVariable(source) : undefined;
   const said = name ?? aria['aria-label'];
   const [draft, setDraft] = useState(value);
   const cancelled = useRef(false);
@@ -141,17 +149,24 @@ export function PInput({ value, onCommit, placeholder, unit, prefix, disabled, c
     if (next !== value && trimmed !== value) onCommit(next);
   };
   return (
-    <label className={cn(FIELD, fill(className), 'flex items-center gap-1 px-2', className)}>
-      {prefix ? <span className="shrink-0 text-[11px] text-chrome-muted">{prefix}</span> : null}
+    <label className={cn(FIELD, width, 'flex items-center gap-1', prefix || !width ? 'px-2' : 'px-3', className)} title={fromVariable}>
+      {prefix ? <span className="mr-0.5 shrink-0 text-chrome-secondary">{prefix}</span> : null}
+      {fromVariable && !disabled ? (
+        <span id={describedBy} className="sr-only">
+          {fromVariable}
+        </span>
+      ) : null}
       <input
         ref={field}
         aria-label={aria['aria-label']}
+        aria-describedby={fromVariable && !disabled ? describedBy : undefined}
         value={draft}
         placeholder={placeholder}
         disabled={disabled}
         spellCheck={false}
         onChange={(event) => {
           event.target.removeAttribute(COMMITTED_ATTRIBUTE);
+          onDraftChange?.();
           setDraft(event.target.value);
         }}
         onBlur={(event) => {
@@ -183,6 +198,7 @@ export function PInput({ value, onCommit, placeholder, unit, prefix, disabled, c
             event.currentTarget.setAttribute(COMMITTED_ATTRIBUTE, '');
           } else if (event.key === 'Escape') {
             cancelled.current = true;
+            onDraftChange?.();
             setDraft(value);
             event.currentTarget.blur();
           } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -197,9 +213,9 @@ export function PInput({ value, onCommit, placeholder, unit, prefix, disabled, c
             commit(shown);
           }
         }}
-        className={cn('h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-chrome-muted', mono && 'font-mono text-[12px]')}
+        className={cn('h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-chrome-secondary', mono && 'font-mono text-[12px]')}
       />
-      {unit && (!draft.trim() || /^-?\d*\.?\d+$/.test(draft.trim())) ? <span className="shrink-0 text-[11px] text-chrome-muted">{unit}</span> : null}
+      {unit && (!draft.trim() || /^-?\d*\.?\d+$/.test(draft.trim())) ? <span className="shrink-0 text-chrome-secondary">{unit}</span> : null}
     </label>
   );
 }
@@ -229,25 +245,48 @@ export interface POption {
   style?: CSSProperties;
 }
 
+const SELECT = 'flex cursor-default items-center gap-1.5 pl-3 pr-2 text-left aria-expanded:bg-chrome-ring data-[disabled]:opacity-50';
+
+/** Plain and searchable selects share the same closed control. */
+function SelectFace({ icon, label, muted }: { icon?: ReactNode; label: ReactNode; muted: boolean }) {
+  return (
+    <>
+      {icon ? <span aria-hidden="true" className="shrink-0 text-chrome-muted [&_svg]:size-3.5">{icon}</span> : null}
+      <span className={cn('min-w-0 flex-1 truncate', muted && 'text-chrome-secondary')}>{label}</span>
+      <ChevronDown className="size-3.5 shrink-0 text-chrome-secondary" strokeWidth={1.75} />
+    </>
+  );
+}
+
 /** A select whose menu looks like the chrome menus. */
 export function PSelect({
   value,
   options,
   onChange,
   placeholder = '—',
+  icon,
+  displayValue,
   disabled,
   className,
+  source,
   ...aria
 }: {
   value: string | null;
   options: POption[];
   onChange: (value: string) => void;
   placeholder?: ReactNode;
+  icon?: ReactNode;
+  /** A shorter name for the trigger when the menu also shows details. */
+  displayValue?: ReactNode;
   disabled?: boolean;
   className?: string;
+  /** The written value when the one shown comes from a variable: said on the field. */
+  source?: string;
   'aria-label'?: string;
 }) {
   const current = options.find((option) => option.value === value);
+  const describedBy = useId();
+  const fromVariable = source ? setFromVariable(source) : undefined;
   // The new value is said while the trigger has the focus (arrow keys on a closed select, or a pick).
   const announce = useSelectAnnouncement(current ? (typeof current.label === 'string' ? current.label : current.value) : (value ?? ''));
   let lastGroup: string | undefined;
@@ -256,10 +295,16 @@ export function PSelect({
       <BaseSelect.Trigger
         {...announce}
         aria-label={aria['aria-label']}
-        className={cn(FIELD, fill(className), 'flex cursor-default items-center gap-1 pl-2 pr-[6px] text-left data-[disabled]:opacity-50', className)}
+        title={fromVariable}
+        aria-describedby={fromVariable && !disabled ? describedBy : undefined}
+        className={cn(FIELD, SELECT, fill(className), className)}
       >
-        <span className={cn('min-w-0 flex-1 truncate', !current && 'text-chrome-muted')}>{current?.label ?? (value || placeholder)}</span>
-        <ChevronDown className="size-4 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        {fromVariable && !disabled ? (
+          <span id={describedBy} className="sr-only">
+            {fromVariable}
+          </span>
+        ) : null}
+        <SelectFace icon={icon} label={displayValue ?? current?.label ?? (value || placeholder)} muted={!current} />
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
         <BaseSelect.Positioner sideOffset={4} alignItemWithTrigger={false} className="z-[1000]">
@@ -304,7 +349,8 @@ export function PSearchSelect({
   options,
   onChange,
   placeholder = '—',
-  searchLabel = 'Search',
+  icon,
+  searchLabel = uiText('Search'),
   disabled,
   className,
   ...aria
@@ -313,6 +359,7 @@ export function PSearchSelect({
   options: POption[];
   onChange: (value: string) => void;
   placeholder?: ReactNode;
+  icon?: ReactNode;
   /** Name and placeholder of the search field. */
   searchLabel?: string;
   disabled?: boolean;
@@ -336,10 +383,9 @@ export function PSearchSelect({
     >
       <BaseCombobox.Trigger
         aria-label={aria['aria-label']}
-        className={cn(FIELD, fill(className), 'flex cursor-default items-center gap-1 pl-2 pr-[6px] text-left data-[disabled]:opacity-50', className)}
+        className={cn(FIELD, SELECT, fill(className), className)}
       >
-        <span className={cn('min-w-0 flex-1 truncate', !current && 'text-chrome-muted')}>{current?.label ?? (value || placeholder)}</span>
-        <ChevronDown className="size-4 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        <SelectFace icon={icon} label={current?.label ?? (value || placeholder)} muted={!current} />
       </BaseCombobox.Trigger>
       <BaseCombobox.Portal>
         <BaseCombobox.Positioner sideOffset={4} className="z-[1000]">
@@ -349,9 +395,9 @@ export function PSearchSelect({
               placeholder={searchLabel}
               autoComplete="off"
               spellCheck={false}
-              className="mb-1 h-7 shrink-0 rounded-[8px] bg-chrome-field px-2 text-chrome-fg outline-none shadow-[inset_0_0_0_1px_var(--dc-field-ring)] placeholder:text-chrome-muted focus:shadow-[inset_0_0_0_1px_#257de0]"
+              className={cn(FIELD, 'mb-1 shrink-0 px-3 placeholder:text-chrome-secondary')}
             />
-            <BaseCombobox.Empty className="px-2.5 py-1.5 text-chrome-muted empty:hidden">No matches</BaseCombobox.Empty>
+            <BaseCombobox.Empty className="px-2.5 py-1.5 text-chrome-muted empty:hidden">{uiText("No matches")}</BaseCombobox.Empty>
             <BaseCombobox.List className="min-h-0 flex-1 overflow-y-auto">
               {(item: string) => (
                 <BaseCombobox.Item
@@ -399,44 +445,59 @@ export function isTransparent(color: string | undefined): boolean {
 export function PColor({
   value,
   placeholder,
+  inputClassName,
   onCommit,
   disabled,
   swatches,
+  resolved,
+  source,
   ...aria
 }: {
   /** The value as written, or empty when not set. */
   value: string;
+  /** The color a value written with a variable resolves to. */
+  resolved?: string;
+  /** The written value when it uses a variable: said on the field. */
+  source?: string;
   /** The rendered color, shown when nothing is written. */
   placeholder?: string;
+  /** Style the text field independently of the optional design-system menu. */
+  inputClassName?: string;
   onCommit: (value: string) => void;
   disabled?: boolean;
   /** Design-system colors offered from a menu next to the field. */
   swatches?: readonly PSwatch[];
   'aria-label'?: string;
 }) {
-  const shown = value || placeholder || '';
   const token = swatches?.find((swatch) => swatch.value === value);
-  const literal = token?.color ?? /^\s*var\([^,]+,\s*([^)]+)\)\s*$/.exec(value)?.[1];
+  const literal = token?.color ?? resolved ?? /^\s*var\([^,]+,\s*([^)]+)\)\s*$/.exec(value)?.[1];
+  const shown = literal ?? (value || placeholder || '');
+  // Only a color the browser paints: a word like Mixed would leave the last color in the swatch.
+  const paints = shown !== uiText('None') && !isTransparent(shown) && (typeof CSS === 'undefined' || CSS.supports('background', shown));
   const hex = toHex(literal ?? value) ?? toHex(placeholder) ?? '#000000';
+  // A color from one variable reads as the variable's name; a fixed color typed over it replaces it.
+  const named = token?.label ?? /^\s*var\(\s*--([\w-]+)\s*(?:,[^)]*)?\)\s*$/.exec(value)?.[1];
   const field = (
     <PInput
-      value={value}
-      placeholder={placeholder ? (toHex(placeholder) ?? placeholder) : 'None'}
+      className={inputClassName}
+      value={named ?? value}
+      source={source}
+      placeholder={placeholder ? (toHex(placeholder) ?? placeholder) : uiText('None')}
       onCommit={onCommit}
       disabled={disabled}
       aria-label={aria['aria-label']}
       prefix={
         <span
-          className="relative -ml-0.5 mr-0.5 block size-4 overflow-hidden rounded-[4px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.1)]"
+          className="relative -ml-0.5 mr-0.5 block size-4 overflow-hidden rounded-[4px] shadow-[0_0_0_1px_var(--dc-field-ring)]"
           style={{
-            background: shown && !isTransparent(shown) ? shown : 'repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 8px 8px',
+            background: paints ? shown : 'repeating-conic-gradient(var(--dc-selected) 0 25%, transparent 0 50%) 0 0 / 8px 8px',
           }}
         >
           <input
             type="color"
             value={hex}
             disabled={disabled}
-            aria-label={aria['aria-label'] ? `${aria['aria-label']} picker` : 'Color picker'}
+            aria-label={aria['aria-label'] ? uiFormat`${aria['aria-label']} picker` : uiText('Color picker')}
             onChange={(event) => onCommit(event.target.value)}
             className="absolute inset-0 cursor-pointer opacity-0"
           />
@@ -452,9 +513,9 @@ export function PColor({
       <ChromeMenu
         align="end"
         className="max-h-[360px] w-[240px] overflow-y-auto"
-        tip={{ label: token ? `Token: ${token.label}` : 'Design system colors' }}
+        tip={{ label: token ? uiFormat`Token: ${token.label}` : uiText('Design system colors') }}
         trigger={
-          <PIconButton label={`${aria['aria-label'] ?? 'Color'}: design system colors`} pressed={Boolean(token)} disabled={disabled}>
+          <PIconButton label={uiFormat`${aria['aria-label'] ?? uiText('Color')}: design system colors`} pressed={Boolean(token)} disabled={disabled}>
             <Palette className="size-3.5" />
           </PIconButton>
         }
@@ -483,7 +544,7 @@ export function PColor({
 
 /* --------------------------------- buttons -------------------------------- */
 
-/** A 24px icon button for panel rows; `pressed` fills it. */
+/** An icon button the height of a panel field. */
 export const PIconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { pressed?: boolean; label: string }>(function PIconButton(
   { pressed, label, className, type = 'button', ...rest },
   ref,
@@ -495,7 +556,8 @@ export const PIconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HT
       aria-label={label}
       aria-pressed={pressed}
       className={cn(
-        'inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-chrome-secondary outline-none transition-colors hover:bg-chrome-hover hover:text-chrome-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-chrome-accent disabled:pointer-events-none disabled:opacity-35',
+        'inline-flex shrink-0 items-center justify-center rounded-[8px] text-chrome-secondary outline-none transition-colors hover:bg-chrome-hover hover:text-chrome-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-chrome-accent disabled:pointer-events-none disabled:opacity-35',
+        !className?.includes('size-') && 'size-7 pointer-coarse:size-8',
         pressed && 'bg-chrome-selected text-chrome-fg hover:bg-chrome-selected',
         className,
       )}
@@ -531,7 +593,7 @@ export function PSegments<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="radiogroup" className={cn('flex h-6 items-center gap-0.5 rounded-[6px] bg-chrome-field p-px shadow-[inset_0_0_0_1px_var(--dc-field-ring)]', disabled && 'opacity-50', className)}>
+    <div role="radiogroup" className={cn('flex h-7 min-w-0 items-center rounded-[8px] bg-chrome-hover p-px pointer-coarse:h-8', disabled && 'opacity-50', className)}>
       {options.map((option) => (
         <button
           key={option.value}
@@ -543,8 +605,8 @@ export function PSegments<T extends string>({
           disabled={disabled}
           onClick={() => onChange(option.value)}
           className={cn(
-            'flex h-[22px] flex-1 items-center justify-center rounded-[5px] text-chrome-muted outline-none hover:text-chrome-fg',
-            value === option.value && 'bg-chrome text-chrome-fg shadow-[0_0_0_1px_var(--dc-field-ring),0_1px_2px_rgb(0_0_0/0.06)]',
+            'flex h-full min-w-0 flex-1 items-center justify-center rounded-[7px] text-chrome-secondary outline-none hover:text-chrome-fg focus-visible:ring-1 focus-visible:ring-chrome-accent',
+            value === option.value && 'bg-chrome shadow-[0_0_0_1px_var(--dc-field-ring)]',
           )}
         >
           {option.icon}
@@ -590,3 +652,12 @@ export function useDragResize(onMove: (delta: { dx: number; dy: number }) => voi
     },
   };
 }
+
+/** Use edge-aligned thumbs so both ends stay inside the full-height track. */
+export const PANEL_SLIDER: SliderLook = {
+  root: 'flex h-7 min-w-0 flex-1 items-center data-[disabled]:opacity-40 pointer-coarse:h-8',
+  control: 'flex h-full w-full items-center',
+  track: 'h-[calc(100%-4px)] w-full rounded-[8px] bg-chrome-hover',
+  indicator: 'rounded-l-[8px] bg-chrome-ring-strong',
+  thumb: 'h-6 w-5 rounded-[8px] bg-white shadow-[0_0_0_1px_var(--dc-field-ring),0_0_12px_rgb(0_0_0/0.08)] outline-none has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-chrome-accent pointer-coarse:h-7 pointer-coarse:w-6',
+};

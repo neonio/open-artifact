@@ -5,7 +5,7 @@
  * Hidden on a touch screen, where edit mode has no hover or keys.
  */
 
-import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { MousePointer2, Pencil } from 'lucide-react';
 import { TipButton } from '@openartifactsai/editor-kit/react';
 import { leavePageEdit, startPageEdit, useEditFlow } from '../drafts/edit-flow.ts';
@@ -86,6 +86,43 @@ export function usePencil(): PencilState {
   };
 }
 
+/** The pressed button of a switch that can take focus, else the first one that can. */
+export function findPressedSwitchButton(group: Element | null): HTMLElement | null {
+  return group?.querySelector<HTMLElement>('button[aria-pressed="true"]:enabled') ?? group?.querySelector<HTMLElement>('button:enabled') ?? null;
+}
+
+interface KeptSwitchFocus {
+  ref: RefObject<HTMLDivElement | null>;
+  onFocus(): void;
+  onBlur(): void;
+}
+
+/**
+ * Keeps keyboard focus on the switch while it changes: when focus was on one of its buttons and fell to the page
+ * (that button went off or was replaced), the pressed button takes it. `signature` changes whenever the buttons do.
+ */
+function useKeepSwitchFocus(signature: string): KeptSwitchFocus {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const inside = useRef(false);
+  useLayoutEffect(() => {
+    const group = ref.current;
+    const active = group?.ownerDocument.activeElement ?? null;
+    if (group === null || !inside.current || (active !== null && active !== group.ownerDocument.body && active.isConnected)) return;
+    findPressedSwitchButton(group)?.focus();
+    inside.current = group.contains(group.ownerDocument.activeElement);
+  }, [signature]);
+  const handlers = useRef<KeptSwitchFocus>({
+    ref,
+    onFocus: () => {
+      inside.current = true;
+    },
+    onBlur: () => {
+      inside.current = false;
+    },
+  });
+  return handlers.current;
+}
+
 export interface PencilButtonProps {
   size?: 'md' | 'lg' | 'xl';
 }
@@ -93,9 +130,10 @@ export interface PencilButtonProps {
 export function PencilButton({ size = 'lg' }: PencilButtonProps): ReactNode {
   const pencil = usePencil();
   const coarse = useCoarsePointer();
+  const kept = useKeepSwitchFocus([pencil.editing, pencil.unsaved, pencil.dialog, pencil.reason, coarse].join());
   if (coarse) return null;
   return (
-    <div role="group" aria-label={CLICK_TOOL_GROUP_LABEL} className="inline-flex items-center gap-0.5">
+    <div ref={kept.ref} role="group" aria-label={CLICK_TOOL_GROUP_LABEL} className="inline-flex items-center gap-0.5" onFocus={kept.onFocus} onBlur={kept.onBlur}>
       <TipButton
         tip={pencil.editing && pencil.unsaved ? SAVE_OR_CANCEL_FIRST_LABEL : USE_PAGE_LABEL}
         aria-label={USE_PAGE_LABEL}

@@ -69,8 +69,40 @@ async function watchSave(page, ms, action) {
 /** `expression` in the framed artifact page (the frame where it is not undefined). */
 const framed = async (page, expression) => (await page.evaluateAll(expression).catch(() => [])).find(v => v !== undefined && v !== null);
 
-/** Where the Shell's page draws its frame. */
-const frameOrigin = page => page.evaluate("(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.x, r.y]; })()");
+/** The editor can finish drawing while the Shell still blocks pointer events on its frame. */
+async function frameOrigin(page) {
+  let at;
+  await until(async () => (at = await page.evaluate(`(() => {
+    const frame = document.querySelector('iframe[name="open-artifacts-shell"]:not([inert])');
+    if (!frame) return null;
+    const r = frame.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === frame ? [r.x, r.y] : null;
+  })()`)), 10000);
+  assert.ok(at, 'the editor frame is not ready for pointer input');
+  return at;
+}
+
+// Only the outer Shell owns the save indicator. An empty result inside the editor says nothing about it.
+const saved = page => until(async () => (await page.evaluate(SAVE_STATE)) === '', 10000);
+
+/** Drag the sample's filled rectangle. The largest element is a section, whose empty space can start a marquee. */
+async function boardTarget(page, root) {
+  const [fx, fy] = await frameOrigin(page);
+  const middle = `(() => {
+    const shape = document.querySelector('.wb-elements [data-wb-id="e4"]');
+    if (!shape) return null;
+    const r = shape.getBoundingClientRect();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    return r.width > 8 && shape.contains(document.elementFromPoint(x, y)) ? [x, y] : null;
+  })()`;
+  let at;
+  await until(async () => (at = await framed(page, middle)), 5000);
+  assert.ok(at, 'the rectangle is not ready to drag');
+  const file = path.join(root, 'db', 'elements', 'e4.json');
+  const left = () => JSON.parse(fs.readFileSync(file, 'utf8')).x;
+  const start = left();
+  return { fx, fy, x: fx + at[0], y: fy + at[1], movedRight: () => left() > start };
+}
 
 for (const mode of ['threads', 'process']) {
   describe(`the Shell's save state during hand edits (type servers in ${mode})`, { skip: skip() }, () => {
@@ -156,7 +188,7 @@ for (const mode of ['threads', 'process']) {
         });
         assert.ok(!states.some(s => s.includes('unsaved')), `a failed save showed: ${[...new Set(states)]}`);
         assert.ok(await until(() => fs.readFileSync(slideFile, 'utf8').includes('<h1>Retyped title</h1>'), 10000), fs.readFileSync(slideFile, 'utf8'));
-        assert.ok(await page.waitFor(`${SAVE_STATE} === ''`, 10000), 'the save indicator did not settle');
+        assert.ok(await saved(page), 'the save indicator did not settle');
         assert.deepEqual(page.problems, []);
       } finally {
         await page.close();
@@ -172,24 +204,13 @@ for (const mode of ['threads', 'process']) {
         const count = () => framed(page, "document.querySelector('.wb-elements') ? document.querySelectorAll('.wb-elements [data-wb-id]').length : undefined");
         assert.ok(await until(async () => (await count()) > 0 && (await framed(page, "document.querySelector('.wb-elements') ? !document.querySelector('[data-wb-veil]') : undefined")), 30000), 'the board did not show');
         const before = await count();
-        // The largest element in view with nothing over its middle, and its id.
-        const target = await framed(page, `(() => {
-          if (!document.querySelector('.wb-elements')) return undefined;
-          const all = [...document.querySelectorAll('.wb-elements [data-wb-id]')].map(e => [e, e.getBoundingClientRect()])
-            .filter(([e, r]) => r.width > 8 && r.height > 8 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
-              && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)));
-          all.sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height);
-          const [e, r] = all[0] ?? [];
-          return e ? { id: e.dataset.wbId, at: [r.x + r.width / 2, r.y + r.height / 2] } : null;
-        })()`);
-        assert.ok(target, 'no element to move');
-        const [fx, fy] = await frameOrigin(page);
-        const [x, y] = [fx + target.at[0], fy + target.at[1]];
+        const { fx, fy, x, y, movedRight } = await boardTarget(page, made.root);
         const stored = () => JSON.stringify(readStore(path.join(made.root, 'db')));
-        const start = stored();
 
         const dragged = await watchSave(page, 3000, async () => {
-          await page.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+          // As in dragMouse, let Chrome draw the new frame's pointer regions before pressing.
+          await page.hover(x, y);
+          await page.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
           for (let i = 1; i <= 20; i++) {
             await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + i * 3, y, button: 'left', buttons: 1 });
             await sleep(30);
@@ -197,7 +218,7 @@ for (const mode of ['threads', 'process']) {
           await page.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 60, y, button: 'left', clickCount: 1 });
         });
         assert.ok(!dragged.some(s => s.includes('unsaved')), `a failed save showed during the drag: ${[...new Set(dragged)]}`);
-        assert.ok(await until(() => stored() !== start, 10000), 'the move was not written to the store');
+        assert.ok(await until(movedRight, 10000), 'the move was not written to the store');
         const moved = stored();
 
         // A sticky from the board's own menu, on an empty spot.
@@ -222,7 +243,7 @@ for (const mode of ['threads', 'process']) {
         });
         assert.ok(!added.some(s => s.includes('unsaved')), `a failed save showed when a sticky was added: ${[...new Set(added)]}`);
         assert.ok(await until(() => stored() !== moved, 10000), 'the sticky was not written to the store');
-        assert.ok(await page.waitFor(`${SAVE_STATE} === ''`, 10000), 'the save indicator did not settle');
+        assert.ok(await saved(page), 'the save indicator did not settle');
         assert.deepEqual(page.problems, []);
       } finally {
         await page.close();
@@ -253,28 +274,10 @@ for (const mode of ['threads', 'process']) {
         assert.ok(await until(async () => (await count()) > 0 && (await framed(page, "document.querySelector('.wb-elements') ? !document.querySelector('[data-wb-veil]') : undefined")), 30000),
           'the board did not show through a Shell that refuses db.listing');
         assert.ok((await page.evaluate('window.__refusedListing')) > 0, 'the page did not ask for db.listing');
-        const target = await framed(page, `(() => {
-          if (!document.querySelector('.wb-elements')) return undefined;
-          const all = [...document.querySelectorAll('.wb-elements [data-wb-id]')].map(e => [e, e.getBoundingClientRect()])
-            .filter(([e, r]) => r.width > 8 && r.height > 8 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
-              && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)));
-          all.sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height);
-          const [, r] = all[0] ?? [];
-          return r ? [r.x + r.width / 2, r.y + r.height / 2] : null;
-        })()`);
-        assert.ok(target, 'no element to move');
-        const [fx, fy] = await frameOrigin(page);
-        const [x, y] = [fx + target[0], fy + target[1]];
-        const stored = () => JSON.stringify(readStore(path.join(made.root, 'db')));
-        const start = stored();
-        await page.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-        for (let i = 1; i <= 10; i++) {
-          await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + i * 5, y, button: 'left', buttons: 1 });
-          await sleep(30);
-        }
-        await page.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 50, y, button: 'left', clickCount: 1 });
-        assert.ok(await until(() => stored() !== start, 10000), 'the move was not written to the store');
-        assert.ok(await page.waitFor(`${SAVE_STATE} === ''`, 10000), 'the save indicator did not settle');
+        const { x, y, movedRight } = await boardTarget(page, made.root);
+        await page.dragMouse([x, y], [x + 50, y]);
+        assert.ok(await until(movedRight, 10000), 'the move was not written to the store');
+        assert.ok(await saved(page), 'the save indicator did not settle');
         assert.deepEqual(page.problems, []);
       } finally {
         await page.close();

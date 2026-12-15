@@ -14,7 +14,7 @@ import { keepNote, offersPurge, purgeOutcome, trashRows, type TrashedView } from
 import {
   dragHasFiles,
   failureOfAnswer,
-  importedId,
+  uploadedArtifact,
   isZipFile,
   limitOf,
   pickZip,
@@ -44,6 +44,7 @@ describe('an upload', () => {
     state = uploadStep(state, { type: 'done', id: 'art_1' });
     assert.deepEqual(state, { kind: 'done', name: 'board.zip', id: 'art_1' });
     assert.equal(uploadBusy(state), true);
+    assert.deepEqual(uploadStep(state, { type: 'dismiss' }), { kind: 'idle' }, 'a move may be declined without leaving the library');
   });
 
   it('runs one at a time; a failure is shown until dismissed, then another may start', () => {
@@ -101,9 +102,9 @@ describe('an upload', () => {
   });
 
   it("reads the host's answer: the new id, or its {code, message} (a proxy's page counts as no message)", () => {
-    assert.equal(importedId('{"id":"art_abc","title":"Board"}'), 'art_abc');
-    assert.equal(importedId('<html>'), null);
-    assert.equal(importedId('{"id":""}'), null);
+    assert.deepEqual(uploadedArtifact('{"id":"art_abc","title":"Board"}'), { id: 'art_abc', title: 'Board' });
+    assert.equal(uploadedArtifact('<html>'), null);
+    assert.equal(uploadedArtifact('{"id":""}'), null);
     assert.deepEqual(failureOfAnswer(400, '{"code":"not_artifact","message":"Not one."}'), { status: 400, code: 'not_artifact', message: 'Not one.' });
     assert.deepEqual(failureOfAnswer(413, '<html>Too big</html>'), { status: 413, code: 'error', message: '' });
   });

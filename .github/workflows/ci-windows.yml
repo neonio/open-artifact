@@ -1,4 +1,4 @@
-# The Check workflow's steps on Windows: `npm ci`, `npm run build`, then `npm run check`, on Node 24, for every pull
+# Windows runs `npm ci`, `npm run build`, then `npm run check` on Node 24 for every pull
 # request and every push to main.
 #
 # A workflow of its own, so that a slow or stuck run here never keeps the Check workflow's next run waiting.

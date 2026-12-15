@@ -4,7 +4,7 @@ import { cn } from '@openartifactsai/ui';
 import { sliderKey } from '../clips/slider-keys.ts';
 import { seekTo } from '../engine/actions.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import type { LaneContext } from '../timeline/lanes.ts';
 import type { PartSpan } from '../timeline/timeline-math.ts';
 import { partTrim, splitPart, trimPart } from './trims.ts';
@@ -171,7 +171,7 @@ function TrimEnd({ edge, span, context }: { edge: Edge; span: PartSpan; context:
 
 /** A drawn scene's two ends on the timeline, in place of the length grip, while trimming is set to `edges`. */
 export function TrimEnds({ span, context }: { span: PartSpan; context: LaneContext }): ReactElement | null {
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   if (readOnly || span.width < 16 || limitsOf(span.index, 'start') === null) return null;
   return (
     <>

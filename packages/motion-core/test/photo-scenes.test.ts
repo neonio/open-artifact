@@ -20,7 +20,11 @@ import {
   readPhotoPixels,
   removeVideoScene,
   restoreVideoBlock,
+  restoreVideoScene,
+  restoredRecutText,
   sniffImageMime,
+  mediaSceneDesc,
+  withMediaSceneDesc,
   withPhotoSceneDesc,
   type AddVideoFilm,
 } from '../src/index.ts';
@@ -125,6 +129,41 @@ describe('photo scenes', () => {
   });
 });
 
+describe('a scene taken out and put back', () => {
+  it('keeps what the hand set on it: its trim, split pieces and name come back, its hiding does not', () => {
+    const module = photoSceneModule('photo-abc123', { mime: 'image/png', logo: false, plate: null });
+    const recut = JSON.stringify({
+      v: 1,
+      scenes: [
+        { id: 'photo-abc123', trim: { was: 4, from: 1, to: 3 }, name: { was: 'Photo', v: 'Beach' }, gone: { was: 4 } },
+        { id: 'intro', dur: { was: 2, v: 3 } },
+      ],
+    });
+    const film = {
+      script: SCENES_CUT,
+      modules: new Map([
+        ['scenes.json', scenesText([{ id: 'intro', name: 'Intro', dur: 2 }, { id: 'photo-abc123', name: 'Photo', dur: 4 }])],
+        ['scene-photo-abc123.js', module],
+        ['recut.json', recut],
+      ]),
+      assets: new Set(['photo-abc123.png']),
+    };
+    const result = removeVideoScene(film, 'photo-abc123')!;
+    assert.deepEqual(result.removed.recut, [{ target: { by: 'id', id: 'photo-abc123' }, trim: { was: 4, from: 1, to: 3 }, name: { was: 'Photo', v: 'Beach' } }]);
+    // The recut has since lost the scene's entries (nothing on the timeline names it).
+    const after = { ...film, modules: new Map([['scenes.json', result.scenes], ['recut.json', JSON.stringify({ v: 1, scenes: [{ id: 'intro', dur: { was: 2, v: 3 } }] })]]), assets: new Set<string>() };
+    assert.ok(restoreVideoScene(after, result.removed));
+    const back = JSON.parse(restoredRecutText(after, result.removed)!) as { scenes: Array<Record<string, unknown>> };
+    assert.deepEqual(back.scenes.map((entry) => entry.id), ['intro', 'photo-abc123']);
+    assert.deepEqual(back.scenes[1], { id: 'photo-abc123', trim: { was: 4, from: 1, to: 3 }, name: { was: 'Photo', v: 'Beach' } });
+    // Its own entries win when the recut kept them; nothing to write then.
+    assert.equal(restoredRecutText(film, result.removed), undefined);
+    // No recut at all: one is made.
+    const bare = { ...after, modules: new Map([['scenes.json', result.scenes]]) };
+    assert.match(restoredRecutText(bare, result.removed)!, /"Beach"/);
+  });
+});
+
 describe('adding several videos at once', () => {
   it('shares the room in order, each up to the longest one add keeps', () => {
     assert.deepEqual(fitVideosToRoom([10, 90, 0.2], blank), [10, MAX_ADDED_VIDEO_SECONDS, 0]);
@@ -164,5 +203,27 @@ describe('photo scenes after they are added', () => {
     })!;
     const record = JSON.parse(added.scenes);
     assert.deepEqual([record.width, record.height], [1920, 1080]);
+  });
+});
+
+describe('an added scene’s description', () => {
+  const list = scenesText([
+    { id: 'video-abc123', dur: 4 },
+    { id: 'rec-def456-2', dur: 3, desc: 'A copy' },
+    { id: 'intro', dur: 2, desc: 'Not added' },
+  ]);
+
+  it('reads a video’s, a recording copy’s, and none for a scene not added by hand', () => {
+    assert.equal(mediaSceneDesc(list, 'video-abc123'), '');
+    assert.equal(mediaSceneDesc(list, 'rec-def456-2'), 'A copy');
+    assert.equal(mediaSceneDesc(list, 'intro'), null);
+    assert.equal(mediaSceneDesc(list, 'video-zzzzzz'), null);
+  });
+
+  it('sets it, cleaned, and takes an empty one out', () => {
+    const next = withMediaSceneDesc(list, 'video-abc123', '  Bread  rising\n')!;
+    assert.equal(mediaSceneDesc(next, 'video-abc123'), 'Bread rising');
+    assert.equal(JSON.parse(withMediaSceneDesc(next, 'video-abc123', ' ')!).scenes[0].desc, undefined);
+    assert.equal(withMediaSceneDesc(list, 'intro', 'x'), null);
   });
 });

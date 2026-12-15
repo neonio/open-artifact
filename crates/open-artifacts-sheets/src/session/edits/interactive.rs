@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 
 use super::{Made, Refused};
 use crate::session::sitting::MadeBy;
-use crate::session::interactive::{reset_changes, with_current_defaults, Binding};
+use crate::session::interactive::{with_current_defaults, Binding};
 use crate::workbook::grid::CellForm;
 use crate::workbook::layout::written;
 use crate::workbook::load::{CellToSet, Op};
@@ -19,12 +19,6 @@ pub enum Edit {
     WriteFromInteractive {
         view_id: String,
         cells: Vec<CellWrite>,
-        #[serde(default, deserialize_with = "written::maybe_null")]
-        made_by: Option<MadeBy>,
-    },
-    #[serde(rename_all = "camelCase")]
-    ResetInteractive {
-        view_id: String,
         #[serde(default, deserialize_with = "written::maybe_null")]
         made_by: Option<MadeBy>,
     },
@@ -173,9 +167,6 @@ pub fn make(workbook: &Workbook, edit: Edit) -> Result<Made, Refused> {
     let out = match edit {
         Edit::WriteFromInteractive { view_id, cells, made_by } => {
             make_changes(workbook, write_cells(workbook, get_view(workbook, &view_id)?, cells, made_by.is_some())?)
-        }
-        Edit::ResetInteractive { view_id, .. } => {
-            make_changes(workbook, reset_changes(workbook, get_view(workbook, &view_id)?))
         }
         Edit::SaveDefaultsOfInteractive { view_id } => match with_current_defaults(workbook, get_view(workbook, &view_id)?) {
             None => Made::nothing(),

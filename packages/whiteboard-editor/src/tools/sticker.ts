@@ -5,6 +5,9 @@
  * three times, while it wiggles. A sticker dropped on an item sticks to it
  * (it moves with it).
  *
+ * An armed picture (one of the agent's, from the picker) is placed as a
+ * copy of it, and the tool goes back to Select.
+ *
  * Without an armed sticker (the picker is open) the tool acts like Select.
  * {@link placeSticker} is also what a sticker dragged from the picker (it
  * lays down from its peel instead of popping; `ui/sticker-drag.ts`), the
@@ -14,9 +17,12 @@
  * the middle of the view.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   DEFAULT_STICKER_SIZE,
+  DRAWN_STICKER_GLYPH,
   FACE_STICKER_ART,
+  storedDrawing,
   canHostSticker,
   createElementId,
   stickerArtForEmoji,
@@ -25,6 +31,7 @@ import {
   hitSlop,
   type BoardElement,
   type ElementId,
+  type ImageElement,
   type StickerElement,
 } from '@openartifactsai/whiteboard-core';
 import type { Point } from '../lib/camera.ts';
@@ -36,7 +43,8 @@ import { useSelection } from '../state/selection.ts';
 import { useTool, type StickerChoice } from '../state/tool.ts';
 import { gestureKey, pastThreshold, type Gesture, type PointerSample } from './gesture.ts';
 import { hitContext, type HitContext } from './hit.ts';
-import { DOUBLE_TAP, ensureRoom } from './place.ts';
+import { pictureCopyAt } from '../lib/sticker-pictures.ts';
+import { DOUBLE_TAP, ensureRoom, placeElement } from './place.ts';
 import { forgetTap, selectPress } from './select.ts';
 
 export { FACE_STICKER_GLYPH, FACE_STICKER_INSET, FACE_STICKER_SIZE, FACE_STICKER_SPACING } from '../lib/votes.ts';
@@ -83,6 +91,10 @@ export function createStickerAt(choice: StickerChoice, center: Point, context: H
     const corner = { x: center.x - size / 2, y: center.y - size / 2 };
     if (author === null) return { type: 'sticker', id: createElementId(), ...corner, w: size, h: size, glyph: FACE_STICKER_GLYPH };
     return createVote(author, host ? voteSpotOn(host, author, context.elements, context.measures) : corner);
+  }
+  if (choice.drawing !== undefined) {
+    const size = DEFAULT_STICKER_SIZE;
+    return { type: 'sticker', id: createElementId(), x: center.x - size / 2, y: center.y - size / 2, w: size, h: size, glyph: DRAWN_STICKER_GLYPH, ...storedDrawing(choice.drawing) };
   }
   const glyph = (choice.art !== undefined ? stickerGlyphForArt(choice.art) : undefined) ?? choice.glyph;
   if (glyph === undefined) return undefined;
@@ -184,7 +196,7 @@ function writeSticker(sticker: StickerElement, key: string): boolean {
       content.elements.some((element) => element.id === sticker.id)
         ? { ...content, elements: content.elements.map((element) => (element.id === sticker.id ? sticker : element)) }
         : { ...content, elements: [...content.elements, sticker] },
-    { label: 'Add sticker', coalesce: key },
+    { label: uiText('Add sticker'), coalesce: key },
   );
 }
 
@@ -200,6 +212,7 @@ export interface PlaceStickerOptions {
  * is one (see {@link voteHost}). Returns its id.
  */
 export function placeSticker(choice: StickerChoice, center: Point, options: PlaceStickerOptions = {}): ElementId | undefined {
+  if (choice.picture !== undefined) return placePictureCopy(choice.picture, center);
   if (!ensureRoom()) return undefined;
   const context = hitContext();
   const sticker = createStickerAt(choice, center, context, choice.art === FACE_STICKER_ART ? voteHost(context) : undefined);
@@ -211,6 +224,8 @@ export function placeSticker(choice: StickerChoice, center: Point, options: Plac
 }
 
 function rememberUse(choice: StickerChoice, sticker: StickerElement): void {
+  // Drawn stickers are not in the recent row: the picker lists those on the board and those picked here.
+  if (choice.drawing !== undefined) return;
   const art = choice.art ?? sticker.art ?? sticker.glyph;
   if (art !== FACE_STICKER_ART) useRecentStickers.getState().use(art);
 }
@@ -218,11 +233,23 @@ function rememberUse(choice: StickerChoice, sticker: StickerElement): void {
 /** The last placement, so the second press of a double click does not drop a second sticker. */
 let lastPlaced: { at: number; screen: Point } | null = null;
 
+/** Places a copy of a picture centered on a point and puts the tool down. Returns its id. */
+export function placePictureCopy(picture: ImageElement, center: Point): ElementId | undefined {
+  const copy = pictureCopyAt(picture, center);
+  if (!placeElement(copy, { label: uiText('Add image'), keepTool: true })) return undefined;
+  useTool.getState().pick({ tool: 'select' });
+  return copy.id;
+}
+
 /** The Sticker tool's press. */
 export function stickerPress(sample: PointerSample): Gesture | null {
   const choice = useTool.getState().sticker;
   if (choice === undefined) return selectPress(sample);
   forgetTap();
+  if (choice.picture !== undefined) {
+    placePictureCopy(choice.picture, sample.board);
+    return {};
+  }
   const { event } = sample;
   if (lastPlaced && event.timeStamp - lastPlaced.at <= DOUBLE_TAP.ms && Math.hypot(sample.screen.x - lastPlaced.screen.x, sample.screen.y - lastPlaced.screen.y) <= DOUBLE_TAP.px)
     return {};
@@ -269,7 +296,7 @@ export function stickerPress(sample: PointerSample): Gesture | null {
     },
     cancel() {
       stopHold();
-      editContent((content) => ({ ...content, elements: content.elements.filter((element) => element.id !== sticker.id) }), { label: 'Add sticker', coalesce: key });
+      editContent((content) => ({ ...content, elements: content.elements.filter((element) => element.id !== sticker.id) }), { label: uiText('Add sticker'), coalesce: key });
     },
   };
 }

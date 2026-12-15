@@ -16,6 +16,10 @@ import {
   isContextMenuKey,
   isDuplicateShortcut,
   isLockShortcut,
+  isSaveShortcut,
+  isSelectionLinkShortcut,
+  listKeyOf,
+  pageStepKey,
   isSelectAllShortcut,
   nextInReadingOrder,
   nudgeOffset,
@@ -80,6 +84,11 @@ describe('undo from a focused field', () => {
     assert.equal(fieldTakesUndo(field({ role: 'spinbutton' })), false);
   });
 
+  it('reaches the board from an empty list search that hands it on', () => {
+    assert.equal(fieldTakesUndo(field({ committed: true })), true);
+    assert.equal(fieldTakesUndo(field({ type: 'search', committed: true })), true);
+  });
+
   it('reaches the board from checkboxes, sliders and buttons', () => {
     assert.equal(fieldTakesUndo(field({ type: 'checkbox' })), true);
     assert.equal(fieldTakesUndo(field({ type: 'range' })), true);
@@ -119,6 +128,11 @@ describe('command shortcuts', () => {
     assert.equal(isCommentModeShortcut(press('c'), false), false);
     assert.equal(isCommentModeShortcut(press('c', { metaKey: true }), true), false);
     assert.equal(isCommentModeShortcut(press('C', { shiftKey: true }), true), false);
+    // With single keys off, ⌥⌘M takes over (⌥M types µ on a Mac: the key's place decides).
+    assert.equal(isCommentModeShortcut({ ...press('µ', { metaKey: true, altKey: true }), code: 'KeyM' }, false), true);
+    assert.equal(isCommentModeShortcut({ ...press('m', { ctrlKey: true, altKey: true }), code: 'KeyM' }, false), true);
+    assert.equal(isCommentModeShortcut({ ...press('µ', { metaKey: true, altKey: true }), code: 'KeyM' }, true), false);
+    assert.equal(isCommentModeShortcut({ ...press('m', { metaKey: true }), code: 'KeyM' }, false), false);
   });
 });
 
@@ -149,7 +163,7 @@ describe('turning and nudging', () => {
 
 describe('zoom keys', () => {
   it('fits with ⌘0 and steps with ⌘= / ⌘+ / ⌘-', () => {
-    assert.equal(zoomKeyCommand(press('0', { metaKey: true }), false), 'fit');
+    assert.equal(zoomKeyCommand(press('0', { metaKey: true }), false), 'actual');
     assert.equal(zoomKeyCommand({ ...press('=', { metaKey: true }), code: 'Equal' }, false), 'in');
     assert.equal(zoomKeyCommand({ ...press('+', { ctrlKey: true, shiftKey: true }), code: 'Equal' }, false), 'in');
     assert.equal(zoomKeyCommand({ ...press('-', { metaKey: true }), code: 'Minus' }, false), 'out');
@@ -164,6 +178,8 @@ describe('zoom keys', () => {
     assert.equal(zoomKeyCommand({ ...press('!', { shiftKey: true }), code: 'Digit1' }, true), 'board');
     assert.equal(zoomKeyCommand({ ...press('@', { shiftKey: true }), code: 'Digit2' }, true), 'selection');
     assert.equal(zoomKeyCommand({ ...press('!', { shiftKey: true }), code: 'Digit1' }, false), undefined);
+    assert.equal(zoomKeyCommand(press('0', { metaKey: true }), false, true), undefined);
+    assert.equal(zoomKeyCommand({ ...press('!', { shiftKey: true }), code: 'Digit1' }, true, true), 'board');
   });
 });
 
@@ -218,5 +234,39 @@ describe('what Enter edits', () => {
     const sticker: BoardElement = { type: 'sticker', id: 'k1', x: 0, y: 0, w: 48, h: 48, glyph: '👍' };
     assert.equal(editTargetFor(stroke), undefined);
     assert.equal(editTargetFor(sticker), undefined);
+  });
+});
+
+describe('⌘S', () => {
+  it('is ⌘S or Ctrl+S on any layout, with ⇧ too, never with ⌥', () => {
+    assert.equal(isSaveShortcut(press('s', { metaKey: true })), true);
+    assert.equal(isSaveShortcut(press('s', { ctrlKey: true })), true);
+    assert.equal(isSaveShortcut(press('S', { metaKey: true, shiftKey: true })), true);
+    assert.equal(isSaveShortcut({ ...press('ы', { metaKey: true }), code: 'KeyS' }), true);
+    assert.equal(isSaveShortcut(press('s', { metaKey: true, altKey: true })), false);
+    assert.equal(isSaveShortcut(press('s')), false);
+  });
+});
+
+describe('keys on a selection and between pages', () => {
+  it('turns pages with PageDown and PageUp alone', () => {
+    assert.equal(pageStepKey(press('PageDown')), 1);
+    assert.equal(pageStepKey(press('PageUp')), -1);
+    assert.equal(pageStepKey(press('PageDown', { shiftKey: true })), undefined);
+    assert.equal(pageStepKey(press('PageUp', { metaKey: true })), undefined);
+  });
+
+  it('reads ⇧⌘8 and ⇧⌘7 by the key, except where ⇧ makes it a slash or an equals sign', () => {
+    assert.equal(listKeyOf({ ...press('*', { metaKey: true, shiftKey: true }), code: 'Digit8' }), 'ul');
+    assert.equal(listKeyOf({ ...press('&', { ctrlKey: true, shiftKey: true }), code: 'Digit7' }), 'ol');
+    assert.equal(listKeyOf({ ...press('/', { metaKey: true, shiftKey: true }), code: 'Digit7' }), undefined);
+    assert.equal(listKeyOf({ ...press('8', { metaKey: true }), code: 'Digit8' }), undefined);
+    assert.equal(listKeyOf({ ...press('*', { metaKey: true, shiftKey: true, altKey: true }), code: 'Digit8' }), undefined);
+  });
+
+  it('links with ⇧⌘U', () => {
+    assert.equal(isSelectionLinkShortcut(press('U', { metaKey: true, shiftKey: true })), true);
+    assert.equal(isSelectionLinkShortcut(press('u', { metaKey: true })), false);
+    assert.equal(isSelectionLinkShortcut(press('U', { metaKey: true, shiftKey: true, altKey: true })), false);
   });
 });

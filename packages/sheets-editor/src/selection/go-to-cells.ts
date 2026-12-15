@@ -7,13 +7,14 @@ import { unhideFilteredRowsIn } from '../tables/filtered-rows.ts';
 import { revealAreaInCollapsedGroups } from '../grid/outline-groups.ts';
 import { withoutOtherRanges } from './several-ranges.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
-export function goToCells(state: PageState, workbook: ReadsWithTextMeasurer, area: CellArea): PageState {
+/** Selects an area and scrolls to it, showing its first line where filters or groups hide it; `isByPointer` as when the pointer went there. */
+export function goToCells(state: PageState, workbook: ReadsWithTextMeasurer, area: CellArea, isByPointer: boolean = false): PageState {
   if (state.mode.kind !== 'navigating' || isModalOpen(state) || state.dragging !== null) return state;
   let isOneCell = area.rowCount === 1 && area.columnCount === 1;
   let selection = selectionOfArea(state, workbook, area);
   if (selection === null) return state;
   let selectionKind = selectionKindOf(area, layoutOfView(state, workbook));
-  let firstLine: CellArea =
+  let firstLine =
     selectionKind === 'rows'
       ? {
           ...area,
@@ -34,6 +35,7 @@ export function goToCells(state: PageState, workbook: ReadsWithTextMeasurer, are
     },
     workbook,
     selection.activeCell,
+    isByPointer ? 'pointer' : 'key',
   );
   if (isOneCell) return moved;
   return {

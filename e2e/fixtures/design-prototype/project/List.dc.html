@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Prints</title><script src="./support.js"></script></head>
+<body><x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<main style="font:16px system-ui;color:#213f36;padding:24px;background:#f9f6ef;min-height:796px">
+  <header style="display:flex;justify-content:space-between"><b>Saturday Press</b><span>Bag ({{ count }})</span></header>
+  <h1 style="font:48px Georgia;margin:64px 0 24px">Studio prints</h1>
+  <sc-for list="{{ rows }}" as="row" hint-placeholder-count="2">
+    <button onClick="{{ row.open }}" style="width:100%;border:0;background:none;padding:0;margin-bottom:12px;cursor:pointer">
+      <dc-import name="Card" item="{{ row.item }}" hint-size="100%,112px"></dc-import>
+    </button>
+  </sc-for>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844},"items":{"editor":null},"count":{"editor":null},"onOpen":{"editor":null}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const items = this.props.items ?? [{ title: 'High Tide', price: 42 }, { title: 'After Rain', price: 36 }];
+    return { count: this.props.count ?? 0, rows: items.map(item => ({ item, open: () => this.props.onOpen?.(item) })) };
+  }
+}
+</script></body></html>

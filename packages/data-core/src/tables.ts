@@ -223,10 +223,52 @@ export function parseFileJson(text: string): JsonValue | undefined {
   }
 }
 
-/** A file's rows by its format (CSV split at commas, TSV at tabs); a "text" file has none of its own. */
+const CSV_SEPARATORS = [',', ';', '\t'] as const;
+type CsvSeparator = (typeof CSV_SEPARATORS)[number];
+
+/**
+ * The separator a CSV uses: of comma, semicolon and tab, the one its header line holds most often outside quoted
+ * fields; comma when none is ahead.
+ */
+export function detectCsvSeparator(text: string): CsvSeparator {
+  const tally: Record<CsvSeparator, number> = { ',': 0, ';': 0, '\t': 0 };
+  const isSeparator = (char: string): char is CsvSeparator => (CSV_SEPARATORS as readonly string[]).includes(char);
+  let index = 0;
+  while (index < text.length && (text[index] === '\ufeff' || text[index] === '\n' || text[index] === '\r')) index++;
+  let atFieldStart = true;
+  while (index < text.length) {
+    const char = text[index] as string;
+    if (char === '\n' || char === '\r') break;
+    if (atFieldStart && char === '"') {
+      index = endOfQuotedField(text, index + 1);
+      atFieldStart = false;
+      continue;
+    }
+    atFieldStart = isSeparator(char);
+    if (atFieldStart) tally[char as CsvSeparator]++;
+    index++;
+  }
+  let best: CsvSeparator = ',';
+  for (const separator of CSV_SEPARATORS) if (tally[separator] > tally[best]) best = separator;
+  return best;
+}
+
+/** Where a quoted field that opened just before `from` ends: past its closing quote (`""` is a quote inside it). */
+function endOfQuotedField(text: string, from: number): number {
+  let index = from;
+  while (index < text.length) {
+    if (text[index] !== '"') index++;
+    else if (text[index + 1] === '"') index += 2;
+    else return index + 1;
+  }
+  return index;
+}
+
+/** A file's rows by its format (CSV split at the separator its header line uses, TSV at tabs); a "text" file has none of its own. */
 export function parseDataFileText(text: string, format: DataFileFormat): Table | null {
   if (format === 'text') return null;
-  return format === 'json' ? normalizeTable(parseFileJson(text)) : parseDelimitedTable(text, format === 'tsv' ? '\t' : ',');
+  if (format === 'json') return normalizeTable(parseFileJson(text));
+  return parseDelimitedTable(text, format === 'tsv' ? '\t' : detectCsvSeparator(text));
 }
 
 /** A data file's rows, or `null` when it has none this dashboard can read. */

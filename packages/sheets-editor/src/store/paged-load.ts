@@ -90,7 +90,7 @@ export function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> | n
 /** A connected table's file is gzipped lines. */
 export async function unpackLines(parts: readonly Uint8Array<ArrayBuffer>[]): Promise<string | null> {
   try {
-    const stream = new Blob([...parts]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const stream = streamOfChunks(parts).pipeThrough(new DecompressionStream('gzip'));
     return await new Response(stream).text();
   } catch {
     return null;
@@ -207,3 +207,11 @@ export function createTableFileLoader(files: TableFiles): () => void {
   }
   return (): void => void (isLoading || load());
 }
+/** A stream that gives the chunks in turn, then ends. */
+export const streamOfChunks = <Chunk>(chunks: Iterable<Chunk>): ReadableStream<Chunk> =>
+  new ReadableStream({
+    start(controller) {
+      for (let chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });

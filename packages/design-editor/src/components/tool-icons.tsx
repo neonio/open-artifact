@@ -78,6 +78,14 @@ export const OvalIcon = (): ReactNode => (
   </Glyph>
 );
 
+/** Table: a box with a header line and a column line. */
+export const TableIcon = (): ReactNode => (
+  <Glyph>
+    <rect x="3.75" y="4.25" width="12.5" height="11.5" rx="1.5" />
+    <path d="M3.75 8.25h12.5M10 8.25v7.5" />
+  </Glyph>
+);
+
 /** Arrow: a line with an open head, up and right. */
 export const ArrowIcon = (): ReactNode => (
   <Glyph>

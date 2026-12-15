@@ -101,14 +101,18 @@ export function clipAttributes(options: { start?: unknown; from?: unknown; dur?:
   const dur = positive(options.dur);
   if (from !== null) attrs['data-from'] = String(from);
   if (dur !== null) attrs['data-dur'] = String(dur);
-  const given = options.speed;
-  if (given !== undefined && given !== null) {
-    const speed = clipSpeed(given);
-    if (positive(given) === null) console.warn('kit.video: speed ' + String(given) + ' is not a number above 0, so the clip plays at speed 1');
-    else if (speed !== Number(given)) console.warn('kit.video: speed ' + String(given) + ' is outside 0.25 to 4, so the clip plays at ' + speed);
-    if (speed !== 1) attrs['data-speed'] = String(speed);
-  }
+  const speed = givenSpeed(options.speed, 'kit.video');
+  if (speed !== 1) attrs['data-speed'] = String(speed);
   return attrs;
+}
+
+/** A clip's or animation's `speed` as it plays; one out of range is said, by the call that gave it. */
+export function givenSpeed(given: unknown, call: string): number {
+  if (given === undefined || given === null) return 1;
+  const speed = clipSpeed(given);
+  if (positive(given) === null) console.warn(call + ': speed ' + String(given) + ' is not a number above 0, so the clip plays at speed 1');
+  else if (speed !== Number(given)) console.warn(call + ': speed ' + String(given) + ' is outside 0.25 to 4, so the clip plays at ' + speed);
+  return speed;
 }
 
 export function clipTiming(video: HTMLVideoElement): ClipTiming {

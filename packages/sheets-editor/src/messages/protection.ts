@@ -199,7 +199,7 @@ export const whoCanEditText = (names: readonly string[]): string =>
     : translateMessage(
         {
           defaultMessage: '{names} can edit.',
-          id: '9LxQYWL+YV',
+          id: 'NlOIRvTXAW',
         },
         {
           names: new Intl.ListFormat(localeForSheetFormatting('ListFormat')).format(names),

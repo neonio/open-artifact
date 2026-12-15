@@ -44,21 +44,21 @@ export const openTab = (url: string): void => openExternal(url);
 
 /**
  * "Copy link", then "Copied" in green for a moment. `which` names the button (a role's name for this network's links,
- * which opens it to the network when it is not yet). `onCopy` replaces the plain copy.
+ * or an explicit action when `onCopy` is supplied).
  */
-export function CopyButton({ which, url, onCopy }: { which: string; url: string; onCopy?: () => void }) {
+export function CopyButton({ which, url, label, primary, onCopy }: { which: string; url: string; label?: string; primary?: boolean; onCopy?: () => void }) {
   const copied = useShell((state) => state.share.copied === which);
   return (
     <Button
       size="lg"
-      variant="soft"
+      variant={primary ? "primary" : "soft"}
       icon={copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
       className={PILL}
       tone={copied ? 'success' : undefined}
       disabled={!url}
       onClick={() => (onCopy ? onCopy() : void copyShareLink(which, url))}
     >
-      {copied ? t('copied') : t('copyLink')}
+      {copied ? t('copied') : label ?? t('copyLink')}
     </Button>
   );
 }

@@ -4,7 +4,7 @@ import { BYTES_PER_MEBIBYTE } from './errors.ts';
 import type { ExportDimensions, FramePlan } from './types.ts';
 
 export const EXPORT_AUDIO_BITRATE = 128_000;
-export const VIDEO_HEIGHTS = [720, 1080] as const;
+export const VIDEO_HEIGHTS = [720, 1080, 2160] as const;
 export type VideoHeight = (typeof VIDEO_HEIGHTS)[number];
 export const VIDEO_FRAME_RATES = [24, 30, 60] as const;
 export const MAX_EXPORT_FPS = 120;
@@ -19,6 +19,10 @@ export interface VideoSettings {
   fps?: number;
   quality?: VideoQuality;
   maxVideoBitrate?: number;
+  /** Physical file writes do not have an in-memory byte limit. */
+  streaming?: boolean;
+  /** A bounded rendering job can request an exact short side below 1080. */
+  renderSize?: boolean;
   /** Draw each frame at twice the size and scale it down. */
   supersample?: boolean;
 }
@@ -29,16 +33,20 @@ export interface VideoFramePlan extends FramePlan {
 
 export const evenDimension = (value: number): number => Math.max(2, Math.round(value / 2) * 2);
 
-/** The film's size with its short side at `shortSide` (never larger than the film's own), in even pixels. */
+/** The film's size with its short side at `shortSide` (4K allows up to twice the original size), in even pixels. */
 export function fitExportDimensions(film: ExportDimensions, shortSide: number): ExportDimensions {
   const sourceSide = Math.min(film.width, film.height);
-  const targetSide = Math.min(shortSide, sourceSide);
+  const targetSide = Math.min(shortSide, shortSide === 2160 ? sourceSide * 2 : sourceSide);
   return { width: evenDimension((film.width * targetSide) / sourceSide), height: evenDimension((film.height * targetSide) / sourceSide) };
 }
 
 export function chooseVideoBitrate(size: ExportDimensions, fps: number, quality: VideoQuality = 'high'): number {
   const rate = fps > 45 ? 1 : quality === 'high' || fps > 20 ? 0.8 : 0.64;
-  return Math.round((Math.min(size.width, size.height) >= 1000 ? 8_000_000 : 5_000_000) * rate * QUALITY_MULTIPLIERS[quality]);
+  return Math.round(
+    (Math.min(size.width, size.height) >= 2000 ? 24_000_000 : Math.min(size.width, size.height) >= 1000 ? 8_000_000 : 5_000_000) *
+      rate *
+      QUALITY_MULTIPLIERS[quality],
+  );
 }
 
 /** The video bitrate that keeps a file of `duration` seconds, with its audio, under `maxBytes`. */
@@ -57,10 +65,23 @@ export function resolveVideoSettings(settings: Partial<VideoSettings>, film: Pic
   const maxBytes = EXPORT_SETTINGS.maxMb * BYTES_PER_MEBIBYTE;
   const budget = Math.max(videoBitrateWithinBudget(film.duration, maxBytes), EXPORT_SETTINGS.floorKbps * 1000);
   return {
-    height: isVideoHeight(settings.height) ? settings.height : 1080,
+    height:
+      settings.renderSize &&
+      Number.isInteger(settings.height) &&
+      settings.height !== undefined &&
+      settings.height >= 144 &&
+      settings.height <= 1080
+        ? settings.height
+        : isVideoHeight(settings.height)
+          ? settings.height
+          : 1080,
+    ...(settings.streaming ? { streaming: true } : {}),
     ...(typeof settings.fps === 'number' && Number.isFinite(settings.fps) ? { fps: settings.fps } : {}),
     quality: isQuality(settings.quality) ? settings.quality : 'high',
-    maxVideoBitrate: Math.min(settings.maxVideoBitrate ?? Number.POSITIVE_INFINITY, budget),
+    maxVideoBitrate:
+      settings.streaming || settings.renderSize
+        ? (settings.maxVideoBitrate ?? Number.POSITIVE_INFINITY)
+        : Math.min(settings.maxVideoBitrate ?? Number.POSITIVE_INFINITY, budget),
     supersample: settings.supersample === true,
   };
 }

@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EMPTY_LAYER_MOTION_CHOICE, MAX_RETOUCHED_LAYERS, RETOUCH_ID_PATTERN, playSeconds, filmSeconds, type ClockPart, type RetouchedRecord } from '@openartifactsai/motion-core';
 import type { LayerLook, LayerRow } from '@openartifactsai/motion-stage/protocol';
+import type { EditableWord } from '@openartifactsai/motion-core';
 import { describeMotionChoice } from '../src/layers/motion-words.ts';
 import { layerStretch, partIndexAt, stretchTakesRetouch } from '../src/layers/stretch.ts';
-import { findLayerAgain, holdersOf, layerIconKind, layerKey, layerSummary, layerToggleName, layerTypeLabel, showsLayerCaretColumn, visibleLayers } from '../src/layers/tree.ts';
+import { findLayerAgain, holdersOf, isTextNamed, layerAccessibleLabel, layerIconKind, layerKey, layerSummary, layerToggleName, layerTypeLabel, showsLayerCaretColumn, visibleLayers } from '../src/layers/tree.ts';
 import { applyChange, entryCounts, entryTarget, freshEntryId, opaqueHexColor, pairChange, pickedColor, takesEntries, touchKey } from '../src/layers/entry.ts';
 import { appearanceRow, collectLayerTints } from '../src/layers/tints.ts';
-import { hideKey, hidesToTell } from '../src/layers/lapsed-hides.ts';
+import { changesToTell, hideKey, hidesToTell, lapsedChangesWords } from '../src/layers/lapsed-hides.ts';
 import { boldToggle, isClearInk, ownsStyle, spacingSize, trackingPx, typeRange } from '../src/layers/type-style.ts';
 import { PICKED_ROW, escapeGoesToRow } from '../src/layers/escape-to-row.ts';
 
@@ -115,12 +116,23 @@ test('rows are labelled by name, then by what they are; packs by what they hold'
   assert.equal(layerIconKind(row({ drawn: 'drawing' })), 'graphic');
 });
 
-test('eye buttons tell alike siblings apart', () => {
+test('eye buttons tell alike siblings apart by their place among all of them', () => {
   const a = row({ id: 'intro:0.1/div', kind: 'text', texts: ['Go'] });
   const b = row({ id: 'intro:0.2/div', kind: 'text', texts: ['Go'] });
   const c = row({ id: 'intro:0.3/div', kind: 'text', texts: ['Stop'] });
-  assert.equal(layerToggleName(b, [a, b, c]), 'Text, Go, 2 of 2');
-  assert.equal(layerToggleName(c, [a, b, c]), 'Text, Stop');
+  const d = row({ id: 'intro:0.4/div', kind: 'shape', name: 'Badge', texts: ['Stop'] });
+  assert.equal(layerToggleName(b, [c, a, b]), 'Go, 3 of 3');
+  assert.equal(layerToggleName(c, [a, b, c]), 'Stop');
+  assert.equal(layerToggleName(d, [d]), 'Badge, Stop');
+});
+
+test('words name a row that has no name of its own, or only the class the code calls it by', () => {
+  assert.equal(isTextNamed(row({ kind: 'text', texts: ['Hello'] })), true);
+  assert.equal(isTextNamed(row({ kind: 'shape', name: 'Card', coded: true, texts: ['Hello'] })), true);
+  assert.equal(isTextNamed(row({ kind: 'shape', name: 'Card', texts: ['Hello'] })), false);
+  assert.equal(isTextNamed(row({ kind: 'group', name: 'Card', coded: true, texts: ['Hello'] })), false);
+  assert.equal(isTextNamed(row({ kind: 'text' })), false);
+  assert.equal(layerAccessibleLabel(row({ kind: 'shape', name: 'Card', coded: true, texts: ['Hello'] })), 'Hello');
 });
 
 test('the list shows rows whose holders are open, and opens the way to a pick', () => {
@@ -176,6 +188,18 @@ test('new entry ids name the place and tag, skip taken ones, and fit the record'
   assert.match(short, RETOUCH_ID_PATTERN);
 });
 
+test("a duplicate's change goes in its own entry, and no other thing's goes in a duplicate's", () => {
+  const thing = row({ id: 'intro:0.1/p', texts: ['Hi'] });
+  const copy = { id: 'intro:0.1.5.5/p', cls: 'card', kin: '0/1/abc', at: 1, copy: { was: 0, v: 1 }, move: { was: '0 0', v: '10 10' } } as const;
+  const record: RetouchedRecord = { layers: [copy] };
+  const original = entryTarget(thing, { ...look({ kin: '0/1/abc' }), kin: '0/1/abc' }, record, [], [], () => 7);
+  assert.equal(original.id, 'intro:0.1.0.7/p');
+  const seenOnCopy = entryTarget(thing, { ...look({ entry: copy.id }), kin: '0/1/abc' }, record, [], [], () => 7);
+  assert.equal(seenOnCopy.id, 'intro:0.1.0.7/p');
+  const twin = entryTarget(row({ id: 'intro:0.4/p', texts: ['Hi'] }), { ...look({ entry: copy.id, twin: true }), kin: '0/1/abc' }, record, [], [], () => 7);
+  assert.equal(twin.id, copy.id);
+});
+
 test('a change goes in the entry that marks the thing, a like one with the same words, or a new one', () => {
   const thing = row({ id: 'intro:0.1/p', texts: ['Hi'] });
   const fresh = entryTarget(thing, { ...look(), kin: '0/1' }, null, [], [], () => 7);
@@ -224,6 +248,28 @@ test('hides that may be showing again are told once, and not while another hide 
   const holds = { rows: [row({ look: look({ entry: 'intro:0.1.3/g', home: true }) })], lost: [], underHide: [] };
   assert.deepEqual(hidesToTell(layers, holds, 'intro', false, new Set(), kept.told).told, [hideKey(layers[0]!)]);
   assert.deepEqual(hidesToTell([], holds, 'intro', false, new Set(), kept.told).told, [], 'a hide taken back is forgotten');
+});
+
+test('changes by hand that no longer show are told once, named when there is one, counted for moves', () => {
+  const at = { cls: 'card', kin: '0/1', at: 1 };
+  const layers = [
+    { id: 'intro:0.1/div', ...at, fill: { was: '#ff0000', v: '#00ff00' } },
+    { id: 'intro:0.2/div', ...at, move: { was: '0 0' as const, v: '10 0' } },
+    { id: 'intro:0.3/p', ...at, ink: { was: '#000000', v: '#333333' } },
+  ];
+  const lapsedFill = row({ name: 'Card', look: look({ entry: 'intro:0.1/div', home: true, lapsed: ['fill'] }) });
+  const report = { rows: [lapsedFill], lost: [] };
+  const said = new Set<string>();
+  assert.deepEqual(changesToTell(layers, report, 'intro', true, said), [], 'not on a stretch’s first reading');
+  assert.deepEqual(changesToTell(layers, report, 'intro', false, said), [], 'and not again after');
+  const told = changesToTell(layers, report, 'intro', false, new Set());
+  assert.equal(lapsedChangesWords(told), 'The fill you set on “Card” isn’t shown any more, since the animation has changed there. Set it again if you still want it.');
+  const moved = changesToTell(layers, { rows: [], lost: ['intro:0.2/div'] }, 'intro', false, new Set());
+  assert.equal(lapsedChangesWords(moved), 'A change you made in Appearance may no longer be shown, since the animation has changed. Make it again if you still want it.');
+  const ink = changesToTell(layers, { rows: [row({ id: 'intro:0.3/p', name: '', texts: [], look: look({ entry: 'intro:0.3/p', home: true, lapsed: ['ink'], ink: '#000000' }) })], lost: [] }, 'intro', false, new Set());
+  assert.equal(lapsedChangesWords(ink), 'The color you set on some text isn’t shown any more, since the animation has changed there. Set it again if you still want it.');
+  const holds = row({ look: look({ entry: 'intro:0.1/div', home: true, lapsed: ['fill'], fill: '#00ff00' }) });
+  assert.deepEqual(changesToTell(layers, { rows: [holds], lost: [] }, 'intro', false, new Set()), [], 'the film now shows it anyway');
 });
 
 test('pairs keep what the film gave; the film’s own value takes the change back; a full record refuses', () => {
@@ -352,4 +398,24 @@ test('a style the words all set themselves is told by the stage', () => {
   assert.equal(ownsStyle({}, 'weight'), false);
   assert.equal(ownsStyle({ own: ['weight', 'ink'] }, 'ink'), true);
   assert.equal(ownsStyle({ own: ['weight'] }, 'px'), false);
+});
+
+test('keys type into the picked layer’s words: a text layer’s first, another layer’s only one', async () => {
+  const { pickedWord, pickedPlace } = await import('../src/text/picked-word.ts');
+  const word = (id: string, x: number): EditableWord => ({ id, text: id, boxes: [{ x, y: 20, w: 40, h: 20 }], max: 40, changed: false, group: null, places: 1 });
+  const listed = [word('Hello', 20), word('World', 60), word('Elsewhere', 400)];
+  assert.equal(pickedWord(row({ kind: 'text', texts: ['Hello', 'World'] }), listed)?.id, 'Hello');
+  assert.equal(pickedWord(row({ kind: 'shape', texts: ['Hello', 'World'] }), listed), null);
+  assert.equal(pickedWord(row({ kind: 'shape', texts: ['Elsewhere'], box: [380, 0, 100, 60] }), listed)?.id, 'Elsewhere');
+  assert.equal(pickedWord(row({ kind: 'shape', texts: [], box: [0, 0, 5, 5] }), listed), null);
+  const twice: EditableWord = { ...word('Hi', 20), boxes: [{ x: 500, y: 0, w: 10, h: 10 }, { x: 20, y: 20, w: 10, h: 10 }] };
+  assert.deepEqual(pickedPlace(twice, row({ box: [0, 0, 100, 100] })), { x: 20, y: 20, w: 10, h: 10 });
+});
+
+test('a line can take the parent style across mixed words even when its own value stays the same', () => {
+  assert.equal(pairChange('weight', 400, 400)?.value, null);
+  assert.deepEqual(pairChange('weight', 400, 400, true)?.value, { was: 400, v: 400, all: 1 });
+  assert.equal(pairChange('weight', 400, null, true)?.value, null);
+  assert.deepEqual(boldToggle(700, 700, [400, 700], [300, 700]), { pressed: false, to: 700 });
+  assert.deepEqual(boldToggle(700, 700, [400, 700], [700]), { pressed: true, to: 400 });
 });

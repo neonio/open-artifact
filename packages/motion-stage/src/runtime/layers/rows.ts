@@ -35,8 +35,8 @@ export function buildRows(s: Stretch, els: Map<string, Item>): Layer[] {
      * person changed or hid; unless it is such a thing itself. A thing as large as the stage looks for no holder, and is
      * no holder, unless a hand-set Scale made it that large.
      */
-    let head = it;
-    if ((!isFull(it) || grown(it)) && !it.moved && !it.named && !(it.easel && it.big && !beneath(it)))
+    let head = it.within ?? it;
+    if (!it.within && (!isFull(it) || grown(it)) && !it.moved && !it.named && !(it.easel && it.big && !beneath(it)))
       for (let up = it.up; up; up = up.up)
         if ((!isFull(up) || swelled(up) || grown(up)) && (up.moved || up.named || up.paint || stays(up))) {
           head = up;
@@ -125,6 +125,7 @@ export function buildRows(s: Stretch, els: Map<string, Item>): Layer[] {
       g.drawn = '';
       g.full = false;
       g.name = pack.every((p) => p.name === l.name) ? l.name : '';
+      g.coded = g.name !== '' && l.coded;
       g.many = pack.length;
       g.keep = pack.some(pinned);
       g.at = pack[pack.length - 1]?.at ?? g.at;
@@ -166,7 +167,11 @@ export function buildRows(s: Stretch, els: Map<string, Item>): Layer[] {
         const l = describe(c, inked(c));
         const only = heldBy(c);
         const sole = only.length === 1 ? only[0] : undefined;
-        if (sole) l.name = l.name || describe(sole, l.parts).name;
+        if (sole && !l.name) {
+          const inner = describe(sole, l.parts);
+          l.name = inner.name;
+          l.coded = inner.coded;
+        }
         return rows.concat(hold(l, c.easel ? fold(rowsIn(c, false)) : []));
       }, [])
       .filter(lasting);

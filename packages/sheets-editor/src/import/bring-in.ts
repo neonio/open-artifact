@@ -1,8 +1,7 @@
 import { isSameSelection } from '../selection/model.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import type { PageTransition } from '../state/transitions.ts';
-import { dropdownOptionsForImport, importPlanAsShown, destinationWithColumnsLeftOut, importDestinationOf, importPlacesLeft } from './import-flow.ts';
-import { tableImportRequest } from './places.ts';
+import { dropdownOptionsForImport, importPlanAsShown } from './import-flow.ts';
 import { isImportPlanComing, importPlanSoFar, stopAwaitingImportPlan } from './import-review.ts';
 import { MAX_PREVIEW_COLUMNS } from './preview.ts';
 import { dataLineNumbers, importColumnTexts, readingFittingTexts, trueOrFalseTextOf } from './column-readings.ts';
@@ -10,18 +9,11 @@ import type { ImportLineChoice } from './column-readings.ts';
 import { importedSheetLook } from './file-awaited.ts';
 import { isDefaultSheetName } from '../grid/layout.ts';
 import { queueEdit, IF_QUEUED_PLACE_CHANGED } from '../model/edit-effects.ts';
-import { importMarksToCome } from './marks-of-import.ts';
 import { changesByHand, columnsLeftOutByHand } from './by-hand.ts';
 import { blankColumnsOf } from './blank-columns.ts';
 import type { ColumnToImport, Edit, SheetId } from '@openartifactsai/sheets-core';
-import type {
-  ImportOfAFile,
-  ImportPlan,
-  PageState,
-  TableImportedAsNewSheetOffer,
-  TableImportedIntoSheetOffer,
-} from '../state/initial-state.ts';
-import type { ImportReading, PageEvent, PlaceAreaChanged } from '../state/event-reducer.ts';
+import type { ImportOfAFile, ImportPlan, PageState } from '../state/initial-state.ts';
+import type { ImportReading, PageEvent } from '../state/event-reducer.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { LinesAndColumnsUnfolded } from './import-picture.tsx';
 /** How much of a new sheet to come is drawn: the records drawn at most, and the lines and columns drawn or left out besides. */
@@ -32,31 +24,6 @@ export interface ImportDrawing {
 }
 export type ImportAsNewSheetEdit = Extract<Edit, { kind: 'importTableAsNewSheet' }>;
 export type ImportTableEdit = Extract<Edit, { kind: 'importTableIntoSheet' }> | ImportAsNewSheetEdit;
-export function narrowImportedArea(edit: Edit, selection: PlaceAreaChanged | null, reads: WorkbookReads): PlaceAreaChanged | null {
-  if (edit.kind !== 'importTableIntoSheet' || selection === null || selection.area === null) return selection;
-  let columnIndexes = edit.table.columns.flatMap(
-    (column) => (column === null ? [] : (reads.columnIndexOf(selection.sheetId, column.column) ?? [])),
-  );
-  if (columnIndexes.length === 0) return selection;
-  let firstColumnIndex = Math.min(...columnIndexes);
-  let importedColumnCount = Math.max(...columnIndexes) - firstColumnIndex + 1;
-  let hasImportShownInRow = (rowIndex: number) =>
-    reads
-      .columnIndexesOnShowIn(selection.sheetId, rowIndex)
-      .some((columnIndex) => columnIndex >= firstColumnIndex && columnIndex < firstColumnIndex + importedColumnCount);
-  let { topRowIndex } = selection.area;
-  let { rowCount } = selection.area;
-  while (rowCount > 1 && !hasImportShownInRow(topRowIndex + rowCount - 1)) rowCount -= 1;
-  return {
-    ...selection,
-    area: {
-      ...selection.area,
-      leftColumnIndex: firstColumnIndex,
-      columnCount: importedColumnCount,
-      rowCount,
-    },
-  };
-}
 export function updateSelectionJustImported(stateBefore: PageState, stateAfter: PageState, event: PageEvent): PageState {
   let isEditQueued = event.kind === 'editAnswered' && event.outcome.kind === 'editQueued' && event.edit.kind === 'importTableAsNewSheet';
   let isSelectionUnmoved =
@@ -138,32 +105,6 @@ export function columnImportOfReading(
         options: [firstLabel, ...otherLabels],
       };
 }
-export function importEditOfPlan(importOfAFile: ImportOfAFile, afterSheet: SheetId | null, reads: WorkbookReads): ImportTableEdit {
-  let { table } = importOfAFile;
-  let plan = importPlanAsShown(importOfAFile);
-  let destination = destinationWithColumnsLeftOut(importOfAFile);
-  if (destination.kind === 'sheet')
-    return {
-      kind: 'importTableIntoSheet',
-      table: tableImportRequest(destination, table, plan),
-    };
-  return newSheetImportEdit(importOfAFile, plan, afterSheet, reads, null);
-}
-export function importPreviewOnGrid(
-  importOfAFile: ImportOfAFile,
-  reads: WorkbookReads,
-  mostRecords: number,
-  drawnAnyway: LinesAndColumnsUnfolded = NOTHING_DRAWN_ANYWAY,
-  columnsAsText: number | null = null,
-) {
-  if (importDestinationOf(importOfAFile).kind !== 'newSheet' && !isImportPlanComing(importOfAFile)) return null;
-  let plan = withColumnsAsTextFrom(withLinesDrawnAnyway(importPlanSoFar(importOfAFile).plan, drawnAnyway), columnsAsText);
-  return newSheetImportEdit(importOfAFile, plan, null, reads, {
-    mostRecords,
-    linesDrawnAnyway: drawnAnyway.lines,
-    columnsOut: importColumnsOutOfDrawing(importOfAFile, drawnAnyway),
-  });
-}
 export function importColumnsOverLimit(importOfAFile: ImportOfAFile) {
   let { plan } = importPlanSoFar(importOfAFile);
   let columnIndexes = new Set(importColumnsLeftOut(importOfAFile, plan));
@@ -185,10 +126,6 @@ export function importDrawnPositions(importOfAFile: ImportOfAFile, drawnAnyway: 
       (column) => column - columnsOut.filter((columnOut) => columnOut < column).length,
     ),
   };
-}
-export function importMergeKeyColumn(importOfAFile: Pick<ImportOfAFile, 'plan' | 'destinationChosen'>) {
-  let destination = importDestinationOf(importOfAFile);
-  return destination.kind === 'sheet' && destination.how.kind === 'mergeByKey' ? destination.how.keyColumnIndex : null;
 }
 export function newSheetImportEdit(
   importOfAFile: ImportOfAFile,
@@ -227,62 +164,48 @@ export function newSheetImportEdit(
     look: importedSheetLook(headerNames),
   };
 }
-export function importUndoOffer(importOfAFile: ImportOfAFile): TableImportedAsNewSheetOffer | TableImportedIntoSheetOffer | null {
-  let destination = importDestinationOf(importOfAFile);
-  let { intoSheet } = importOfAFile;
-  if (destination.kind === 'newSheet') {
-    let plan = importPlanAsShown(importOfAFile);
-    return {
-      kind: 'tableImportedAsNewSheet',
-      sheetName: importOfAFile.newSheet?.name ?? plan.sheetName,
-      rowCount: dataLineNumbers(importOfAFile.table, plan).length,
-      isSaved: false,
-    };
-  }
-  if (intoSheet?.kind !== 'changes') return null;
-  let place = importPlacesLeft(importOfAFile).find(({ table }) => table.sheetId === destination.sheetId);
-  let { isReplaced, addedCount, changedCount } = intoSheet;
-  return {
-    kind: 'tableImportedIntoSheet',
-    sheetName: place?.table.name ?? '',
-    isReplaced,
-    addedCount,
-    changedCount,
-    isSaved: false,
-  };
-}
 export function isWorkbookOneUntouchedSheet(reads: WorkbookReads, stem: string) {
   let [firstSheet, ...otherSheets] = reads.listSheets();
   return firstSheet !== undefined && otherSheets.length === 0 && reads.isSheetAsNew(firstSheet.sheetId) && isDefaultSheetName(firstSheet.name, stem);
 }
-export function confirmImport(state: PageState, reads: WorkbookReads, plansHeardCount: number) {
+export function importEditSoFar(
+  importOfAFile: ImportOfAFile,
+  reads: WorkbookReads,
+  mostRecords: number,
+  drawnAnyway: LinesAndColumnsUnfolded = NOTHING_DRAWN_ANYWAY,
+  columnsAsText: number | null = null,
+) {
+  let plan = withColumnsAsTextFrom(withLinesDrawnAnyway(importPlanSoFar(importOfAFile).plan, drawnAnyway), columnsAsText);
+  return newSheetImportEdit(importOfAFile, plan, null, reads, {
+    mostRecords,
+    linesDrawnAnyway: drawnAnyway.lines,
+    columnsOut: importColumnsOutOfDrawing(importOfAFile, drawnAnyway),
+  });
+}
+export function takeImportPlanHeard(state: PageState, reads: WorkbookReads, plansHeardCount: number): PageTransition {
   let importOfAFile = state.importOfAFile;
   if (importOfAFile === null) return withNoEffects(state);
   if (isImportPlanComing(importOfAFile)) return withNoEffects(state);
   if (plansHeardCount !== importOfAFile.plansHeardCount) return withNoEffects(state);
   if (importOfAFile.agent.kind === 'isAsked') return stopAwaitingImportPlan(state);
-  if (importDestinationOf(importOfAFile).kind === 'sheet' && importOfAFile.intoSheet?.kind !== 'changes') return withNoEffects(state);
-  if (importOfAFile.newSheet?.hasRoom === false) return withNoEffects(state);
-  if (importRecordCount(importOfAFile) === 0) return withNoEffects(state);
-  let afterSheet = isWorkbookOneUntouchedSheet(reads, importOfAFile.words.stemOfNewSheetNames) ? null : state.sheetId;
-  let edit = importEditOfPlan(importOfAFile, afterSheet, reads);
-  return withStopImportAskEffect(
-    state,
-    queueEdit(
-      {
-        ...state,
-        importOfAFile: null,
-        marksOfImportToCome: importMarksToCome(edit, reads),
+  if (!importOfAFile.newSheet.hasRoom || importRecordCount(importOfAFile) === 0) return withNoEffects(state);
+  let afterSheet = isWorkbookOneUntouchedSheet(reads, importOfAFile.words.stemOfNewSheetNames) ? null : state.sheetId,
+    plan = importPlanAsShown(importOfAFile);
+  return queueEdit(
+    {
+      ...state,
+      importOfAFile: null,
+    },
+    newSheetImportEdit(importOfAFile, plan, afterSheet, reads, null),
+    {
+      ...IF_QUEUED_PLACE_CHANGED,
+      undoOffer: {
+        kind: 'tableImportedAsNewSheet',
+        sheetName: importOfAFile.newSheet.name,
+        rowCount: dataLineNumbers(importOfAFile.table, plan).length,
+        isSaved: !1,
       },
-      edit,
-      {
-        ...IF_QUEUED_PLACE_CHANGED,
-        ...(edit.kind === 'importTableIntoSheet' && {
-          isPlaceOnlyShown: true,
-        }),
-        undoOffer: importUndoOffer(importOfAFile),
-      },
-    ),
+    },
   );
 }
 export const withStopImportAskEffect = (state: PageState, transition: PageTransition): PageTransition =>
@@ -310,7 +233,6 @@ export const hasImportWorkToLose = (importOfAFile: ImportOfAFile) =>
   changesByHand(importOfAFile.plan, importOfAFile.byHand).length > 0 ||
   Object.values(importOfAFile.byHand.columns).some(({ isLeftOut }) => isLeftOut !== undefined) ||
   Object.keys(importOfAFile.answers).length > 0 ||
-  importOfAFile.destinationChosen !== null ||
   importOfAFile.plansOfAgent.length > 1 ||
   ((importOfAFile.agent.kind === 'isAsked' || importOfAFile.agent.kind === 'hasFailed') && importOfAFile.agent.wish !== null);
 export const withColumnsAsTextFrom = (plan: ImportPlan, columnsAsText: number | null): ImportPlan =>
@@ -347,13 +269,10 @@ export const importColumnsOutOfDrawing = (importOfAFile: ImportOfAFile, { column
     .toSorted((columnIndex, otherIndex) => columnIndex - otherIndex);
 export const recordIndexesToDraw = (records: number[], mostRecords: number, drawnAnyway: number[]) =>
   records.flatMap((record, index) => (index < mostRecords || drawnAnyway.includes(record) ? [index] : []));
-export const importColumnsLeftOut = (importOfAFile: ImportOfAFile, plan: ImportLineChoice) =>
-  [...new Set([...columnsLeftOutByHand(importOfAFile.byHand), ...blankColumnsLeftOutOnGrid(importOfAFile, plan)])].filter(
-    (columnIndex) => columnIndex !== importMergeKeyColumn(importOfAFile),
-  );
-export const blankColumnsLeftOutOnGrid = (importOfAFile: ImportOfAFile, plan: ImportLineChoice) =>
-  importDestinationOf(importOfAFile).kind === 'newSheet'
-    ? blankColumnsOf(importOfAFile.table, plan).filter((columnIndex) => importOfAFile.byHand.columns[columnIndex]?.isLeftOut !== false)
-    : [];
+export const importColumnsLeftOut = (importOfAFile: ImportOfAFile, plan: ImportLineChoice): number[] => [
+  ...new Set([...columnsLeftOutByHand(importOfAFile.byHand), ...blankColumnsLeftOutOnGrid(importOfAFile, plan)]),
+];
+export const blankColumnsLeftOutOnGrid = (importOfAFile: ImportOfAFile, plan: ImportLineChoice): number[] =>
+  blankColumnsOf(importOfAFile.table, plan).filter((columnIndex) => importOfAFile.byHand.columns[columnIndex]?.isLeftOut !== false);
 export const importRecordCount = (importOfAFile: ImportOfAFile) =>
   dataLineNumbers(importOfAFile.table, importPlanSoFar(importOfAFile).plan).length;

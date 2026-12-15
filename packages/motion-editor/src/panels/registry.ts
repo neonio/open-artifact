@@ -59,14 +59,35 @@ export function registerPanel(entry: PanelEntry): () => void {
   };
 }
 
+/** The panel Mod+\ opens: the last one open (not one opened from a menu), else the first; `null` when there is none. */
+function panelToOpen(): string | null {
+  const { lastPanel } = useUi.getState();
+  const { panels } = usePanels.getState();
+  const recalled = panels.some((entry) => entry.id === lastPanel && entry.fromMenu !== true);
+  return recalled ? lastPanel : (panels.find((entry) => entry.fromMenu !== true)?.id ?? null);
+}
+
+/** Whether a panel is open (`true`), closed with one to open (`false`), or there is none (`null`). */
+export function panelShown(): boolean | null {
+  if (useUi.getState().panel !== null) return true;
+  return panelToOpen() === null ? null : false;
+}
+
+/** Opens the panel Mod+\ opens, or closes the one open. */
+export function showPanel(show: boolean, byKey = false): void {
+  const { panel, openPanel } = useUi.getState();
+  if (!show) return openPanel(null);
+  const wanted = panelToOpen();
+  if (panel === null && wanted !== null) openPanel(wanted, byKey);
+}
+
 /** Opens the panel `id` (or the last one open), or closes it when it is open. */
-export function togglePanel(id?: string): void {
-  const { panel, lastPanel, openPanel } = useUi.getState();
+export function togglePanel(id?: string, byKey = false): void {
+  const { panel, openPanel } = useUi.getState();
   const { panels } = usePanels.getState();
   // A panel opened from a menu closes like any other.
   if (id === undefined && panels.some((entry) => entry.id === panel && entry.fromMenu === true)) return openPanel(null);
-  const recalled = panels.some((entry) => entry.id === lastPanel && entry.fromMenu !== true);
-  const wanted = id ?? (recalled ? lastPanel : (panels.find((entry) => entry.fromMenu !== true)?.id ?? null));
+  const wanted = id ?? panelToOpen();
   if (wanted === null) return;
-  openPanel(panel === wanted ? null : wanted);
+  openPanel(panel === wanted ? null : wanted, byKey);
 }

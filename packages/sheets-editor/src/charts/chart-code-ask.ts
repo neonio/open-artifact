@@ -107,48 +107,50 @@ export function inputToldToAgent({ rowCount, firstRows, lastRows, rowsWithGaps }
     }),
   };
 }
-export function requestWithinLimit(systemWords: string, asked: string, mostUnits: number, dataTries: readonly (() => unknown)[]): ChartCodeAsk | null {
-  let askText = cleanTextForAgent(asked, mostUnits).trim();
-  if (askText === '') return null;
-  for (let dataOfTry of dataTries) {
-    let request: ChartCodeAsk = {
-      words: `${systemWords}
-
-The person asks: ${JSON.stringify(askText)}`,
-      data: JSON.stringify(dataOfTry()),
-    };
-    if (!isPromptDataTooLong(request)) return request;
-  }
-  return null;
-}
 /** What is told of a table that a chart cannot be drawn from here: how many rows it has and its headings. */
 export interface TableNotDrawnForAgent {
   rowCount: number;
   headings: (string | null)[];
 }
-/** A table of the sheet told to the agent for a new chart: its id and range, whether it is the person's selection, and its cells. */
+/** A table of the spreadsheet told to the agent for a new chart: its id and range (none where it is not told), whether it is the person's selection, and its cells. */
 export interface TableForChart {
   id: string;
-  range: string;
+  range: string | null;
   isOfSelection: boolean;
   told: CellsToldToAgent | TableNotDrawnForAgent;
 }
-/** The tables a new chart may be drawn from, and the stock program it starts as. */
+/** A tab and the tables in it that a new chart may be drawn from. */
+export interface SheetOfTablesForChart {
+  name: string;
+  /** The tab the person looks at, where the chart is put. */
+  isOnShow: boolean;
+  tables: readonly TableForChart[];
+  /** The tab holds tables that are not told. */
+  hasTablesLeftOut: boolean;
+}
+/** The tables of each tab a new chart may be drawn from, and the stock program it starts as. */
 export interface TablesForNewChart {
   program: string;
-  tables: readonly TableForChart[];
+  sheets: readonly SheetOfTablesForChart[];
+}
+/** How many rows are told of the selected table, of the others in the tab on show, and of those in other tabs. */
+export type RowsToldOfTables = readonly [FirstRowsTold, FirstRowsTold, FirstRowsTold];
+/** Whether every tab is listed, or only the tab on show and those with a table told. */
+export type SheetsToldOfTables = 'everySheet' | 'sheetsToldOf';
+/** An ask for a new chart, with the tables it tells of. */
+export interface ChartAskOfTables extends ChartCodeAsk {
+  tablesTold: TableForChart[];
 }
 export function tableToldToAgent({ id, range, isOfSelection, told }: TableForChart, rowsTold: FirstRowsTold) {
-  let place = isOfSelection
-    ? {
-        id,
-        range,
-        selected: true,
-      }
-    : {
-        id,
-        range,
-      };
+  let place = {
+    id,
+    ...(range !== null && {
+      range,
+    }),
+    ...(isOfSelection && {
+      selected: true,
+    }),
+  };
   if (!('headings' in told))
     return {
       ...place,
@@ -164,12 +166,126 @@ export function tableToldToAgent({ id, range, isOfSelection, told }: TableForCha
 }
 export function tableIdOfAnswer(answer: unknown, tables: readonly TableForChart[]): string | null {
   let tableId = typeof answer === 'object' && answer !== null && 'table' in answer ? answer.table : null;
-  return tables.find(({ id, told }) => id === tableId && !('headings' in told))?.id ?? null;
+  return tables.find((id) => id.id === tableId && isTableToldWithoutHeadings(id))?.id ?? null;
 }
 export function readChartCodeAnswer(answer: unknown): string | null {
   let code = typeof answer === 'object' && answer !== null && 'code' in answer ? answer.code : null;
   if (typeof code !== 'string' || code.length > CHART_CODE_MAX_LENGTH) return null;
   return /^\s*export\s+default\b/.test(code) ? code.trim() : null;
+}
+
+/** The words of an ask about a chart: the instructions, then what the person asked; null when they asked nothing. */
+export function chartAskWords(systemWords: string, asked: string, mostUnits: number): string | null {
+  let askText = cleanTextForAgent(asked, mostUnits).trim();
+  return askText === ''
+    ? null
+    : `${systemWords}
+
+The person asks: ${JSON.stringify(askText)}`;
+}
+
+/** The ask with its data as JSON, or null when the data is too long to send. */
+export function chartAskBody(words: string, data: object): ChartCodeAsk | null {
+  let ask = {
+    words,
+    data: JSON.stringify(data),
+  };
+  return isPromptDataTooLong(ask) ? null : ask;
+}
+
+/** Asks for a chart's new code with all its inputs told, or with only their first rows where that is too long. */
+export function chartCodeAskOf(
+  code: string,
+  inputs: Readonly<Record<string, CellsToldToAgent>>,
+  systemWords: string,
+  asked: string,
+  mostUnits: number,
+): ChartCodeAsk | null {
+  let words = chartAskWords(systemWords, asked, mostUnits),
+    dataOf = (firstRowsTold: FirstRowsTold) => ({
+      code,
+      inputs: Object.fromEntries(Object.entries(inputs).map(([inputName, input]) => [inputName, inputToldToAgent(input, firstRowsTold)])),
+    });
+  return words === null ? null : (chartAskBody(words, dataOf('all')) ?? chartAskBody(words, dataOf(CHART_ASK_FIRST_ROWS)));
+}
+
+/**
+ * Asks for a new chart drawn from one of the spreadsheet's tables. As many tables are told as fit: first with fewer
+ * rows of each, then from the tab on show and those holding tables told before others.
+ */
+export function newChartAskOf({ program, sheets }: TablesForNewChart, asked: string, mostUnits: number): ChartAskOfTables | null {
+  let words = chartAskWords(
+    `${chartCodeSystemPrompt(CHART_ASK_WORDS_OF_TABLES)}
+
+${NEW_CHART_PROMPT}
+
+${TABLE_CHOICE_PROMPT}`,
+    asked,
+    mostUnits,
+  );
+  if (words === null) return null;
+  let tablesInTurn = sheets
+      .flatMap(({ isOnShow, tables }) =>
+        tables.map((table, index) => ({
+          table,
+          turn: isOnShow ? index - ROWS_TOLD_OF_TABLES_TRIES : index,
+        })),
+      )
+      .toSorted((left, right) => left.turn - right.turn)
+      .map(({ table }) => table),
+    askOfFirst = (
+      count: number,
+      [selectedRowsTold, rowsOnShowTold, otherRowsTold]: RowsToldOfTables,
+      sheetsTold: SheetsToldOfTables,
+    ): ChartAskOfTables | null => {
+      let tablesTold = tablesInTurn.slice(0, count),
+        isTold = new Set(tablesTold),
+        tabs = sheets.flatMap(({ name, isOnShow, tables, hasTablesLeftOut }) => {
+          let tablesOfTab = tables.filter((table) => isTold.has(table));
+          if (sheetsTold === 'sheetsToldOf' && tablesOfTab.length === 0 && !isOnShow) return [];
+          let rowsTold = isOnShow ? rowsOnShowTold : otherRowsTold;
+          return {
+            name,
+            ...(isOnShow && {
+              onShow: !0,
+            }),
+            tables: tablesOfTab.map((table) => tableToldToAgent(table, table.isOfSelection ? selectedRowsTold : rowsTold)),
+            ...((hasTablesLeftOut || tablesOfTab.length < tables.length) && {
+              hasTablesLeftOut: !0,
+            }),
+          };
+        }),
+        ask = chartAskBody(words, {
+          code: program,
+          tabs,
+          ...(tabs.length < sheets.length && {
+            hasTabsLeftOut: !0,
+          }),
+        });
+      return ask === null
+        ? null
+        : {
+            ...ask,
+            tablesTold,
+          };
+    };
+  for (let rowsTold of MAX_TABLES_TOLD_FOR_CHART) {
+    let ask = askOfFirst(tablesInTurn.length, rowsTold, 'everySheet');
+    if (ask !== null) return ask;
+  }
+  for (let sheetsTold of ['everySheet', 'sheetsToldOf'] as const)
+    for (let selectedRowsTold of ['all', CHART_ASK_FIRST_ROWS] as const) {
+      let [fewest, most]: [number, number] = [tablesInTurn.findIndex(isTableToldWithoutHeadings) + 1, tablesInTurn.length],
+        ask = fewest === 0 ? null : askOfFirst(fewest, [selectedRowsTold, 1, 1], sheetsTold);
+      while (ask !== null && fewest < most) {
+        let middle = Math.ceil((fewest + most) / 2),
+          askOfMiddle = askOfFirst(middle, [selectedRowsTold, 1, 1], sheetsTold);
+        if (askOfMiddle === null) most = middle - 1;
+        else [fewest, ask] = [middle, askOfMiddle];
+      }
+      if (ask !== null) return ask;
+    }
+  return null;
 }
 /** The words of the chart prompt that differ between asking of a chart's inputs and asking of the sheet's tables. */
 export interface ChartAskWords {
@@ -179,16 +295,16 @@ export interface ChartAskWords {
   answer: string;
 }
 export const CHART_ASK_WORDS_OF_INPUTS: ChartAskWords = {
-  'told': 'its "inputs". Of each input you are told',
-  'there': 'Only the inputs that the present code cites are there.',
-  'beyond': "one that needs cells that the inputs don't hold",
-  'answer': '{"code":"the whole new code"}',
+  told: 'its "inputs". Of each input you are told',
+  there: 'Only the inputs that the present code cites are there.',
+  beyond: "one that needs cells that the inputs don't hold",
+  answer: '{"code":"the whole new code"}',
 };
 export const CHART_ASK_WORDS_OF_TABLES: ChartAskWords = {
-  'told': '"tables" of the sheet. Of each table you are told',
-  'there': 'Only the input named rows is there, and it holds the table that your answer names.',
-  'beyond': 'one that needs cells that no single table holds',
-  'answer': '{"table":"T1","code":"the whole new code"}',
+  told: 'the "tabs" of the spreadsheet, each with its "tables". Of each table you are told',
+  there: 'Only the input named rows is there, and it holds the table that your answer names.',
+  beyond: 'one that needs cells that no single table holds',
+  answer: '{"table":"T1","code":"the whole new code"}',
 };
 export const chartCodeSystemPrompt = ({ told, there, beyond, answer }: ChartAskWords): string => `You change the code of one chart in a spreadsheet, as a person asks. The data is a JSON object with the chart's present "code" and ${told} how many rows it has ("rowCount"), the texts of its first rows ("firstRows") and, where it has more, those of the last few that hold a number ("lastRows") and of a few rows between that hold a number and are blank in a column where none of the first rows is ("rowsWithGaps"), each with its place from the top ("row"): either may total the others. A null stands for a text that is too long to tell.
 
@@ -214,21 +330,24 @@ Some asks can't be met by the code alone: ${beyond}, or that is about where the 
 
 Answer with only this JSON, with no fence and no other words: ${answer} or {"forChat":true}`;
 export const NEW_CHART_PROMPT =
-  "This chart is new, and nobody has seen it yet. The present code is the page's stock program, laid on cells that it may not suit: it draws each row as a mark and each column of numbers as a series. Make of it a chart of these cells that a person reads at a glance, in the same look. Write it short: drop whatever of the stock program the new chart has no use for, but keep the source chartSize, take the width and the height from it, and keep what the <svg> tag holds. Mind the Never list as you write anew: no name top (an axis's end is most or peak), and no m[k] (use a Map, or find()). Where the rows are records, as orders or payments, whose labels repeat or which are too many to tell apart, add the numbers up by one column of labels that repeat, a category rather than a payee or a description, and show every group where there are no more than twelve (six in a pie); where there are more, the greatest ten (five in a pie; call them shown, never top), with the rest added up in one last group named Other. A record whose label there is blank counts too, in a group named (blank), so that no number is left out. But a row that totals other rows is no record: pass over it wherever it stands. It holds nothing but numbers and at most one label that reads Total, Subtotal, Sum or the like (as Total, or North Total); with no such label, its number is the sum of rows above it. Every other row is a record, whatever words it holds: Total Rewards is a category, and Total may be a merchant or a type. But where the labels come round again in one order, as quarters or weekdays over several rounds, the rows are a run in time: draw every row in its order, and don't add the rounds up. Where there are several columns of numbers, draw the one or the few that tell the most, and never an id, a running balance beside its amounts, or a total beside its parts. The title says what is drawn, in plain words. A Sheet draws no dashes: tell lines apart by color, width or opacity. A want of numbers, or a kind that suits these cells poorly, is no ground for {\"forChat\":true}: make the best chart of that kind that these cells allow, or of the nearest kind. Before you answer, read your code once more for what the check refuses: the name top; an index in brackets that is no plain number or text (r[k], m[key]); a function kept in an object or an array, or handed to a helper of your own; a tag pushed into an array (make a list of tags with map()).";
-export const TABLE_CHOICE_PROMPT = `Which table the chart is drawn from is yours to say. "tables" lists tables of the sheet that the person looks at, each with an "id" and its "range". Where all would be too much, fewer rows are told of a table than is said above. The one with "selected":true is the cells that the person selected, or the table that their selected cell is in or nearest to: draw from it unless the ask points to another, by a heading, a label, a range, or what the table is about. If it does, take the one that fits the ask best. Where none is selected, go by the ask alone. Where a heading stands in several tables and the ask doesn't say which, take the selected one if it has it. Your answer's "table" is that table's id, and the input named rows then holds the cells of its "range", heading and all. An ask that compares or joins tables needs cells that no single table holds. Of a table with "cannotBeDrawn":true you are told only "rowCount" and "headings": no chart can be drawn from it here, as where it has too many rows. Never name it. Answer an ask that means it with {"forChat":true}, even where it is the selected one and the ask points to no other, rather than draw another table in its place.`;
+  "This chart is new, and nobody has seen it yet. The present code is the page's stock program, laid on cells that it may not suit: it draws each row as a mark and each column of numbers as a series. Make of it a chart of these cells that a person reads at a glance, in the same look. Write it short: drop whatever of the stock program the new chart has no use for, but keep the source chartSize, take the width and the height from it, keep the source chartLocale and write numbers by its locale, and keep what the <svg> tag holds. Mind the Never list as you write anew: no name top (an axis's end is most or peak), and no m[k] (use a Map, or find()). Where the rows are records, as orders or payments, whose labels repeat or which are too many to tell apart, add the numbers up by one column of labels that repeat, a category rather than a payee or a description, and show every group where there are no more than twelve (six in a pie); where there are more, the greatest ten (five in a pie; call them shown, never top), with the rest added up in one last group named Other. A record whose label there is blank counts too, in a group named (blank), so that no number is left out. But a row that totals other rows is no record: pass over it wherever it stands. It holds nothing but numbers and at most one label that reads Total, Subtotal, Sum or the like (as Total, or North Total); with no such label, its number is the sum of rows above it. Every other row is a record, whatever words it holds: Total Rewards is a category, and Total may be a merchant or a type. But where the labels come round again in one order, as quarters or weekdays over several rounds, the rows are a run in time: draw every row in its order, and don't add the rounds up. Where there are several columns of numbers, draw the one or the few that tell the most, and never an id, a running balance beside its amounts, or a total beside its parts. The title says what is drawn, in plain words. A Sheet draws no dashes: tell lines apart by color, width or opacity. A want of numbers, or a kind that suits these cells poorly, is no ground for {\"forChat\":true}: make the best chart of that kind that these cells allow, or of the nearest kind. Before you answer, read your code once more for what the check refuses: the name top; an index in brackets that is no plain number or text (r[k], m[key]); a function kept in an object or an array, or handed to a helper of your own; a tag pushed into an array (make a list of tags with map()).";
+export const TABLE_CHOICE_PROMPT = `Which table the chart is drawn from is yours to say. "tabs" lists the spreadsheet's tabs, each with its "name" and its "tables", and each table has an "id" and its "range" in that tab. The tab with "onShow":true is the one that the person looks at, and the chart is put there whichever tab its table is in. Where all would be too much, fewer rows are told of a table than is said above. The one with "selected":true is the cells that the person selected, or the table that their selected cell is in or nearest to: draw from it unless the ask points to another, by a tab's name, a heading, a label, a range, or what the table is about. If it does, take the one that fits the ask best. Where none is selected, go by the ask alone. Where a heading stands in several tables and the ask doesn't say which, take the selected one if it has it, or else one in the tab on show. A range that the ask gives with no tab is in the tab on show. Your answer's "table" is that table's id, and the input named rows then holds the cells of its "range", heading and all. An ask that compares or joins tables needs cells that no single table holds. Of a table with "cannotBeDrawn":true you are told only "rowCount" and "headings", and it may have no "range": no chart can be drawn from it here, as where it has too many rows. Never name it. Answer an ask that means it with {"forChat":true}, even where it is the selected one and the ask points to no other, rather than draw another table in its place. A tab with "hasTablesLeftOut":true holds more tables than are listed, and with "hasTabsLeftOut":true there are more tabs than are listed: answer {"forChat":true} too where the ask seems to mean one of those.`;
 export const CHOOSE_CHART_KIND_ASK = 'Choose the kind of chart that tells the most about these cells, and make it.';
 export const CHART_ASK_FIRST_ROWS = 12;
 export const CHART_ASK_LAST_ROWS = 3;
 export const CHART_ASK_GAP_ROWS = 6;
 export const CHART_ASK_MAX_COLUMNS = 12;
-export const MAX_TABLES_TOLD_FOR_CHART = 6;
-export const ROWS_TOLD_OF_TABLES_TRIES: readonly (readonly [FirstRowsTold, FirstRowsTold])[] = [
-  ['all', 'all'],
-  ['all', 4],
-  ['all', 1],
-  [CHART_ASK_FIRST_ROWS, 1],
-  [CHART_ASK_FIRST_ROWS, 0],
+/** How many rows are told of each table, tried in turn until the ask fits: of the selected one, of the others in the tab on show, of those in other tabs. */
+export const MAX_TABLES_TOLD_FOR_CHART: readonly RowsToldOfTables[] = [
+  ['all', 'all', 'all'],
+  ['all', 'all', 4],
+  ['all', 4, 4],
+  ['all', 4, 1],
+  ['all', 1, 1],
+  [CHART_ASK_FIRST_ROWS, 1, 1],
 ];
+/** How many tables of the tab on show go before the first table of any other tab, when only some fit. */
+export const ROWS_TOLD_OF_TABLES_TRIES = 6;
 export const CHART_ASK_MAX_TEXT_LENGTH = 60;
 export const CHART_CODE_MAX_LENGTH = 40000;
 export const textToldToAgent = (text: string | null): string | null =>
@@ -242,26 +361,8 @@ export const rowListToldToAgent = (rowList: readonly RowToldToAgent[]): { row: n
       texts: rowsToldToAgent([texts])[0],
     }),
   );
-export const chartCodeRequest = (
-  code: string,
-  inputs: Readonly<Record<string, CellsToldToAgent>>,
-  systemWords: string,
-  asked: string,
-  mostUnits: number,
-): ChartCodeAsk | null =>
-  requestWithinLimit(
-    systemWords,
-    asked,
-    mostUnits,
-    (['all', CHART_ASK_FIRST_ROWS] as const).map(
-      (firstRowsTold) => () => ({
-        code,
-        inputs: Object.fromEntries(Object.entries(inputs).map(([inputName, input]) => [inputName, inputToldToAgent(input, firstRowsTold)])),
-      }),
-    ),
-  );
 export const chartEditRequest = ({ code, inputs }: { code: string; inputs: ChartInputs }, asked: string, mostUnits: number): ChartCodeAsk | null =>
-  chartCodeRequest(
+  chartCodeAskOf(
     code,
     Object.fromEntries(
       Object.entries(inputs).map(([inputName, rows]) => {
@@ -272,8 +373,8 @@ export const chartEditRequest = ({ code, inputs }: { code: string; inputs: Chart
               if (typeof cell?.value === 'number') return 'number';
               return cell === undefined || cell.text === '' ? 'nothing' : 'somethingElse';
             },
-          ),
-          rowEntry = (rowIndex: number): RowToldToAgent => ({
+          );
+        let rowEntry = (rowIndex: number): RowToldToAgent => ({
             row: rowIndex + 1,
             texts: (rows[rowIndex] ?? []).map(({ text }) => text),
           });
@@ -293,7 +394,7 @@ export const chartEditRequest = ({ code, inputs }: { code: string; inputs: Chart
     mostUnits,
   );
 export const newChartRequest = ({ program, ...rows }: CellsForNewChart, asked: string | null, mostUnits: number): ChartCodeAsk | null =>
-  chartCodeRequest(
+  chartCodeAskOf(
     program,
     {
       rows,
@@ -304,25 +405,7 @@ ${NEW_CHART_PROMPT}`,
     asked ?? CHOOSE_CHART_KIND_ASK,
     mostUnits,
   );
-export const tableChartRequest = ({ program, tables }: TablesForNewChart, asked: string, mostUnits: number): ChartCodeAsk | null =>
-  requestWithinLimit(
-    `${chartCodeSystemPrompt(CHART_ASK_WORDS_OF_TABLES)}
 
-${NEW_CHART_PROMPT}
-
-${TABLE_CHOICE_PROMPT}`,
-    asked,
-    mostUnits,
-    ROWS_TOLD_OF_TABLES_TRIES.filter(
-      ([, otherRowsTold]) => otherRowsTold !== 0 || tables.some(({ isOfSelection, told }) => isOfSelection && !('headings' in told)),
-    ).map(
-      ([selectedRowsTold, otherRowsTold]) => () => ({
-        code: program,
-        tables: tables
-          .filter(({ isOfSelection }) => isOfSelection || otherRowsTold !== 0)
-          .map((table) => tableToldToAgent(table, table.isOfSelection ? selectedRowsTold : otherRowsTold)),
-      }),
-    ),
-  );
+export const isTableToldWithoutHeadings = ({ told }: TableForChart): boolean => !('headings' in told);
 export const isForChatAnswer = (answer: unknown): boolean =>
   typeof answer === 'object' && answer !== null && 'forChat' in answer && answer.forChat === true;

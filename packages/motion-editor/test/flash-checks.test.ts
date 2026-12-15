@@ -26,6 +26,10 @@ test('a verdict allows the scene its least share, or the unchecked share when th
   assert.equal(needsNoCheck(5, 5), true);
   assert.equal(needsNoCheck(5, 4), false);
   assert.equal(leastScale('torn', 0.5), 0.5);
+  // Played at twice the speed, a scene that may be shortened to 0.4 of its length may only go to 0.8.
+  assert.equal(leastScale(0.4, 0.5, 2), 0.8);
+  assert.equal(leastScale(0.4, 0.5, 0.5), 0.4, 'slower than its own speed changes nothing');
+  assert.deepEqual(flashVerdict({ outcome: 0.4, nat: 10, playDur: 6, uncheckedScale: 0.5, speed: 2 }), { kind: 'too-fast', minimum: 8 });
 });
 
 test('a check is final once it has an answer, or has had its tries', () => {

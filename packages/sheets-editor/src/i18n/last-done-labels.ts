@@ -40,8 +40,8 @@ import {
 import { undoableDoneText } from './notice-labels.ts';
 import { lineGroupsDoneWords } from '../messages/line-groups.ts';
 import { placedViewMovedWords, placedViewChangeUndoneWords } from '../messages/charts.ts';
-import { frozeRowsText, frozeColumnsText } from './agent-turn-labels.ts';
-import { listKindOnOffWords, checkedStateWords, interactiveDoneText } from '../messages/import.ts';
+import { frozeRowsText, frozeColumnsText, agentTurnDoneLabel } from './agent-turn-labels.ts';
+import { listKindOnOffWords, checkedStateWords, lastDoneInInteractiveText } from '../messages/import.ts';
 import { namedViewDoneLabel } from '../tables/named-view-messages.ts';
 import { namedRangeSavedText } from '../messages/named-ranges.ts';
 import { defaultsDoneText } from '../messages/defaults-and-limits.ts';
@@ -51,7 +51,7 @@ import { errorExplanationWords } from '../messages/formula-errors.ts';
 import { agentFixLabel } from './formula-fix-labels.ts';
 import { timeZoneSetText } from '../ui/locale-time-zone-pick.ts';
 import { localeSetWords } from '../messages/locale.ts';
-import { recordColumnSpanWords } from '../tables/connected-table-messages.ts';
+import { recordColumnSpanWords, agentNamedColumnLabel } from '../tables/connected-table-messages.ts';
 /** A column cells were sorted by after the first one, and which way. */
 export type ThenSortedBy = Pick<CellsSortedDone, 'column' | 'direction'>;
 /** What the page did last, with the fields some kinds carry that `LastDone` does not list yet. */
@@ -230,7 +230,7 @@ export function copiedCellsLetGoText({ leaves, cells }: CopiedCellsLetGo): strin
       });
   }
 }
-export function describeLastDone(givenDone: LastDoneTold): string {
+export function describeLastDone(givenDone: LastDoneTold, isPolishOn = !1): string {
   let lastDone =
     'rangeCount' in givenDone
       ? {
@@ -421,6 +421,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
     case 'grouped':
     case 'ungrouped':
     case 'hidden':
+    case 'hiddenApart':
     case 'collapsed':
     case 'expanded':
     case 'groupsCollapsed':
@@ -453,10 +454,10 @@ export function describeLastDone(givenDone: LastDoneTold): string {
         defaultMessage: 'Gridlines shown',
         id: 'UCIp2J/wf7',
       });
-    case 'interactiveReset':
+    case 'changeInInteractiveReset':
     case 'interactiveDefaultsSaved':
     case 'interactiveChangesUndone':
-      return interactiveDoneText(lastDone);
+      return lastDoneInInteractiveText(lastDone);
     case 'pivotTableAdded':
       return translateMessage({
         defaultMessage: 'Pivot table added on a new sheet',
@@ -492,7 +493,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
         },
       );
     case 'formatted':
-      return cellFormatChangeText(lastDone.format, lastDone.cells);
+      return cellFormatChangeText(lastDone.format, lastDone.cells, isPolishOn);
     case 'markSetInEntry':
       return markInEntryText(lastDone.mark, lastDone.isOn);
     case 'markSetToTypeIn':
@@ -587,19 +588,22 @@ export function describeLastDone(givenDone: LastDoneTold): string {
           cell: lastDone.cells,
         },
       );
+    case 'optionAddedToCell':
+    case 'optionRemovedFromCell':
+      return agentTurnDoneLabel(lastDone);
     case 'undoOfferMade': {
       let { title, description }: UndoOfferWords =
         lastDone.offer.kind === 'dropdownOptionDeleted' ? dropdownOptionDeletedOffer(lastDone.offer, 1 / 0) : describeUndoOffer(lastDone.offer);
-      if (lastDone.offer.kind === 'sortChangedResults' && description !== undefined) return description;
-      if (lastDone.headerRow !== undefined) {
+      if (lastDone.offer.kind === 'sortChangedResults' && description !== void 0) return description;
+      if (lastDone.headerRow !== void 0) {
         let headerRowText = describeLastDone(lastDone.headerRow);
-        return description === undefined ? headerRowText : `${headerRowText} ${description}`;
+        return description === void 0 ? headerRowText : `${headerRowText} ${description}`;
       }
       let isTitleAlone =
         lastDone.offer.kind === 'dropdownOptionDeleted'
           ? lastDone.offer.isSaved
           : (lastDone.offer.kind === 'sheetDeleted' || lastDone.offer.kind === 'sheetHidden' || lastDone.offer.kind === 'namedRangeDeleted') && !lastDone.offer.isSaved;
-      return description === undefined || isTitleAlone
+      return description === void 0 || isTitleAlone
         ? title
         : `${title}${title.endsWith('…') ? '' : '.'} ${description}`;
     }
@@ -723,7 +727,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
       return translateMessage(
         {
           defaultMessage: 'Entered in {cell}',
-          id: 'iBu8n3m/Nv',
+          id: 'mMCo3f3Z83',
         },
         {
           cell: lastDone.cells,
@@ -757,7 +761,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
         },
         {
           cell: lastDone.cell,
-          explanation: errorExplanationWords(lastDone.reason, true),
+          explanation: errorExplanationWords(lastDone.reason, !0),
         },
       );
     case 'undone':
@@ -791,7 +795,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
             },
           );
     case 'cellsSorted':
-      if (lastDone.thenBy !== undefined) {
+      if (lastDone.thenBy !== void 0) {
         let { thenBy, ...firstSort } = lastDone;
         return thenBy.reduce(appendThenSortedBy, describeLastDone(firstSort));
       }
@@ -908,15 +912,15 @@ export function describeLastDone(givenDone: LastDoneTold): string {
     case 'fixesKept':
       return translateMessage(
         {
-          defaultMessage: '{count, plural, one {Fix kept} other {# fixes kept}}',
-          id: 'zSd+EUqJMj',
+          defaultMessage: '{count, plural, =1 {Fix kept} one {# fix kept} other {# fixes kept}}',
+          id: 'MA9wmP/x2r',
         },
         {
           count: lastDone.count,
         },
       );
     case 'fixOffered':
-      return agentFixLabel(lastDone.formula, lastDone.shown, true);
+      return agentFixLabel(lastDone.formula, lastDone.shown, !0);
     case 'fixDiscarded':
       return translateMessage({
         defaultMessage: 'Fix discarded',
@@ -925,8 +929,8 @@ export function describeLastDone(givenDone: LastDoneTold): string {
     case 'fixesDiscarded':
       return translateMessage(
         {
-          defaultMessage: '{count, plural, one {Fix discarded} other {# fixes discarded}}',
-          id: '5luhLMJZio',
+          defaultMessage: '{count, plural, =1 {Fix discarded} one {# fix discarded} other {# fixes discarded}}',
+          id: 'fWlYZJnX2P',
         },
         {
           count: lastDone.count,
@@ -950,12 +954,12 @@ export function describeLastDone(givenDone: LastDoneTold): string {
     case 'formattedAsTable':
       return translateMessage({
         defaultMessage: 'Formatted as a table',
-        id: 'YS+i2iziny',
+        id: '3FN0naMuFh',
       });
     case 'notFormattedAsTable':
       return translateMessage({
         defaultMessage: 'No longer formatted as a table',
-        id: 'Ed29YLEJnu',
+        id: 'AxAhe0TA+q',
       });
     case 'nothingToFill':
       return translateMessage({
@@ -981,15 +985,7 @@ export function describeLastDone(givenDone: LastDoneTold): string {
         },
       );
     case 'columnNamedByAgent':
-      return translateMessage(
-        {
-          defaultMessage: 'Agent named the column “{name}”',
-          id: 'IcW+hEqwMU',
-        },
-        {
-          name: lastDone.name,
-        },
-      );
+      return agentNamedColumnLabel(lastDone.name);
     case 'sheetUnhidden':
       return translateMessage(
         {
@@ -1044,13 +1040,24 @@ export function describeLastDone(givenDone: LastDoneTold): string {
       );
     case 'sheetShown':
     case 'sheetShownToFollow':
-      if (lastDone.isFormulaOfAgentDiscarded === true)
+      if (lastDone.isFormulaOfAgentDiscarded === !0)
         return translateMessage(
           {
             defaultMessage: 'Formula discarded. Showing {name}',
             id: 'lyHLCmPE47',
           },
           {
+            name: lastDone.name,
+          },
+        );
+      if (lastDone.formulaEntered !== void 0)
+        return translateMessage(
+          {
+            defaultMessage: 'Formula kept in {cell}. Showing {name}',
+            id: 'GAj3Yks3g+',
+          },
+          {
+            cell: lastDone.formulaEntered.cells,
             name: lastDone.name,
           },
         );

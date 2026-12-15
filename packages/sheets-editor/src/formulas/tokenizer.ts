@@ -176,7 +176,7 @@ export const FORMULA_TEXT_PATTERN = /"(?:[^"]|"")*"/y;
 export const QUOTED_SHEET_NAME_PATTERN = /'((?:[^']|'')+)'!/y;
 export const QUOTED_TABLE_NAME_PATTERN = /'(?:[^']|'')+'(?=\[)/y;
 export const FORMULA_ERROR_PATTERN = /#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|ERROR!|TIMEOUT!)/iy;
-export const FORMULA_NAME_PATTERN = /[$\p{L}_][\p{L}\p{N}_.$]*/uy;
+export const FORMULA_NAME_PATTERN = /[$\p{L}_][\p{L}\p{M}\p{N}_.$]*/uy;
 export const FORMULA_NUMBER_PATTERNS: Record<DecimalSignName, RegExp> = {
   point: /\d+\.?\d*(?:[eE][+-]?\d+)?/y,
   comma: /\d+(?:,\d+)?(?:[eE][+-]?\d+)?/y,

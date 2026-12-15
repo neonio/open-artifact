@@ -8,7 +8,7 @@
  *   true / false                              a boolean (a checkbox too)
  *   "Rent", "'02139"                          text; a leading ' marks text that would be read as something else
  *   {"markdown": "**Blocked** on [legal](https://…)"}   text with words in another look
- *   {"formula": "=SUM(B2:B3)", "value": …, "spill"?: "D2:D9"}
+ *   {"formula": "=SUM(B2:B3)", "value": …, "spill"?: {"kind": "fills", "to": "D9"}}
  *   {"error": "#REF!"}                        as a formula's value
  *   {"spilledFrom": "D2", "value": …}         a value another cell's formula spills into it
  *   a dropdown option                         its label
@@ -368,6 +368,9 @@ export function encodeCell(cell: EngineMessage, pattern: string | null, reading:
       const people = users.map((u) => ({ user: u.userId ?? u.user ?? u.id ?? null, name: u.label ?? u.name ?? '' }));
       return people.length === 1 ? people[0] : people;
     }
+    case 'dropdownOptions':
+      // Several options of a dropdown read as their labels joined, as the cell shows them.
+      return isObject(cell.value) && typeof cell.value.value === 'string' ? cell.value.value : (shown ?? null);
     default:
       return encodeValue(input, pattern, shown, reading);
   }

@@ -1,21 +1,12 @@
 import { Combobox } from '../../kit/combobox.tsx';
-import { useUiWindow } from '../../kit/theme.tsx';
+import { isAddressComposing } from '../address-field.tsx';
 import { Icon } from '../../kit/icon.tsx';
 import { Tooltip } from '../../kit/tooltip.tsx';
 import { Button } from '../../kit/button.tsx';
 import * as React from 'react';
-import {
-  askFieldKeyAction,
-  useFocusAskField,
-  useClickGuardOnComingRows,
-  agentRowHighlightProps,
-  LineWhileAgentLooks,
-  KeepOrDiscardBar,
-} from '../../agent/agent-rows.tsx';
+import { askFieldKeyAction, useFocusAskField, agentRowHighlightProps, LineWhileAgentLooks, KeepOrDiscardBar, pxAtLeastRem } from '../../agent/agent-rows.tsx';
 import type { AskFieldKeyAction, AskFieldStands, KeyInAskField } from '../../agent/agent-rows.tsx';
 import { scrollItemAboveBottom } from '../menu-scroll.ts';
-import { useSpentInputGuard } from './spent-input-guard.ts';
-import { NO_LIST_ANSWER_TIMES, reportTimeAfterNextPaint, isWithinClickAfterUp, isTooSoonAfterListAnswer } from '../list-under-cell.tsx';
 import { useCoarsePointer } from '../../app/media-queries.ts';
 import { FieldShortcutButton } from './field-shortcut.tsx';
 import { LiveAnnouncer } from '../live-announcer.tsx';
@@ -23,8 +14,6 @@ import type { LiveAnnouncerProps } from '../live-announcer.tsx';
 import { TypedSearchAnnouncer } from '../search-announcer.tsx';
 import type { FoundWords } from '../search-announcer.tsx';
 import { joinWithDots } from '../../messages/conditional-format.ts';
-import { prefersReducedMotion } from '../../kit/platform.ts';
-import { swallowRestOfPress } from '../press-swallow.ts';
 import { ListRowsPopup, listRowsPopupKeyAction, useListRowsPopup, useRoomBesideMeasured } from './rows-popup.tsx';
 /** A row of an ask-or-pick list. */
 export interface AskListRow<RowId extends string = string> {
@@ -43,9 +32,6 @@ export interface AskListRow<RowId extends string = string> {
   isTicked?: boolean | 'some';
   isOutOfUse?: boolean;
   easesIn?: boolean;
-  isOfAgent?: boolean;
-  /** Pressing the row puts more rows in place of the list, so the rest of the press is swallowed. */
-  givesPlaceToRows?: boolean;
 }
 /** Rows a row of the list opens in a card beside it. */
 export interface AskListRowsBeside<RowId extends string = string> {
@@ -82,20 +68,6 @@ export interface AskListRowsNow<RowId extends string> {
   doesFirstRowAnswer: boolean;
   rows: readonly Pick<AskListRow<RowId>, 'id' | 'isOutOfUse'>[];
 }
-/** The row the pointer last moved onto, or `null` when it moved onto no row. */
-export interface RowMovedOnTo {
-  row: string | null;
-}
-/** A click on a row of an ask-or-pick list, to weigh whether it takes the row. */
-export interface RowClick {
-  by: 'mouse' | 'other';
-  row: string;
-  lastMovedOnTo: RowMovedOnTo | null;
-  haveRowsChanged: boolean;
-  isHeld: boolean;
-  isLitAsEnters: boolean;
-  isWhereStopStood: boolean;
-}
 /** The field of an ask-or-pick list now, as a key pressed in it finds it. */
 export interface AskListFieldNow {
   typed: string;
@@ -103,7 +75,6 @@ export interface AskListFieldNow {
   isRowPointedAt: boolean;
   doesFirstRowAnswer: boolean;
   isListShut: boolean;
-  isHeld: boolean;
 }
 /** What a key does in an ask-or-pick list: what it does in the field to ask the agent in, or steps of the list's own. */
 export type AskListKeyAction = Exclude<AskFieldKeyAction, 'ask'> | 'stepBack' | 'takeRowOfEnter' | 'enter';
@@ -121,14 +92,6 @@ export interface AskListFootWords {
   discard: string;
   stop: string;
 }
-/** Where the pointer was and what a press on the list began as. */
-interface PointerOnList {
-  at: [number, number] | null;
-  lastMovedOnTo: RowMovedOnTo | null;
-  rowsAtFirst: string;
-  isPressing: boolean;
-  wentDownAtMs: number | null;
-}
 export interface AskOrPickListProps<RowId extends string = string> {
   nameOfField: string;
   nameOfList: string;
@@ -139,12 +102,10 @@ export interface AskOrPickListProps<RowId extends string = string> {
   isFieldLeftOut?: boolean;
   mostCharacters?: number;
   stands: AskFieldStands;
-  hasAnswer?: boolean;
   isAgentAtWork: boolean;
   said: LiveAnnouncerProps['words'];
   foundSaid?: (isNotComposing: boolean) => FoundWords;
   note: React.ReactNode;
-  idOfAgentsNote?: string | null;
   overList?: readonly OverListSection[];
   sections: readonly AskListSection<RowId>[];
   /** Rows one row opens in a card beside the list. */
@@ -191,11 +152,6 @@ export function askListRowState<RowId extends string>(list: AskListRowsNow<RowId
     ofEnter: active !== null && usableRowIds.includes(active) ? active : null,
   };
 }
-export function isRowClickAllowed(click: RowClick) {
-  if (click.isHeld || click.isWhereStopStood === true) return false;
-  if (click.by !== 'mouse' || click.isLitAsEnters) return true;
-  return click.lastMovedOnTo === null ? !click.haveRowsChanged : click.lastMovedOnTo.row === click.row;
-}
 export function askListKeyAction(event: KeyInAskField, field: AskListFieldNow): AskListKeyAction {
   let {
     typed,
@@ -206,7 +162,6 @@ export function askListKeyAction(event: KeyInAskField, field: AskListFieldNow): 
   } = field;
   if (stands !== 'atRest' && event.key === 'Escape') return 'stepBack';
   if (stands !== 'atRest' && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) return 'nothing';
-  if (event.key === 'Enter' && field.isHeld) return 'nothing';
   if ((event.key === 'Home' || event.key === 'End') && typed !== '') return 'isOfField';
   let fieldAction = askFieldKeyAction(event, {
     typed,
@@ -294,12 +249,10 @@ export function AskOrPickList<RowId extends string = string>({
   isFieldLeftOut = false,
   mostCharacters,
   stands,
-  hasAnswer = true,
   isAgentAtWork,
   said,
   foundSaid,
   note,
-  idOfAgentsNote = null,
   overList = NO_OVER_LIST_SECTIONS,
   sections,
   rowsBeside,
@@ -327,7 +280,6 @@ export function AskOrPickList<RowId extends string = string>({
   let boxRef = React.useRef<HTMLDivElement | null>(null);
   let searchFieldRef = React.useRef<HTMLInputElement | null>(null);
   let listRef = React.useRef<HTMLDivElement | null>(null);
-  let noteRef = React.useRef<HTMLDivElement | null>(null);
   let fieldRef = isFieldLeftOut ? listRef : searchFieldRef;
   let focusField = useFocusAskField(fieldRef);
   let listId = React.useId();
@@ -339,19 +291,6 @@ export function AskOrPickList<RowId extends string = string>({
     inPlaceOfList === undefined
       ? sections.flatMap((section) => [...section.rows, ...(section.lateRows ?? []), ...(section.rowsUnderLateRows ?? [])])
       : [];
-  let lateRowsRef = React.useRef<HTMLDivElement | null>(null);
-  let lateRowsEaseIn = useClickGuardOnComingRows({
-    rows: sections.flatMap(
-      ({ lateRows = [], rowsUnderLateRows = [] }) =>
-        [...lateRows, ...rowsUnderLateRows.filter(({ easesIn }) => easesIn === true)].map(
-          ({ id }) => ({
-            key: id,
-          }),
-        ),
-    ),
-    whereRowsCome: lateRowsRef,
-    easeInMs: ROW_EASE_IN_MS,
-  });
   let [highlightedRow, setHighlightedRow] = React.useState<RowId | null>(null);
   let [isRowTooltipOpen, setIsRowTooltipOpen] = React.useState(false);
   let baseHighlightedRef = React.useRef<RowId | null>(null);
@@ -362,11 +301,6 @@ export function AskOrPickList<RowId extends string = string>({
     setLastIsFieldLeftOut(isFieldLeftOut);
     setHighlightedRow(null);
   }
-  let spentInputGuard = useSpentInputGuard({
-    box: boxRef,
-    field: fieldRef,
-    stands: stands === 'whileAgentWrites' ? stands : hasAnswer ? 'withAnswer' : 'otherwise',
-  });
   let standsRef = React.useRef(stands);
   let isFieldLeftOutRef = React.useRef(isFieldLeftOut);
   React.useLayoutEffect(() => {
@@ -395,15 +329,12 @@ export function AskOrPickList<RowId extends string = string>({
     doesFirstRowAnswer,
     rows: allRows,
   });
-  let rowElementId = (rowId: RowId) =>
-    `${listId}-${String(allRows.findIndex((row) => row.id === rowId))}`;
+  let rowElementId = (rowId: RowId) => `${listId}-${String(allRows.findIndex((row) => row.id === rowId))}`;
   useRoomBesideMeasured(boxRef, onRoomBesideMeasured);
   const openerRow = allRows.find(({ id }) => id === rowsBeside?.ofRow);
   const opensRowsBeside = areLive && openerRow !== undefined && openerRow.isOutOfUse !== true;
   let rowsBesidePopup = useListRowsPopup(
-    opensRowsBeside
-      ? [...allRows, ...(rowsBeside?.rows ?? [])].map(({ id }) => id).join()
-      : null,
+    opensRowsBeside ? [...allRows, ...(rowsBeside?.rows ?? [])].map(({ id }) => id).join() : null,
   );
   let besideId = `${listId}-beside`;
   let besideRowElementId = (index: number) => `${besideId}-${String(index)}`;
@@ -418,145 +349,19 @@ export function AskOrPickList<RowId extends string = string>({
     let option = target instanceof Element ? target.closest('[role="option"]') : null;
     return allRows.find(({ id }) => rowElementId(id) === option?.id)?.id ?? null;
   };
-  let pointerStateRef = React.useRef<PointerOnList>({
-    at: null,
-    lastMovedOnTo: null,
-    rowsAtFirst: allRows.map(({ id }) => id).join(),
-    isPressing: false,
-    wentDownAtMs: null,
-  });
+  let pointerAtRef = React.useRef<[number, number] | null>(null);
   let onPointerMoveCapture = (event: React.PointerEvent<HTMLDivElement>) => {
-    spentInputGuard.onPointerMoved(event);
     if (event.pointerType !== 'mouse') return;
-    let { at: lastAt } = pointerStateRef.current;
+    let lastAt = pointerAtRef.current;
     let hasMoved = lastAt === null || lastAt[0] !== event.clientX || lastAt[1] !== event.clientY;
-    pointerStateRef.current.at = [event.clientX, event.clientY];
-    if (!hasMoved) return;
+    pointerAtRef.current = [event.clientX, event.clientY];
+    if (!hasMoved || !opensRowsBeside) return;
     let rowId = rowIdOfTarget(event.target);
-    pointerStateRef.current.lastMovedOnTo = {
-      row: rowId,
-    };
-    if (!opensRowsBeside) return;
     if (rowId === openerRow.id) rowsBesidePopup.pointer.overOpener(rowId);
     else rowsBesidePopup.pointer.overOtherRow();
   };
-  let answerTimingRef = React.useRef(NO_LIST_ANSWER_TIMES);
-  let lastActBeforePressRef = React.useRef(NO_LIST_ANSWER_TIMES.lastActAtMs);
-  let wasPressOnFieldRef = React.useRef(false);
-  let wasPressHeldRef = React.useRef(false);
-  let heldEnterAtMsRef = React.useRef<number | null>(null);
-  let lastStandsRef = React.useRef(stands);
-  let pageWindow = useUiWindow();
-  React.useLayoutEffect(() => {
-    let isAnswerShown = stands === 'withDraft' || lastStandsRef.current === 'whileAgentWrites';
-    lastStandsRef.current = stands;
-    if (!isAnswerShown) return;
-    return reportTimeAfterNextPaint(pageWindow, (paintedAtMs) => {
-      answerTimingRef.current = {
-        ...answerTimingRef.current,
-        answerShownAtMs: paintedAtMs,
-      };
-    });
-  }, [stands, pageWindow]);
-  let agentRowIdsKey = [
-    ...allRows.flatMap(({ id, isOfAgent }) => (isOfAgent === true ? [id] : [])),
-    ...(idOfAgentsNote === null ? [] : [idOfAgentsNote]),
-  ].join(`
-`);
-  let seenAgentRowIdsRef = React.useRef(
-    new Set(
-      agentRowIdsKey.split(`
-`),
-    ),
-  );
-  let agentRowsEaseEndMsRef = React.useRef(Number.NEGATIVE_INFINITY);
-  React.useLayoutEffect(() => {
-    let agentRowIds =
-      agentRowIdsKey === ''
-        ? []
-        : agentRowIdsKey.split(`
-`);
-    let hasNewAgentRow = agentRowIds.some((rowId) => !seenAgentRowIdsRef.current.has(rowId));
-    seenAgentRowIdsRef.current = new Set([...seenAgentRowIdsRef.current, ...agentRowIds]);
-    if (!hasNewAgentRow) return;
-    let isMotionReduced = prefersReducedMotion();
-    return reportTimeAfterNextPaint(pageWindow, (paintedAtMs) => {
-      agentRowsEaseEndMsRef.current = paintedAtMs + (isMotionReduced ? 0 : ROW_EASE_IN_MS);
-    });
-  }, [agentRowIdsKey, seenAgentRowIdsRef, agentRowsEaseEndMsRef, pageWindow]);
-  let answerTiming = () => ({
-    ...answerTimingRef.current,
-    answerShownAtMs: Math.max(answerTimingRef.current.answerShownAtMs, agentRowsEaseEndMsRef.current),
-  });
-  let noteActAt = (atMs: number) => {
-    answerTimingRef.current = {
-      ...answerTimingRef.current,
-      lastActAtMs: atMs,
-    };
-  };
-  let onScrollCapture = (event: React.UIEvent<HTMLDivElement>) => {
-    spentInputGuard.onScrolled(event);
-    let { at: lastAt } = pointerStateRef.current;
-    let elementAtPointer = lastAt === null ? null : (boxRef.current?.ownerDocument.elementFromPoint(...lastAt) ?? null);
-    if (elementAtPointer !== null)
-      pointerStateRef.current.lastMovedOnTo = {
-        row: rowIdOfTarget(elementAtPointer),
-      };
-  };
   let onMouseUpCapture = (event: React.MouseEvent<HTMLDivElement>) => {
     if (rowIdOfTarget(event.target) !== null) event.stopPropagation();
-  };
-  let onClickCapture = (event: React.MouseEvent<HTMLDivElement>) => {
-    let rowId = rowIdOfTarget(event.target);
-    let {
-      isPressing: isByMouse,
-      lastMovedOnTo,
-      rowsAtFirst,
-      wentDownAtMs,
-    } = pointerStateRef.current;
-    pointerStateRef.current.isPressing = false;
-    pointerStateRef.current.wentDownAtMs = null;
-    if (event.target === fieldRef.current) return spentInputGuard.forget();
-    let heldEnterAtMs = heldEnterAtMsRef.current;
-    let isHeld =
-      !(wentDownAtMs === null && heldEnterAtMs !== null && isWithinClickAfterUp(heldEnterAtMs, event.timeStamp)) &&
-      (wentDownAtMs === null
-        ? isTooSoonAfterListAnswer(answerTiming(), event.timeStamp)
-        : isTooSoonAfterListAnswer(
-            {
-              ...answerTiming(),
-              lastActAtMs: lastActBeforePressRef.current,
-            },
-            wentDownAtMs,
-          ));
-    heldEnterAtMsRef.current = null;
-    noteActAt(event.timeStamp);
-    let isWhereStopStood = spentInputGuard.isPressSpent({
-      clientX: event.clientX,
-      clientY: event.clientY,
-      isByMouse,
-      wentDownAtMs: wentDownAtMs ?? event.timeStamp,
-      shownAtMs: answerTimingRef.current.answerShownAtMs,
-    });
-    wasPressHeldRef.current = isHeld || isWhereStopStood;
-    if (event.target instanceof Node && noteRef.current?.contains(event.target) === true && (isHeld || isWhereStopStood)) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    if (rowId === null) return;
-    let isAllowed = isRowClickAllowed({
-      by: isByMouse ? 'mouse' : 'other',
-      row: rowId,
-      lastMovedOnTo,
-      haveRowsChanged: rowsAtFirst !== allRows.map(({ id }) => id).join(),
-      isHeld,
-      isLitAsEnters: highlighted === null && rowId === filled,
-      isWhereStopStood,
-    });
-    if (isAllowed && allRows.some(({ id, givesPlaceToRows }) => id === rowId && givesPlaceToRows === true)) swallowRestOfPress(event);
-    if (isAllowed) return;
-    event.preventDefault();
-    event.stopPropagation();
   };
   let ofEnter = askListRowState({
     stands,
@@ -581,7 +386,9 @@ export function AskOrPickList<RowId extends string = string>({
   let pointAtRow = (rowId: RowId | null) => {
     setHighlightedRow(rowId);
     setIsRowTooltipOpen(false);
-    onRowPointedAt(rowId !== null && allRows.some((row) => row.id === rowId && row.isOutOfUse !== true) ? rowId : null);
+    onRowPointedAt(
+      rowId !== null && allRows.some((row) => row.id === rowId && row.isOutOfUse !== true) ? rowId : null,
+    );
   };
   let isTouch = useCoarsePointer();
   let firstUsableRowId = allRows.find(({ isOutOfUse }) => isOutOfUse !== true)?.id;
@@ -595,9 +402,14 @@ export function AskOrPickList<RowId extends string = string>({
     );
     if (baseHighlightedRef.current === firstUsableRowId) pointAtRow(firstUsableRowId);
   });
-  usePointAtRowFirst(boxRef, rowPointedAtFirst === undefined || isTouch ? null : rowElementId(rowPointedAtFirst), () => {
-    if (rowPointedAtFirst !== undefined && baseHighlightedRef.current === rowPointedAtFirst) pointAtRow(rowPointedAtFirst);
-  });
+  usePointAtRowFirst(
+    boxRef,
+    rowPointedAtFirst === undefined || isTouch ? null : rowElementId(rowPointedAtFirst),
+    () => {
+      if (rowPointedAtFirst !== undefined && baseHighlightedRef.current === rowPointedAtFirst)
+        pointAtRow(rowPointedAtFirst);
+    },
+  );
   let pointAtRowNow = (rowId: RowId) => {
     let rowElement = boxRef.current?.ownerDocument.getElementById(rowElementId(rowId));
     rowElement?.dispatchEvent(
@@ -655,7 +467,11 @@ export function AskOrPickList<RowId extends string = string>({
   let moveBetweenArrowStops = (event: React.KeyboardEvent<HTMLDivElement>) => {
     let arrowStops = [...(boxRef.current?.querySelectorAll<HTMLElement>('[data-stop-of-arrows]:enabled') ?? [])];
     let stopIndex = arrowStops.findIndex((stop) => stop === event.target);
-    if (event.target instanceof HTMLButtonElement && event.target.closest('fieldset') !== null && isPagingKey(event.key)) {
+    if (
+      event.target instanceof HTMLButtonElement &&
+      event.target.closest('fieldset') !== null &&
+      isPagingKey(event.key)
+    ) {
       stopKeyEvent(event);
       return true;
     }
@@ -696,35 +512,21 @@ export function AskOrPickList<RowId extends string = string>({
   let withOverList = (list: React.ReactNode) =>
     shownOverList.length === 0
       ? list
-      : <div className="scroll-fade-y flex min-h-0 flex-1 flex-col overflow-y-auto">{shownOverList.map(
-              ({ id, heading, controls }) =>
-                <fieldset key={id} aria-labelledby={`${listId}-${id}`} className="m-0 flex min-w-0 shrink-0 flex-col border-0 p-0"><div id={`${listId}-${id}`} className="px-md pt-2 pb-1 text-footnote font-medium text-muted select-none">{heading}</div>{controls}<Combobox.Separator /></fieldset>,
+      : <div className="scroll-fade-y flex min-h-0 flex-1 flex-col overflow-y-auto">{shownOverList.map(({ id, heading, controls }) =>
+              <fieldset key={id} aria-labelledby={`${listId}-${id}`} className="m-0 flex min-w-0 shrink-0 flex-col border-0 p-0"><div id={`${listId}-${id}`} className="px-2.5 pt-2 pb-1 text-footnote font-medium text-secondary select-none">{heading}</div>{controls}<Combobox.Separator /></fieldset>,
             )}{list}</div>;
   let onKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation();
+    if (isAddressComposing(event.nativeEvent)) return event.stopPropagation();
     if (isKeyOfAnother?.(event) === true) return;
     if (onKeyDownBeside(event) || moveBetweenArrowStops(event)) return;
     if (event.target !== fieldRef.current && event.key !== 'Escape') return;
-    pointerStateRef.current.wentDownAtMs = null;
-    pointerStateRef.current.isPressing = false;
-    let isEnterSpent = event.key === 'Enter' && spentInputGuard.isEnterSpent();
-    let isAgentsRowOfEnter =
-      idOfAgentsNote !== null || allRows.some(({ id, isOfAgent }) => id === rowOfEnter && isOfAgent === true);
-    if (event.key !== 'Enter') spentInputGuard.forget();
-    let isHeld =
-      event.key === 'Enter' &&
-      (isEnterSpent ||
-        isTooSoonAfterListAnswer(highlighted === null && !isAgentsRowOfEnter ? answerTimingRef.current : answerTiming(), event.timeStamp));
-    if (event.key === 'Enter') noteActAt(event.timeStamp);
     let keyAction = askListKeyAction(event, {
       typed: text,
       stands,
       isRowPointedAt: highlighted !== null,
       doesFirstRowAnswer: rowOfEnter !== null,
       isListShut: isInSheet,
-      isHeld,
     });
-    heldEnterAtMsRef.current = keyAction === null && event.key === 'Enter' ? event.timeStamp : null;
     if (keyAction === null) return;
     if (keyAction === 'isOfField') return event.stopPropagation();
     switch ((stopKeyEvent(event), keyAction)) {
@@ -765,36 +567,22 @@ export function AskOrPickList<RowId extends string = string>({
     focusField();
     onSteppedBack();
   };
-  let box = <div ref={boxRef} role="presentation" className={`flex max-h-[var(--available-height)] max-w-[var(--available-width)] flex-col p-[var(--ui-menu-gutter,0.25rem)] [[data-presentation=sheet]_&]:w-full! [[data-presentation=sheet]_&]:max-w-none ${isUnderTitle ? 'min-h-0' : ''}${doesHeightEase ? ' transition-[height] duration-base ease-out motion-reduce:duration-0 data-is-height-easing:**:[scrollbar-width:none]' : ''}`} style={typeof height === 'string'
+  let widthPx = pxAtLeastRem(width);
+  let box = <div ref={boxRef} role="presentation" className={`flex max-h-[var(--available-height)] max-w-[var(--available-width)] flex-col p-1.5 [[data-presentation=sheet]_&]:w-full! [[data-presentation=sheet]_&]:max-w-none ${isUnderTitle ? 'min-h-0' : ''}${doesHeightEase ? ' transition-[height] duration-base ease-out motion-reduce:duration-0 data-is-height-easing:**:[scrollbar-width:none]' : ''}`} style={typeof height === 'string'
         ? {
             height,
-            width,
-            ...(doesHeightEase &&
-              stands === 'whileAgentWrites' && {
-                transitionDelay: `${HEIGHT_EASE_DELAY_MS}ms`,
-              }),
+            width: widthPx,
           }
         : {
             maxHeight: `min(${height.atMost}, var(--available-height))`,
-            width,
+            width: widthPx,
           }} {...(doesHeightEase && {
-        onTransitionRun: markHeightEasing,
-        onTransitionEnd: markHeightEasing,
-        onTransitionCancel: markHeightEasing,
-      })} onKeyDownCapture={onKeyDownCapture} onCompositionStartCapture={onCompositionBegun} onPointerMoveCapture={onPointerMoveCapture} onPointerLeave={rowsBesidePopup.pointer.overOtherRow} onWheelCapture={spentInputGuard.onWheel} onPointerCancelCapture={spentInputGuard.forget} onPointerDownCapture={(event) => {
-      pointerStateRef.current.isPressing = event.pointerType === 'mouse';
-      pointerStateRef.current.wentDownAtMs = event.timeStamp;
+      onTransitionRun: markHeightEasing,
+      onTransitionEnd: markHeightEasing,
+      onTransitionCancel: markHeightEasing,
+    })} onKeyDownCapture={onKeyDownCapture} onCompositionStartCapture={onCompositionBegun} onPointerMoveCapture={onPointerMoveCapture} onPointerLeave={rowsBesidePopup.pointer.overOtherRow} onPointerDownCapture={(event) => {
       if (rowsBesidePopup.stands !== null && rowIdOfTarget(event.target) !== openerRow?.id) rowsBesidePopup.set(null);
-      wasPressOnFieldRef.current = event.target === fieldRef.current;
-      if (wasPressOnFieldRef.current) return;
-      lastActBeforePressRef.current = answerTimingRef.current.lastActAtMs;
-      noteActAt(event.timeStamp);
-    }} onPointerUpCapture={(event) => {
-      if (!wasPressOnFieldRef.current) noteActAt(event.timeStamp);
-      if (event.button === 0) return;
-      pointerStateRef.current.wentDownAtMs = null;
-      pointerStateRef.current.isPressing = false;
-    }} onMouseUpCapture={onMouseUpCapture} onClickCapture={onClickCapture} onScrollCapture={onScrollCapture}>{isInSheet &&
+    }} onMouseUpCapture={onMouseUpCapture}>{isInSheet &&
         !isFieldLeftOut &&
         <FieldShortcutButton name={nameOfField} field={searchFieldRef} />}<Combobox.Root inline open={!isInSheet} {...(isFieldLeftOut && {
           inputRef: makeInputReadOnly,
@@ -821,7 +609,7 @@ export function AskOrPickList<RowId extends string = string>({
           details.cancel();
           if (rowId !== null) takeRow(rowId);
         }}>{!isFieldLeftOut &&
-            (<div className={`relative -mx-[var(--ui-menu-gutter,0.25rem)] -mt-[var(--ui-menu-gutter,0.25rem)] sheet-divider-under-field shrink-0 ${inPlaceOfList === undefined ? 'mb-1' : ''}`}><Combobox.PopupSearch ref={searchFieldRef} aria-label={nameOfField} aria-activedescendant={activeDescendant} {...(besideHighlighted !== null && {
+            (<div className={`relative -mx-1.5 -mt-1.5 sheet-divider-under-field shrink-0 ${inPlaceOfList === undefined ? 'mb-1' : ''}`}><Combobox.PopupSearch ref={searchFieldRef} aria-label={nameOfField} aria-activedescendant={activeDescendant} {...(besideHighlighted !== null && {
                     'aria-controls': besideId,
                   })} {...(inPlaceOfList !== undefined && {
                     'aria-expanded': false,
@@ -834,7 +622,7 @@ export function AskOrPickList<RowId extends string = string>({
                   highlighted,
                   rowThatAnswers: ofEnter,
                   isAnswerTaken: answerTakenWithText !== null,
-                }) && foundSaid(isNotComposing)} />)}<div ref={noteRef} className="contents">{note}</div>{inPlaceOfList === undefined
+                }) && foundSaid(isNotComposing)} />)}{note}{inPlaceOfList === undefined
             ? withOverList(
                 (<Combobox.List ref={listRef} aria-label={nameOfList} {...(isFieldLeftOut && {
                     tabIndex: 0,
@@ -842,16 +630,19 @@ export function AskOrPickList<RowId extends string = string>({
                     ...(besideHighlighted !== null && {
                       'aria-controls': besideId,
                     }),
-                  })} className={shownOverList.length > 0 ? 'max-h-none! flex-none! overflow-visible!' : doesListGrow ? undefined : 'flex-initial'} {...lateRowsEaseIn}>{sections.map((section, sectionIndex) => {
+                  })} className={shownOverList.length > 0
+                      ? 'max-h-none! flex-none! overflow-visible!'
+                      : doesListGrow
+                        ? undefined
+                        : 'flex-initial'}>{sections.map((section, sectionIndex) => {
                     let { id: sectionId, heading, rows, lateRows = [] } = section;
                     let lateRowsGroup =
                       section.lateRows !== undefined &&
-                      (<div ref={lateRowsRef} role="presentation">{lateRows.map(
-                          (row) =>
-                            renderRow({
-                              ...row,
-                              easesIn: true,
-                            }),
+                      (<div role="presentation">{lateRows.map((row) =>
+                          renderRow({
+                            ...row,
+                            easesIn: true,
+                          }),
                         )}</div>);
                     return heading === null
                       ? <div key={sectionId} role="presentation">{sectionIndex > 0 && <Combobox.Separator />}{rows.map(renderRow)}{lateRowsGroup}{section.rowsUnderLateRows?.map(renderRow)}</div>
@@ -864,21 +655,21 @@ export function AskOrPickList<RowId extends string = string>({
             foot !== null &&
             <Combobox.Footer>{foot}</Combobox.Footer>}{stands === 'whileAgentWrites' &&
             inPlaceOfList === undefined &&
-            <Combobox.Footer className={`flex justify-end ${isFootUnderRows ? 'px-md pt-2 pb-1' : 'p-1'}`}><Button variant="ghost" shortcut="esc" onClick={stepBack}>{wordsOfFoot.stop}</Button></Combobox.Footer>}{stands === 'withDraft' &&
-            (<Combobox.Footer className={isFootUnderRows ? 'px-md pt-2 pb-1' : 'p-1'}><KeepOrDiscardBar words={wordsOfFoot} onKept={() => {
-                  if (wasPressHeldRef.current) return;
+            <Combobox.Footer className={`flex justify-end ${isFootUnderRows ? 'px-2.5 pt-2 pb-1' : 'p-1'}`}><Button variant="ghost" shortcut="esc" onClick={stepBack}>{wordsOfFoot.stop}</Button></Combobox.Footer>}{stands === 'withDraft' &&
+            (<Combobox.Footer className={isFootUnderRows ? 'px-2.5 pt-2 pb-1' : 'p-1'}><KeepOrDiscardBar words={wordsOfFoot} onKept={() => {
                   focusField();
                   onKept();
                 }} onDiscarded={stepBack} /></Combobox.Footer>)}</Combobox.Root></div>;
   return <>{box}{rowsBesidePopup.stands !== null &&
-      rowsBeside !== undefined &&
-      <ListRowsPopup id={besideId} idOfRow={besideRowElementId} name={rowsBeside.name} rows={rowsBeside.rows.map((row) => ({
-          id: row.id,
-          inside: RowInside(row),
-        }))} highlighted={besideHighlighted} card={boxRef} idOfOpener={rowElementId(rowsBeside.ofRow)} marks={rowsBeside.marks} onPointedAt={(index) =>
-          rowsBesidePopup.set({
-            highlighted: index,
-          })} onPointerInOrOut={(isIn) => (isIn ? rowsBesidePopup.pointer.overCard() : rowsBesidePopup.pointer.overOtherRow())} onRowTaken={takeRowBeside} />}</>;
+        rowsBeside !== undefined &&
+        (<ListRowsPopup id={besideId} idOfRow={besideRowElementId} name={rowsBeside.name} rows={rowsBeside.rows.map((row) => ({
+            id: row.id,
+            inside: RowInside(row),
+          }))} highlighted={besideHighlighted} card={boxRef} idOfOpener={rowElementId(rowsBeside.ofRow)} marks={rowsBeside.marks} onPointedAt={(index) =>
+            rowsBesidePopup.set({
+              highlighted: index,
+            })} onPointerInOrOut={(isIn) =>
+            isIn ? rowsBesidePopup.pointer.overCard() : rowsBesidePopup.pointer.overOtherRow()} onRowTaken={takeRowBeside} />)}</>;
 }
 export const doesAskListGrow = (list: { stands: AskFieldStands; isFootUnderRows: boolean }) =>
   list.stands === 'atRest' || !list.isFootUnderRows;
@@ -900,8 +691,6 @@ export const ARROW_STOP_ATTRIBUTES = {
   'data-stop-of-arrows': '',
 };
 export const TOOLTIP_ROOM_PX = 256;
-export const ROW_EASE_IN_MS = 240;
-export const HEIGHT_EASE_DELAY_MS = 500;
 export const markHeightEasing = (event: React.TransitionEvent<HTMLDivElement>) => {
   if (event.target === event.currentTarget && event.nativeEvent.propertyName === 'height')
     event.currentTarget.toggleAttribute('data-is-height-easing', event.type === 'transitionrun');
@@ -913,6 +702,7 @@ export const RowInside = ({ drawn, laysItselfOut = false, mark, atEnd, isChecked
   <span className={`flex w-full items-center gap-2 ${laysItselfOut ? 'whitespace-normal' : ''}`}>{mark !== undefined &&
       <span data-mark-of-row="" className="contents">{mark}</span>}{laysItselfOut
       ? drawn
-      : <span className="min-w-0 flex-1 truncate">{drawn}</span>}{atEnd !== undefined &&
+      : <span className="sheet-label-of-row min-w-0 flex-1 truncate">{drawn}</span>}{atEnd !== undefined &&
       <span className="max-w-[60%] shrink-0 truncate text-footnote text-muted">{atEnd}</span>}{isChecked &&
       <span className="flex shrink-0 text-accent"><Icon name="Check" size="md" /></span>}</span>;
+

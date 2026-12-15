@@ -88,6 +88,33 @@ impl WorkbookSession {
             }
             Ok(made) => {
                 self.steps.pop(stack);
+                // Made again so that a sheet removed for good is made anew: as one edit, the workbook taken to the one
+                // the step leaves as a take-back is, told where that sheet is.
+                let made_anew = |ops: &[Op]| ops.iter().find_map(|op| match op {
+                    Op::InsertSheet { sheet_id, .. } => Some(sheet_id.clone()),
+                    _ => None,
+                });
+                let anew = (matches!(stack, Stack::Redo) && made.len() > 1)
+                    .then(|| made.iter().find_map(|(ops, _)| made_anew(ops)))
+                    .flatten();
+                if let Some(sheet_id) = anew {
+                    // (No line is made by edits taken back here: the lines of the sheet made anew are its own.)
+                    let edits = super::history_reads::diff::take_back(&self.workbook, &after, &[]);
+                    let mut state = self.workbook.clone();
+                    let joined: Option<Vec<Op>> = edits.map(|edits| edits.concat());
+                    if let Some(ops) = joined.filter(|ops| !ops.is_empty()) {
+                        if let Ok(reverse) = state.apply(&ops) {
+                            let (step, _) = self.queue_made(&op_id, false, is_one_action, state, vec![(ops, reverse)]);
+                            let mut step = step;
+                            step.name = name.clone();
+                            step.made_by = made_by.clone();
+                            self.queued_in_sitting(&op_id, made_by.as_ref());
+                            self.steps.taken_back(stack, step);
+                            let place = json!({"sheetId": sheet_id, "cells": null});
+                            return self.answer_queued(place, Some(&name));
+                        }
+                    }
+                }
                 let places = roles
                     .as_ref()
                     .filter(|roles| roles.len() == made.len())

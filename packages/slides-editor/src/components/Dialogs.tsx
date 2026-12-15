@@ -7,24 +7,31 @@
  * carry over).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LAYOUT_IDS, LAYOUT_NAMES, LIMITS, makeLayout, parseVideoUrl, VIDEO_PROVIDER_LABELS, type LayoutId, type VideoProvider } from '@openartifactsai/slides-core';
+import { LayoutDialog } from './LayoutDialog.tsx';
 import { Button, Dialog, NumberInput, Segmented, SwitchInput, cn, isComposingKey } from '@openartifactsai/ui';
-import { useDeck } from '../state/deck.ts';
+import { deckOrder, useDeck } from '../state/deck.ts';
 import { useSelectedNodes } from '../state/selection.ts';
 import { useUi } from '../state/ui.ts';
 import { insertVideoLink } from '../services/assets.ts';
 import { addSlide, insertTable } from '../services/commands.ts';
 import { useAgent } from '../services/agent.ts';
-import { useCreation, writingShortfall } from '../services/creation.ts';
+import { plannedIds, useCreation, writingShortfall } from '../services/creation.ts';
+import { ALL_SLIDES_ARRIVED, partialDownloadWords } from '../lib/arrival-words.ts';
+import { stageDestination } from '../lib/focus-landing.ts';
 import { heldSlideNumbers, type HtmlQuality, type PdfQuality } from '../services/exports.ts';
 import { clearedLine, exportWarning, warningSpeech, type WarningPart } from '../services/export/warning.ts';
 import { answerPartialExport, startExport, useExportUi } from '../services/shell.ts';
 import { SlideThumb } from './SlideThumb.tsx';
-import { MOD } from '@openartifactsai/editor-kit';
+import { isApplePlatform } from '@openartifactsai/editor-kit';
+import { ShortcutsSheet } from '@openartifactsai/editor-kit/react';
+import { keyText, shortcutGroups } from '../lib/shortcut-list.ts';
+import { useSingleKeys } from '../state/single-keys.ts';
+import { useComments } from '../services/comments.ts';
 
 /** All the way to the front or back: ⌥⌘ on the Mac; Ctrl+Alt is AltGr elsewhere, so Ctrl+Shift there. */
-const LAYER_END = MOD === '⌘' ? `⌥${MOD}` : `⇧${MOD}`;
 
 /** The dialogs, mounted once by the app. */
 export function Dialogs(): ReactNode {
@@ -35,6 +42,7 @@ export function Dialogs(): ReactNode {
       {dialog === 'newSlide' ? <NewSlideDialog onClose={close} /> : null}
       {dialog === 'videoLink' ? <VideoLinkDialog onClose={close} /> : null}
       {dialog === 'table' ? <TableDialog onClose={close} /> : null}
+      {dialog === 'layoutCheck' ? <LayoutDialog onClose={close} /> : null}
       <ShortcutsDialog open={dialog === 'shortcuts'} onClose={close} />
       <PdfDialog />
       <HtmlDialog />
@@ -49,7 +57,7 @@ export function Dialogs(): ReactNode {
 /* -------------------------------------------------------------------------- */
 
 /** A layout's preview slide (built once per layout). */
-function LayoutPreview({ layout }: { layout: LayoutId }): ReactNode {
+export function LayoutPreview({ layout }: { layout: LayoutId }): ReactNode {
   const slide = useMemo(() => makeLayout(layout, `preview-${layout}`), [layout]);
   return <SlideThumb slide={slide} />;
 }
@@ -65,8 +73,8 @@ function NewSlideDialog({ onClose }: { onClose: () => void }): ReactNode {
     addSlide(layout);
   };
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()} title="New slide" className="w-[min(34rem,calc(100vw-2rem))]">
-      <div role="listbox" aria-label="Layouts" className="mt-3 grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto p-1">
+    <Dialog open onOpenChange={(open) => !open && onClose()} title={uiText('New slide')} className="w-[min(34rem,calc(100vw-2rem))]">
+      <div role="listbox" aria-label={uiText('Layouts')} className="mt-3 grid max-h-[60vh] grid-cols-2 gap-3 overflow-y-auto p-1">
         {LAYOUT_IDS.map((layout, i) => (
           <button
             key={layout}
@@ -80,7 +88,7 @@ function NewSlideDialog({ onClose }: { onClose: () => void }): ReactNode {
             <span className="block overflow-hidden rounded-[4px] ring-1 ring-line group-hover:ring-line-strong">
               <LayoutPreview layout={layout} />
             </span>
-            <span className="px-0.5 text-[13px] text-fg-muted group-hover:text-fg group-focus:text-fg">{LAYOUT_NAMES[layout]}</span>
+            <span className="px-0.5 text-[13px] text-fg-muted group-hover:text-fg group-focus:text-fg">{uiText(LAYOUT_NAMES[layout])}</span>
           </button>
         ))}
       </div>
@@ -107,15 +115,15 @@ function VideoLinkDialog({ onClose }: { onClose: () => void }): ReactNode {
     <Dialog
       open
       onOpenChange={(open) => !open && onClose()}
-      title={existing ? 'Change video link' : 'Insert video link'}
-      description={`Paste a link from ${providers}. The video plays on the slide while presenting.`}
+      title={existing ? uiText('Change video link') : uiText('Insert video link')}
+      description={uiFormat`Paste a link from ${providers}. The video plays on the slide while presenting.`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {uiText('Cancel')}
           </Button>
           <Button variant="primary" disabled={!link} onClick={apply}>
-            {existing ? 'Change' : 'Insert'}
+            {existing ? uiText('Change') : uiText('Insert')}
           </Button>
         </>
       }
@@ -124,7 +132,7 @@ function VideoLinkDialog({ onClose }: { onClose: () => void }): ReactNode {
         autoFocus
         type="url"
         value={text}
-        aria-label="Video link"
+        aria-label={uiText('Video link')}
         placeholder="https://"
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
@@ -133,7 +141,9 @@ function VideoLinkDialog({ onClose }: { onClose: () => void }): ReactNode {
         className={cn('h-8 w-full rounded-control border bg-canvas px-2 text-[13px] text-fg outline-none focus:border-accent', !text.trim() || link ? 'border-line' : 'border-danger')}
       />
       <p className="mt-2 min-h-4 text-xs text-fg-muted">
-        {!text.trim() ? '' : link ? `${VIDEO_PROVIDER_LABELS[link.provider]} video${link.start ? `, from ${link.start}s` : ''}` : "This link isn't a video this deck can play."}
+        {!text.trim() ? '' : !link ? uiText("This link isn't a video this deck can play.")
+          : link.start ? uiFormat`${VIDEO_PROVIDER_LABELS[link.provider]} video, from ${link.start}s`
+          : uiFormat`${VIDEO_PROVIDER_LABELS[link.provider]} video`}
       </p>
     </Dialog>
   );
@@ -159,20 +169,20 @@ function TableDialog({ onClose }: { onClose: () => void }): ReactNode {
     <Dialog
       open
       onOpenChange={(open) => !open && onClose()}
-      title="Insert table"
+      title={uiText('Insert table')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {uiText('Cancel')}
           </Button>
           <Button variant="primary" onClick={() => insert(rows, cols)}>
-            Insert
+            {uiText('Insert')}
           </Button>
         </>
       }
     >
       <div className="flex flex-col items-center gap-3">
-        <div role="grid" aria-label="Table size" className="grid gap-1" style={{ gridTemplateColumns: `repeat(${PICKER}, 1.25rem)` }} onPointerLeave={() => setHover(null)}>
+        <div role="grid" aria-label={uiText('Table size')} className="grid gap-1" style={{ gridTemplateColumns: `repeat(${PICKER}, 1.25rem)` }} onPointerLeave={() => setHover(null)}>
           {Array.from({ length: PICKER * PICKER }, (_, i) => {
             const r = Math.floor(i / PICKER) + 1;
             const c = (i % PICKER) + 1;
@@ -193,9 +203,9 @@ function TableDialog({ onClose }: { onClose: () => void }): ReactNode {
           {shownR} × {shownC}
         </div>
         <div className="flex items-center gap-2">
-          <NumberInput label="Rows" value={rows} min={1} max={LIMITS.tableRows} step={1} onCommit={(v) => v !== null && setRows(Math.round(v))} className="w-24" />
+          <NumberInput label={uiText('Rows')} value={rows} min={1} max={LIMITS.tableRows} step={1} onCommit={(v) => v !== null && setRows(Math.round(v))} className="w-24" />
           <span className="text-fg-subtle">×</span>
-          <NumberInput label="Columns" value={cols} min={1} max={LIMITS.tableColumns} step={1} onCommit={(v) => v !== null && setCols(Math.round(v))} className="w-24" />
+          <NumberInput label={uiText('Columns')} value={cols} min={1} max={LIMITS.tableColumns} step={1} onCommit={(v) => v !== null && setCols(Math.round(v))} className="w-24" />
         </div>
       </div>
     </Dialog>
@@ -206,83 +216,31 @@ function TableDialog({ onClose }: { onClose: () => void }): ReactNode {
 /* Shortcuts                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const SHORTCUTS: ReadonlyArray<{ group: string; rows: ReadonlyArray<[string, string]> }> = [
-  {
-    group: 'Slides',
-    rows: [
-      [`${MOD}M`, 'New slide'],
-      [`${MOD}\\`, 'Show or hide the properties panel'],
-      [`${MOD}D`, 'Duplicate'],
-      ['⌫', 'Delete'],
-      ['PgUp / PgDn', 'Previous / next slide'],
-      [`⌥${MOD}L`, "Copy the slide's link"],
-      [`${MOD}Enter / ⇧${MOD}Enter`, 'Present from this slide / from the start'],
-    ],
-  },
-  {
-    group: 'Elements',
-    rows: [
-      [`${MOD}A`, 'Select all'],
-      ['Tab / ⇧Tab', 'Next / previous element'],
-      ['Enter / ⇧Enter', 'Into a group or text / back out'],
-      ['Arrows', 'Move 8 px (Shift: 1 px)'],
-      [`${MOD}G / ⇧${MOD}G`, 'Group / ungroup'],
-      [`⇧${MOD}L`, 'Lock / unlock'],
-      ['] / [', 'Bring to front / send to back'],
-      [`${MOD}] / ${MOD}[`, 'Bring forward / send backward one layer'],
-      [`${LAYER_END}] / ${LAYER_END}[`, 'Bring to front / send to back'],
-      ['⌥A ⌥H ⌥D', 'Align left, horizontal centers, right'],
-      ['⌥W ⌥V ⌥S', 'Align top, vertical centers, bottom'],
-      [`⌥${MOD}C / ⌥${MOD}V`, 'Copy / paste style'],
-      ['K', 'Scale…'],
-      [`${MOD}K`, 'Link the selected text (while typing)'],
-      ['T R ⇧R O D L ⇧L', 'Text, rectangle, rounded, ellipse, diamond, line, connector'],
-      ['Esc', 'Cancel tool, end editing, clear selection'],
-    ],
-  },
-  {
-    group: 'View',
-    rows: [
-      [`${MOD}F, ${MOD}G, F3`, 'Find, next match'],
-      [`${MOD}= ${MOD}- ${MOD}0`, 'Zoom in / out / fit'],
-      ['C', 'Comment mode'],
-      ['F6', 'Focus the formatting toolbar'],
-      [`${MOD}Z / ⇧${MOD}Z`, 'Undo / redo'],
-      ['?', 'Keyboard shortcuts'],
-    ],
-  },
-  {
-    group: 'Presenting',
-    rows: [
-      ['→ ↓ Space', 'Next build or slide'],
-      ['← ↑', 'Previous'],
-      ['Home / End', 'First / last slide'],
-      ['1–9', 'Go to slide'],
-      ['F', 'Full screen'],
-      ['Esc', 'Stop presenting'],
-    ],
-  },
-];
+const SINGLE_KEY_SHORTCUTS = uiText('Single-key shortcuts');
 
 function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }): ReactNode {
+  const readOnly = useDeck((s) => s.readOnly);
+  const comments = useComments((s) => s.available);
+  const singleKeys = useSingleKeys((s) => s.on);
+  const setSingleKeys = useSingleKeys((s) => s.set);
+  const apple = isApplePlatform();
+  const groups = shortcutGroups({ readOnly, comments, singleKeys, apple }).map((group) => ({
+    title: group.name,
+    rows: group.rows.map((row) => ({ label: row.label, keys: row.keys.map((key) => keyText(key, apple)) })),
+  }));
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title="Keyboard shortcuts" className="w-[min(40rem,calc(100vw-2rem))]">
-      <div className="grid max-h-[65vh] gap-5 overflow-y-auto sm:grid-cols-2">
-        {SHORTCUTS.map(({ group, rows }) => (
-          <section key={group}>
-            <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-fg-muted">{group}</h3>
-            <dl className="flex flex-col gap-1">
-              {rows.map(([keys, action]) => (
-                <div key={keys + action} className="flex items-baseline gap-3 text-xs">
-                  <dt className="w-32 shrink-0 font-mono text-[11px] text-fg">{keys}</dt>
-                  <dd className="text-fg-muted">{action}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
-      </div>
-    </Dialog>
+    <ShortcutsSheet
+      title={uiText('Keyboard shortcuts')}
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      groups={groups}
+      footer={
+        <label className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-3 text-[13px]" data-single-keys-switch="">
+          <span>{SINGLE_KEY_SHORTCUTS}</span>
+          <SwitchInput checked={singleKeys} onChange={setSingleKeys} aria-label={SINGLE_KEY_SHORTCUTS} />
+        </label>
+      }
+    />
   );
 }
 
@@ -371,11 +329,28 @@ function WarningStatus({ warning }: { warning: DownloadWarning }): ReactNode {
 /** Whether downloading past the warning answers "download anyway?": the dialog showed the deck is still being written. */
 const warnedOfWriting = (warning: DownloadWarning): boolean => warning.parts.some((part) => part.kind === 'writing');
 
+function useNotesAvailable(open: boolean): boolean {
+  return useDeck(state => open && deckOrder(state).some(id => {
+    const item = state.slides[id];
+    return !!item && !item.held && !item.slide.hidden && !!item.slide.notes.trim();
+  }));
+}
+
+function NotesChoice({ checked, set, available }: { checked: boolean; set: (value: boolean) => void; available: boolean }) {
+  return (
+    <label className="flex items-center gap-2 text-[13px]" title={available ? undefined : uiText('The slides being downloaded have no speaker notes.')}>
+      <SwitchInput checked={checked && available} disabled={!available} onChange={set} aria-label={uiText('Include speaker notes')} />
+      {uiText('Include speaker notes')}
+    </label>
+  );
+}
+
 /** PDF options: picture quality and speaker notes. */
 function PdfDialog(): ReactNode {
   const pdf = useExportUi((s) => s.pdf);
   const [quality, setQuality] = useState<PdfQuality>('better');
   const [notes, setNotes] = useState(false);
+  const available = useNotesAvailable(pdf !== null);
   const warning = useDownloadWarning(pdf !== null);
   const cancel = useRef<HTMLButtonElement>(null);
   const close = (): void => {
@@ -386,14 +361,14 @@ function PdfDialog(): ReactNode {
     <Dialog
       open={pdf !== null}
       onOpenChange={(open) => !open && close()}
-      title="Download PDF"
-      description={<WarnedDescription text="Each slide becomes a page with selectable, searchable text and working links." warning={warning} />}
+      title={uiText('Download PDF')}
+      description={<WarnedDescription text={uiText('Each slide becomes a page with selectable, searchable text and working links.')} warning={warning} />}
       // With a warning, Enter should not download by reflex.
       initialFocus={warning.parts.length ? cancel : undefined}
       footer={
         <>
           <Button ref={cancel} variant="ghost" onClick={close}>
-            Cancel
+            {uiText('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -401,10 +376,10 @@ function PdfDialog(): ReactNode {
               if (!pdf) return;
               const { report } = pdf;
               useExportUi.getState().closePdf();
-              void startExport({ format: 'pdf', quality, notes }, report, warnedOfWriting(warning));
+              void startExport({ format: 'pdf', quality, notes: available && notes }, report, warnedOfWriting(warning));
             }}
           >
-            {warning.parts.length ? 'Download anyway' : 'Download'}
+            {warning.parts.length ? uiText('Download anyway') : uiText('Download')}
           </Button>
         </>
       }
@@ -412,31 +387,31 @@ function PdfDialog(): ReactNode {
       <div className="flex flex-col gap-3">
         <WarningStatus warning={warning} />
         <div className="flex flex-col gap-1.5">
-          <span className="text-xs text-fg-muted">Picture quality</span>
+          <span className="text-xs text-fg-muted">{uiText('Picture quality')}</span>
           <Segmented<PdfQuality>
             value={quality}
             options={[
-              { value: 'good', label: 'Good' },
-              { value: 'better', label: 'Better' },
-              { value: 'best', label: 'Best' },
+              { value: 'good', label: uiText('Good') },
+              { value: 'better', label: uiText('Better') },
+              { value: 'best', label: uiText('Best') },
             ]}
             onChange={setQuality}
           />
-          <span className="text-[11px] text-fg-subtle">Higher quality makes a larger file.</span>
+          <span className="text-[11px] text-fg-subtle">{uiText('Higher quality makes a larger file.')}</span>
         </div>
-        <label className="flex items-center gap-2 text-[13px]">
-          <SwitchInput checked={notes} onChange={setNotes} aria-label="Include speaker notes" />
-          Include speaker notes
-        </label>
+        <NotesChoice checked={notes} set={setNotes} available={available} />
       </div>
     </Dialog>
   );
 }
 
-/** Web page options: picture quality. */
+/** Notes in a web page are readable by anyone with the file, so opt in on each download. */
 function HtmlDialog(): ReactNode {
   const html = useExportUi((s) => s.html);
   const [quality, setQuality] = useState<HtmlQuality>('best');
+  const [notes, setNotes] = useState(false);
+  const available = useNotesAvailable(html !== null);
+  useEffect(() => { if (!html) setNotes(false); }, [html]);
   const warning = useDownloadWarning(html !== null);
   const cancel = useRef<HTMLButtonElement>(null);
   const close = (): void => {
@@ -447,13 +422,13 @@ function HtmlDialog(): ReactNode {
     <Dialog
       open={html !== null}
       onOpenChange={(open) => !open && close()}
-      title="Download web page"
-      description={<WarnedDescription text="One file that presents the deck in any browser, with builds, transitions and videos." warning={warning} />}
+      title={uiText('Download web page')}
+      description={<WarnedDescription text={uiText('One file that presents the deck in any browser, with builds, transitions and videos.')} warning={warning} />}
       initialFocus={warning.parts.length ? cancel : undefined}
       footer={
         <>
           <Button ref={cancel} variant="ghost" onClick={close}>
-            Cancel
+            {uiText('Cancel')}
           </Button>
           <Button
             variant="primary"
@@ -461,56 +436,64 @@ function HtmlDialog(): ReactNode {
               if (!html) return;
               const { report } = html;
               useExportUi.getState().closeHtml();
-              void startExport({ format: 'html', quality }, report, warnedOfWriting(warning));
+              void startExport({ format: 'html', quality, notes: available && notes }, report, warnedOfWriting(warning));
             }}
           >
-            {warning.parts.length ? 'Download anyway' : 'Download'}
+            {warning.parts.length ? uiText('Download anyway') : uiText('Download')}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-1.5">
         <WarningStatus warning={warning} />
-        <span className="text-xs text-fg-muted">Picture quality</span>
+        <span className="text-xs text-fg-muted">{uiText('Picture quality')}</span>
         <Segmented<HtmlQuality>
           value={quality}
           options={[
-            { value: 'good', label: 'Good' },
-            { value: 'better', label: 'Better' },
-            { value: 'best', label: 'Best' },
+            { value: 'good', label: uiText('Good') },
+            { value: 'better', label: uiText('Better') },
+            { value: 'best', label: uiText('Best') },
           ]}
           onChange={setQuality}
         />
-        <span className="text-[11px] text-fg-subtle">Best keeps images as they are, shrinking them only if the file would pass 200 MB. Better and Good shrink large images to make a smaller file.</span>
+        <span className="text-[11px] text-fg-subtle">{uiText('Best keeps images as they are, shrinking them only if the file would pass 200 MB. Better and Good shrink large images to make a smaller file.')}</span>
+        <div className="mt-3">
+          <NotesChoice checked={notes} set={setNotes} available={available} />
+          {notes && available && <p className="mt-1 text-xs text-fg-muted">{uiText('Anyone with the file can open the notes.')}</p>}
+        </div>
       </div>
     </Dialog>
   );
 }
 
-/** "Only x of y slides so far": a download asked for while the agent is still writing the deck. */
+/** "Only x of y slides": a download asked for while slides of the outline have not arrived. */
 function PartialExportDialog(): ReactNode {
   const partial = useExportUi((s) => s.partial);
-  const written = partial?.progress.written ?? 0;
+  // The rest may arrive while the question is open.
+  const missing = useDeck((s) => plannedIds(s.index.order, s.slides).length);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const written = Math.max(partial?.progress.written ?? 0, (partial?.progress.planned ?? 0) - missing);
   const planned = partial?.progress.planned ?? 0;
+  const words = partialDownloadWords(written, planned, partial?.progress.adding ?? false);
+  const arrived = partial !== null && missing === 0;
   return (
     <Dialog
       open={partial !== null}
       onOpenChange={(open) => !open && answerPartialExport(false)}
-      title="The deck is still being written"
-      description={`Only ${written} of ${planned} slides are written so far. The download will have just those.`}
+      title={words.title}
+      initialFocus={cancel}
+      description={arrived ? ALL_SLIDES_ARRIVED : words.message}
       footer={
         <>
-          <Button variant="ghost" onClick={() => answerPartialExport(false)}>
-            Cancel
+          <Button ref={cancel} variant="ghost" onClick={() => answerPartialExport(false)}>
+            {uiText('Cancel')}
           </Button>
           <Button variant="primary" onClick={() => answerPartialExport(true)}>
-            Download anyway
+            {arrived ? uiText('Download') : words.confirm}
           </Button>
         </>
       }
-    >
-      <p className="text-xs text-fg-muted">Wait for the agent to finish to get every slide.</p>
-    </Dialog>
+    />
   );
 }
 
@@ -523,10 +506,11 @@ function ExportNotesDialog(): ReactNode {
       open={result !== null}
       onOpenChange={(open) => !open && close()}
       title={result?.name ?? ''}
-      description={result && result.name !== 'Download failed' ? 'Downloaded. A few things were adjusted on the way:' : undefined}
+      description={result && !result.failed ? uiText('The file was downloaded with these changes.') : undefined}
+      finalFocus={stageDestination}
       footer={
         <Button variant="primary" onClick={close}>
-          OK
+          {uiText('OK')}
         </Button>
       }
     >

@@ -246,6 +246,9 @@ body { box-sizing: border-box; background: var(--oa-f-canvas); }
   .oa-f-close { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--oa-f-muted); cursor: pointer; }
   .oa-f-close:hover { background: var(--oa-f-hover); color: var(--oa-f-fg); }
 }
+/* An open artifact moved out of this tree. Keep the editor mounted at its standalone address. */
+body[data-left-folder] { padding: 0; }
+body[data-left-folder] :is(.oa-f-rail, .oa-f-bar, .oa-f-drawer) { display: none; }
 `;
 
 /** What the rail is drawn from. */

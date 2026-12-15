@@ -1,6 +1,6 @@
 import type { ChartEditOutcome } from '../state/controller.ts';
 import { askAgentForChartCode, type ChartCodeAgent, type WhyNoChartCodeFromAgent } from './agent-edits.ts';
-import { newChartRequest, readChartCodeAnswer, tableChartRequest, tableIdOfAnswer, type CellsForNewChart, type ChartCodeAsk, type TablesForNewChart } from './chart-code-ask.ts';
+import { newChartRequest, readChartCodeAnswer, tableIdOfAnswer, type CellsForNewChart, type ChartCodeAsk, type TablesForNewChart, newChartAskOf } from './chart-code-ask.ts';
 import { STOCK_CHART_PROGRAMS, type StockKind } from './stock-programs.ts';
 import type { ChartWidgetNodes } from './widget-nodes.ts';
 /** Asks the page to place a chart that shows this node. */
@@ -57,18 +57,19 @@ export function createChartWriterByAgent(charts: ChartWidgetNodes, agent: ChartC
   return {
     isToBeHad: async () => charts.isToBeHad && (await agent.isAvailable()),
     write: (inputs, asked, mostUnits) => writeFor(newChartRequest(inputs, asked, mostUnits), () => ({})),
-    writeOfTables: (inputs, asked, mostUnits) =>
-      writeFor(tableChartRequest(inputs, asked, mostUnits), (answer) => {
-        let tableId = tableIdOfAnswer(answer, inputs.tables);
+    writeOfTables(inputs, asked, mostUnits) {
+      let ask = newChartAskOf(inputs, asked, mostUnits);
+      return writeFor(ask, (answer) => {
+        let tableId = tableIdOfAnswer(answer, ask?.tablesTold ?? []);
         return tableId === null
           ? null
           : {
               tableId,
             };
-      }),
+      });
+    },
     giveUp() {
-      writeNumber += 1;
-      agent.stop();
+      ((writeNumber += 1), agent.stop());
     },
     discard: (nodeId) => charts.discard(nodeId),
   };

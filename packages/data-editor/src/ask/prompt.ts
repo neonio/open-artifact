@@ -5,23 +5,24 @@
  * the request itself (the person's own words).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { AgentRequest, SelectionSnapshot } from '@openartifactsai/runtime';
 import { agentResultMessage, selectionSnapshotOf } from '@openartifactsai/editor-kit';
 import { stripColumnNamespace, type ParameterValue, type Parameters, type SourceAddress } from '@openartifactsai/data-core';
 import type { RequestSelection } from '../drafts/request.ts';
 import { getSelectionLabelText, type ElementSelection } from '../page/selection.ts';
 
-export const ASK_TITLE = 'Ask the agent';
-export const ASK_PLACEHOLDER = 'What should the agent do with this?';
-export const ASK_FIELD_LABEL = 'Your request to the agent';
-export const ASK_HINT = 'Enter to send · Shift+Enter for a new line';
-export const ASK_SEND_LABEL = 'Send';
-export const ASK_CANCEL_LABEL = 'Cancel';
-export const ASK_CLOSE_LABEL = 'Close';
-export const ASK_SENDING = 'Sending…';
-export const ASK_SENT = 'Sent to the agent.';
-export const NOT_LISTENING = 'The agent isn’t listening to this dashboard. Ask it to wait for requests here, then try again.';
-export const PROMPT_COPIED = 'Prompt copied';
+export const ASK_TITLE = uiText('Ask the agent');
+export const ASK_PLACEHOLDER = uiText('What should the agent do with this?');
+export const ASK_FIELD_LABEL = uiText('Your request to the agent');
+export const ASK_HINT = uiText('Enter to send \u00b7 Shift+Enter for a new line');
+export const ASK_SEND_LABEL = uiText('Send');
+export const ASK_CANCEL_LABEL = uiText('Cancel');
+export const ASK_CLOSE_LABEL = uiText('Close');
+export const ASK_SENDING = uiText('Sending\u2026');
+export const ASK_SENT = uiText('Sent to the agent.');
+export const NOT_LISTENING = uiText('The agent isn\u2019t listening to this dashboard. Ask it to wait for requests here, then try again.');
+export const PROMPT_COPIED = uiText('Prompt copied');
 
 /**
  * What the box says when a request to a listening agent was not taken: how the host said it failed (as every editor's
@@ -148,6 +149,9 @@ export function buildSelectionPrompt(selection: ElementSelection, context: Selec
     ['tab', selection.tab],
     ['filters', context.filters.map(describeFilter).join(', ')],
     ['text', selection.text],
+    ['clicked point', selection.point ?? ''],
+    ['cells', selectionCells(selection)],
+    ['partial selection', selection.part ? 'yes' : ''],
     ...describeSelectionSources(selection, context).map((line) => ['source', line]),
   ]
     .filter(([, value]) => value !== '')
@@ -200,4 +204,10 @@ export function pickSnapshot(selection: RequestSelection): SelectionSnapshot | n
 export function buildCopiedPrompt(selection: RequestSelection, words = ''): string {
   const request = words.trim();
   return [request === '' ? `About this part of the dashboard (${selection.label}):` : request, '', selection.text].join('\n');
+}
+
+export function selectionCells({ row, column, toRow, toColumn }: ElementSelection): string {
+  if (row === undefined || column === undefined) return '';
+  const first = `row ${row}, column ${column}`;
+  return toRow === undefined || toColumn === undefined ? first : `${first} to row ${toRow}, column ${toColumn}`;
 }

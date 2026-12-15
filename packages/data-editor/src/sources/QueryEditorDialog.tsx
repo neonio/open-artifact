@@ -1,3 +1,4 @@
+import { uiFormat } from '../i18n/locale.ts';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { CircleAlert, History } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
@@ -31,7 +32,9 @@ import {
   toQueryHistoryItems,
   type QueryHistoryItem,
 } from './history.ts';
-import { ParameterPlaceholderList, QueryArgumentFields, QueryArgumentValue } from './parts.tsx';
+import { QueryFilters, useSharedQuery } from './QueryFilters.tsx';
+import { getPlacedParameterNames } from './sql.ts';
+import { QueryArgumentFields, QueryArgumentValue } from './parts.tsx';
 import { formatShortDateTime } from './result.ts';
 import { QueryTestResult } from './ResultView.tsx';
 import {
@@ -281,7 +284,7 @@ export function useQueryHistory(id: string): QueryHistoryItem[] {
   return useMemo(() => (ready ? toQueryHistoryItems(parseQueryHistory(stored, Date.now())) : []), [ready, stored]);
 }
 
-function ArgumentEditor({ id, arg, draft, first, params }: { id: string; arg: QueryArgumentView; draft: QueryDraft; first: boolean; params: Parameters }): ReactElement {
+function ArgumentEditor({ id, arg, draft, first }: { id: string; arg: QueryArgumentView; draft: QueryDraft; first: boolean }): ReactElement {
   const invalid = draft.invalid(arg.name);
   const shared = {
     id,
@@ -320,7 +323,6 @@ function ArgumentEditor({ id, arg, draft, first, params }: { id: string; arg: Qu
           {invalid ? <CircleAlert className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-danger" aria-hidden /> : null}
         </span>
       )}
-      <ParameterPlaceholderList text={draft.value(arg.name)} reading={reading} params={params} />
     </>
   );
 }
@@ -406,6 +408,7 @@ export function QueryEditorDialog(props: QueryEditorDialogProps): ReactElement |
 function QueryEditor({ ds, now, params, onClose, onSaving }: QueryEditorDialogProps & { onSaving: (saving: boolean) => void }): ReactElement | null {
   const title = ds.title || ds.id;
   const query = getDatasetQuery(ds);
+  const shared = useSharedQuery(ds);
   const draft = useQueryDraft(ds);
   const [fields, setFields] = useState({ title: ds.title, description: ds.description });
   const [initialMeta] = useState({ title: ds.title, description: ds.description });
@@ -608,12 +611,19 @@ function QueryEditor({ ds, now, params, onClose, onSaving }: QueryEditorDialogPr
                 key={arg.name}
                 label={arg.name}
                 htmlFor={`${fieldId}-${index}`}
-                end={arg.long ? <CopyButton text={draft.value(arg.name)} label={`Copy ${arg.name}`} /> : undefined}
+                end={arg.long ? <CopyButton text={draft.value(arg.name)} label={uiFormat`Copy ${arg.name}`} /> : undefined}
               >
-                <ArgumentEditor id={`${fieldId}-${index}`} arg={arg} draft={draft} first={false} params={params} />
+                <ArgumentEditor id={`${fieldId}-${index}`} arg={arg} draft={draft} first={false} />
               </LabeledField>
             ),
           )}
+          <QueryFilters
+            editable
+            names={[...new Set(views.flatMap((arg) => arg.param === null ? getPlacedParameterNames(draft.value(arg.name), arg) : [arg.param]))]}
+            call={query}
+            params={params}
+            shared={shared}
+          />
           {draft.tested !== null && 'table' in draft.tested.result ? <QueryTestResult table={draft.tested.result.table} stale={draft.tested.stale} /> : null}
         </form>
       ) : entry === undefined ? (

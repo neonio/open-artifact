@@ -4,7 +4,7 @@ import { usersOfCell, cellValueOf } from '../model/cell-values.ts';
 import { profileOfUser } from '../chips/people-list.ts';
 import { shownCellText } from '../format/shown-text.ts';
 import { shownCellOf } from '../grid/formulas-shown.ts';
-import { rangeSpansOnScreen } from '../grid/geometry.ts';
+import { rangeSpansOnScreen, withSideCardWidthGiven } from '../grid/geometry.ts';
 import { COLUMN_HEADER_HEIGHT } from '../grid/cell-metrics.ts';
 import { ROW_HEADER_WIDTH } from '../grid/cell-metrics-values.ts';
 import { mergedAreaOrCellOf, moveActiveCellTo, selectedArea, isSameCell } from '../selection/model.ts';
@@ -52,6 +52,23 @@ export interface RowToFindIn {
 }
 /** The direction a find steps in: forward or back. */
 export type FindDirection = 1 | -1;
+/** What a find that matched nothing on its sheet found on the other sheets. */
+export interface FindOnOtherSheets {
+  count: number;
+  isCapped: boolean;
+  /** The text or the cells changed since the other sheets were looked through. */
+  isOutOfDate: boolean;
+}
+/** The size of the find bar while it shows its options. */
+export interface FindBarSize {
+  width: number;
+  height: number;
+}
+/** Where the find bar sits: lifted into the formula row, and its size when it shows options. */
+export interface FindBarPlace {
+  liftOfBar: number;
+  sizeOfBar: FindBarSize | null;
+}
 /** What tells whether a modal is open. */
 type ModalPart =
   | 'menu'
@@ -140,7 +157,10 @@ export function cellMatchesFind(
 }
 export function textMatchesFind(text: string, { text: findText, matchesCase, isWholeCell }: Pick<FindQuery, 'text' | 'matchesCase' | 'isWholeCell'>): boolean {
   let [haystack, needle] = matchesCase ? [text, findText] : [text.toLowerCase(), findText.toLowerCase()];
-  return isWholeCell ? haystack === needle : haystack.includes(needle);
+  if (isWholeCell ? haystack === needle : haystack.includes(needle)) return true;
+  if (matchesCase || !hasOnlyPlainQuotes(needle)) return false;
+  let plainHaystack = plainQuotesOf(haystack);
+  return isWholeCell ? plainHaystack === needle : plainHaystack.includes(needle);
 }
 export function isFindHit(
   state: PageState,
@@ -156,18 +176,25 @@ export function isFindHit(
   let cellWithFormulasShown = shownCellOf(STATE_WITH_FORMULAS_SHOWN, workbook, cellId);
   return cellWithFormulasShown !== cell && cellMatchesFind(cellWithFormulasShown, query, state.profilesById, workbook.decimalSign);
 }
-export function* rowsToFindIn(state: PageState, workbook: WorkbookReads, by: FindDirection): Generator<RowToFindIn, void, undefined> {
+export function* rowsToFindIn(
+  state: PageState,
+  workbook: WorkbookReads,
+  by: FindDirection,
+  isOtherSheetsOnly: boolean,
+): Generator<RowToFindIn, void, undefined> {
   let sheets = workbook.listSheets();
   let start = activeCellPositionOrOrigin(state, workbook);
   if (start.sheetIndex === -1) return;
-  let sheetCount = state.find?.options.within === 'allSheets' ? sheets.length : 1;
+  let sheetCount = isOtherSheetsOnly || state.find?.options.within === 'allSheets' ? sheets.length : 1;
   for (let step = 0; step <= sheetCount; step += 1) {
-    let sheetIndex = step === sheetCount ? start.sheetIndex : (start.sheetIndex + by * step + sheets.length) % sheets.length;
+    let sheetIndex =
+      step === sheetCount ? start.sheetIndex : (start.sheetIndex + by * step + sheets.length) % sheets.length;
     let sheet = sheets[sheetIndex];
     if (sheet === undefined) return;
-    if (!isSheetTabShown(state, sheet)) continue;
+    if (!isSheetTabShown(state, sheet) || (isOtherSheetsOnly && sheetIndex === start.sheetIndex)) continue;
     let { sheetId, rowCount, columnCount } = sheet;
-    let rowsOutOfView = workbook.connectedTableIn(sheetId) === null ? undefined : state.rowsOutOfViewByOwnFilters.get(sheetId);
+    let rowsOutOfView =
+      workbook.connectedTableIn(sheetId) === null ? undefined : state.rowsOutOfViewByOwnFilters.get(sheetId);
     let wholeSheet = {
       topRowIndex: 0,
       leftColumnIndex: 0,
@@ -184,7 +211,8 @@ export function* rowsToFindIn(state: PageState, workbook: WorkbookReads, by: Fin
       let isStartRow = sheetIndex === start.sheetIndex && rowIndex === start.rowIndex;
       let isFromStart = by === 1 ? step === 0 : step === sheetCount;
       let columnIndexesToFind = columnIndexes.filter(
-        (columnIndex) => !isStartRow || (isFromStart ? columnIndex >= start.columnIndex : columnIndex < start.columnIndex),
+        (columnIndex) =>
+          !isStartRow || (isFromStart ? columnIndex >= start.columnIndex : columnIndex < start.columnIndex),
       );
       if (by === -1) columnIndexesToFind.reverse();
       yield {
@@ -201,7 +229,7 @@ export function collectFindHits(
   state: PageState,
   workbook: WorkbookReads,
   text: string,
-  { by, most }: { by: FindDirection; most: number },
+  { by, most, areOthersAlone = false }: { by: FindDirection; most: number; areOthersAlone?: boolean },
 ): FindHit[] {
   let options = state.find?.options ?? DEFAULT_FIND_OPTIONS;
   let query = findQueryOf(
@@ -213,7 +241,7 @@ export function collectFindHits(
     state.sheetId,
   );
   let hits: FindHit[] = [];
-  for (let row of rowsToFindIn(state, workbook, by)) {
+  for (let row of rowsToFindIn(state, workbook, by, areOthersAlone)) {
     let { sheetId, sheetIndex, rowIndex, hasMerged } = row;
     for (let columnIndex of row.columnIndexes) {
       let cellId = workbook.cellIdAt(sheetId, rowIndex, columnIndex);
@@ -311,10 +339,15 @@ export function roomNeededUnderFindBar(state: PageState, cellArea: CellArea, lay
   let cellTop = COLUMN_HEADER_HEIGHT + down.start;
   let cellLeft = ROW_HEADER_WIDTH + Math.max(across.showFrom, across.start);
   let cellRight = ROW_HEADER_WIDTH + across.end;
-  let barRight = state.gridWidth - FIND_BAR_BOX.fromRight / state.zoom;
-  let barLeft = barRight - FIND_BAR_BOX.width / state.zoom;
+  let barRight =
+    ((state.find?.liftOfBar ?? 0) > 0 ? withSideCardWidthGiven(state) : state).gridWidth -
+    (FIND_BAR_BOX.fromRight + findBarInsetOf(state.find)) / state.zoom;
+  let barLeft = barRight - (state.find?.sizeOfBar?.width ?? FIND_BAR_BOX.width) / state.zoom;
   let isUnderBar = cellRight > cellLeft && cellLeft < barRight && cellRight > barLeft;
-  let roomNeeded = (FIND_BAR_BOX.top + FIND_BAR_BOX.height + FIND_BAR_GAP) / state.zoom;
+  let roomNeeded = Math.min(
+    FIND_BAR_GAP(state.find) / state.zoom,
+    (state.find?.sizeOfBar ?? null) === null ? 1 / 0 : state.gridHeight - (down.end - down.start),
+  );
   return isUnderBar ? Math.max(0, roomNeeded - cellTop) : 0;
 }
 export function makeRoomForFindBar(state: PageState, workbook: ReadsWithTextMeasurer, find: Find): PageState {
@@ -404,7 +437,11 @@ export function openFind(state: PageState, workbook: WorkbookReads): PageState {
       options: DEFAULT_FIND_OPTIONS,
       selectedAtFirst: findWithinOfSelection(state, workbook),
       roomAboveGrid: 0,
+      liftOfBar: 0,
+      sizeOfBar: null,
       isReplaceShown: false,
+      isCardShown: false,
+      onOtherSheets: null,
       timesGoneToCell: 0,
       ...NO_FIND_HITS,
     },
@@ -464,12 +501,14 @@ export function changeFindText(
         hits: find.hits.filter((hit) => isFindHit(state, workbook, hit, query)),
       }
     : findHits(state, workbook, text);
+  let onOtherSheets = findOnOtherSheetsOutOfDate(find, text, found);
   let nextState = {
     ...state,
     find: {
       ...find,
       ...found,
       text,
+      onOtherSheets,
     },
   };
   if (!goesToCellFound) return nextState;
@@ -480,8 +519,8 @@ export function changeFindText(
     hitsOnSheet.find((hit) => compareFindPositions(hit, activeCellPosition) >= 0) ?? hitsOnSheet[0],
   );
 }
-export function changeFindOptions(state: PageState, optionsChanged: FindOptionsChange, workbook: WorkbookReads): PageState {
-  if (state.find?.isReplaceShown !== true) return state;
+export function changeFindOptions(state: PageState, optionsChanged: FindOptionsChange, workbook: WorkbookReads, isPolishOn?: boolean): PageState {
+  if (state.find === null || !(state.find.isReplaceShown || isPolishOn)) return state;
   let { within, ...otherOptions } = optionsChanged;
   let nextWithin: FindOptions['within'] =
     within === undefined
@@ -511,11 +550,14 @@ export function changeFindOptions(state: PageState, optionsChanged: FindOptionsC
 }
 export function refreshFindHits(state: PageState, workbook: WorkbookReads): PageState {
   if (state.find === null) return state;
+  let found = findHits(state, workbook, state.find.text),
+    onOtherSheets = findOnOtherSheetsOutOfDate(state.find, state.find.text, found);
   return {
     ...state,
     find: {
       ...state.find,
-      ...findHits(state, workbook, state.find.text),
+      ...found,
+      onOtherSheets,
     },
   };
 }
@@ -550,6 +592,7 @@ export function stepFindHit(state: PageState, step: number, workbook: ReadsWithT
 /** Keeps the find in step with a change of the page: a new sheet, formulas shown or hidden, or edits. */
 export function settleFind(before: PageState, state: PageState, workbook: ReadsWithTextMeasurer, canEdit: boolean): PageState {
   if (state.find?.isReplaceShown === true && !canEdit) return showFindReplace(state, false, workbook);
+  if (state.find?.isCardShown === true && !canEdit) return withFindCardShown(state, false);
   if (state.find === null || state.find !== before.find) return state;
   if (state.sheetId !== before.sheetId) {
     let isInAllSheets = state.find.options.within === 'allSheets';
@@ -607,6 +650,65 @@ export function settleFind(before: PageState, state: PageState, workbook: ReadsW
     find: nextFind,
   };
 }
+
+/** When the find matched nothing on its sheet, counts what it matches on the other sheets. */
+export function findOnOtherSheets(state: PageState, workbook: WorkbookReads): PageState {
+  let { find } = state;
+  if (find === null || find.text === '' || find.hits.length > 0 || find.options.within !== null) return state;
+  let hits = collectFindHits(state, workbook, find.text, {
+      by: 1,
+      most: MAX_FIND_HITS + 1,
+      areOthersAlone: !0,
+    }),
+    count = Math.min(hits.length, MAX_FIND_HITS),
+    onOtherSheets: FindOnOtherSheets = {
+      count,
+      isCapped: hits.length > count,
+      isOutOfDate: !1,
+    };
+  return {
+    ...state,
+    find: {
+      ...find,
+      onOtherSheets,
+    },
+  };
+}
+
+/** Widens the find to all sheets and goes to the next cell it matches. */
+export function findInAllSheets(state: PageState, workbook: ReadsWithTextMeasurer): PageState {
+  if (state.find === null || state.find.onOtherSheets === null) return state;
+  let options: FindOptions = {
+      ...state.find.options,
+      within: 'allSheets',
+    },
+    found = refreshFindHits(
+      {
+        ...state,
+        find: {
+          ...state.find,
+          options,
+        },
+      },
+      workbook,
+    );
+  return stepFindHit(found, 1, workbook);
+}
+
+/** Puts down where the find bar now sits, and keeps the found cell out from under it. */
+export function liftFindBar(state: PageState, liftOfBar: number, sizeOfBar: FindBarSize | null, workbook: ReadsWithTextMeasurer): PageState {
+  if (state.find === null) return state;
+  let find: Find = {
+      ...state.find,
+      liftOfBar,
+      sizeOfBar,
+    },
+    lifted = {
+      ...state,
+      find,
+    };
+  return indexOfActiveFindHit(lifted) === null ? lifted : makeRoomForFindBar(lifted, workbook, find);
+}
 export const MAX_FIND_HITS = 1000;
 export const DEFAULT_FIND_OPTIONS: FindOptions = {
   matchesCase: false,
@@ -637,6 +739,23 @@ export const MAX_FIND_SHOWN_CHARACTERS = 1000;
 export const joinPeopleNames = (names: readonly string[]): string => names.join(', ');
 export const numberTextMatchesFind = (text: string, query: FindQuery, decimalSign: DecimalSignName): boolean =>
   textMatchesFind(stripGroupSeparators(text, decimalSign), query) || textMatchesFind(normalizeNoBreakSpaces(text), query);
+
+/** The characters typed text may hold in place of a plain quote or space. */
+export const LOOK_ALIKE_CHARS: Record<string, string> = {
+  "'": '‘’',
+  '"': '“”',
+  ' ': '\xA0\u2007\u202F',
+};
+
+export const PLAIN_CHAR_OF_LOOK_ALIKE = new Map(
+  Object.entries(LOOK_ALIKE_CHARS).flatMap(([plain, lookAlikes]) => Array.from(lookAlikes, (lookAlike): [string, string] => [lookAlike, plain])),
+);
+
+export const LOOK_ALIKE_PATTERN = new RegExp(`[${Object.values(LOOK_ALIKE_CHARS).join('')}]`, 'gu');
+
+export const hasOnlyPlainQuotes = (text: string): boolean => /['" ]/u.test(text) && text.search(LOOK_ALIKE_PATTERN) === -1;
+
+export const plainQuotesOf = (text: string): string => text.replaceAll(LOOK_ALIKE_PATTERN, (char) => PLAIN_CHAR_OF_LOOK_ALIKE.get(char) ?? char);
 export const STATE_WITH_FORMULAS_SHOWN: Pick<PageState, 'areFormulasShown'> = {
   areFormulasShown: true,
 };
@@ -654,9 +773,16 @@ export const FIND_BAR_BOX = {
   width: 380,
   height: 36,
 };
-export const FIND_BAR_GAP = 8;
+export const FIND_BAR_GAP = (place: FindBarPlace | null): number =>
+  FIND_BAR_BOX.top + (place?.sizeOfBar?.height ?? FIND_BAR_BOX.height) + FIND_GAP - (place?.liftOfBar ?? 0);
 export const roomAboveGridForFind = ({ find, zoom }: Pick<PageState, 'find' | 'zoom'>): number =>
-  find === null || find.isReplaceShown ? 0 : Math.max(0, (FIND_BAR_BOX.top + FIND_BAR_BOX.height + FIND_BAR_GAP) / zoom - find.roomAboveGrid);
+  find === null || find.isReplaceShown ? 0 : Math.max(0, FIND_BAR_GAP(find) / zoom - find.roomAboveGrid);
+
+export const FIND_GAP = 8;
+
+export const FIND_BAR_INSET = 4;
+
+export const findBarInsetOf = (place: Pick<FindBarPlace, 'liftOfBar'> | null): number => ((place?.liftOfBar ?? 0) === 0 ? 0 : FIND_BAR_INSET);
 export const activeCellPositionOrOrigin = ({ sheetId, activeCell }: Pick<PageState, 'sheetId' | 'activeCell'>, workbook: WorkbookReads): FindPosition => ({
   ...(workbook.positionOfCell(activeCell) ?? {
     rowIndex: 0,
@@ -697,6 +823,30 @@ export const isModalOpenBesidesCellHistory = (state: StateOfModals): boolean =>
   });
 export const areaFindLooksIn = (state: PageState, workbook: WorkbookReads): CellArea | null =>
   selectedAreaToFindIn(state, workbook) ?? state.find?.selectedAtFirst?.at ?? null;
+
+export const withFindCardShown = (state: PageState, isCardShown: boolean): PageState =>
+  state.find === null || state.find.isCardShown === isCardShown
+    ? state
+    : {
+        ...state,
+        find: {
+          ...state.find,
+          isCardShown,
+        },
+      };
+
+/** What the find had found on the other sheets, marked out of date, while it still matches nothing on its sheet. */
+export const findOnOtherSheetsOutOfDate = (
+  { onOtherSheets, options }: Pick<Find, 'onOtherSheets' | 'options'>,
+  text: string,
+  { hits }: Pick<FoundHits, 'hits'>,
+): FindOnOtherSheets | null =>
+  onOtherSheets === null || text === '' || hits.length > 0 || options.within !== null
+    ? null
+    : {
+        ...onOtherSheets,
+        isOutOfDate: !0,
+      };
 export const closeFind = (state: PageState): PageState => ({
   ...state,
   find: null,

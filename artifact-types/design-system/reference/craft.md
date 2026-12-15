@@ -39,14 +39,16 @@ the brand's REAL sources (codebase, attached files, decks, guidelines).
   value changed on the page wins; what the page will not declare under
   the same `--name` stays. That remakes the stylesheet, and a person's
   sheet is no exception: its old self moves aside whole first (Move
-  aside, below). `tokens.css` is generated: the open page rewrites it on
-  every save, and `open-artifacts generate <root>` writes it (line 1
-  `/* <title> — generated from tokens.json */`, laid out as `format.md`'s
-  "tokens.css as compiled") whenever no page is open — run it at the end of
-  a clean-up; never write it by hand. Where a system's components wrap themselves in an element the
+  aside, below). For generated CSS, use `open-artifacts generate <root>` at
+  the end of a clean-up. It keeps the stylesheet's header and refreshes the
+  token card. Review any files that `check` says it cannot regenerate. Where a system's components wrap themselves in an element the
   tokens are declared on, the page's values cannot reach inside: their
   values still go into `tokens.json`, remove nothing, and tell the user
   an edit on the page will not change those previews.
+- **One stylesheet to load.** When the components of the system being
+  cleaned up have stylesheets of their own, the clean-up ALWAYS writes
+  `components/bundle.css`, with its `url()` paths fixed to point from
+  there: previews on the page load that one and no other.
 - **No stale `manifest.json`.** It is generated from the index: a clean-up
   never edits it; `open-artifacts generate` (or the page's next save) rewrites it, dropping
   paths that are gone.

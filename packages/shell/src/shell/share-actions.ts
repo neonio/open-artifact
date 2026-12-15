@@ -6,6 +6,7 @@
  * Every route that changes a share answers the artifact's whole `SharesView`, which replaces what the panel shows.
  */
 
+import { errorToast } from '@openartifactsai/ui';
 import { LOCAL_SITE, type ShareRequest, type WebShareProgress, type ShareSiteView, type ShareStartRequest, type SharesView, type SyncMode } from '@openartifactsai/protocol';
 import { ApiError, api, errorText } from '../lib/api.ts';
 import { applyCloudChange, isCloud } from '../lib/cloud.ts';
@@ -105,7 +106,7 @@ function take(view: SharesView): void {
   const state = useShell.getState();
   if (state.boot && view.id !== state.boot.id) return;
   state.patchSharing({ view, missing: false });
-  // The Export tab, the title menu's Copy link and the copy buttons read this network's state from `share.view`.
+  // Keep the network panel in sync with the local card.
   const local = view.sites.find((card) => card.site.id === LOCAL_SITE);
   if (local?.local) state.patchShare({ view: local.local, unsupported: false });
   else if (local?.refusal?.code === 'unsupported') state.patchShare({ view: null, unsupported: true });
@@ -329,20 +330,20 @@ export async function changeSharing(site: string, change: Omit<ShareRequest, 'id
   }
 }
 
-/**
- * Copies one of this network's links. A link answers only once the artifact is open to the network, so copying one
- * opens it (as the panel always did); the card then shows it.
- */
-export async function copyNetworkLink(role: string, url: string): Promise<void> {
-  await copyShareLink(role, url);
+// The network action is explicit in the role row's button label.
+export async function copyNetworkLink(role: string, url: string, openNetwork: boolean): Promise<void> {
+  await copyShareLink(role, url, openNetwork);
   void refreshShares();
 }
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Copies a site's link as it is, and shows "Copied" on the button named `which` for a moment. */
+/** Copies a site's link as it is, and shows "Copied" on the button named `which` for a moment (or says it failed). */
 export async function copySiteLink(which: string, url: string): Promise<void> {
-  await copyText(url);
+  if (!(await copyText(url))) {
+    errorToast(t('linkNotCopied'));
+    return;
+  }
   useShell.getState().patchShare({ copied: which });
   if (copiedTimer) clearTimeout(copiedTimer);
   copiedTimer = setTimeout(() => {

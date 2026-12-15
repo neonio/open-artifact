@@ -123,6 +123,65 @@ test("the page's <title> becomes the artifact's title when the agent writes inde
   assert.equal(daemon.store.require(url).title, 'Unit converter & more');
 });
 
+test("a page's <meta name=\"description\">: Artifact list finds it and says it, the library view carries it", async () => {
+  const { url } = await createPage('Lunch');
+  const html = '<!doctype html><html><head><title>Lunch</title><meta name="description" content="A weekly poll for the team picnic"></head><body></body></html>';
+  await tool('Artifact', { action: 'publish', url, files: { 'index.html': html } });
+  assert.equal(daemon.artifactView(daemon.store.require(url)).description, 'A weekly poll for the team picnic');
+  const listed = (await tool('Artifact', { action: 'list', query: 'PICNIC' })).artifacts as Array<{ url: string; description?: string }>;
+  assert.deepEqual(listed.map((a) => [a.url, a.description]), [[url, 'A weekly poll for the team picnic']]);
+  await tool('Artifact', { action: 'publish', url, files: { 'index.html': '<!doctype html><title>Lunch</title>' } });
+  assert.equal(daemon.artifactView(daemon.store.require(url)).description, undefined);
+  assert.deepEqual((await tool('Artifact', { action: 'list', query: 'picnic' })).artifacts, []);
+});
+
+test('a page that names its thumbnail: served (light and dark) in place of a captured one, until a picked one', async () => {
+  const { url, root } = await createPage('Poster');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+  const jpeg = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+  mkdirSync(join(root, 'img'), { recursive: true });
+  writeFileSync(join(root, 'thumb.png'), png);
+  writeFileSync(join(root, 'img', 'dark.jpg'), jpeg);
+  const record = daemon.store.require(url);
+  assert.equal(daemon.artifactView(record).thumbnail, null, 'no link yet: nothing');
+  await tool('Artifact', {
+    action: 'publish',
+    url,
+    files: { 'index.html': '<!doctype html><head><title>Poster</title><link rel="artifact-thumbnail" href="thumb.png"><link rel="artifact-thumbnail" media="(prefers-color-scheme: dark)" href="img/dark.jpg"></head>' },
+  });
+  const view = daemon.artifactView(record);
+  assert.ok(view.thumbnail);
+  assert.equal(new URL(view.thumbnail, state.url).searchParams.get('v'), view.contentAt, 'current: the library takes no picture of it');
+  assert.equal(view.thumbnailDark, true);
+  const light = await fetch(`${state.url}${view.thumbnail}`);
+  assert.equal(light.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await light.arrayBuffer()), png);
+  const dark = await fetch(`${state.url}${view.thumbnail}&scheme=dark`);
+  assert.equal(dark.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await dark.arrayBuffer()), jpeg);
+  assert.deepEqual(Buffer.from(daemon['sharePreview'](record)!), png, 'a share carries it too');
+
+  const chosen = Buffer.from([0xff, 0xd8, 0x07, 0xff, 0xd9]);
+  const pick = await fetch(`${state.url}/api/open-artifacts.artifacts.thumbnail.pick`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: record.id, picture: `data:image/jpeg;base64,${chosen.toString('base64')}` }),
+  });
+  const picked = (await pick.json()) as { thumbnail: string; thumbnailDark?: boolean };
+  assert.equal(picked.thumbnailDark, undefined);
+  assert.deepEqual(Buffer.from(await (await fetch(`${state.url}${picked.thumbnail}&scheme=dark`)).arrayBuffer()), chosen, 'the person\'s choice wins');
+});
+
+test('a thumbnail link outside the folder, of another kind, or too large is not used', async () => {
+  const { url, root } = await createPage('Odd');
+  writeFileSync(join(root, 'thumb.gif'), 'GIF89a');
+  writeFileSync(join(root, 'big.png'), Buffer.alloc((1 << 20) + 1));
+  for (const href of ['thumb.gif', 'big.png', 'missing.png', '../thumb.png', '_agent/x.png']) {
+    await tool('Artifact', { action: 'publish', url, files: { 'index.html': `<!doctype html><head><title>Odd</title><link rel="artifact-thumbnail" href="${href}"></head>` } });
+    assert.equal(daemon.artifactView(daemon.store.require(url)).thumbnail, null, href);
+  }
+});
+
 test('adopting a page folder keeps the capabilities its marker declares', async () => {
   const dir = join(workspace, 'old-page');
   mkdirSync(dir, { recursive: true });
@@ -172,4 +231,22 @@ test('Artifact share to a cloud remote: a page asks the site like any other type
   const { url } = await createPage('Share me');
   const shared = await tool('Artifact', { action: 'share', url, cloud: 'somewhere' });
   assert.equal((shared.error as { code: string }).code, 'not_granted');
+});
+
+test('a library title survives a rewrite of the same HTML until its title actually changes', async () => {
+  const { url, root } = await createPage('Initial');
+  const write = async (html: string) => {
+    const result = await tool('Artifact', { action: 'publish', url, files: { 'index.html': html } });
+    assert.equal(result.error, undefined);
+  };
+  const html = '<!doctype html><title>Old &amp; new</title><p>One</p>';
+  await write(html);
+  await api(state, 'artifacts.update', { id: artifactIdOf(url), title: 'Library' });
+  assert.equal(readFileSync(join(root, 'index.html'), 'utf8'), html);
+  await write(html.replace('One', 'Two'));
+  assert.equal(daemon.store.require(url).title, 'Library');
+  await write('<title>Next</title><p>Two</p>');
+  assert.equal(daemon.store.require(url).title, 'Next');
+  await write(html);
+  assert.equal(daemon.store.require(url).title, 'Old & new');
 });

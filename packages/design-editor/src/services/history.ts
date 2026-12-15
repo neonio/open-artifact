@@ -6,6 +6,7 @@
  * it is no longer there.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { normalizeCanvas, type Canvas } from '@openartifactsai/design-core';
 import { useCapability } from '@openartifactsai/runtime';
 import { toast } from '@openartifactsai/ui';
@@ -80,7 +81,7 @@ export async function previewSource(path: string): Promise<string> {
  */
 export async function restoreBoard(n: number, path: string): Promise<void> {
   const name = path.replace(/\.dc\.html$/, '');
-  const changed = await designHistory.restorePaths(n, [artifactPath(path)], 'The artboard');
+  const changed = await designHistory.restorePaths(n, [artifactPath(path)], uiText('The artboard'));
   if (!changed) return;
   const preview = useHistory.getState().preview;
   const entry = preview?.n === n ? preview.canvas.boards[path] : undefined;
@@ -93,5 +94,5 @@ export async function restoreBoard(n: number, path: string): Promise<void> {
       order: canvas.order.includes(path) ? canvas.order : [...canvas.order, path],
     }));
   }
-  toast.add({ title: changed.length || readd ? `Restored ${name} from version ${n}` : `${name} already matches version ${n}` });
+  toast.add({ title: changed.length || readd ? uiFormat`Restored ${name} from version ${n}` : uiFormat`${name} already matches version ${n}` });
 }

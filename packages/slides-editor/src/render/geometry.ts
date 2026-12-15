@@ -3,6 +3,8 @@
  * the outlines of polygon shapes. Shared by the renderer and the PPTX export.
  */
 
+export { bendHandle, bendAt } from '@openartifactsai/slides-core';
+import { bendHandle, type ConnectorBend } from '@openartifactsai/slides-core';
 import type { ConnectorNode, Coord, Corner, HeadKind, Route, ShapeKind } from '@openartifactsai/slides-core';
 
 /** A point in px. */
@@ -60,11 +62,13 @@ export interface ArrowHead {
 /** A routed connector. */
 export interface ConnectorPath {
   points: Point[];
+  /** When true, the middle point is a quadratic control point. */
+  quadratic?: true;
   heads: ArrowHead[];
 }
 
 /** Routes a line between two points and places its heads. */
-export function routeConnector(start: Point, end: Point, route: Route, headStart: HeadKind, headEnd: HeadKind): ConnectorPath {
+export function routeConnector(start: Point, end: Point, route: Route, headStart: HeadKind, headEnd: HeadKind, bend?: ConnectorBend): ConnectorPath {
   const midX = (start[0] + end[0]) / 2;
   const midY = (start[1] + end[1]) / 2;
   const vertical = Math.abs(end[0] - start[0]) < 1;
@@ -72,7 +76,11 @@ export function routeConnector(start: Point, end: Point, route: Route, headStart
   const a: Point = [vertical ? midX : start[0], horizontal ? midY : start[1]];
   const b: Point = [vertical ? midX : end[0], horizontal ? midY : end[1]];
   let points: Point[] = [a, b];
-  if (!vertical && !horizontal) {
+  const curve = route === 'straight' && bend?.across && (a[0] !== b[0] || a[1] !== b[1]);
+  if (curve) {
+    const [x, y] = bendHandle(a, b, bend);
+    points = [a, [2 * x - midX, 2 * y - midY], b];
+  } else if (!vertical && !horizontal) {
     if (route === 'elbow') {
       points =
         Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1])
@@ -94,11 +102,12 @@ export function routeConnector(start: Point, end: Point, route: Route, headStart
   const n = points.length;
   if (headEnd !== 'none') heads.push({ tip: points[n - 1]!, dir: direction(points[n - 2]!, points[n - 1]!), kind: headEnd });
   if (headStart !== 'none') heads.push({ tip: points[0]!, dir: direction(points[1]!, points[0]!), kind: headStart });
-  return { points, heads };
+  return curve ? { points, heads, quadratic: true } : { points, heads };
 }
 
 /** The shaft's points, pulled back from filled tips so the line does not poke through. */
 export function shaftPoints(path: ConnectorPath, stroke: number): Point[] {
+  if (path.quadratic) return trimCurve(path, stroke);
   const points = path.points.map(([x, y]): Point => [x, y]);
   const n = points.length;
   const inset = SHAFT_INSET * stroke;
@@ -134,6 +143,41 @@ export function polylineData(points: readonly Point[]): string {
   return points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');
 }
 
+function mix(a: Point, b: Point, t: number): Point {
+  return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+}
+
+/** Cut filled tips out of the curve, preserving the shape of the remaining segment. */
+function trimCurve(path: ConnectorPath, stroke: number): Point[] {
+  const [a, control, b] = path.points as [Point, Point, Point];
+  const at = (t: number): Point => mix(mix(a, control, t), mix(control, b, t), t);
+  const stop = (p: Point, from: number, to: number): number => {
+    if (!path.heads.some((h) => h.kind === 'filled' && h.tip === p)) return from;
+    // Bound the search by a point near the tip, even on curves which double back.
+    const amount = SHAFT_INSET * stroke;
+    let near = from;
+    let far = to;
+    for (let i = 0; i < 16; i++) {
+      const t = (near + far) / 2;
+      const q = at(t);
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < amount) near = t;
+      else far = t;
+    }
+    return far;
+  };
+  const left = stop(a, 0, 1);
+  const right = stop(b, 1, 0);
+  if (left >= right) return [];
+  return [at(left), mix(mix(a, control, left), mix(control, b, left), right), at(right)];
+}
+
+/** The hit path includes both tips. Only the visible path needs shortening. */
+export function connectorData(path: ConnectorPath, stroke?: number): string {
+  const points = stroke === undefined ? path.points : shaftPoints(path, stroke);
+  if (!path.quadratic || points.length !== 3) return polylineData(points);
+  return points.map(([x, y], i) => `${['M', 'Q', ''][i]}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');
+}
+
 /** The full geometry of a connector drawn in a box of the given size. */
 export function connectorGeometry(node: ConnectorNode, width: number, height: number): ConnectorPath {
   const stroke = connectorStroke(node);
@@ -145,7 +189,7 @@ export function connectorGeometry(node: ConnectorNode, width: number, height: nu
   } else {
     [start, end] = flowEndpoints(width, height, node.from, stroke);
   }
-  return routeConnector(start, end, node.route, node.headStart, node.headEnd);
+  return routeConnector(start, end, node.route, node.headStart, node.headEnd, node.bend);
 }
 
 /** Outlines of the polygon shapes in a 100×100 box. */

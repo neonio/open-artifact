@@ -7,6 +7,8 @@ export interface OfflineAsset {
   mime: string;
   w: number;
   h: number;
+  dur?: number;
+  preview?: { at: number; dur: number };
   base64?: string;
   url?: string;
 }
@@ -21,6 +23,10 @@ export interface OfflineData {
 /** Where a standalone page keeps its parts: the film as JSON, and the stage runtime as text. */
 export const OFFLINE_DATA_ID = 'film-data';
 export const OFFLINE_RUNTIME_ID = 'stage-runtime';
+/** Where the tools page keeps the player for animation files, as text. */
+export const ANIM_PLAYER_ID = 'anim-player';
+/** Where the tools page keeps the motifs' script, as text. */
+export const MOTIFS_ID = 'stage-motifs';
 
 const CHUNK = 0x8000;
 

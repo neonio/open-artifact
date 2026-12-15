@@ -6,7 +6,8 @@
  */
 
 import type { ReactNode } from 'react';
-import { Eye, MousePointer2, Radio, Sparkles, X } from 'lucide-react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { MousePointer2, Radio, Sparkles, X } from 'lucide-react';
 import { cn } from '@openartifactsai/ui';
 import { Card, ChromeButton, ChromeMenu, ChromeMenuItem, ChromeMenuLabel, ChromeMenuSeparator } from '@openartifactsai/editor-kit/react';
 import { landAfterDismissPress } from '../lib/focus-landing.ts';
@@ -47,32 +48,23 @@ export interface PresenceMenuProps {
   onFollowAgent(on: boolean): void;
 }
 
-/** The follow menu in its own toolbar card. Avatars replace the eye when peers join. */
+/** Show the follow menu only while another person is here. */
 export function PresenceMenu({ peers, following, leading, followers, agent, onFollow, onLead, onFollowAgent }: PresenceMenuProps): ReactNode {
   const people = peers.filter((p) => p.kind === 'person');
-  if (peers.length === 0 && !agent) return null;
+  if (!people.length) return null;
   const shown = peers.slice(0, 3);
-  const eyeOnly = !shown.length && !leading && !followers;
   return (
     <Card data-open-artifacts-presence="" className="h-9 px-1">
       <ChromeMenu
         align="end"
-        tip={{ label: followers ? `${followers} following you` : 'People here' }}
+        tip={{ label: followers ? uiFormat`${followers} following you` : uiText('People here') }}
         trigger={
-          <ChromeButton
-            square={eyeOnly}
-            aria-label="People here and following"
-            className={cn('aria-expanded:bg-chrome-selected', !eyeOnly && 'gap-1.5 px-1.5')}
-          >
-            {shown.length ? (
-              <span className="flex -space-x-1.5">
-                {shown.map((peer) => (
-                  <Avatar key={peer.id} peer={peer} ring={peer.id === following} />
-                ))}
-              </span>
-            ) : (
-              <Eye className="size-4" strokeWidth={1.5} />
-            )}
+          <ChromeButton aria-label={uiText('People here and following')} className="gap-1.5 px-1.5 aria-expanded:bg-chrome-selected">
+            <span className="flex -space-x-1.5">
+              {shown.map((peer) => (
+                <Avatar key={peer.id} peer={peer} ring={peer.id === following} />
+              ))}
+            </span>
             {peers.length > 3 ? <span className="text-xs text-chrome-muted">+{peers.length - 3}</span> : null}
             {leading || followers ? (
               <span className={cn('flex items-center gap-1 rounded-full px-1.5 text-[11px] tabular-nums', leading ? 'bg-chrome-pressed text-chrome-pressed-fg' : 'text-chrome-muted')}>
@@ -86,39 +78,34 @@ export function PresenceMenu({ peers, following, leading, followers, agent, onFo
         <ChromeMenuItem
           checked={leading}
           icon={<Radio className="size-4" strokeWidth={1.5} />}
-          description={leading ? (followers ? `${followers} ${followers === 1 ? 'person is' : 'people are'} following you` : 'No one is following yet') : 'Everyone here sees what you are looking at'}
+          description={leading ? (followers ? (followers === 1 ? uiText('1 person is following you') : uiFormat`${followers} people are following you`) : uiText('No one is following yet')) : uiText('Everyone here sees what you are looking at')}
           onSelect={() => onLead(!leading)}
-          disabled={people.length === 0 && !leading}
         >
-          Follow me
+          {uiText('Follow me')}
         </ChromeMenuItem>
         {agent ? (
           <ChromeMenuItem
             checked={agent.following}
             icon={<Sparkles className="size-4" strokeWidth={1.5} />}
-            description="Your view follows what it changes"
+            description={uiText('Your view follows what it changes')}
             onSelect={() => onFollowAgent(!agent.following)}
           >
-            Follow {agent.name}
+            {uiFormat`Follow ${agent.name}`}
           </ChromeMenuItem>
         ) : null}
-        {people.length ? (
-          <>
-            <ChromeMenuSeparator />
-            <ChromeMenuLabel>People here</ChromeMenuLabel>
-            {people.map((peer) => (
-              <ChromeMenuItem
-                key={peer.id}
-                checked={following === peer.id}
-                icon={<Avatar peer={peer} />}
-                description={peer.where}
-                onSelect={() => onFollow(following === peer.id ? null : peer.id)}
-              >
-                {following === peer.id ? `Following ${peer.name}` : `Follow ${peer.name}`}
-              </ChromeMenuItem>
-            ))}
-          </>
-        ) : null}
+        <ChromeMenuSeparator />
+        <ChromeMenuLabel>{uiText('People here')}</ChromeMenuLabel>
+        {people.map((peer) => (
+          <ChromeMenuItem
+            key={peer.id}
+            checked={following === peer.id}
+            icon={<Avatar peer={peer} />}
+            description={peer.where}
+            onSelect={() => onFollow(following === peer.id ? null : peer.id)}
+          >
+            {following === peer.id ? uiFormat`Following ${peer.name}` : uiFormat`Follow ${peer.name}`}
+          </ChromeMenuItem>
+        ))}
       </ChromeMenu>
     </Card>
   );
@@ -130,11 +117,11 @@ export function FollowingBanner({ name, leading, followers, onStop }: { name: st
   return (
     <div className="pointer-events-none absolute inset-x-0 top-[60px] z-20 flex justify-center">
       <div role="status" className="pointer-events-auto flex items-center gap-2 rounded-full bg-chrome-accent py-1 pl-3 pr-1 text-xs font-medium text-white shadow-chrome">
-        <span>{name ? `Following ${name}` : `Others follow you · ${followers} following`}</span>
-        <span className="text-white/70">{name ? 'Esc to stop' : ''}</span>
+        <span>{name ? uiFormat`Following ${name}` : uiFormat`Others follow you \u00b7 ${followers} following`}</span>
+        <span className="text-white/70">{name ? uiText('Esc to stop') : ''}</span>
         <button
           type="button"
-          aria-label={name ? 'Stop following' : 'Stop leading'}
+          aria-label={name ? uiText('Stop following') : uiText('Stop leading')}
           className="flex size-5 items-center justify-center rounded-full hover:bg-white/20"
           onClickCapture={(event) => landAfterDismissPress(event.nativeEvent, event.currentTarget)}
           onClick={onStop}

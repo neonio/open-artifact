@@ -12,8 +12,9 @@ import { docClient } from '../app/doc-client.ts';
 import { useDocs } from '../app/store.ts';
 import { type DocAnchor, anchorRanges, serializeAnchor, withPlace } from './anchor.ts';
 import { idsOfRange, rangeOfBlock, rangeOfIds, textUnits, unitRange, unitsCovering } from './anchor-map.ts';
+import { isNetworkError } from './outbox.ts';
 import { isReactionThread } from './threads.ts';
-import { type Hold, NEW_THREAD, canComment, docComments, setActive, setCommentUi, threadById, useCommentUi } from './store.ts';
+import { ASIDE, type Hold, NEW_THREAD, canComment, docComments, setActive, setCommentUi, threadById, useCommentUi } from './store.ts';
 
 /** One marked range of a thread (or of the composer, {@link NEW_THREAD}). */
 export interface MarkedRange {
@@ -32,6 +33,8 @@ interface PendingPlace {
   thread: string;
   from: number;
   to: number;
+  /** The words were cut, not copied: the thread moves with them. */
+  cut: boolean;
 }
 
 interface CommentsPluginState {
@@ -55,9 +58,19 @@ interface Clip {
   tab: string;
   text: string;
   hits: Array<{ thread: string; start: number; end: number }>;
+  cut: boolean;
 }
 
 let clip: Clip | null = null;
+
+type KeptOffListener = (thread: string, cut: boolean) => void;
+const keptOffListeners = new Set<KeptOffListener>();
+
+/** Calls `listener` when pasted words couldn't take a thread their copied (or cut) words carried. */
+export function onCommentKeptOff(listener: KeptOffListener): () => void {
+  keptOffListeners.add(listener);
+  return () => keptOffListeners.delete(listener);
+}
 
 const withoutLight = ({ light: _light, ...range }: MarkedRange): MarkedRange => range;
 
@@ -72,6 +85,8 @@ function decorate(doc: PMNode, ranges: readonly MarkedRange[], active: string | 
       if (range.to > range.from) decorations.push(Decoration.inline(range.from, range.to, { class: words, ...attrs }, { range }));
     } else if (range.kind === 'cell') {
       decorations.push(Decoration.node(range.from, range.to, { class: on ? 'doc-comment-cell doc-comment-cell-active' : 'doc-comment-cell', ...attrs }, { range }));
+    } else if (range.to === range.from + 1 && doc.nodeAt(range.from)?.type.name === 'embed') {
+      decorations.push(Decoration.node(range.from, range.to, { class: on ? 'doc-comment-block doc-comment-block-active' : 'doc-comment-block', ...attrs }, { range }));
     } else if (range.to >= range.from && range.from >= 1) {
       decorations.push(Decoration.node(range.from - 1, range.to + 1, { class: on ? 'doc-comment-block doc-comment-block-active' : 'doc-comment-block', ...attrs }, { range }));
     }
@@ -98,11 +113,11 @@ function pastedPlaces(tr: Transaction, before: EditorState, after: EditorState, 
   if (units.text !== clip.text) return [];
   return clip.hits.flatMap(hit => {
     const range = unitRange(units, hit.start, hit.end);
-    return range ? [{ thread: hit.thread, ...range }] : [];
+    return range ? [{ thread: hit.thread, cut: clip!.cut, ...range }] : [];
   });
 }
 
-function recordCopy(view: EditorView): void {
+function recordCopy(view: EditorView, cut: boolean): void {
   const state = commentsKey.getState(view.state);
   const { from, to, empty } = view.state.selection;
   if (!state?.tab || empty) {
@@ -112,14 +127,17 @@ function recordCopy(view: EditorView): void {
   const units = textUnits(view.state.doc, from, to);
   const hits: Clip['hits'] = [];
   for (const range of state.ranges) {
-    if (range.kind !== 'words' || range.id === NEW_THREAD || range.from < from || range.to > to) continue;
+    if (range.kind !== 'words' || isDraft(range.id) || range.from < from || range.to > to) continue;
     const covered = unitsCovering(units, range.from, range.to);
     if (covered && !hits.some(hit => hit.thread === range.id && hit.start === covered[0])) hits.push({ thread: range.id, start: covered[0], end: covered[1] });
   }
-  clip = { tab: state.tab, text: units.text, hits };
+  clip = { tab: state.tab, text: units.text, hits, cut };
 }
 
-/** The threads that hang on a tab (and the composer's words), as the margin shows them. */
+/** Marks of comments not posted yet: the composer's, and those set aside. */
+const isDraft = (id: string): boolean => id === NEW_THREAD || id.startsWith(ASIDE);
+
+/** The threads that hang on a tab (and the words of comments being written), as the margin shows them. */
 function anchorsOf(tab: string): Array<{ id: string; anchor: DocAnchor; visible: boolean; light?: boolean }> {
   const { threads, active } = docComments.store.getState();
   const out: Array<{ id: string; anchor: DocAnchor; visible: boolean; light?: boolean }> = [];
@@ -127,8 +145,9 @@ function anchorsOf(tab: string): Array<{ id: string; anchor: DocAnchor; visible:
     const anchor = docComments.anchorOf(thread);
     if (anchor.tab === tab) out.push({ id: thread.id, anchor, visible: thread.status === 'open' || thread.id === active, light: isReactionThread(thread) });
   }
-  const composer = useCommentUi.getState().composer;
+  const { composer, asides } = useCommentUi.getState();
   if (composer && composer.anchor.tab === tab) out.push({ id: NEW_THREAD, anchor: composer.anchor, visible: true });
+  for (const aside of asides) if (aside.composer.anchor.tab === tab) out.push({ id: `${ASIDE}${aside.key}`, anchor: aside.composer.anchor, visible: true });
   return out;
 }
 
@@ -152,7 +171,7 @@ class CommentsView {
     const tab = this.tab;
     if (tab) queueMicrotask(() => !this.destroyed && view.dispatch(view.state.tr.setMeta(commentsKey, { type: 'tab', tab } satisfies CommentsMeta)));
     this.stops.push(docComments.store.subscribe((next, before) => (next.threads !== before.threads || next.active !== before.active) && this.schedule()));
-    this.stops.push(useCommentUi.subscribe((next, before) => next.composer !== before.composer && this.schedule()));
+    this.stops.push(useCommentUi.subscribe((next, before) => (next.composer !== before.composer || next.asides !== before.asides) && this.schedule()));
     this.stops.push(useDocs.subscribe((next, before) => next.comments !== before.comments && this.schedule()));
     try {
       this.stops.push(docClient().onShadow(shadowTab => shadowTab === this.tab && this.schedule()));
@@ -212,7 +231,7 @@ class CommentsView {
             if (inStep) lost = true;
           }
         }
-        if (lost && id !== NEW_THREAD) this.reanchor(id, anchor, found);
+        if (lost && !isDraft(id)) this.reanchor(id, anchor, found);
       } else if (anchor.kind === 'cell' || anchor.kind === 'block') {
         const at = rangeOfBlock(doc, anchor.kind === 'cell' ? anchor.cell : anchor.block);
         if (at && (anchor.kind === 'cell') === (at.node.type.name === 'cell')) found.push({ id, place: null, kind: anchor.kind, from: at.from, to: at.to });
@@ -274,7 +293,10 @@ class CommentsView {
       this.view.dispatch(this.view.state.tr.setMeta(commentsKey, { type: 'placed' } satisfies CommentsMeta).setMeta('addToHistory', false));
       if (open.binding.doc !== this.view.state.doc) return;
       const byThread = new Map<string, Array<[string, string]>>();
+      const cut = new Map<string, boolean>();
+      const keptOff = new Set<string>();
       for (const place of pending) {
+        cut.set(place.thread, (cut.get(place.thread) ?? false) || place.cut);
         const ids = idsOfRange(this.view.state.doc, open.binding.shadow, place.from, place.to);
         if (ids) byThread.set(place.thread, [...(byThread.get(place.thread) ?? []), ids]);
       }
@@ -284,8 +306,10 @@ class CommentsView {
         const anchor = docComments.anchorOf(thread);
         let next = anchor;
         for (const range of places) next = withPlace(next, range);
-        if (next !== anchor) await docComments.move(id, next);
+        // Refused by the doc: said once. Not reached: the paste keeps its words, as any comment write that can't go out.
+        if (next !== anchor) await docComments.move(id, next, { failed: error => void (isNetworkError(error) || keptOff.add(id)) });
       }
+      for (const id of keptOff) if (threadById(id)) for (const listener of keptOffListeners) listener(id, cut.get(id) ?? false);
     } finally {
       this.settling = false;
     }
@@ -297,7 +321,7 @@ export function rangeAt(state: EditorState, pos: number): MarkedRange | null {
   const ranges = commentsKey.getState(state)?.ranges ?? [];
   let best: MarkedRange | null = null;
   for (const range of ranges) {
-    if (range.id === NEW_THREAD || pos < range.from || pos > range.to) continue;
+    if (isDraft(range.id) || pos < range.from || pos > range.to) continue;
     if (!best || range.to - range.from < best.to - best.from) best = range;
   }
   return best;
@@ -358,11 +382,11 @@ export function commentsPlugin(): Plugin<CommentsPluginState> {
       },
       handleDOMEvents: {
         copy: view => {
-          recordCopy(view);
+          recordCopy(view, false);
           return false;
         },
         cut: view => {
-          recordCopy(view);
+          recordCopy(view, true);
           return false;
         },
       },

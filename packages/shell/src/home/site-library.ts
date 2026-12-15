@@ -10,9 +10,9 @@
  */
 import type { PageApi, PageHost, SettingsApi } from '@openartifactsai/library-page';
 import { deleteAnswer, folderList, pageView, RouteError, type PageArtifact, type PageFolder, type SettingsRoute } from '@openartifactsai/library-page/library';
-import { en, zh, fill, type Key } from '@openartifactsai/library-page/words';
+import type { Key } from '@openartifactsai/library-page/words';
 import { LIBRARY_ROUTES, type ArtifactView, type FolderView, type HomeToHost, type LibraryEvent } from '@openartifactsai/protocol';
-import type { MessageKey } from '../lib/i18n.ts';
+import { libraryText, type Locale, type MessageKey } from '../lib/i18n.ts';
 import type { ModelsApi } from '../lib/models-backend.ts';
 import type { HomeHost } from './host.ts';
 import { pathOfFolder } from './folder-address.ts';
@@ -24,7 +24,10 @@ import { forHost } from './model.ts';
  * time a card says) is when it last changed, as the site's list always said.
  */
 export function siteArtifact(a: Partial<ArtifactView>): PageArtifact {
-  return pageView({ ...a, openedAt: a.openedAt ?? a.contentAt ?? a.updatedAt ?? a.createdAt ?? null }, '');
+  const page = pageView({ ...a, openedAt: a.openedAt ?? a.contentAt ?? a.updatedAt ?? a.createdAt ?? null }, '');
+  // A site's shared flag refers to this site. Only a daemon's older shared flag meant the LAN.
+  if (!page.shares) page.shares = a.shared ? [{ site: 'web', sync: 'live', url: null }] : [];
+  return page;
 }
 
 /** The library events the page reads its list again for: the artifacts, and the folders. */
@@ -78,7 +81,7 @@ export function siteApi(options: SiteApiOptions): PageApi {
     remove: async (id) => deleteAnswer(await post<{ deleted?: string; folderKept?: string }>(LIBRARY_ROUTES.delete, { id }), id),
     restore: async (trash) => siteArtifact(await post<ArtifactView>(LIBRARY_ROUTES.restore, { id: trash })),
     saveThumbnail: async () => null,
-    thumbnailUrl: (id, version) => routeUrl(LIBRARY_ROUTES.thumbnail, { id, v: version }),
+    thumbnailUrl: (id, version, scheme) => routeUrl(LIBRARY_ROUTES.thumbnail, { id, v: version, ...(scheme ? { scheme } : {}) }),
     ...(options.folders
       ? {
           folders: {
@@ -141,12 +144,16 @@ export function siteHost(env: SiteHostEnv): PageHost {
     ...(env.shareFolder ? { shareFolder: (folder: PageFolder) => env.shareFolder!(folder) } : {}),
     away: () => false,
     pendingWindow: () => null,
-    async show(answer) {
+    async show(answer, _pending, from) {
       const app = env.app();
       const id = /\/a\/([^/?#]+)/.exec(answer.url)?.[1];
       if (app?.caps.artifacts && id) {
         const artifact = decodeURIComponent(id);
         env.toApp({ openArtifacts: 'open_artifact', url: new URL(answer.url, env.appOrigin).href, id: artifact, title: answer.title, type: env.typeOf(artifact) });
+      } else if (from && id && !app) {
+        // The reading view keeps the folder's tree. The card's Share action can request its panel here too.
+        const at = new URL(answer.url, env.appOrigin);
+        env.navigate(`${pathOfFolder(from)}/${id}${at.search}${at.hash}`);
       } else env.navigate(answer.url);
       return { sessionGone: false };
     },
@@ -160,6 +167,8 @@ export function siteHost(env: SiteHostEnv): PageHost {
 export const SITE_WORDS: Readonly<Partial<Record<Key, MessageKey>>> = Object.freeze({
   // Deleting moves it to the site's trash (restored from Trash, or Undo).
   'action.delete': 'moveToTrash',
+  'site.web': 'siteHere',
+  'action.copy': 'copyAddress',
   'delete.title': 'siteTrashTitle',
   'delete.moves': 'siteTrashBody',
   'delete.confirm': 'moveToTrash',
@@ -168,21 +177,18 @@ export const SITE_WORDS: Readonly<Partial<Record<Key, MessageKey>>> = Object.fre
 });
 
 /**
- * The library page's translator on a site: its own words in the page's language (`chinese`), the ones in
+ * The library page's translator on a site: its own words in the page's language, the ones in
  * {@link SITE_WORDS} in the home page's (`home`), and the site's name (`brand`, its plugins') as the page's title.
  */
 export function siteWords(
-  chinese: boolean,
+  locale: Locale,
   home: (key: MessageKey, vars?: Record<string, string>) => string,
   brand?: string,
 ): (key: string, params?: Record<string, string>) => string {
-  const words = (chinese ? zh : en) as Record<string, string | undefined>;
   return (key, params) => {
     if (key === 'title' && brand) return brand;
     const site = (SITE_WORDS as Record<string, MessageKey | undefined>)[key];
-    if (site) return home(site, params);
-    const text = words[key];
-    return text === undefined ? key : fill(text, params);
+    return site ? home(site, params) : libraryText(locale, key, params);
   };
 }
 

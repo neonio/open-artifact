@@ -152,6 +152,33 @@ test('types unpublish delists a type its artifacts still use; they keep opening'
   assert.match(refused.fix ?? '', /types publish poll --remote cloud/);
 });
 
+test('a name chosen before publishing a page survives Link import, a body edit and an unrelated write', async () => {
+  const made = await tool('Artifact', { action: 'publish', type_url: 'open-artifacts://type/page', title: 'Start', open: 'never' });
+  const id = artifactIdOf(String(made.url))!;
+  const write = async (files: Record<string, string>) => {
+    const result = await tool('Artifact', { action: 'publish', url: made.url, files });
+    assert.equal(result.error, undefined, JSON.stringify(result.error));
+  };
+  await write({ 'index.html': '<title>HTML</title><p>One</p>' });
+  await api(state, 'artifacts.update', { id, title: 'Chosen' });
+  const out = await api<Refusal>(state, 'artifacts.publish', { id, remote: 'cloud' });
+  assert.equal(out.code, undefined, JSON.stringify(out));
+  assert.equal((await host.catalog.getArtifact(id))?.title, 'Chosen');
+  await write({ 'index.html': '<title>HTML</title><p>Two</p>', 'app.js': 'void 0' });
+  await daemon.link.syncNow(id);
+  assert.equal((await host.catalog.getArtifact(id))?.title, 'Chosen');
+  assert.equal(daemon.store.require(id).title, 'Chosen');
+  await write({ 'index.html': '<title>Explicit</title><p>Two</p>' });
+  await daemon.link.syncNow(id);
+  assert.equal((await host.catalog.getArtifact(id))?.title, 'Explicit');
+  assert.equal(daemon.store.require(id).title, 'Explicit');
+  await api(state, 'artifacts.update', { id, title: 'Back home' });
+  await daemon.link.unpublish(daemon.store.require(id));
+  assert.equal(daemon.store.require(id).remote, null);
+  await write({ 'index.html': '<title>Explicit</title><p>Three</p>' });
+  assert.equal(daemon.store.require(id).title, 'Back home');
+});
+
 test('a page artifact\'s capabilities travel both ways with the real host', async () => {
   const made = await tool('Artifact', { action: 'publish', type_url: 'open-artifacts://type/page', title: 'Real page', open: 'never', capabilities: { db: true } });
   assert.equal(made.error, undefined, JSON.stringify(made.error));

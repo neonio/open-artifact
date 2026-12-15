@@ -11,6 +11,7 @@ import {
   type GetDataset,
   type GetRun,
   type LoadWording,
+  type OkRun,
   type Table,
 } from '@openartifactsai/data-core';
 import { collectDependencies } from './calc-engine.ts';
@@ -103,20 +104,21 @@ function getBlockedCalculationInput({ id, ds, run, waits }: CalculationInput): C
   return isFailedDatasetRun(run) && getLastSuccessfulRun(run) === null ? [{ id, failed: isRetryableDatasetFailure(run) }] : [];
 }
 
-function earliestInputTime(inputs: readonly CalculationInput[], now: number): number | null {
-  const hasLiveQuery = inputs.some((input) => input.ds?.source.kind === 'query');
-  const relevant = hasLiveQuery
-    ? inputs.filter((input) => input.ds !== undefined && (input.ds.source.kind === 'query' || isDatasetStale(input.ds, now)))
-    : inputs;
-  const pickOldest = (list: readonly CalculationInput[]): number | null => {
-    let oldest: number | null = null;
-    for (const input of list) {
-      const at = input.ds === undefined ? null : getInputUpdatedAt(input.ds, input.run);
-      if (at !== null && (oldest === null || at < oldest)) oldest = at;
-    }
-    return oldest;
-  };
-  return pickOldest(relevant) ?? (hasLiveQuery ? pickOldest(inputs) : null);
+/**
+ * A calculation's data is as old as the oldest source it reads, through the calculations it reads. When some of them
+ * are live queries, only those and the stale ones count. With no dated source (constants only) it has no age.
+ */
+function dateBySources(run: OkRun, source: CalculationSource, getDataset: GetDataset, getRun: GetRun): OkRun {
+  const now = Date.now();
+  const sources = [...collectCalculationInputs(source, getDataset)].flatMap((id) => {
+    const dataset = getDataset(id);
+    return dataset === undefined || dataset.source.kind === 'calc' ? [] : [dataset];
+  });
+  const hasLiveQuery = sources.some((dataset) => dataset.source.kind === 'query');
+  const times = sources
+    .filter((dataset) => !hasLiveQuery || dataset.source.kind === 'query' || isDatasetStale(dataset, now))
+    .flatMap((dataset) => getInputUpdatedAt(dataset, getRun(dataset.id)) ?? []);
+  return times.length === 0 ? { ...run, undated: true } : { ...run, at: Math.min(...times) };
 }
 
 function resolveCalculationRun(source: CalculationSource, inputs: CalculationInput[]): CalculationResolution {
@@ -138,11 +140,7 @@ function resolveCalculationRun(source: CalculationSource, inputs: CalculationInp
   if (source.status === 'loading' || inputs.some((input) => getLastSuccessfulRun(input.run) === null))
     return { run: { status: 'running', startedAt: source.at, prev: null }, waits };
   if (source.status === 'error') return { run: { ...failure(source.error), quoted: true }, waits };
-  const oldest = earliestInputTime(inputs, Date.now());
-  return {
-    run: { status: 'ok', table: getCalculationTable(source.result) ?? { columns: [], rows: [] }, at: oldest ?? source.at, ms: 0 },
-    waits,
-  };
+  return { run: { status: 'ok', table: getCalculationTable(source.result) ?? { columns: [], rows: [] }, at: source.at, ms: 0 }, waits };
 }
 
 const PENDING_CALCULATION_RUN: CalculationResolution = { run: { status: 'running', startedAt: 0, prev: null }, waits: [] };
@@ -176,5 +174,6 @@ export function getCalculationWaits(source: CalculationSource, getDataset: GetDa
 
 /** A calculation's run, from its report and its inputs' runs. */
 export function getCalculationRun(source: CalculationSource, getDataset: GetDataset, getRun: GetRun): DatasetRun {
-  return resolveCalculationInputs(source, getDataset, getRun).run;
+  const run = resolveCalculationInputs(source, getDataset, getRun).run;
+  return run.status === 'ok' ? dateBySources(run, source, getDataset, getRun) : run;
 }

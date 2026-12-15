@@ -6,14 +6,14 @@
  *   files to the computer that shares the artifact and calling its
  *   connectors (`mcp`);
  * - editor (a guest who may edit): changes the artifact, removes comments
- *   and restores versions, but cannot reach the owner's agent or downloads;
+ *   and restores versions. The owner may also allow agent requests on a host.
  * - commenter: comments (add, reply, resolve, move) on a read-only artifact;
  * - viewer: reads only.
  *
  * Pure.
  */
 
-import type { Role } from '@openartifactsai/runtime';
+import type { AgentStatus, Role } from '@openartifactsai/runtime';
 
 /** What a viewer may do. */
 export interface RoleAbilities {
@@ -25,7 +25,7 @@ export interface RoleAbilities {
   canRemoveComments: boolean;
   /** Restore a past version (owner or editor). */
   canRestore: boolean;
-  /** Send requests to the agent: Ask, "Send to agent" on a comment (the owner alone). */
+  /** May ask by role alone. For comments, also check the live host grant with canSendComment. */
   canAsk: boolean;
   /**
    * Save files through the host's downloads, on the sharing computer (the owner alone; guests get a browser download).
@@ -42,6 +42,14 @@ export function roleAbilities(role: Role | string): RoleAbilities {
   const edits = owner || role === 'editor';
   const comments = edits || role === 'commenter';
   return { canEdit: edits, canComment: comments, canRemoveComments: edits, canRestore: edits, canAsk: owner, canSaveToHost: owner, canUseConnectors: owner };
+}
+
+/**
+ * A host reports agent availability per viewer, including changes to the owner's grant for editors.
+ * The role alone never grants an editor access. Local hosts report the agent unavailable to all guests.
+ */
+export function canSendComment(abilities: Pick<RoleAbilities, 'canEdit'> | null | undefined, agent: Pick<AgentStatus, 'available'> | null | undefined): boolean {
+  return abilities?.canEdit === true && agent?.available === true;
 }
 
 /** How the chrome names a read-only role (`null`: the viewer can edit). */

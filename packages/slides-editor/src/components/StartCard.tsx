@@ -8,6 +8,7 @@
  * speaker notes, and turns "Scroll to zoom" on the canvas on or off.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { type ReactNode } from 'react';
 import { ChevronDown, Keyboard, Plus } from 'lucide-react';
 import { cn } from '@openartifactsai/ui';
@@ -18,9 +19,9 @@ import { canChange } from '../services/commands.ts';
 import { Card, ChromeButton, ChromeDivider, ChromeMenu, ChromeMenuItem, ChromeMenuSeparator, MOD, Tip, WheelZoomMenuItem } from '@openartifactsai/editor-kit/react';
 
 const VIEWS: [ViewMode, string][] = [
-  ['edit', 'One slide'],
-  ['grid', 'Grid'],
-  ['canvas', 'Canvas'],
+  ['edit', uiText('One slide')],
+  ['grid', uiText('Grid')],
+  ['canvas', uiText('Canvas')],
 ];
 
 /** Whether Add slide shows: the deck can change and has a slide (an empty deck has its own Add slide in the middle of the stage). */
@@ -34,15 +35,15 @@ function useCanAddSlide(): boolean {
 export function AddSlideButton({ bare = false }: { bare?: boolean }): ReactNode {
   const open = (): void => useUi.getState().open('newSlide');
   return (
-    <Tip label="Add slide" shortcut={`${MOD}M`}>
+    <Tip label={uiText('Add slide')} shortcut={`${MOD}M`}>
       {bare ? (
-        <ChromeButton square aria-label="Add slide" onClick={open}>
+        <ChromeButton square aria-label={uiText('Add slide')} onClick={open}>
           <Plus className="size-4" strokeWidth={1.5} />
         </ChromeButton>
       ) : (
         <ChromeButton size="lg" className="gap-1 pl-1.5 pr-2.5" onClick={open}>
           <Plus className="size-5" strokeWidth={1.5} />
-          Add slide
+          {uiText('Add slide')}
         </ChromeButton>
       )}
     </Tip>
@@ -53,14 +54,16 @@ export function AddSlideButton({ bare = false }: { bare?: boolean }): ReactNode 
 export function ViewMenu({ inRail = false }: { inRail?: boolean }): ReactNode {
   const mode = useView((s) => s.mode);
   const showRail = useView(railWanted);
+  const bottom = useView((s) => s.bottomRail);
+  const compact = useView((s) => s.compact);
   const showNotes = useView((s) => s.showNotes);
   const view = useView.getState;
   return (
     <ChromeMenu
-      tip={{ label: 'Choose what to show' }}
+      tip={{ label: uiText('Choose what to show') }}
       trigger={
-        <ChromeButton size={inRail ? 'md' : 'lg'} className="gap-0.5 pl-2 pr-1" aria-label="View">
-          View
+        <ChromeButton size={inRail ? 'md' : 'lg'} className="gap-0.5 pl-2 pr-1" aria-label={uiText('View')}>
+          {uiText('View')}
           <ChevronDown className="size-4 text-chrome-muted" strokeWidth={1.5} />
         </ChromeButton>
       }
@@ -71,16 +74,19 @@ export function ViewMenu({ inRail = false }: { inRail?: boolean }): ReactNode {
         </ChromeMenuItem>
       ))}
       <ChromeMenuSeparator />
-      <ChromeMenuItem checked={showRail} disabled={mode !== 'edit'} closeOnClick={false} onSelect={() => view().toggle('showRail')}>
-        Slide thumbnails
+      <ChromeMenuItem checked={showRail} disabled={mode !== 'edit'} reason={mode === 'edit' ? undefined : uiText('Switch to the single slide view to show thumbnails.')} closeOnClick={false} onSelect={() => view().toggle('showRail')}>
+        {uiText('Slide thumbnails')}
       </ChromeMenuItem>
+      {mode === 'edit' && showRail && !compact ? (
+        <ChromeMenuItem checked={bottom} onSelect={() => view().toggle('bottomRail')}>{uiText('Thumbnails at the bottom')}</ChromeMenuItem>
+      ) : null}
       <ChromeMenuItem checked={showNotes} closeOnClick={false} onSelect={() => view().toggle('showNotes')}>
-        Speaker notes
+        {uiText('Speaker notes')}
       </ChromeMenuItem>
       <WheelZoomMenuItem disabled={mode !== 'canvas'} closeOnClick={false} />
       <ChromeMenuSeparator />
       <ChromeMenuItem icon={<Keyboard className="size-4" />} shortcut="?" onSelect={() => useUi.getState().open('shortcuts')}>
-        Keyboard shortcuts
+        {uiText('Keyboard shortcuts')}
       </ChromeMenuItem>
     </ChromeMenu>
   );

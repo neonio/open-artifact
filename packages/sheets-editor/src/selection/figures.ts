@@ -1,3 +1,4 @@
+import type { LineSpan } from '../model/line-ids.ts';
 import type { CellControl, NumberFormatKind, SheetId, ValueContents } from '@openartifactsai/sheets-core';
 import type { CellId, SignsOfNumbers, WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
@@ -272,12 +273,13 @@ export function figuresOfRanges(reads: WorkbookReads, sheetId: SheetId, areas: r
         formulaCell: null,
       };
 }
-export function figuresOfSelection(state: PageState, reads: ReadsWithTextMeasurer): FigureOfCells | null {
-  let overShownRows = readsOverShownRows(state, reads);
+/** The figures of the selection, over the rows shown: those not hidden by the person's own filters, or not among the hidden runs given. */
+export function figuresOfSelection(state: PageState, reads: ReadsWithTextMeasurer, hiddenRuns?: readonly LineSpan[]): FigureOfCells | null {
+  let overShownRows = readsOverShownRows(state, reads, hiddenRuns);
   let there = (area: CellArea): CellArea => overShownRows?.there(area) ?? area;
   let figures = figuresOfSelectionIn(state, reads, overShownRows?.reads ?? reads, there);
   if (overShownRows === null || figures?.kind !== 'sum') return figures;
-  let area: CellArea = overShownRows.here(figures.area);
+  let area = overShownRows.here(figures.area);
   let formulaCell = area.rowCount > figures.area.rowCount ? null : figures.formulaCell;
   return {
     ...figures,

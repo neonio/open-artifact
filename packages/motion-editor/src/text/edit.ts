@@ -5,11 +5,22 @@
 
 import { announce } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
-import { RETYPED_MODULE, parseRetypedRecord, retypeLine, serializeRetypedRecord, withRetypedLine, type RetypedRecord } from '@openartifactsai/motion-core';
+import {
+  RETYPED_MODULE,
+  TWEAKS_SETTINGS,
+  normalizeRetypedText,
+  parseCopyLineWordId,
+  parseRetypedRecord,
+  retypeLine,
+  serializeRetypedRecord,
+  withRetypedLine,
+  type RetypedRecord,
+} from '@openartifactsai/motion-core';
+import { currentRecord, sayCopyWords } from '../layers/retouch.ts';
 import { pushUndo } from '../engine/undo.ts';
 import { useFilm } from '../stores/film.ts';
 import { readRecord, refusesLaterRecord, writeRecord } from '../tweaks/record-documents.ts';
-import { filmScan } from './text-model.ts';
+import { copiesToKeep, filmScan } from './text-model.ts';
 import { useText } from './text-store.ts';
 import * as words from './words.ts';
 
@@ -55,4 +66,28 @@ export function retypeWords(was: string, typed: string): boolean {
       return never;
     }
   }
+}
+
+/**
+ * Sets the words of a line in the list: a duplicate's line keeps them as its own; a line of the film is retyped, and
+ * the duplicates on the picture that say it, with no words of their own yet, keep saying what they say now.
+ */
+export function setWords(id: string, typed: string): boolean {
+  const copy = parseCopyLineWordId(id);
+  if (copy !== null) return sayCopyWords([{ ...copy, text: normalizeRetypedText(typed) }]);
+  const state = useText.getState();
+  const film = useFilm.getState();
+  const keep = copiesToKeep(
+    {
+      nodes: state.nodes,
+      sites: filmScan(film.film)?.sites ?? [],
+      shown: state.shown,
+      typed: state.typed ?? film.records.retyped?.lines ?? [],
+      elsewhere: TWEAKS_SETTINGS.elsewhere && film.scenes !== null,
+      retouched: currentRecord(),
+    },
+    id,
+  );
+  if (keep.length > 0) sayCopyWords(keep, true);
+  return retypeWords(id, typed);
 }

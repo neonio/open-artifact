@@ -17,7 +17,7 @@ import type { Wait } from '../state/calculating-shown.ts';
 import type { KeyAct } from '../keys/key-acts.ts';
 import type { RevisionRun } from './turn-changes.ts';
 /** What the page knows of the workbook and its edits when the agent's turn starts or ends. */
-export type TurnContext = Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>;
+export type TurnContext = Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'isPolishOn'>;
 /** The offer to take back the agent's last turn: the runs of edits to take back, and the blocks of cells they changed. */
 export interface UndoOfTurnOfAgent {
   cells: CellsDoneByAgent | null;
@@ -82,7 +82,8 @@ export function doneByAgentOf(
   { reads, revisionHeld }: Pick<PageContext, 'reads' | 'revisionHeld'>,
 ): DoneByAgent | null {
   if (changes === null) return null;
-  let cellsOfSheet = (sheetIdOfCells: SheetId) => changes.cellsBySheet?.get(sheetIdOfCells) ?? [];
+  let cellsOfSheet = (sheetIdOfCells: SheetId) =>
+    reads.connectedTableIn(sheetIdOfCells) === null ? (changes.cellsBySheet?.get(sheetIdOfCells) ?? []) : [];
   let cellCountOf = (sheetIdOfCells: SheetId) => cellsOfSheet(sheetIdOfCells).length;
   let [firstSheet, ...otherSheets] = reads.listSheets().filter(({ sheetId: sheetIdOfSummary }) => cellCountOf(sheetIdOfSummary) > 0);
   let wait = {
@@ -249,6 +250,7 @@ export function setAgentWorking(
     writtenInTurnOfAgent: [],
     waitForNextEditOfAgent: null,
     writtenWithNoTurn: null,
+    interactivesBeforeTurn: interactivesBeforeTurnOf(state, isWorking, writtenBefore.length > 0, turnContext.reads),
     ...(isWorking &&
       writtenInTurnOfAgentWith(
         [],
@@ -422,7 +424,7 @@ export function latestUserEditPlaces(
   let ofViewer = changes.filter((change) => change.isOfViewer === true && change.isOfLayoutAlone !== true);
   if (ofViewer.length === 0 || state.doneByAgent !== null) return state;
   let places = ofViewer
-    .flatMap((change): CellsChangedInSheet[] => [change, ...(change.inOtherSheets ?? [])])
+    .flatMap((change): CellsChangedInSheet[] => [[change], change.inOtherSheets ?? []].flat())
     .flatMap((change) => change.groupsApart ?? [change.cells])
     .filter((cells) => !changesSpanWholeLines([{ cells }], reads));
   return {
@@ -454,9 +456,38 @@ export function keepUntrackedEditPlaces(state: PageState, context: Pick<PageCont
     },
   };
 }
+
+/**
+ * The inputs of each sheet's interactive view as the agent's turn starts, to tell later which it changed: kept from
+ * before while the page follows the agent, empty when the agent had written before the turn was known.
+ */
+export function interactivesBeforeTurnOf(
+  { interactivesBeforeTurn, isFollowingAgent }: Pick<PageState, 'interactivesBeforeTurn' | 'isFollowingAgent'>,
+  isWorking: boolean,
+  hasWrittenBefore: boolean,
+  reads: Pick<WorkbookReads, 'listSheets' | 'viewAsItStands'>,
+): Map<SheetId, string> {
+  if (!isWorking) return interactiveInputsOf(reads);
+  if (interactivesBeforeTurn === null) return hasWrittenBefore ? new Map() : interactiveInputsOf(reads);
+  return isFollowingAgent ? interactivesBeforeTurn : interactiveInputsOf(reads);
+}
 export const DONE_CARD_WAIT_MS = 8000;
 export const MOST_DONE_PLACES = 3;
 export const MOST_DONE_CELLS = 1e4;
+
+/** By sheet, the inputs of the sheet's interactive view, and what its controls write to, as one text to compare. */
+export const interactiveInputsOf = (reads: Pick<WorkbookReads, 'listSheets' | 'viewAsItStands'>): Map<SheetId, string> =>
+  new Map(
+    reads.listSheets().flatMap(({ sheetId, interactive }): [SheetId, string][] => {
+      if (interactive === null) return [];
+      let inputs = (reads.viewAsItStands(interactive)?.view.elements ?? []).map((element) => [
+        element.embed.ref,
+        element.inputs,
+        element.kind === 'interactive' && element.writes.map(({ input }) => input),
+      ]);
+      return [[sheetId, JSON.stringify(inputs)]];
+    }),
+  );
 export const undoTurnOfAgent = (state: PageState, workbook: ReadsWithTextMeasurer) =>
   state.undoOfTurnOffered === null
     ? withNoEffects(state)

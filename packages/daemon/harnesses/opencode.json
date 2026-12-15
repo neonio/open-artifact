@@ -1,0 +1,29 @@
+{
+  "name": "opencode",
+  "title": "OpenCode",
+  "agentName": "OpenCode",
+  "level": "L3",
+  "entry": "harness-api",
+  "plugin": "opencode-open-artifacts",
+  "sessionEnv": "OPENCODE_SESSION_ID",
+  "markers": [
+    "OPENCODE_SESSION_ID"
+  ],
+  "wake": [
+    "live",
+    "inbox"
+  ],
+  "open": "browser",
+  "caps": {
+    "tools": "native",
+    "open": true,
+    "commands": {
+      "names": [
+        "open-artifacts"
+      ]
+    },
+    "wake": {
+      "resume": true
+    }
+  }
+}

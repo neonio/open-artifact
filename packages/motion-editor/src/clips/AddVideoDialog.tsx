@@ -1,15 +1,20 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
-import { ArrowUp, Film, ImageIcon, LoaderCircle, Pause, Play, Upload } from 'lucide-react';
+import { CurrentStorage, KeepFiles, StorageChoice } from '../footage/Storage.tsx';
+import { ArrowUp, Film, ImageIcon, LoaderCircle, Pause, Play, Upload, X } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
-import { Button, Dialog, ScrubNumberField, cn } from '@openartifactsai/ui';
+import { Button, Dialog, ScrubNumberField, cn, minusIgnoredMessage } from '@openartifactsai/ui';
 import { MIN_CLIP_SCENE_SECONDS, PHOTO_DESC_MAX, partTimedCaptions } from '@openartifactsai/motion-core';
 import { readCaptionFile } from '../captions/caption-file.ts';
 import { useWorking } from '../stores/working.ts';
 import { addBatch, addPhoto, askFitAdded, editBatchFile, endBatchEdit, moveBatchFileUp, pickFiles, setPhotoDesc, setPhotoLength, toggleBatchFile } from './add-media.ts';
 import { addedSummary, isReady, rowAside, rowLine } from './batch-list.ts';
-import { ADD_PHOTOS, MEDIA_FILE_ACCEPT, PHOTO_FILE_ACCEPT, VIDEO_FILE_ACCEPT, addVideoPart, closeAddVideo, onRowBlock, setVideoCues, setVideoPart, setVideoSaid, useAddVideo } from './add-video.ts';
+import { ADD_PHOTOS, MEDIA_FILE_ACCEPT, PHOTO_FILE_ACCEPT, VIDEO_FILE_ACCEPT, addVideoPart, closeAddVideo, onRowBlock, rowsShown, setVideoCues, setVideoPart, setVideoSaid, useAddVideo } from './add-video.ts';
+import { edgeName, refusedNote, steppedNote, typedNote, type PartEdge, type PartNote, type PartSpan } from './part-note.ts';
 import { sliderKey } from './slider-keys.ts';
 import * as words from './words.ts';
+import * as laidWords from '../laid/words.ts';
+import { sceneCardSelector } from './focus-back.ts';
+import { useAddingSpot } from './adding-spot.ts';
 
 const THUMBS = 8;
 const PART_STEP = 0.1;
@@ -54,8 +59,8 @@ function useStrip(url: string | null, duration: number): ReadonlyArray<string | 
   return stills;
 }
 
-/** The video in a strip of stills, the part to keep between two handles. */
-function PartStrip({ duration, start, end }: { duration: number; start: number; end: number }): ReactElement {
+/** The video in a strip of stills, the part to keep between two handles; a key that pushes the other handle says so. */
+function PartStrip({ duration, start, end, onNote }: { duration: number; start: number; end: number; onNote: (note: PartNote | null) => void }): ReactElement {
   const url = useAddVideo((s) => s.url);
   const stills = useStrip(url, duration);
   const strip = useRef<HTMLDivElement>(null);
@@ -66,7 +71,11 @@ function PartStrip({ duration, start, end }: { duration: number; start: number; 
   };
   const handle = (edge: 'start' | 'end'): ReactElement => {
     const value = edge === 'start' ? start : end;
-    const move = (to: number): void => (edge === 'start' ? setVideoPart(to, end, 'start') : setVideoPart(start, to, 'end'));
+    const move = (to: number, keyed = false): void => {
+      const before = { start, end };
+      const after = edge === 'start' ? setVideoPart(to, end, 'start') : setVideoPart(start, to, 'end');
+      onNote(keyed && after !== null ? steppedNote(edge, before, after) : null);
+    };
     const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -80,8 +89,8 @@ function PartStrip({ duration, start, end }: { duration: number; start: number; 
       const keyMove = sliderKey(event.key);
       if (keyMove === null) return;
       event.preventDefault();
-      if ('to' in keyMove) move(keyMove.to === 'min' ? 0 : duration);
-      else move(value + keyMove.step * (event.shiftKey ? 1 : PART_STEP));
+      if ('to' in keyMove) move(keyMove.to === 'min' ? 0 : duration, true);
+      else move(value + keyMove.step * (event.shiftKey ? 1 : PART_STEP), true);
     };
     return (
       <div
@@ -216,8 +225,19 @@ function PickView(): ReactElement {
           if (files.length > 0) void pickFiles(files);
         }}
       />
+      {!photo && <KeepFiles />}
     </div>
   );
+}
+
+/** A typed start or end being settled: the field commits, then says where it held the value. */
+interface TypedPart {
+  edge: PartEdge;
+  before: PartSpan;
+  after: PartSpan;
+  held: 'max' | 'min' | null;
+  /** Left by moving the focus away (Enter and the arrow keys only say what they pushed). */
+  left: boolean;
 }
 
 function ChooseView(): ReactElement | null {
@@ -225,38 +245,74 @@ function ChooseView(): ReactElement | null {
   const start = useAddVideo((s) => s.start);
   const end = useAddVideo((s) => s.end);
   const longest = useAddVideo((s) => s.longest);
+  const [note, setNote] = useState<PartNote | null>(null);
+  const noteId = useId();
+  const leaving = useRef(false);
+  const typed = useRef<TypedPart | null>(null);
   if (facts === null) return null;
   const total = facts.duration;
+  const shortest = Math.min(MIN_CLIP_SCENE_SECONDS, total);
+  const tell = (next: PartNote | null): void => {
+    setNote(next);
+    if (next !== null) announce(next.words);
+  };
+  const settle = (edge: PartEdge, change: (entry: TypedPart) => void): void => {
+    if (typed.current === null || typed.current.edge !== edge) {
+      const { start: now, end: then } = useAddVideo.getState();
+      typed.current = { edge, before: { start: now, end: then }, after: { start: now, end: then }, held: null, left: leaving.current };
+      queueMicrotask(() => {
+        const entry = typed.current;
+        typed.current = null;
+        if (entry === null) return;
+        tell(entry.left ? typedNote(entry.edge, entry.held, entry.before, entry.after) : steppedNote(entry.edge, entry.before, entry.after));
+      });
+    }
+    change(typed.current);
+  };
+  const field = (edge: PartEdge): ReactElement => (
+    <ScrubNumberField
+      aria-label={edge === 'start' ? words.PART_START : words.PART_END}
+      aria-describedby={note?.edge === edge ? noteId : undefined}
+      label={edgeName(edge)}
+      value={edge === 'start' ? start : end}
+      unit={words.SECONDS_UNIT}
+      step={PART_STEP}
+      largeStep={1}
+      precision={1}
+      min={edge === 'start' ? 0 : Math.round(shortest * 1000) / 1000}
+      max={Math.round((edge === 'start' ? Math.max(0, total - shortest) : total) * 1000) / 1000}
+      strict
+      onCommit={(value) =>
+        settle(edge, (entry) => {
+          const now = useAddVideo.getState();
+          entry.after = (edge === 'start' ? setVideoPart(value, now.end, 'start') : setVideoPart(now.start, value, 'end')) ?? entry.after;
+        })
+      }
+      onLimit={(limits) => {
+        if (limits.some((limit) => limit.reason === 'no-minus')) announce(minusIgnoredMessage(edgeName(edge)));
+        const held = limits.map((limit) => limit.reason).find((reason): reason is 'max' | 'min' => reason !== 'no-minus');
+        if (held !== undefined) settle(edge, (entry) => void (entry.held = held));
+      }}
+      onRefuse={() => tell(refusedNote(edge))}
+    />
+  );
   return (
     <div className="flex flex-col gap-3">
       <PartPreview start={start} end={end} />
-      <PartStrip duration={total} start={start} end={end} />
-      <div className="grid grid-cols-2 gap-2">
-        <ScrubNumberField
-          aria-label={words.PART_START}
-          label={words.START}
-          value={start}
-          unit={words.SECONDS_UNIT}
-          step={PART_STEP}
-          largeStep={1}
-          precision={1}
-          min={0}
-          max={Math.round(total * 1000) / 1000}
-          onCommit={(value) => setVideoPart(value, end, 'start')}
-        />
-        <ScrubNumberField
-          aria-label={words.PART_END}
-          label={words.END}
-          value={end}
-          unit={words.SECONDS_UNIT}
-          step={PART_STEP}
-          largeStep={1}
-          precision={1}
-          min={0}
-          max={Math.round(total * 1000) / 1000}
-          onCommit={(value) => setVideoPart(start, value, 'end')}
-        />
+      <PartStrip duration={total} start={start} end={end} onNote={setNote} />
+      <div
+        className="grid grid-cols-2 gap-2"
+        onBlurCapture={() => void (leaving.current = true)}
+        onBlur={() => void (leaving.current = false)}
+      >
+        {field('start')}
+        {field('end')}
       </div>
+      {note === null ? null : (
+        <p id={noteId} data-part-told="" className={cn('text-xs', note.refused ? 'text-danger' : 'text-fg-muted')}>
+          {note.words}
+        </p>
+      )}
       <p className="text-xs text-fg-muted">{words.partNote(end - start, total, longest)}</p>
     </div>
   );
@@ -432,6 +488,9 @@ function BatchView(): ReactElement | null {
               {item.kind === 'photo' ? <ImageIcon className="size-3.5 shrink-0" aria-hidden /> : <Film className="size-3.5 shrink-0" aria-hidden />}
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{name}</span>
+                {item.facts && item.kind === 'video' && (
+                  <StorageChoice key={item.key + ':' + item.start} file={item.file} facts={item.facts} short />
+                )}
                 <span className={cn('text-xs', item.skip === null ? 'text-fg' : 'text-fg-muted')}>
                   {rowLine(item)}
                   {aside === null ? null : <span className="text-fg-muted"> · {aside}</span>}
@@ -511,13 +570,44 @@ function WorkingView(): ReactElement {
   );
 }
 
+/** The dialog shrunk onto the card of the scene being made: how far along it is, and a way to stop. */
+function ShrunkView({ saving, progress }: { saving: boolean; progress: number }): ReactElement {
+  const stop = useRef<HTMLButtonElement | null>(null);
+  // The focused control of the full dialog is gone; the focus stays in the dialog.
+  useEffect(() => {
+    if (document.hasFocus() && (document.activeElement === document.body || document.activeElement === null)) stop.current?.focus({ preventScroll: true });
+  }, []);
+  const share = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5 px-2 text-xs" data-adding-shrunk="">
+      {saving ? (
+        <p className="min-w-0 flex-1 truncate" aria-live="polite">
+          {words.SAVING}
+        </p>
+      ) : (
+        <div role="progressbar" aria-label={words.PREPARING} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className="min-w-0 flex-1 truncate">{words.PREPARING}</span>
+          <span className="tabular-nums text-fg-muted">{share}%</span>
+        </div>
+      )}
+      <button ref={stop} type="button" aria-label={words.CANCEL} className="shrink-0 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg" onClick={closeAddVideo}>
+        <X className="size-3.5" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 function AddedView(): ReactElement | null {
   const added = useAddVideo((s) => s.added);
   const agent = useWorking((s) => s.name);
   if (added === null) return null;
   const count = added.count ?? 1;
   const said = added.row === true
-    ? words.ADDED_ON_ROW
+    ? added.photo === true || added.videos === false
+      ? words.addedOnRows(count)
+      : count > 1
+        ? words.ADDED_IN_TURN
+        : words.ADDED_ON_ROW
     : count === 0
       ? addedSummary({ count: 0, first: 0, skipped: 0, silent: 0, videosOnly: added.videos === true })
       : count > 1
@@ -552,6 +642,12 @@ export function AddVideoDialog(): ReactElement | null {
   const editing = useAddVideo((s) => s.editing);
   const start = useAddVideo((s) => s.start);
   const end = useAddVideo((s) => s.end);
+  const over = useAddVideo((s) => s.over);
+  const after = useAddVideo((s) => s.after);
+  const placing = useAddVideo((s) => s.placing);
+  const progress = useAddVideo((s) => s.progress);
+  // While the part is made into a scene and saved, the dialog sits on its card in the strip, when that card is in view.
+  const spot = useAddingSpot(open && placing && (phase === 'preparing' || phase === 'saving'));
   // Offered while the rows on the timeline can take one: redrawn as the agent starts or stops and comment mode turns.
   useWorking((s) => s.activity);
   if (!open) return null;
@@ -572,9 +668,13 @@ export function AddVideoDialog(): ReactElement | null {
       <Button variant="primary" disabled={phase !== 'photo'} onClick={() => void addPhoto()}>
         {words.ADD}
       </Button>
+    ) : over !== null && (phase === 'choose' || phase === 'preparing' || phase === 'saving') ? (
+      <Button variant="primary" data-replace-video="" disabled={phase !== 'choose'} onClick={() => void addVideoPart()}>
+        {words.REPLACE}
+      </Button>
     ) : phase === 'choose' || phase === 'preparing' || phase === 'saving' ? (
       <>
-        {onRowBlock() === null ? (
+        {after !== null && rowsShown() && onRowBlock() === null ? (
           <Button data-add-row="" disabled={phase !== 'choose' || end - start < MIN_CLIP_SCENE_SECONDS} onClick={() => void addVideoPart(true)}>
             {words.ADD_ON_ROW}
           </Button>
@@ -616,7 +716,7 @@ export function AddVideoDialog(): ReactElement | null {
         {addButton}
       </>
     );
-  const title = batch !== null ? words.ADD_VIDEO_OR_PHOTO : kind === 'photo' || photo !== null ? words.ADD_PHOTO : words.ADD_VIDEO;
+  const title = over !== null ? laidWords.replacePrompt('video') : batch !== null ? words.ADD_VIDEO_OR_PHOTO : kind === 'photo' || photo !== null ? words.ADD_PHOTO : words.ADD_VIDEO;
   return (
     <Dialog
       open
@@ -625,8 +725,14 @@ export function AddVideoDialog(): ReactElement | null {
       }}
       title={title}
       className="w-[min(34rem,calc(100vw-2rem))]"
-      footer={footer}
+      footer={spot === null ? footer : undefined}
+      place={spot}
+      keepOnOutsideClick={phase === 'preparing' || phase === 'saving'}
+      finalFocus={phase === 'added' && added?.sceneId !== undefined ? () => document.querySelector<HTMLElement>(sceneCardSelector(added.sceneId ?? '')) ?? true : undefined}
     >
+      {spot !== null ? (
+        <ShrunkView saving={phase === 'saving'} progress={progress} />
+      ) : (
       <div className="flex flex-col gap-3 text-[13px]">
         {phase === 'pick' ? <PickView /> : null}
         {phase === 'reading' ? (
@@ -640,6 +746,7 @@ export function AddVideoDialog(): ReactElement | null {
         {(batch === null || editing !== null) && photo === null && (phase === 'choose' || phase === 'preparing' || phase === 'saving') ? (
           <>
             <ChooseView />
+            <CurrentStorage/>
             {editing === null ? <SaidArea off={phase !== 'choose'} /> : null}
           </>
         ) : null}
@@ -652,6 +759,7 @@ export function AddVideoDialog(): ReactElement | null {
         ) : null}
         {phase !== 'added' ? <p className="text-xs text-fg-muted">{kind === 'photo' || photo !== null || batch !== null ? words.RIGHTS_NOTE_MEDIA : words.RIGHTS_NOTE}</p> : null}
       </div>
+      )}
     </Dialog>
   );
 }

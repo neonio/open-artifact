@@ -570,7 +570,7 @@ export class AgentApps {
     return {
       report: this.report,
       generation: this.generation,
-      reading: !!this.reading,
+      reading: !!this.reading || !!this.reread,
       failure: this.failure,
       busy: this.running.map((run) => run.busy),
       results: [...this.results.values()].sort((a, b) => a.id - b.id),
@@ -608,7 +608,6 @@ export class AgentApps {
     }
     if (this.reading) return this.reading;
     this.reading = (async () => {
-      this.changed();
       try {
         const { code, stdout, stderr } = await this.run(['agents', 'list', '--json']);
         const report = reportOf(jsonOf(stdout));
@@ -620,12 +619,14 @@ export class AgentApps {
       } catch (error) {
         this.failure = String(errorInfo(error).message ?? error);
         this.log(`agents: list failed: ${this.failure}`);
-      } finally {
-        this.readAt = this.now();
-        this.reading = null;
-        this.changed();
       }
-    })();
+    })().finally(() => {
+      this.readAt = this.now();
+      this.reading = null;
+      this.changed();
+    });
+    // Re-detect uses this flag to avoid joining a read that predates the click.
+    this.changed();
     return this.reading;
   }
 

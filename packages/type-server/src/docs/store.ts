@@ -19,6 +19,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
+import { type DocVisual, drawingIds, keptDrawings, publishedAt, restoredDrawings } from './visuals.ts';
+import { takeWriteLock } from '../write-lock.ts';
 import {
   type Block,
   type DiskDoc,
@@ -85,6 +87,7 @@ export interface Manifest {
   head: number;
   tabs: Record<string, Tab>;
   enums: Record<string, EnumDef>;
+  visuals?: Record<string, DocVisual>;
   /** How the page shows the doc: fonts (headingFont, textFont), where the tabs go (tabsLocation) and the like. The page owns the keys. */
   display?: Record<string, unknown>;
   /** Deleted tabs that can be restored, by id: their content waits in tabs/.deleted/. */
@@ -223,10 +226,6 @@ const MAX_PAGE_SESSIONS = 200;
 
 /** The lock file every process writing the doc takes (beside the manifest). */
 export const WRITE_LOCK_FILE = '.write.lock';
-/** A lock this old is taken over: its writer died without letting go. */
-const LOCK_STALE_MS = 15_000;
-/** How long a write waits for another process's before it is refused. */
-const LOCK_WAIT_MS = 5_000;
 
 /**
  * How a {@link DocStore} keeps two writers apart: `file`, the lock file every process honours (the server and the
@@ -234,9 +233,6 @@ const LOCK_WAIT_MS = 5_000;
  * only writer (a host's own storage): no file is made and nothing waits.
  */
 export type DocLockMode = 'file' | 'process';
-
-/** Lock files held in this process, by path, and how many calls hold each: a store's call into another store of the same doc does not wait on itself. */
-const holding = new Map<string, number>();
 
 /** What another process wrote, found when this store read the doc again. */
 export interface OutsideWrite {
@@ -247,15 +243,6 @@ export interface OutsideWrite {
   /** The tabs' content as this store held it before, for telling which blocks changed. */
   before: Map<string, DocState>;
 }
-
-const pidAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
 
 export class StoreError extends Error {
   code: string;
@@ -426,7 +413,7 @@ export class DocStore {
   /**
    * Runs `fn` as the doc's only writer: under the doc's write lock, after reading again what another process wrote
    * since this store last looked ({@link onOutsideWrite} hears of it first). A call made inside another runs at once.
-   * Throws BUSY when another process holds the lock past {@link LOCK_WAIT_MS}.
+   * Throws BUSY when another process holds the lock past the wait (write-lock.ts).
    */
   exclusive<T>(fn: () => T): T {
     if (this.depth > 0) {
@@ -456,53 +443,7 @@ export class DocStore {
 
   private takeLock(): () => void {
     const lock = this.files.resolve(path.join(this.root, WRITE_LOCK_FILE), false);
-    const held = holding.get(lock) ?? 0;
-    const letGo = (removeFile: boolean) => () => {
-      const left = (holding.get(lock) ?? 1) - 1;
-      if (left > 0) holding.set(lock, left);
-      else {
-        holding.delete(lock);
-        if (removeFile) fs.rmSync(lock, { force: true });
-      }
-    };
-    if (held > 0 || this.lockMode === 'process') {
-      holding.set(lock, held + 1);
-      return letGo(false);
-    }
-    const started = Date.now();
-    for (;;) {
-      try {
-        const fd = fs.openSync(lock, 'wx');
-        try {
-          fs.writeSync(fd, `${process.pid}\n`);
-        } finally {
-          fs.closeSync(fd);
-        }
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (this.lockAbandoned(lock)) {
-          fs.rmSync(lock, { force: true });
-          continue;
-        }
-        if (Date.now() - started > LOCK_WAIT_MS) throw new StoreError('BUSY', 'Another process is writing this doc; try again in a moment.');
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
-    }
-    holding.set(lock, 1);
-    return letGo(true);
-  }
-
-  /** Whether the lock's writer is gone: its process ended, or it has held the lock too long to still be writing. */
-  private lockAbandoned(lock: string): boolean {
-    try {
-      const pid = Number.parseInt(fs.readFileSync(lock, 'utf8'), 10);
-      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && !pidAlive(pid)) return true;
-      return Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS;
-    } catch {
-      // Let go while we looked: try again.
-      return false;
-    }
+    return takeWriteLock(lock, () => new StoreError('BUSY', 'Another process is writing this doc; try again in a moment.'), this.lockMode === 'process');
   }
 
   /**
@@ -704,7 +645,7 @@ export class DocStore {
   }
 
   /** Stores a tab's new content (and the counters of the session that wrote it); `writer` gets the version. */
-  putDoc(tabId: string, doc: DocState, writer: Writer): void {
+  putDoc(tabId: string, doc: DocState, writer: Writer, drawings = this.manifest.visuals): void {
     this.tab(tabId);
     this.assertUnlocked();
     const file = path.join(this.root, TABS_DIR, `${tabId}.json`);
@@ -716,7 +657,8 @@ export class DocStore {
     } catch {}
     const recorded = recordWrite(this.history(tabId), before, beforeAt, doc, writer, new Date());
     const dir = this.historyDir(tabId);
-    for (const [rev, state] of recorded.write) this.writeTab(path.join(dir, `${rev}.json`), docToDisk(state));
+    for (const [rev, state] of recorded.write)
+      this.writeTab(path.join(dir, `${rev}.json`), { ...docToDisk(state), ...keptDrawings(drawings, state.blocks) });
     for (const rev of recorded.remove) {
       const old = path.join(dir, `${rev}.json`);
       this.remember(old);
@@ -749,12 +691,32 @@ export class DocStore {
     return index;
   }
 
+  private savedVersion(tabId: string, rev: number): unknown {
+    if (!Number.isSafeInteger(rev) || rev < 1 || !this.tabIds().includes(tabId)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(this.files.resolve(path.join(this.historyDir(tabId), `${rev}.json`)), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  /** A drawing from a kept tab version. Neither a current draft nor a pending proposal is part of the picture. */
+  drawingAt(tabId: string, rev: number, id: string): DocVisual | null {
+    if (!this.tabIds().includes(tabId)) return null;
+    const now = this.doc(tabId);
+    if (rev === now.rev) {
+      const item = this.manifest.visuals?.[id];
+      return item?.pub && drawingIds(now.blocks).has(id) ? { ...item, draft: undefined } : null;
+    }
+    return publishedAt(this.savedVersion(tabId, rev), id, tabId);
+  }
+
   /** The tab as it stood at `rev`: the tab now, or a kept version's snapshot (null: not kept). */
   snapshot(tabId: string, rev: number): DocState | null {
     const now = this.doc(tabId);
     if (rev === now.rev) return now;
     try {
-      return docFromDisk(JSON.parse(fs.readFileSync(this.files.resolve(path.join(this.historyDir(tabId), `${rev}.json`)), 'utf8')) as DiskDoc);
+      return docFromDisk(this.savedVersion(tabId, rev) as DiskDoc);
     } catch {
       return null;
     }
@@ -768,9 +730,32 @@ export class DocStore {
     const old = this.snapshot(tabId, rev);
     if (!old) throw new StoreError('NO_VERSION', `Tab ${tabId} keeps no version at rev ${rev}.`);
     const now = this.doc(tabId);
-    if (JSON.stringify(docToDisk(old).blocks) === JSON.stringify(docToDisk(now).blocks)) return { restored: false, rev: now.rev };
+    const prior = this.manifest.visuals;
+    let restored = prior;
+    if (prior && now.rev !== rev) {
+      const refs = drawingIds(old.blocks);
+      for (const id of refs) {
+        if (Object.hasOwn(prior, id) && prior[id]?.proposal && !prior[id]?.pub)
+          throw new StoreError('WIDGET_PENDING', "This version includes a widget that hasn't been accepted, so it can't be restored. If its suggestion is still open, accept it, then try again.");
+      }
+      if (refs.size) {
+        try {
+          restored = restoredDrawings(prior, tabId, refs, this.savedVersion(tabId, rev));
+        } catch {
+          throw new StoreError('WIDGET_INVALID', 'A drawing in this version cannot be restored.');
+        }
+      }
+    }
+    const changed = restored && prior && Object.keys(prior).some(id => restored[id] !== prior[id]);
+    if (!changed && JSON.stringify(docToDisk(old).blocks) === JSON.stringify(docToDisk(now).blocks)) return { restored: false, rev: now.rev };
     const doc: DocState = { rev: now.rev + 1, blocks: structuredClone(old.blocks), ...(old.suggestions ? { suggestions: structuredClone(old.suggestions) } : {}) };
-    this.putDoc(tabId, doc, { ...writer, restoredFrom: rev });
+    if (changed) this.manifest.visuals = restored;
+    try {
+      this.putDoc(tabId, doc, { ...writer, restoredFrom: rev }, prior);
+    } catch (error) {
+      if (changed) this.manifest.visuals = prior;
+      throw error;
+    }
     return { restored: true, rev: doc.rev };
   }
 
@@ -862,6 +847,10 @@ export class DocStore {
   }
 
   /** Ids of the tabs whose content waits in the deleted folder (with a record or from before the doc kept them). */
+  deletedTabIds(): string[] {
+    return this.deletedIds();
+  }
+
   private deletedIds(): string[] {
     let names: string[] = [];
     try {
@@ -997,8 +986,15 @@ export class DocStore {
 
   rename(name: string): void {
     this.assertUnlocked();
+    // A library rename is a standalone write. A failed attempt must not make its retry look already saved.
+    const previous = { ...this.manifest };
     this.manifest.name = name;
-    this.touch();
+    try {
+      this.touch();
+    } catch (error) {
+      this.manifest = previous;
+      throw error;
+    }
   }
 
   /** Sets one display key, or the whole record when key is undefined; a value of undefined removes it. */

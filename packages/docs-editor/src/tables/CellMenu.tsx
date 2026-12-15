@@ -5,6 +5,7 @@ import { ArrowUpDown, Palette, UnfoldHorizontal } from 'lucide-react';
 import type { EditorView } from 'prosemirror-view';
 import type { ReactNode } from 'react';
 import { useEditor } from '../editor/format.ts';
+import { openCustomFill } from './CustomFill.tsx';
 import { TableIconView } from './icons.tsx';
 import { type CellRef, type TableAction, cellMenu, gripMenu, resolveRef } from './table-menu.ts';
 import { CELL_COLORS } from './table-ops.ts';
@@ -29,12 +30,22 @@ export function ColorDot({ value }: { value: string | null }): ReactNode {
   return <span className="block size-3.5 rounded-full ring-1 ring-inset ring-chrome-line" data-cell-swatch={value ?? 'none'} />;
 }
 
-export function ColorItems({ current, onPick }: { current: string | null | undefined; onPick(value: string | null): void }): ReactNode {
-  return CELL_COLORS.map(color => (
-    <ChromeMenuItem key={color.label} checked={current === color.value} icon={<ColorDot value={color.value} />} onSelect={() => onPick(color.value)}>
-      {color.label}
-    </ChromeMenuItem>
-  ));
+export function ColorItems({ current, onPick, onCustom }: { current: string | null | undefined; onPick(value: string | null): void; onCustom?(): void }): ReactNode {
+  const own = typeof current === 'string' && !CELL_COLORS.some(color => color.value === current);
+  return (
+    <>
+      {CELL_COLORS.map(color => (
+        <ChromeMenuItem key={color.label} checked={current === color.value} icon={<ColorDot value={color.value} />} onSelect={() => onPick(color.value)}>
+          {color.label}
+        </ChromeMenuItem>
+      ))}
+      {onCustom ? (
+        <ChromeMenuItem checked={own} icon={own ? <span className="block size-3.5 rounded-full ring-1 ring-inset ring-chrome-line" style={{ background: current ?? undefined }} /> : <Palette className="size-4" strokeWidth={1.75} />} onSelect={onCustom}>
+          Custom
+        </ChromeMenuItem>
+      ) : null}
+    </>
+  );
 }
 
 /** Everything the cell menu offers for the cell `cell`. */
@@ -63,7 +74,11 @@ export function CellMenuItems({ view, cell }: { view: EditorView; cell: CellRef 
       {model.sort.map(item)}
       {model.align.map(item)}
       <ChromeSubmenu label="Cell color" icon={<Palette className="size-4" strokeWidth={1.75} />}>
-        <ColorItems current={model.color.current} onPick={value => model.color.pick(view, value)} />
+        <ColorItems
+          current={model.color.current}
+          onPick={value => model.color.pick(view, value)}
+          onCustom={() => openCustomFill(view, resolveRef(view.state, cell)?.cellPos ?? null, model.color.current, value => model.color.pick(view, value))}
+        />
       </ChromeSubmenu>
       {model.structure.length ? <ChromeMenuSeparator /> : null}
       {model.structure.map(item)}

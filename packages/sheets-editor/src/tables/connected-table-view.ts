@@ -1,22 +1,27 @@
 import { cleanTextForAgent } from '../agent/prompt-text.ts';
+import { findSheetById } from '../grid/layout.ts';
 import { splitSeenAndUnseen } from '../clipboard/paste-that-waits.ts';
 import type { PieceOfPastedText } from '../clipboard/paste-that-waits.ts';
 import { escapeClipboardCellText } from '../clipboard/text-escaping.ts';
 import { isNonNullObject } from '../utils/objects.ts';
 import { sqlCodePieces, sqlSafeForCopy } from './sql-code.ts';
+import { refreshOfTableIn, sheetWithRefusedRefresh } from '../export/xlsx-saved-notice.ts';
+import { interactiveInputsOfSheet } from '../formulas/fix/answer-checks.ts';
 import type { PieceOfCode } from './sql-code.ts';
-import { isTableRefreshAsked } from './connected-table-refresh.ts';
+import { doesTableNeedRows } from './connected-table-refresh.ts';
 import type { CallToConfirm } from './connected-table-refresh.ts';
 import type { ConnectedTableRefusalWhy } from './connected-table-host.ts';
 import type { PageState, ReferenceInEntry } from '../state/initial-state.ts';
 import type { CallOfAConnectedTable, CellId, ConnectedTableRead, WorkbookReads } from '../model/workbook.ts';
-import type { ColumnId } from '@openartifactsai/sheets-core';
+import type { ColumnId, SheetId } from '@openartifactsai/sheets-core';
 import type { RecordsOfTable } from './sort.ts';
 import type { RecordRowSpan } from './connected-table-messages.ts';
 
 /** How a connected table stands, as its bar says it. */
 export type ConnectedTableStands =
   | { kind: 'refreshing' }
+  /** Another table's refresh comes first; `table` is that table's sheet name. */
+  | { kind: 'waiting'; table: string }
   | { kind: 'refused'; why: ConnectedTableRefusalWhy; toolSaid: string | null }
   | { kind: 'notFetched' }
   | { kind: 'loadingRows' }
@@ -26,6 +31,10 @@ export type ConnectedTableStands =
 /** What the bar offers after a refusal: open the connectors, or ask the agent to fix the call. */
 export type WayOutOfRefusal = 'openConnectors' | 'askAgent';
 export interface ConnectedTableBarShown {
+  /** The sheet of the connected table the bar is about: the active sheet's, or a table the active sheet reads from. */
+  sheetId: SheetId;
+  /** The names of the tables the active sheet reads from, while it holds none itself. */
+  tablesAwaited: string[] | null;
   connector: string | null;
   stands: ConnectedTableStands;
   isLoading: boolean;
@@ -56,7 +65,9 @@ export interface CallShown {
 export interface CallToConfirmShown {
   nth: number;
   isMarkedReadOnly: boolean;
+  isAskedByAgent: boolean;
   call: CallShown;
+  hasFollowUp: boolean;
 }
 
 export function cleanTextToSay(text: string, maxLength?: number): string | null {
@@ -66,45 +77,25 @@ export function cleanTextToSay(text: string, maxLength?: number): string | null 
     .trim();
   return cleaned === '' ? null : cleaned;
 }
-export function connectedTableStands(
-  { refreshOfTable, sheetId }: Pick<PageState, 'refreshOfTable' | 'sheetId'>,
-  { snapshot, rows, freshness }: ConnectedTableRead,
-): ConnectedTableStands {
-  if (refreshOfTable?.sheetId === sheetId) {
-    if (refreshOfTable.kind === 'asked') return { kind: 'refreshing' };
-    let { why, toolSaid = '' } = refreshOfTable.refusal;
-    return {
-      kind: 'refused',
-      why,
-      toolSaid: cleanTextToSay(toolSaid, MAX_TOOL_SAID_LENGTH),
-    };
-  }
-  if (snapshot === null) return { kind: 'notFetched' };
-  if (rows.kind === 'notHeld') return { kind: 'loadingRows' };
-  if (rows.kind !== 'held') return { kind: 'rowsNotKept' };
-  if (freshness === 'stale') return { kind: 'stale' };
-  let [{ rowCount }, fetchedAtMs] = [rows, snapshot.fetchedAtInSecondsSince1970 * 1000],
-    isCutOff = snapshot.isCutOff || rowCount < snapshot.rowCount;
-  return {
-    kind: 'current',
-    rowCount,
-    isCutOff,
-    fetchedAtMs,
-  };
-}
 export function connectedTableBarOf(state: PageState, reads: WorkbookReads): ConnectedTableBarShown | null {
-  let table = reads.connectedTableIn(state.sheetId);
+  let tablesOfSheet = connectedTableOfSheet(state, reads);
+  let [sheetId = state.sheetId] = tablesOfSheet;
+  let table = reads.connectedTableIn(sheetId);
   if (table === null) return null;
-  let stands = connectedTableStands(state, table);
-  let isLoading = stands.kind === 'refreshing' || stands.kind === 'loadingRows';
+  let readsOtherTables = tablesOfSheet.length > 0;
+  let stands = connectedTableStandingOf(state, reads, sheetId, table);
+  let isRefreshUnderWay = stands.kind === 'refreshing' || stands.kind === 'waiting';
+  let isLoading = isRefreshUnderWay || stands.kind === 'loadingRows';
   let bar: ConnectedTableBarShown = {
+    sheetId,
+    tablesAwaited: readsOtherTables ? tablesOfSheet.map((tableSheetId) => cleanTextForAgent(findSheetById(reads, tableSheetId)?.name ?? '')) : null,
     connector: table.call === null ? null : cleanTextForAgent(table.call.connector),
     stands,
     isLoading,
     isAmiss: stands.kind === 'current' ? stands.isCutOff : !isLoading && stands.kind !== 'notFetched',
     hasBeenFetched: table.snapshot !== null,
-    hasNoRecords: connectedTableHasNoRows(table),
-    isRefreshUnderWay: isTableRefreshAsked(state),
+    hasNoRecords: !readsOtherTables && connectedTableHasNoRows(table),
+    isRefreshUnderWay,
     isPaneOpen: state.sidePane?.kind === 'sourceOfTable',
     wayOut: stands.kind === 'refused' ? (WAY_OUT_OF_REFUSAL[stands.why] ?? null) : null,
   };
@@ -149,13 +140,84 @@ export function sourceOfTableShown(state: PageState, reads: WorkbookReads): Call
 }
 export function callToConfirmShown({ callToConfirm }: Pick<PageState, 'callToConfirm'>): CallToConfirmShown | null {
   if (callToConfirm === null) return null;
-  let { nth, isMarkedReadOnly, call } = callToConfirm,
-    shown = CALLS_TO_CONFIRM_SHOWN.get(callToConfirm) ?? {
-      nth,
-      isMarkedReadOnly,
-      call: callToShow(call, argumentsAsOneCode),
+  let { nth, isMarkedReadOnly, isAskedByAgent, call } = callToConfirm;
+  let shown = CALLS_TO_CONFIRM_SHOWN.get(callToConfirm) ?? {
+    nth,
+    isMarkedReadOnly,
+    isAskedByAgent,
+    call: callToShow(call, argumentsAsOneCode),
+    hasFollowUp: call.followUp !== null,
+  };
+  CALLS_TO_CONFIRM_SHOWN.set(callToConfirm, shown);
+  return shown;
+}
+
+/** How the connected table of a sheet stands: its refresh asked, waiting for another's, refused, or its rows as read. */
+export function connectedTableStandingOf(
+  state: Pick<PageState, 'refreshesOfTables'>,
+  reads: Pick<WorkbookReads, 'listSheets'>,
+  sheetId: SheetId,
+  { snapshot, rows, freshness }: Pick<ConnectedTableRead, 'snapshot' | 'rows' | 'freshness'>,
+): ConnectedTableStands {
+  let refresh = refreshOfTableIn(state, sheetId);
+  if (refresh?.kind === 'asked') {
+    let refreshUnderWay = state.refreshesOfTables.find(({ kind }) => kind === 'asked'),
+      nameOfSheet = reads.listSheets().find((sheet) => sheet.sheetId === refreshUnderWay?.sheetId)?.name,
+      tableName = cleanTextToSay(nameOfSheet ?? '', MAX_ARGUMENT_NAME_LENGTH);
+    return refreshUnderWay === refresh || tableName === null
+      ? {
+          kind: 'refreshing',
+        }
+      : {
+          kind: 'waiting',
+          table: tableName,
+        };
+  }
+  if (refresh !== void 0) {
+    let { why, toolSaid = '' } = refresh.refusal;
+    return {
+      kind: 'refused',
+      why,
+      toolSaid: cleanTextToSay(toolSaid, MAX_TOOL_SAID_LENGTH),
     };
-  return (CALLS_TO_CONFIRM_SHOWN.set(callToConfirm, shown), shown);
+  }
+  if (snapshot === null)
+    return {
+      kind: 'notFetched',
+    };
+  if (rows.kind === 'notHeld')
+    return {
+      kind: 'loadingRows',
+    };
+  if (rows.kind !== 'held')
+    return {
+      kind: 'rowsNotKept',
+    };
+  if (freshness === 'stale')
+    return {
+      kind: 'stale',
+    };
+  let [{ rowCount }, fetchedAtMs] = [rows, snapshot.fetchedAtInSecondsSince1970 * 1000],
+    isCutOff = snapshot.isCutOff || rowCount < snapshot.rowCount;
+  return {
+    kind: 'current',
+    rowCount,
+    isCutOff,
+    fetchedAtMs,
+  };
+}
+
+/**
+ * The sheets of the connected tables the active sheet stands on: its own when it has one; else the tables it reads from,
+ * the one being refreshed, refused or still to be read first.
+ */
+export function connectedTableOfSheet(state: Pick<PageState, 'sheetId' | 'refreshesOfTables'>, reads: WorkbookReads): SheetId[] {
+  let { tables }: { tables: SheetId[] } = interactiveInputsOfSheet(reads, state.sheetId),
+    refreshedSheetId = state.refreshesOfTables.find(({ kind, sheetId }) => kind === 'asked' && tables.includes(sheetId))?.sheetId,
+    refusedSheetId = sheetWithRefusedRefresh(state, tables);
+  if (refreshedSheetId === void 0 && refusedSheetId !== void 0) return [refusedSheetId];
+  let first = refreshedSheetId ?? tables.find((tableSheetId) => doesTableNeedRows(reads, tableSheetId));
+  return first === void 0 ? tables : [first, ...tables.filter((tableSheetId) => tableSheetId !== first)];
 }
 export const WAY_OUT_OF_REFUSAL: Partial<Record<ConnectedTableRefusalWhy, WayOutOfRefusal>> = {
   notConnected: 'openConnectors',
@@ -190,6 +252,16 @@ export const callToShow = (call: CallOfAConnectedTable, argumentsOf: (argumentsA
 });
 export const CALLS_SHOWN = new WeakMap<CallOfAConnectedTable, CallShown>();
 export const CALLS_TO_CONFIRM_SHOWN = new WeakMap<CallToConfirm, CallToConfirmShown>();
+
+/** Whether the bar of a connected table shows: there is one, and no call waits to be confirmed in its place. */
+export const isConnectedTableBarShown = ({
+  connectedTableBar,
+  callToConfirm,
+}: {
+  connectedTableBar: ConnectedTableBarShown | null;
+  callToConfirm: CallToConfirmShown | null;
+}): boolean =>
+  connectedTableBar !== null && callToConfirm === null;
 /** What the records view marks: the columns the entry refers to, the columns being named, and the cell whose line is measured. */
 export interface MarkedInRecords {
   references: { columnId: ColumnId; line: number | null; hue: ReferenceInEntry['hue'] }[];

@@ -13,6 +13,7 @@
 import { toast } from '@openartifactsai/ui';
 import { create } from 'zustand';
 import type { Slide } from '@openartifactsai/slides-core';
+import { slidesAddedWords } from '../lib/arrival-words.ts';
 import { useDeck } from '../state/deck.ts';
 import { followAgentWrites, useAgent } from './agent.ts';
 import { CREATION_TIMING, plannedIds, turnAnnouncement } from './creation-plan.ts';
@@ -23,6 +24,8 @@ export { plannedIds } from './creation-plan.ts';
 export interface WritingProgress {
   written: number;
   planned: number;
+  /** The agent is still writing (else the outline was left with slides to add). */
+  adding: boolean;
 }
 
 interface CreationState {
@@ -57,11 +60,11 @@ export function usePlanned(): string[] {
 export function writingShortfall(): WritingProgress | null {
   const deck = useDeck.getState();
   if (deck.status !== 'ready') return null;
-  if (!useAgent.getState().status.busy && !useCreation.getState().writing) return null;
+  const adding = useAgent.getState().status.busy || useCreation.getState().writing;
   const missing = plannedIds(deck.index.order, deck.slides).length;
   if (missing === 0) return null;
   const written = Object.keys(deck.slides).length;
-  return { written, planned: written + missing };
+  return { written, planned: written + missing, adding };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -114,7 +117,9 @@ function finish(): void {
     const after = Object.keys(deck.slides).length;
     const changed = [...touched].filter((id) => deck.slides[id]?.slide !== baseline.slides[id]).length;
     touched.clear();
-    const text = turnAnnouncement({ creating, touched: changed, before: baseline.count, after });
+    const missing = plannedIds(deck.index.order, deck.slides).length;
+    // Stopped with slides of the outline still to add: say how far it got.
+    const text = missing > 0 && after > 0 ? slidesAddedWords(after, after + missing, !deck.readOnly) : turnAnnouncement({ creating, touched: changed, before: baseline.count, after });
     if (text) announce(text);
   }, CREATION_TIMING.completionSettle);
 }

@@ -41,9 +41,9 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** Runs `run` on Cmd/Ctrl+Enter (not while composing); true when it did. */
+/** Runs `run` on Cmd/Ctrl+Enter (not with Alt, not while composing); true when it did. */
 export function runOnModEnter(event: KeyboardEvent, run: () => void): boolean {
-  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || isComposingKey(event.nativeEvent)) return false;
+  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.altKey || isComposingKey(event.nativeEvent)) return false;
   event.preventDefault();
   run();
   return true;
@@ -198,6 +198,7 @@ export function CollapsibleCodeBlock({ label, unwrapped = false, corner, childre
         tabIndex={0}
         role="region"
         aria-label={label}
+        data-clipped={!expanded && overflows ? '' : undefined}
         style={expanded ? undefined : { maxHeight: COLLAPSED_CODE_HEIGHT }}
         className={cn(
           CODE_BOX_CLASS,

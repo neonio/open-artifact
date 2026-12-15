@@ -1,0 +1,46 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-12T09:00:00Z"
+  },
+  "title": "Tidepool",
+  "namespace": "Tidepool",
+  "libraries": [],
+  "sections": {},
+  "groups": [
+    "Marks",
+    "Badges"
+  ],
+  "assetGroups": {
+    "Marks": {
+      "name": "Marks",
+      "tile": "s",
+      "order": [
+        "sea-star.svg",
+        "scallop.svg",
+        "tide.svg"
+      ],
+      "files": {}
+    },
+    "Badges": {
+      "name": "Badges",
+      "tile": "s",
+      "order": [
+        "daylight.svg"
+      ],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "lastChange": {
+    "by": "Tidepool",
+    "at": "2026-12-12T09:00:00Z",
+    "via": "Field guide"
+  }
+}

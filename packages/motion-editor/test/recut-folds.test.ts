@@ -47,7 +47,18 @@ describe('folds on the strip', () => {
         ['b:end', 0, 1],
       ],
     );
-    assert.deepEqual(spreadFoldTabs([{ x: 0, w: 10 }, { x: 5, w: 10 }, { x: 95, w: 10 }], 100, 2), [0, 12, 90]);
+    assert.deepEqual(
+      spreadFoldTabs(
+        [
+          { x: 0, w: 10 },
+          { x: 5, w: 10 },
+          { x: 95, w: 10 },
+        ],
+        100,
+        2,
+      ),
+      [0, 12, 90],
+    );
   });
 
   it('writes a length as a tab shows it', () => {
@@ -55,4 +66,30 @@ describe('folds on the strip', () => {
     assert.match(foldLength(2.44), /^2\.4\s?s$/);
     assert.match(foldLength(12.6), /^13\s?s$/);
   });
+});
+
+import { hiddenFolds } from '../src/recut/folds.ts';
+import { canPlaceWithVoice } from '../src/timeline/move-voice.ts';
+it('keeps hidden scenes on the correct edge of even one remaining card', () => {
+  const parts = [{ key: 'book', playStart: 0, playDur: 5 }];
+  const folds = hiddenFolds(parts, [
+    { id: 'leaf', name: 'Leaf', before: 'book' },
+    { id: 'end', name: 'End', before: null },
+    { id: 'book', name: 'Still here', before: null },
+  ]);
+  assert.deepEqual(
+    folds.map((f) => [f.scene, f.at, f.name]),
+    [
+      ['leaf', 0, 'Leaf'],
+      ['end', 5, 'End'],
+    ],
+  );
+});
+it('a spoken phrase may move together with all the frames it covers, never across a new cut', () => {
+  const scenes = ['a', 'b', 'c'].map((id) => ({ id, dur: 3 }));
+  const parts = scenes.map(({ id }, i) => ({ key: id, filmStart: i * 3, filmDur: 3, playStart: i * 3, playDur: 3 }));
+  const lines = [{ at: 'T.a + 2', audio: 'a.mp3', dur: 2 }];
+  assert.equal(canPlaceWithVoice(parts, ['c', 'a', 'b'], scenes, lines, true), null);
+  assert.equal(canPlaceWithVoice(parts, ['a', 'c', 'b'], scenes, lines, true), 'voice');
+  assert.equal(canPlaceWithVoice(parts, ['a', 'c', 'b'], scenes, null, true), 'unread');
 });

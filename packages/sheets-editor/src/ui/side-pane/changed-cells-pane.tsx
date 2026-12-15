@@ -11,10 +11,9 @@ import {
   useSidePaneCaret,
   revealInSidePane,
 } from './side-pane.tsx';
-import { swallowRestOfPress } from '../press-swallow.ts';
 import { defaultValueLabel, defaultsAndLimitsMessages, moreChangedCellsLabel, resetCellLabel } from '../../messages/defaults-and-limits.ts';
 import type { CellId } from '../../model/workbook.ts';
-import { blockRepeatedEnterOrSpace } from '../repeated-key-guards.ts';
+import { blockRepeatedEnterOrSpace, useLayerFocusContext } from '../repeated-key-guards.tsx';
 
 /** A cell that holds something other than its default. */
 export interface ChangedCell {
@@ -51,7 +50,6 @@ export function ChangedCellRow({ cell, onAct, onResetPressed }: ChangedCellRowPr
           kind: 'goTo',
           cellId,
         })}><span className="flex min-w-0 flex-col"><span className="flex min-w-0 gap-sm"><span dir="auto" className="truncate">{address}</span><span dir="auto" className="min-w-0 truncate font-medium">{held}</span></span><span dir="auto" className="truncate text-footnote text-secondary">{defaultValueLabel(defaultValue)}</span></span></Button><Button variant="ghost" iconOnly icon="ArrowCounterClockwise" aria-label={resetCellLabel(address)} disabled={!mayBeReset} className="text-secondary" onKeyDownCapture={blockRepeatedEnterOrSpace} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
-        swallowRestOfPress(event);
           onResetPressed(event.currentTarget);
         onAct({
           kind: 'reset',
@@ -64,12 +62,9 @@ export interface ChangedCellsPaneProps {
   pane: ChangedCellsShown | null;
   timesAsked: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
   onKeyDownInPane: (event: React.KeyboardEvent<HTMLElement>) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
   onAct: (act: ChangedCellsPaneAct) => void;
   onPressed?: () => void;
   onShut: () => void;
@@ -78,25 +73,23 @@ export const ChangedCellsPane = React.memo(function ({
   pane,
   timesAsked,
   paneRef,
-  takesNoTyping,
   paneWidth,
   onPaneWidthChange,
   onKeyDownInPane,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
   onAct,
   onPressed,
   onShut,
-}: ChangedCellsPaneProps) {useSidePaneCaret({
-      isOpen: pane !== null,
-      timesAsked,
-      paneRef,
-      putCaretWhereToStart: () =>
-        focusPaneStart(paneRef.current, 'start', {
-          isByPointer: wasPointerPressedLast(),
-        }),
-      whatHasCaretAfter,
-    });
+}: ChangedCellsPaneProps) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
+  useSidePaneCaret({
+    isOpen: pane !== null,
+    timesAsked,
+    paneRef,
+    putCaretWhereToStart: () =>
+      focusPaneStart(paneRef.current, 'start', {
+        isByPointer: wasPointerPressedLast(),
+      }),
+  });
   let listRef = React.useRef<HTMLUListElement>(null);
   let resetPressedRef = React.useRef<ResetPressed | null>(null);
   React.useLayoutEffect(() => {
@@ -118,7 +111,7 @@ export const ChangedCellsPane = React.memo(function ({
     pane === null)
     return null;
   let { listed, countNotListed, mayAnyBeReset } = pane;
-  return <SidePane ref={paneRef} title={defaultsAndLimitsMessages.changedCells()} takesNoTyping={takesNoTyping} width={paneWidth} onWidthChange={onPaneWidthChange} onClose={onShut} onKeyDown={onKeyDownInPane} onPressed={onPressed} wasPointerPressedLast={wasPointerPressedLast}>{listed.length === 0
+  return <SidePane ref={paneRef} title={defaultsAndLimitsMessages.changedCells()} width={paneWidth} onWidthChange={onPaneWidthChange} onClose={onShut} onKeyDown={onKeyDownInPane} onPressed={onPressed}>{listed.length === 0
         ? <PaneEmptyState title="" hint={defaultsAndLimitsMessages.noneChanged()} />
         : (<PaneSection title={null} className="pt-2"><PaneRow><Button variant="secondary" className="w-full" disabled={!mayAnyBeReset} onClick={() =>
                     onAct({

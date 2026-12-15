@@ -1,23 +1,24 @@
 import type { SheetId } from '@openartifactsai/sheets-core';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
-import type { CellsChanged, CellsChangedInSheet, CellsOfComment, CommentOnPage, PageState, PeopleList } from './initial-state.ts';
+import type { CellsChanged, CellsChangedInSheet, CellsOfComment, CommentOnPage, DropdownOpen, PageState, PeopleList } from './initial-state.ts';
 import type { EditingMode, PageTransition } from './transitions.ts';
 import type { ChangeArrivedFromAgent, PageContext, PageEvent } from './event-reducer.ts';
 import type { Wait } from './calculating-shown.ts';
 import { finishRenamingSheet, cleanSheetName, startRenamingSheet } from './sheet-tabs.ts';
 import { findSheetById } from '../grid/layout.ts';
-import { isSameCell, selectionAtCell, activeAnchorCell } from '../selection/model.ts';
+import { isSameCell, selectionAtCell, activeAnchorCell, isSearchingSeveralOptions } from '../selection/model.ts';
 import { startEntryEditing, textToEditAt } from '../editor/start-entry.ts';
 import { refreshPeopleList } from '../chips/people-list.ts';
 import { looksOfRichCellText } from '../editor/entry-looks.ts';
 import { looksAfterTyping } from '../editor/text-looks.ts';
-import { eventEffectOnDrag } from './drag-events.ts';
+import { turnRuleOfEvent } from './drag-events.ts';
 import { AGENT_CHANGE_MAX_WAIT_MS } from '../agent/changes-by-agent.ts';
 import { isChangeNotYetCounted } from '../agent/turn-of-agent.ts';
 import { cachedSelectedArea, selectedAreaAsSeen } from '../presence/selections.ts';
 import { areasOverlap } from '../model/workbook.ts';
-export function keepEntryLeftByCaret(state: PageState, transition: PageTransition): PageTransition {
+export function keepEntryLeftByCaret(state: PageState, transition: PageTransition, reads: WorkbookReads): PageTransition {
   let { mode, peopleList, activeCell } = state;
+  let dropdownOfField = isSearchingSeveralOptions(state, reads) ? state.dropdown : null;
   if (mode.kind === 'editing') {
     let entryLeft: EntryLeftByCaret = {
       what: 'entry',
@@ -34,6 +35,18 @@ export function keepEntryLeftByCaret(state: PageState, transition: PageTransitio
       },
     };
   }
+  if (dropdownOfField !== null)
+    return {
+      ...transition,
+      state: {
+        ...transition.state,
+        leftByCaret: {
+          what: 'fieldOfOptions',
+          dropdown: dropdownOfField,
+          cellId: activeCell,
+        },
+      },
+    };
   if (peopleList === null) return transition;
   return {
     ...transition,
@@ -94,6 +107,13 @@ export function restoreWhatCaretLeft(
       ...stateWithoutLeft,
       peopleList: leftByCaret.peopleList,
     };
+  if (leftByCaret.what === 'fieldOfOptions')
+    return isSameCell(state.activeCell, leftByCaret.cellId)
+      ? {
+          ...stateWithoutLeft,
+          dropdown: leftByCaret.dropdown,
+        }
+      : stateWithoutLeft;
   let { since } = leftByCaret;
   if (!(since !== null && isSameCell(state.activeCell, leftByCaret.cellId) && state.textToEditOfEntryCell === since.textToEdit))
     return stateWithoutLeft;
@@ -156,7 +176,7 @@ export function restoreEntryOfPageBefore(
 export function trackLeftByCaret(stateBefore: PageState, state: PageState, event: PageEvent): PageState {
   let { leftByCaret, mode, textToEditOfEntryCell: textToEdit, workbookChangeCount } = state;
   if (leftByCaret === null) return state;
-  let letsGo = event.kind !== 'sheetListShut' && eventEffectOnDrag(event) === 'letsGo';
+  let letsGo = event.kind !== 'sheetListShut' && turnRuleOfEvent(event).turnsAway;
   if (leftByCaret === stateBefore.leftByCaret && letsGo)
     return {
       ...state,
@@ -270,8 +290,14 @@ export interface SheetNameLeftByCaret {
   typed: string;
   nameWhenOpened: string;
 }
+/** A field of the options a cell holds several of, open when the page lost focus. */
+export interface FieldOfOptionsLeftByCaret {
+  what: 'fieldOfOptions';
+  dropdown: DropdownOpen;
+  cellId: CellId;
+}
 /** What the caret was in when the page lost focus. */
-export type WhatCaretLeft = EntryLeftByCaret | PeopleFieldLeftByCaret | SheetNameLeftByCaret;
+export type WhatCaretLeft = EntryLeftByCaret | PeopleFieldLeftByCaret | FieldOfOptionsLeftByCaret | SheetNameLeftByCaret;
 /** An entry kept while the page before was left, found again as this page opens. */
 interface EntryOfPageBefore {
   cellId: CellId;

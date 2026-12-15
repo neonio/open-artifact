@@ -1,5 +1,6 @@
 /** A query's saved versions (this viewer's own `history-<id>` document) and how each differs from the query now. */
 
+import { uiFormat, uiLocale } from '../i18n/locale.ts';
 import type { QuerySource } from '@openartifactsai/data-core';
 import { argumentViewsEqual, hasRestorableArguments, jsonArgumentsEqual, type QueryArgumentView } from './args.ts';
 import {
@@ -131,10 +132,10 @@ function startOfLocalDay(at: number): number {
 
 /** "3:05 PM" today, "Yesterday 3:05 PM", else "Mar 4". */
 export function formatQueryHistoryTime(at: number, now: number): string {
-  const time = new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const time = new Date(at).toLocaleTimeString(uiLocale('en-US'), { hour: 'numeric', minute: '2-digit' });
   const days = Math.round((startOfLocalDay(now) - startOfLocalDay(at)) / 86_400_000);
   if (days <= 0) return time;
-  return days === 1 ? `Yesterday ${time}` : new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return days === 1 ? uiFormat`Yesterday ${time}` : new Date(at).toLocaleDateString(uiLocale('en-US'), { month: 'short', day: 'numeric' });
 }
 
 /** A line diff of two texts (longest common subsequence): kept lines, lines only in `before` (−), lines only in `after` (+). */

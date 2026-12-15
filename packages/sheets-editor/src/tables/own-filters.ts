@@ -6,10 +6,13 @@ import type {
   Filter,
   FilteredRowsAnswer,
   IdRun,
+  Refused,
+  RowsInSortedOrderAnswer,
   RowId,
   SheetId,
   SortDirection,
   TableInIds,
+  TablesOfSheetAnswer,
   ValueAskedFor,
   CellCondition,
 } from '@openartifactsai/sheets-core';
@@ -32,7 +35,7 @@ import { findSheetById } from '../grid/layout.ts';
 import { sortHoldsOfColumn } from './sort.ts';
 import { rowIdsOutOfView, keepFilterClausesWhereColumns, mapFilterColumns } from './filter-model.ts';
 import type { FilterTerm } from './filter-model.ts';
-import { withoutFrozenRowKeys, keepSelectionOnShownRows, setRowsHiddenByOwnFilters } from './filtered-rows.ts';
+import { withoutFrozenRowKeys, keepSelectionOnShownRows, setRowsHiddenByOwnFilters, cellTableDeclaredAs, cellTablesOfSheet, cellTableAt } from './filtered-rows.ts';
 import { columnLetters } from '../model/a1-references.ts';
 import { columnLabelOf } from '../format/conditional/editor-view.ts';
 import { spanCutsOwnRowOrder } from '../model/line-ids.ts';
@@ -513,7 +516,11 @@ export function keepOwnFiltersWhileUnanswered(
   return setRowsHiddenByOwnFilters(withFilters, reads, sheetId, new Set(rowIdsStillOut));
 }
 export function askFilteredRows(reads: WorkbookReads, table: TableInIds, filter: Filter, isRetry: boolean = false): FilteredRowsAsked | null {
-  const answer = reads.filteredRows(table, filter);
+  const answer: FilteredRowsAnswer | Refused | null = reads.ask({
+    kind: 'readFilteredRows',
+    table,
+    filter,
+  });
   if (answer === null) return null;
   if (answer.kind === 'filteredRows')
     return {
@@ -553,7 +560,7 @@ export function refreshFilterTable(
   const sameCellTable =
     cellTables.find(({ cellTableId }) => cellTableId === ownFilter.cellTableId) ??
     cellTables.find(({ cellTable: otherCellTable }) => isSameByJson(otherCellTable, ownFilter.cellTable));
-  const cellTable = sameCellTable ?? reads.cellTableDeclaredAs(ownFilter.table.sheetId, ownFilter.cellTable);
+  const cellTable = sameCellTable ??cellTableDeclaredAs(reads,ownFilter.table.sheetId, ownFilter.cellTable);
   if (cellTable === null || typeof cellTable === 'string') return cellTable;
   const filterTable = filterTableOfCellTable(cellTable);
   if (filterTable === null) return 'hasNoRecord';
@@ -581,7 +588,10 @@ export function hasConnectedTableRowsHeld(reads: WorkbookReads, sheetId: SheetId
 export function filterTableOfConnectedTable(reads: WorkbookReads, sheetId: SheetId): FilterTable | null {
   let rows = reads.connectedTableIn(sheetId)?.rows;
   if (rows?.kind !== 'held' || rows.rowCount === 0) return null;
-  let tablesAnswer = reads.tablesOfSheet(sheetId);
+  let tablesAnswer: TablesOfSheetAnswer | Refused | null = reads.ask({
+    kind: 'readTablesOfSheet',
+    sheetId,
+  });
   let [cellTable] = tablesAnswer?.kind === 'tablesOfSheet' ? tablesAnswer.tables : [];
   let [firstRowId, lastRowId] = [1, rows.rowCount].map((rowIndex) => reads.cellIdAt(sheetId, rowIndex, 0)?.rowId);
   if (cellTable === undefined || firstRowId === undefined || lastRowId === undefined) return null;
@@ -630,7 +640,8 @@ export function lookAtOwnSort(
   if (firstBy === undefined || !canSortOwnFilterTable(reads, ownFilter)) return null;
   const by = thenBy.length + 1 === sort.by.length ? sort.by : [firstBy, ...thenBy];
   const { sheetId, firstRowOfBody, lastRowOfBody } = ownFilter.table;
-  const answer = reads.rowsInSortedOrder({
+  const answer: RowsInSortedOrderAnswer | Refused | null = reads.ask({
+    kind: 'readRowsInSortedOrder',
     sheetId,
     oneRow: firstRowOfBody,
     otherRow: lastRowOfBody,
@@ -655,7 +666,7 @@ export function lookAtOwnFilter(
   reads: WorkbookReads,
   ownFilter: FilterTable,
   filter: Filter | null,
-  cellTables: CellTablesRead | 'asHeld' = reads.cellTables(ownFilter.table.sheetId),
+  cellTables: CellTablesRead | 'asHeld' = cellTablesOfSheet(reads,ownFilter.table.sheetId),
 ): OwnFilterLook {
   const found = cellTables === 'asHeld' ? ownFilter : refreshFilterTable(reads, ownFilter, cellTables);
   const hasNoRecordYet = found === 'hasNoRecord' && areaOfFilteredTable(reads, ownFilter) !== null;
@@ -833,9 +844,8 @@ export function sortOwnFilter(state: PageState, reads: WorkbookReads, ownFilter:
     },
   };
 }
-export function clearOwnSortByKey(state: PageState, reads: WorkbookReads, key: string): PageState {
-  const ownFilter = ownFilterByKey(state, key);
-  return ownFilter === null ? state : sortOwnFilter(state, reads, ownFilter, null);
+export function clearOwnSortByKey(state: PageState, reads: ReadsWithTextMeasurer, tableKey: string): PageState {
+  return sortOwnFilterBy(state, reads, tableKey, []);
 }
 export function ownSortToUndo(state: Pick<PageState, 'ownSortChosenLast' | 'ownFilters'>): OwnSortChoice | null {
   let chosen = state.ownSortChosenLast,
@@ -941,20 +951,20 @@ export function namedViewInHandAfterMove(
     .namedViewsIn(sheetId)
     .find(({ namedViewId }) => namedViewId === namedViewInHand?.namedViewId)?.namedView;
   if (namedViewInHand === null || namedView === undefined) return namedViewInHand;
-  let columns = new Map(wentTo.map(([before, after]) => [before, after])),
-    columnAfter = (columnId: ColumnId): ColumnId => columns.get(columnId) ?? columnId,
-    moved = {
+  let columns = new Map(wentTo.map(([before, after]) => [after, before])),
+    columnBefore = (columnId: ColumnId): ColumnId => columns.get(columnId) ?? columnId,
+    movedBack = {
       ...namedView,
-      filter: namedView.filter === null ? null : mapFilterColumns(namedView.filter, columnAfter),
+      filter: namedView.filter === null ? null : mapFilterColumns(namedView.filter, columnBefore),
       sortBy: namedView.sortBy.map((sortKey) => ({
         ...sortKey,
-        c: columnAfter(sortKey.c),
+        c: columnBefore(sortKey.c),
       })),
     };
-  return namedViewAskedKey(namedView) === namedViewInHand.asked
+  return namedViewAskedKey(movedBack) === namedViewInHand.asked
     ? {
         ...namedViewInHand,
-        asked: namedViewAskedKey(moved),
+        asked: namedViewAskedKey(namedView),
       }
     : namedViewInHand;
 }
@@ -999,7 +1009,7 @@ export function lookAgainAtOwnFilters(
   const heldFilters = ownFiltersOfSheet(state, sheetId);
   if (heldFilters.length === 0) return state;
   let howNow = reads.connectedTableIn(sheetId) === null ? how : 'apply';
-  const cellTables = reads.cellTables(sheetId);
+  const cellTables = cellTablesOfSheet(reads,sheetId);
   const looked = heldFilters.map((ownFilter) => {
     let moved = columnsMoved === undefined ? ownFilter : ownFilterAfterColumnsMoved(reads, ownFilter, columnsMoved);
     return {
@@ -1155,7 +1165,20 @@ export function restoreOwnSortChoice(
   let sorted = ownFilter === null ? withFilter : sortOwnFilter(withFilter, reads, ownFilter, by);
   return dropUnusedOwnFilter(sorted, reads, tableKey);
 }
-export const filterTableAtCell = (reads: WorkbookReads, cellId: CellId): FilterTable | null => filterTableOfCellTable(reads.cellTableAt(cellId));
+
+/** Sorts a table by keys of its columns, looking at its rows again first; no keys clears its sort. */
+export function sortOwnFilterBy(state: PageState, reads: ReadsWithTextMeasurer, tableKey: string, [first, ...rest]: SortKeyOfColumn[]): PageState {
+  let ownFilter = ownFilterByKey(state, tableKey);
+  if (ownFilter === null) return state;
+  if (first === void 0) return sortOwnFilter(state, reads, ownFilter, null);
+  let refreshed = refreshStaleOwnFilters(state, reads, ownFilter.table.sheetId),
+    ownFilterNow = ownFilterByKey(refreshed, tableKey);
+  if (ownFilterNow === null) return state;
+  return [first, ...rest].some(({ c: columnId }) => ownFilterNow!.columns.some((column) => column.c === columnId)) && isOwnFilterSortable(reads, ownFilterNow)
+    ? sortOwnFilter(refreshed, reads, ownFilterNow, [first, ...rest])
+    : state;
+}
+export const filterTableAtCell = (reads: WorkbookReads, cellId: CellId): FilterTable | null => filterTableOfCellTable(cellTableAt(reads, cellId));
 export const NO_OWN_SORTS_TAKEN_BACK: readonly OwnSortTakenBack[] = [];
 export const ownFilterSortKeys = ({ ownFilters }: Pick<PageState, 'ownFilters'>) =>
   [...ownFilters].map(([sheetId, ownFiltersOfSheet]) => [

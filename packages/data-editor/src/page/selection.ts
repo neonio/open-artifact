@@ -1,10 +1,11 @@
-import type { SourceAddress } from '@openartifactsai/data-core';
+import type { PresenceSelectionPoint, SelectionExtent, SourceAddress } from '@openartifactsai/data-core';
 import { SOURCE_ATTRIBUTE, getElementSourceIds, readSourceAddress } from '@openartifactsai/data-core';
 import { isInternalDashboardAttribute } from './parse.ts';
 import { FETCH_PRIORITY_ATTRIBUTE } from './runtime.ts';
 
 /** What "Ask the agent" says about a picked piece of the page or a text selection on it. */
-export interface ElementSelection {
+export interface ElementSelection extends SelectionExtent {
+  point?: string;
   kind: string;
   text: string;
   title: string;
@@ -19,11 +20,7 @@ export interface ElementSelection {
 }
 
 /** Where a selection is: the ids it sits inside (nearest first), the sources under it and the field it shows. */
-export interface SelectionPoint {
-  at: string[];
-  sources: string[];
-  field: string;
-}
+export type SelectionPoint = PresenceSelectionPoint;
 
 export const INTERACTIVE_ELEMENT_SELECTOR = [
   'a[href], button, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"])',
@@ -158,6 +155,7 @@ function getElementTabLabel(element: Element): string {
 export function describeElementSelection(element: Element, root: Element): ElementSelection {
   const mark = element.closest(`[${SOURCE_ATTRIBUTE}]`);
   return {
+    ...tableExtent(element, element, root),
     kind: getSelectionKind(element),
     text: getCollapsedElementText(element),
     title: getContainedHeading(element),
@@ -186,16 +184,54 @@ function getRangeSourceElements(range: Range, root: Element): Element[] {
   return isContainedDescendant(mark, root) ? [mark, ...inside] : inside;
 }
 
+function tableExtent(start: Node, end: Node, root: Element): SelectionExtent {
+  const from = elementOf(start)?.closest('td, th');
+  const to = elementOf(end)?.closest('td, th');
+  const table = from?.closest('table');
+  if (!table || !from || !to || to.closest('table') !== table || !root.contains(table)) return {};
+  const scope = table.closest('[id]');
+  if (!table.id && (isContainedDescendant(scope, root) ? scope : root).querySelectorAll('table').length > 1) return {};
+
+  let index = 0;
+  let first, last;
+  for (const row of table.rows) {
+    if (!isElementVisible(row)) continue;
+    const heading = row.parentElement === table.tHead || (row.rowIndex === 0 && !row.querySelector('td'));
+    if (!heading) index++;
+    let column = 0;
+    for (const cell of row.cells) {
+      if (!isElementVisible(cell)) continue;
+      if (cell.colSpan !== 1 || cell.rowSpan !== 1) return {};
+      column++;
+      if (cell === from) first = { row: heading ? 0 : index, column };
+      if (cell === to) last = { toRow: heading ? 0 : index, toColumn: column };
+    }
+  }
+  if (!first || !last) return {};
+  return from === to ? first : { ...first, ...last };
+}
+
+function rangeExtent(range: Range, block: Element, root: Element): SelectionExtent {
+  const whole = collapseSelectionText(block.textContent ?? '');
+  const chosen = collapseSelectionText(range.toString());
+  // A triple click can put an empty end boundary in the next cell.
+  const end = whole.includes(chosen) ? range.startContainer : range.endContainer;
+  const bounds = tableExtent(range.startContainer, end, root);
+  if (bounds.toRow === undefined && whole !== chosen) bounds.part = true;
+  return bounds;
+}
+
 /** A text selection on the page: the selected text, the block it starts in and the sources it covers. */
-export function describeRangeSelection(range: Range, root: Element): ElementSelection | null {
-  const block = getSelectableBlock(range.startContainer, root);
+export function describeRangeSelection(range: Range, root: Element, typing?: Element): ElementSelection | null {
+  const block = typing ?? getSelectableBlock(range.startContainer, root);
   if (block === null) return null;
   const described = describeElementSelection(block, root);
   const mark = elementOf(range.commonAncestorContainer)?.closest(`[${SOURCE_ATTRIBUTE}]`);
   return {
     ...described,
     kind: SELECTED_TEXT_KIND,
-    text: collapseSelectionText(root.ownerDocument.getSelection()?.toString() ?? ''),
+    text: collapseSelectionText(root.ownerDocument.getSelection()?.toString() || range.toString()),
+    ...rangeExtent(range, block, root),
     within: describeSelectionSpan(range, block, described.kind, root),
     title: '',
     under: described.title !== '' ? described.title : described.under,
@@ -211,23 +247,29 @@ export function getAncestorIds(element: Element, root: Element): string[] {
   return ids;
 }
 
-export function describeRangePoint(range: Range, root: Element): SelectionPoint | null {
-  const block = getSelectableBlock(range.startContainer, root);
+export function describeRangePoint(range: Range, root: Element, typing?: Element): SelectionPoint | null {
+  const block = typing ?? getSelectableBlock(range.startContainer, root);
   if (block === null || !isElementVisible(block)) return null;
   return {
     at: getAncestorIds(block, root),
     sources: [...new Set(getRangeSourceElements(range, root).flatMap((element) => getElementSourceIds(element)))],
-    field: '',
+    field: elementOf(range.commonAncestorContainer)?.closest('[data-field]')?.getAttribute('data-field') ?? '',
+    ...rangeExtent(range, block, root),
   };
 }
 
 export function describeElementPoint(element: Element, root: Element): SelectionPoint {
-  return { at: getAncestorIds(element, root), sources: getElementSourceIds(element), field: readSourceAddress(element).field ?? '' };
+  const source = element.closest(`[${SOURCE_ATTRIBUTE}]`) ?? element;
+  return {
+    at: getAncestorIds(element, root),
+    sources: getElementSourceIds(source),
+    field: element.closest('[data-field]')?.getAttribute('data-field') ?? readSourceAddress(source).field ?? '',
+    ...tableExtent(element, element, root),
+  };
 }
 
 /** The selection's label: its heading, else (for a chart, card or table) the heading it is under, else its text. */
 export function getSelectionLabelText(selection: ElementSelection): string {
-  if (selection.title !== '') return selection.title;
-  if (TITLED_SELECTION_KINDS.includes(selection.kind) && selection.under !== '') return selection.under;
-  return selection.text;
+  const { title, kind, under, text } = selection;
+  return title || (TITLED_SELECTION_KINDS.includes(kind) && under) || text;
 }

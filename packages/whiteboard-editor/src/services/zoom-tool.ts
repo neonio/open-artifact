@@ -11,7 +11,7 @@
  */
 
 import { isComposingKey } from '@openartifactsai/ui/keys';
-import { screenToBoard, zoomPercent, type Point, type Rect } from '../lib/camera.ts';
+import { screenToBoard, type Point, type Rect } from '../lib/camera.ts';
 import { isZoomToolBox, isZoomToolKey, zoomToolStep } from '../lib/zoom-tool.ts';
 import { useInteraction } from '../selection/store.ts';
 import { useBoard } from '../state/board.ts';
@@ -20,9 +20,8 @@ import { usePreferences } from '../state/preferences.ts';
 import { useSelection } from '../state/selection.ts';
 import { useZoomTool } from '../state/zoom-tool.ts';
 import { rectBetween } from '../tools/select.ts';
-import { announce } from './announce.ts';
 import { isTypingTarget } from './keyboard.ts';
-import { fitTo, zoomTo } from './viewport.ts';
+import { announceZoom, fitTo, stopCameraGlideAloud, zoomTo } from './viewport.ts';
 
 /** Marks the sheet (its value is `in` or `out`). */
 export const ZOOM_SHEET_ATTRIBUTE = 'data-wb-zoom-sheet';
@@ -42,12 +41,9 @@ function hasOpenPopup(): boolean {
   return document.querySelector('[role="menu"][data-open], [role="dialog"][data-open], [role="alertdialog"][data-open], [role="listbox"][data-open]') !== null;
 }
 
-function announceZoom(): void {
-  announce(`Zoom ${zoomPercent(useCamera.getState().camera.zoom)}`);
-}
-
 /** A click with the zoom tool at a viewport point: a step in, or out with ⌥. */
 export function zoomToolClick(at: Point, out: boolean): void {
+  stopCameraGlideAloud();
   const { min, max } = zoomRange();
   zoomTo(zoomToolStep(useCamera.getState().camera.zoom, out ? -1 : 1, min, max), at);
   announceZoom();
@@ -55,6 +51,7 @@ export function zoomToolClick(at: Point, out: boolean): void {
 
 /** A drag with the zoom tool: shows the dragged board box. */
 export function zoomToolFrame(box: Rect): void {
+  stopCameraGlideAloud();
   fitTo(box, { maxZoom: zoomRange().max });
   announceZoom();
 }

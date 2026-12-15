@@ -1,6 +1,6 @@
 /**
  * A whiteboard's version history keeps element snapshots, not live state
- * (claims, the timer, per-person ideas), and a page's db write can be
+ * (claims, the timer, per-person data), and a page's db write can be
  * conditional (`ifMatch`): a stale hash refuses the whole batch.
  */
 
@@ -31,7 +31,7 @@ describe('whiteboard history filter', () => {
     const tracks = historyTracksOf('whiteboard');
     assert.ok(tracks);
     for (const path of ['db/elements/n1', 'db/board/meta', 'db/board/inks', 'project/notes.md']) assert.equal(isTrackedPath(path, tracks), true, path);
-    for (const path of ['db/board/claim-abc', 'db/board/timer', 'db/data/users/u1/idea']) assert.equal(isTrackedPath(path, tracks), false, path);
+    for (const path of ['db/board/claim-abc', 'db/board/timer', 'db/data/users/u1/notes']) assert.equal(isTrackedPath(path, tracks), false, path);
     assert.equal(historyTracksOf('design'), undefined);
   });
 });
@@ -58,14 +58,14 @@ describe('whiteboard db writes on the type server', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it('records element changes but not claims, timer ticks or ideas', async () => {
+  it('records element changes but not claims, timer ticks or private data', async () => {
     const root = join(dir, 'Noise');
     const page = (await server.open({ root, type: 'whiteboard', title: 'Noise' })).url;
     await until(async () => (await list(page)).versions.length === 1);
     const noise = [
       { op: 'set', path: 'board/claim-k1', data: { x: 0, y: 0, w: 100, h: 100, by: 'agent' } },
       { op: 'set', path: 'board/timer', data: { durationMs: 60000, startedAt: 1 } },
-      { op: 'set', path: 'data/users/owner/idea', data: { about: 'board' } },
+      { op: 'set', path: 'data/users/owner/notes', data: { about: 'board' } },
     ];
     assert.equal((await post(page, '_api/db/write', { client: 'c1', writes: noise })).status, 200);
     assert.equal((await post(page, '_api/db/write', { client: 'c1', writes: [{ op: 'set', path: 'elements/n1', data: { type: 'note', text: 'Hi' } }] })).status, 200);
@@ -90,7 +90,7 @@ describe('whiteboard db writes on the type server', () => {
     const page = (await server.open({ root, type: 'whiteboard', title: 'Guard' })).url;
     const first = { about: 'board', v: 1 };
     const second = { about: 'board', v: 2 };
-    const path = 'data/users/owner/idea';
+    const path = 'data/users/owner/notes';
     assert.equal((await post(page, '_api/db/write', { client: 'c1', writes: [{ op: 'set', path, data: first }] })).status, 200);
     // The agent replaced it meanwhile.
     assert.equal((await post(page, '_api/db/write', { client: 'c2', writes: [{ op: 'set', path, data: second, ifMatch: hash(first) }] })).status, 200);
@@ -100,7 +100,7 @@ describe('whiteboard db writes on the type server', () => {
     const body = (await stale.json()) as { code: string; paths?: { path: string; expected: string; actual: string }[] };
     assert.equal(body.code, 'conflict');
     assert.deepEqual(body.paths, [{ path, expected: hash(first), actual: hash(second) }]);
-    assert.ok(existsSync(join(root, 'db', 'data', 'users', 'owner', 'idea.json')), 'nothing was deleted');
+    assert.ok(existsSync(join(root, 'db', 'data', 'users', 'owner', 'notes.json')), 'nothing was deleted');
 
     // null: only while absent.
     const absent = await post(page, '_api/db/write', { client: 'c1', writes: [{ op: 'set', path, data: first, ifMatch: null }] });
@@ -109,6 +109,6 @@ describe('whiteboard db writes on the type server', () => {
     assert.equal(bad.status, 400);
 
     assert.equal((await post(page, '_api/db/write', { client: 'c1', writes: [{ op: 'delete', path, ifMatch: hash(second) }] })).status, 200);
-    assert.equal(existsSync(join(root, 'db', 'data', 'users', 'owner', 'idea.json')), false);
+    assert.equal(existsSync(join(root, 'db', 'data', 'users', 'owner', 'notes.json')), false);
   });
 });

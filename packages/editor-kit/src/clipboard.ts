@@ -48,3 +48,25 @@ export async function writeClipboardText(text: string, shell?: ShellConnection |
     await shell.writeClipboard({ 'text/plain': new Blob([text], { type: 'text/plain' }) });
   }
 }
+
+export const normalizeLineEnds = (text: string): string => text.replaceAll(/\r\n?/g, '\n');
+export const TSV_QUOTED_FIELD_PATTERN = /"((?:""|[^"])*)"(?=[\t\n]|$)/y;
+export const TSV_PLAIN_FIELD_PATTERN = /[^\t\n]*/y;
+
+export function parseTsv(text: string, acceptsQuoted: (inner: string) => boolean): string[][] {
+  const normalized = normalizeLineEnds(text).replace(/\n$/, '');
+  if (normalized === '') return [];
+  let row: string[] = [];
+  const rows = [row];
+  for (let index = 0; ; index += 1) {
+    TSV_QUOTED_FIELD_PATTERN.lastIndex = index;
+    TSV_PLAIN_FIELD_PATTERN.lastIndex = index;
+    const quotedMatch = TSV_QUOTED_FIELD_PATTERN.exec(normalized);
+    const quoted = quotedMatch?.[1] !== undefined && acceptsQuoted(quotedMatch[1]) ? quotedMatch : null;
+    const field = quoted?.[0] ?? TSV_PLAIN_FIELD_PATTERN.exec(normalized)?.[0] ?? '';
+    row.push(quoted?.[1]?.replaceAll('""', '"') ?? field);
+    index += field.length;
+    if (index >= normalized.length) return rows;
+    if (normalized[index] === '\n') rows.push((row = []));
+  }
+}

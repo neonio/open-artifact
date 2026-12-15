@@ -17,12 +17,12 @@
  * drops its own. Nothing is left behind when a step fails.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { LEGACY_RUNTIME, RUNTIME_ENTRY, runtimeInfo, sharedRuntimesOf } from '@openartifactsai/harness-kit';
+import { LEGACY_RUNTIME, RUNTIME_ENTRY, publishFolder, runtimeInfo, sharedRuntimesOf, stagingFolder } from '@openartifactsai/harness-kit';
 import { OpenArtifactsError, type RuntimeCheck } from '@openartifactsai/protocol';
 import { legacyMachinePolicyFile, newOrLegacy } from './legacy.ts';
 
@@ -410,25 +410,6 @@ export interface InstallRecord {
   registry: string;
   installedAt: string;
   attestation: NonNullable<RuntimeCheck['attestation']>;
-}
-
-/** Moves a finished staging folder to `<home>/runtime/<version>`; an existing one wins (another process installed it). */
-export function publishFolder(home: string, staging: string, version: string): string {
-  const target = join(sharedRuntimesOf(home), version);
-  try {
-    renameSync(staging, target);
-  } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    if (!runtimeInfo(target)) throw error;
-  }
-  return target;
-}
-
-/** A new staging folder in the shared folder (same file system as the target, so the rename is atomic). */
-export function stagingFolder(home: string, version: string): string {
-  const root = sharedRuntimesOf(home);
-  mkdirSync(root, { recursive: true });
-  return join(root, `.staging-${version}-${process.pid}-${randomBytes(4).toString('hex')}`);
 }
 
 /** Removes the staging folders of `version` (all of them when none is named) left by an install cut off over an hour ago. */

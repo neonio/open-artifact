@@ -209,12 +209,6 @@ export function choiceLabel(t: Translate, label: string, standing: OptionStandin
   return label;
 }
 
-/** The role the folder's link gives now: the highest whose link is on; `viewer` when none says. */
-export function linkRoleOf(sharing: Pick<FolderShareView, 'links'> | null | undefined): ShareRole {
-  for (const role of ['editor', 'commenter', 'viewer'] as const) if (sharing?.links?.[role]?.on) return role;
-  return 'viewer';
-}
-
 /** The sharing change that makes the link give `role`: its link on, the other roles' links the site offers off. */
 export function linkRoleChange(site: Pick<SiteView, 'caps'>, role: ShareRole): Pick<FolderShareRequest, 'links'> {
   const links: Partial<Record<ShareRole, boolean>> = { [role]: true };

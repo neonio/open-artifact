@@ -74,3 +74,9 @@ test('the cut reads its score and narration when asked, so a film of scenes can 
   assert.equal(typeof cut.score, 'function');
   assert.deepEqual(cut.narration, ['line']);
 });
+
+test('the cut keeps the speed the film asks for, as written', () => {
+  const cut = readCut({ duration: 4, speed: 1.25, render() {} });
+  assert.ok(typeof cut !== 'string');
+  assert.equal(cut.speed, 1.25);
+});

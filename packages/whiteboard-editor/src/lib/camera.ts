@@ -10,7 +10,7 @@
  * result to the DOM.
  */
 
-import { GRID_SPACING } from '@openartifactsai/whiteboard-core';
+import { GRID_SPACING, type PageId } from '@openartifactsai/whiteboard-core';
 import {
   clampZoom as clampZoomIn,
   fitRect as fitRectIn,
@@ -125,25 +125,24 @@ export function snapToGrid(value: number, step = GRID_SPACING): number {
 /* Session memory                                                             */
 /* -------------------------------------------------------------------------- */
 
-/** Remembers each tab's camera per board in sessionStorage. */
-export function rememberCamera(key: string, camera: Camera): void {
+/** Keep the page and its camera together, scoped to this board in this tab. */
+export function rememberCamera(key: string, camera: Camera, page: PageId): void {
   try {
-    sessionStorage.setItem(`wb-camera:${key}`, JSON.stringify(camera));
+    sessionStorage.setItem(`wb-camera:${key}`, JSON.stringify({ ...camera, page }));
   } catch {
     /* storage may be unavailable */
   }
 }
 
-/** The camera this tab last had on a board, if valid. */
-export function recallCamera(key: string, min = MIN_ZOOM, max = MAX_ZOOM): Camera | undefined {
+/** Older entries have only a camera. */
+export function recallCamera(key: string, min = MIN_ZOOM, max = MAX_ZOOM): { camera: Camera; page?: PageId } | undefined {
   try {
     const raw = sessionStorage.getItem(`wb-camera:${key}`);
     if (raw === null) return undefined;
-    const parsed = JSON.parse(raw) as Partial<Camera>;
-    const { x, y, zoom } = parsed;
+    const { x, y, zoom, page } = JSON.parse(raw) as Partial<Camera> & { page?: unknown };
     if (typeof x !== 'number' || typeof y !== 'number' || typeof zoom !== 'number') return undefined;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !(zoom >= min && zoom <= max)) return undefined;
-    return { x, y, zoom };
+    return { camera: { x, y, zoom }, ...(typeof page === 'string' ? { page } : {}) };
   } catch {
     return undefined;
   }

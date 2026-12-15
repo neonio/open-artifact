@@ -38,9 +38,10 @@ describe('following', () => {
   });
 });
 
-describe('grid cursors', () => {
+describe('peer cursors', () => {
   it('reads cursor messages from other pages defensively', () => {
-    assert.deepEqual(parseCursor({ slideId: 's1', x: 0.5, y: 1.4 }, 7), { slideId: 's1', x: 0.5, y: 1, at: 7 });
+    assert.deepEqual(parseCursor({ slideId: 's1', x: 0.5, y: 1.4 }, 7), { slideId: 's1', on: 'grid', x: 0.5, y: 1, at: 7 });
+    assert.equal(parseCursor({ slideId: 's1', on: 'stage', x: 0, y: 0 }, 0)?.on, 'stage');
     assert.equal(parseCursor({ slideId: 1, x: 0, y: 0 }, 0), null);
     assert.equal(parseCursor({ slideId: 's', x: Number.NaN, y: 0 }, 0), null);
     assert.equal(parseCursor(null, 0), null);

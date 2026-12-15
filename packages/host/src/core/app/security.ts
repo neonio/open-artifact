@@ -12,6 +12,16 @@ import { contentOriginOf } from '../page-token.ts';
 /** The CSP of an answer that is not a page (JSON, files, redirects): nothing loads, nothing frames it. */
 export const PLAIN_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
+/**
+ * The CSP of the events worker's script (the Shell's `assets/events-worker-<hash>.js`). A worker takes its CSP from
+ * its own answer, and it opens the site's event stream for the pages that have no Web Locks (a site over plain http on
+ * a LAN address): it may connect to the site, and load nothing.
+ */
+export const EVENTS_WORKER_CSP = "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/** Whether `pathname` is the events worker's script. */
+export const isEventsWorkerPath = (pathname: string): boolean => /^\/_open-artifacts\/shell\/assets\/events-worker-[0-9a-f]+\.js$/.test(pathname);
+
 /** The Referrer-Policy of the app origin: the Shell's path never leaves it. */
 export const APP_REFERRER_POLICY = 'same-origin';
 

@@ -2,6 +2,7 @@
  * Number text for {@link ScrubNumberField}: reading what was typed (a
  * number, a unit, simple arithmetic) and rounding to a step. No DOM.
  */
+import { plainDigits } from './number-entry.ts';
 
 /** A typed number and the unit typed after it, if any. */
 export interface TypedNumber {
@@ -10,14 +11,73 @@ export interface TypedNumber {
   unit?: string;
 }
 
+/** Operators of typed arithmetic, every minus and plus sign and the times and divide signs included. */
+const OPERATOR_SIGNS = '\\-\\u2212\\uff0d\\u2012\\u2013\\u2014\\ufe63+\\uff0b\\ufe62*/\\u00d7\\u00f7';
+const ARITHMETIC = new RegExp(`[\\p{N}.,)]\\s*[${OPERATOR_SIGNS}]`, 'u');
+/** More parts than this (numbers, signs, parentheses) is no arithmetic anyone types. */
+const MOST_PARTS = 64;
+
+/** True when typed text is arithmetic: a number (or a closing parenthesis) followed by an operator. */
+export function looksLikeArithmetic(text: string): boolean {
+  return ARITHMETIC.test(text);
+}
+
+/** Signs typed arithmetic reads as `-`, `+`, `*` and `/`. */
+const PLAIN_SIGNS: Readonly<Record<string, string>> = {
+  '\u2212': '-',
+  '\uff0d': '-',
+  '\u2012': '-',
+  '\u2013': '-',
+  '\u2014': '-',
+  '\ufe63': '-',
+  '\uff0b': '+',
+  '\ufe62': '+',
+  '\u00d7': '*',
+  '\u00f7': '/',
+};
+
 /**
- * Reads typed text: `12`, `12px`, `-4.5`, `.5`, or arithmetic with `+ - * /`
- * and parentheses (`10 + 4`, `100/3`, `(8+2)*2px`). A unit may follow the
- * whole expression or its first number. Null when the text is not that.
+ * Typed text with its signs and digits made plain: digits of other scripts,
+ * other decimal points, every minus and plus sign, and the times and divide
+ * signs as `*` `/`; invisible format characters dropped.
  */
-export function evaluateNumberInput(text: string): TypedNumber | null {
-  const source = text.trim().replace(/,/g, '.');
+function plainArithmetic(text: string): string {
+  return [...plainDigits(text)].map((ch) => PLAIN_SIGNS[ch] ?? ch).join('').replace(/\p{Cf}/gu, '');
+}
+
+/** How many parts typed text has: each number, and each other character but spaces. */
+function partCount(text: string): number {
+  let parts = 0;
+  let inNumber = false;
+  for (const ch of text) {
+    const numeric = (ch >= '0' && ch <= '9') || ch === '.';
+    if (numeric && !inNumber) parts++;
+    else if (!numeric && ch.trim() !== '') parts++;
+    inNumber = numeric;
+  }
+  return parts;
+}
+
+/** An arithmetic result without float noise: 12 significant digits, then 6 decimals if that is exact, else 3. */
+function cleanResult(value: number): number {
+  const kept = Number(value.toPrecision(12));
+  return (Number(kept.toFixed(6)) === kept ? kept : Number(kept.toFixed(3))) + 0;
+}
+
+/**
+ * Reads typed text: `12`, `12px`, `-4.5`, `.5`, or arithmetic with
+ * `+ - * /` (or the times and divide signs) and parentheses (`10 + 4`,
+ * `100/3`, `(8+2)*2px`). A unit may follow the whole expression or its
+ * first number. A comma is a decimal point, or (`commas: 'refuse'`, for a
+ * field that does not take one) makes the text no number. Null when the
+ * text is not that.
+ */
+export function evaluateNumberInput(text: string, commas: 'decimal' | 'refuse' = 'decimal'): TypedNumber | null {
+  const plain = plainArithmetic(text.trim());
+  if (commas === 'refuse' && plain.includes(',')) return null;
+  const source = plain.replace(/,/g, '.');
   if (!source) return null;
+  if (partCount(source) > MOST_PARTS) return null;
   // Units: letters or % after a number; all of them must be the same.
   let unit: string | undefined;
   const bare = source.replace(/(\d|\.)\s*([a-z]+|%)/gi, (_match, digit: string, u: string) => {
@@ -75,8 +135,9 @@ export function evaluateNumberInput(text: string): TypedNumber | null {
     }
     return left;
   };
-  const value = sum();
-  if (value === null || peek() !== undefined || !Number.isFinite(value)) return null;
+  const raw = sum();
+  if (raw === null || peek() !== undefined || !Number.isFinite(raw)) return null;
+  const value = looksLikeArithmetic(bare) ? cleanResult(raw) : raw;
   return unit === undefined ? { value } : { value, unit };
 }
 

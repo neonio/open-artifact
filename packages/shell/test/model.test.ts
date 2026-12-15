@@ -1,3 +1,4 @@
+import { viewerInvite } from '@openartifactsai/protocol';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BUILTIN_START, builtinStartOf, NO_PROJECT, TAKE_OVER_OTHER_HOME, projectChoices, projectName, type AdapterInfo, type ArtifactView, type ShareView } from '@openartifactsai/protocol';
@@ -10,17 +11,19 @@ import {
   askOpensByItself,
   assignableSessions,
   handOverChoices,
+  ownerSessionOf,
   handOverPick,
   modelGroups,
   modelPick,
   recentSessions,
   offersAppDefault,
   canOpenSession,
+  commentPinsRow,
   commentsButtonOf,
+  commentsViewOnly,
   countText,
   deliveryOf,
   devBoot,
-  givenLink,
   isShared,
   isWorking,
   leastRole,
@@ -30,6 +33,7 @@ import {
   withBrief,
   ownerState,
   pageAddress,
+  designPlaceFragment,
   pageOriginOf,
   panelOf,
   parseSent,
@@ -95,9 +99,19 @@ describe('shell model', () => {
     assert.deepEqual(useShell.getState().rememberedChrome.comments, { available: true, pageButton: false, count: 1, on: false, open: false });
   });
 
+  it('keeps a guest invitation out of ordinary document links', () => {
+    const boot = { id: 'doc', page: 'http://localhost:8000/', type: 'docs', typeServer: { role: 'editor' as const, invite: 'http://localhost:8100/s/edit' } };
+    const address = 'http://localhost:8100/docs/doc/';
+    assert.equal(new URL(pageAddress(boot, address + '?tab=notes#heading')!).searchParams.get('doc_link_base'), address);
+  });
+
   it('opens the linked slide in the editor frame and scopes slide links to decks', () => {
     const boot = { id: 'deck', page: 'http://localhost:8000/', type: 'slides' };
     const address = 'http://localhost:8100/a/deck';
+    const localized = new URL(pageAddress(boot, address + '?lang=zh-TW&private=1#slide-~intro')!);
+    assert.equal(localized.searchParams.get('lang'), 'zh-TW');
+    assert.equal(localized.searchParams.has('private'), false);
+    assert.equal(localized.hash, '#slide-~intro');
     for (const hash of ['#slide-~7', '#slide-~intro', '#slide-2']) {
       assert.equal(new URL(pageAddress(boot, address + hash)!).hash, hash);
     }
@@ -109,6 +123,13 @@ describe('shell model', () => {
     const boot = { id: 'board', page: 'http://localhost:8000/', type: 'whiteboard' };
     const address = 'http://localhost:8100/a/board';
     assert.equal(new URL(pageAddress(boot, address + '#element=e12')!).hash, '#element=e12');
+    const localized = new URL(pageAddress(boot, address + '?lang=zh-HK&token=private#element=e12')!);
+    assert.equal(localized.searchParams.get('lang'), 'zh-HK');
+    assert.equal(localized.searchParams.has('token'), false);
+    assert.equal(localized.hash, '#element=e12');
+    const card = address + '?open_artifacts_card=read';
+    assert.equal(new URL(pageAddress(boot, card, true)!).searchParams.get('open_artifacts_card'), 'read');
+    assert.equal(new URL(pageAddress(boot, card, false)!).searchParams.has('open_artifacts_card'), false);
     assert.equal(new URL(pageAddress(boot, address + '#element=a/b')!).hash, '');
     assert.equal(new URL(pageAddress({ ...boot, type: 'slides' }, address + '#element=e12')!).hash, '');
   });
@@ -121,6 +142,19 @@ describe('shell model', () => {
     }
     assert.equal(new URL(pageAddress(boot, address + '#page=review&x=1')!).hash, '#page=review');
     assert.equal(new URL(pageAddress(boot, address + '#artboard-a=b')!).hash, '');
+    const localized = new URL(pageAddress(boot, address + '?lang=fr-CA&private=1#page-review')!);
+    assert.equal(localized.searchParams.get('lang'), 'fr-CA');
+    assert.equal(localized.searchParams.has('private'), false);
+    assert.equal(localized.hash, '#page-review');
+    assert.equal(new URL(pageAddress({ ...boot, type: 'page' }, address + '?lang=fr-CA')!).searchParams.has('lang'), false);
+  });
+
+  it('keeps a design place link in a link given out, and only the page of any other fragment', () => {
+    for (const hash of ['#page-review', '#page-Page%201', '#artboard-screens-sign-in', '#play-main']) assert.equal(designPlaceFragment(hash), hash);
+    assert.equal(designPlaceFragment('#page=review'), '#page=review');
+    assert.equal(designPlaceFragment('#page=review&x=1'), '#page=review');
+    assert.equal(designPlaceFragment('#artboard-a=b'), '');
+    assert.equal(designPlaceFragment('#comment-1'), '');
   });
 
   it('hands a sheet the page of a sheet link, with the cells it points at', () => {
@@ -132,9 +166,19 @@ describe('shell model', () => {
     assert.equal(pageOf('#page=sht_a.0'), 'sht_a.0');
   });
   it('names the agent: host, then boot, then fallback', () => {
-    assert.equal(agentNameOf({ origin: 'x', caps: {}, agentName: 'Helper', declared: false, via: 'frame', theme: null, destinations: [] }, { agentName: 'Boot' }, 'Agent'), 'Helper');
+    assert.equal(agentNameOf({ origin: 'x', caps: {}, agentName: 'Helper', declared: false, via: 'frame', theme: null, destinations: [], sidebar: null }, { agentName: 'Boot' }, 'Agent'), 'Helper');
     assert.equal(agentNameOf(null, { agentName: 'Boot' }, 'Agent'), 'Boot');
     assert.equal(agentNameOf(null, { agentName: '' }, 'Agent'), 'Agent');
+  });
+
+  // A page opened before any session owned it was told "Agent": once one does, its app names it.
+  it("names the agent by the owner session's app first, and says which session and model it is", () => {
+    const owner = { harness: 'antigravity', harnessTitle: 'Antigravity', agentName: 'Antigravity', sessionTitle: 'Agent cursor', model: 'Gemini 4 Carbon', effort: 'High' } as unknown as Parameters<typeof ownerSessionOf>[0];
+    assert.equal(agentNameOf(null, { agentName: 'Agent' }, 'Agent', owner), 'Antigravity');
+    assert.equal(agentNameOf(null, { agentName: 'Boot' }, 'Agent', { agentName: '' }), 'Boot');
+    assert.deepEqual(ownerSessionOf(owner), { app: 'Antigravity', title: 'Agent cursor', model: 'Gemini 4 Carbon', effort: 'High' });
+    assert.deepEqual(ownerSessionOf({ harness: 'codex' } as unknown as Parameters<typeof ownerSessionOf>[0]), { app: 'codex', title: null, model: null, effort: null });
+    assert.equal(ownerSessionOf(null), null);
   });
 
   it('is working when the owner runs, or with no owner when the page says busy', () => {
@@ -152,7 +196,7 @@ describe('shell model', () => {
   });
 
   it('opens sessions only with a sessions host and an owner session', () => {
-    const host = { origin: 'x', caps: { sessions: true }, agentName: null, declared: false, via: 'frame' as const, theme: null, destinations: [] };
+    const host = { origin: 'x', caps: { sessions: true }, agentName: null, declared: false, via: 'frame' as const, theme: null, destinations: [], sidebar: null };
     assert.equal(canOpenSession(host, owner()), true);
     assert.equal(canOpenSession(host, owner({ session: null })), false);
     assert.equal(canOpenSession({ ...host, caps: {} }, owner()), false);
@@ -165,6 +209,23 @@ describe('shell model', () => {
     assert.deepEqual(commentsButtonOf(comments, true), { pressed: false, press: { cmd: 'comments_list', open: true }, menu: true });
     assert.deepEqual(commentsButtonOf({ ...comments, listOnly: true }, false), { pressed: false, press: { cmd: 'comments_list', open: true }, menu: false });
     assert.deepEqual(commentsButtonOf({ ...comments, listOnly: true, open: true }, false), { pressed: true, press: { cmd: 'comments_list', open: false }, menu: false });
+  });
+
+  it('turns the comments button off where the page says the viewer may only read, but not a list-only one', () => {
+    const comments = { available: true, on: false, open: false, count: 1, pageButton: false };
+    assert.equal(commentsViewOnly(comments), false);
+    assert.equal(commentsViewOnly({ ...comments, viewOnly: true }), true);
+    assert.equal(commentsViewOnly({ ...comments, viewOnly: true, listOnly: true }), false);
+  });
+
+  it('offers Show or Hide comment pins only for a page that reports them, off in comment mode and while a comment is written', () => {
+    const comments = { available: true, on: false, open: false, count: 1, pageButton: false };
+    assert.equal(commentPinsRow(comments), undefined);
+    assert.deepEqual(commentPinsRow({ ...comments, pins: 'shown' }), { show: false });
+    assert.deepEqual(commentPinsRow({ ...comments, pins: 'hidden' }), { show: true });
+    assert.deepEqual(commentPinsRow({ ...comments, pins: 'hidden', on: true }), { show: false, off: 'commenting' });
+    assert.deepEqual(commentPinsRow({ ...comments, pins: 'shown', on: true, pinsHeld: 'writing' }), { show: false, off: 'writing' });
+    assert.deepEqual(commentPinsRow({ ...comments, pins: 'hidden', pinsHeld: 'saving' }), { show: true, off: 'saving' });
   });
 
   it('shows comments only without a page button, and caps the count', () => {
@@ -216,7 +277,7 @@ describe('shell model', () => {
     assert.equal(isShared(null, {}, { shared: false }), false);
   });
 
-  it("gives out the least role's network link, not 127.0.0.1, for the title menu's Copy link as for the Export tab's", () => {
+  it('offers only an active viewer invitation as the sharing shortcut', () => {
     const off: ShareView = {
       lan: false,
       links: {
@@ -225,13 +286,13 @@ describe('shell model', () => {
         viewer: { on: false, url: 'http://192.168.1.5:4800/s/v' },
       },
     };
-    assert.deepEqual(givenLink(off), { which: 'commenter', url: 'http://192.168.1.5:4800/s/c' });
-    // Every link off: none to give, the Shell's own address is left.
-    assert.equal(givenLink({ lan: true, links: { editor: { on: false, url: 'http://x/s/e' } } }), null);
-    // A link that is on but has no address yet gives nothing either.
-    assert.equal(givenLink({ lan: true, links: { viewer: { on: true } } }), null);
-    const cloud = { url: 'https://oa.example/a/art_1', access: 'restricted', owner: { id: 'u', name: 'Ada' }, members: [], canManage: true, settings: { viewersCanExport: true, editorsCanAskAgent: true } } as unknown as NonNullable<ShareView['cloud']>;
-    assert.deepEqual(givenLink({ lan: false, links: off.links, cloud }), { which: 'cloud', url: 'https://oa.example/a/art_1' });
+    assert.equal(viewerInvite('link', off.links), null);
+    assert.equal(isShared({ lan: true, links: { viewer: { on: false } } }, {}, null), false);
+    const links = { ...off.links, viewer: { on: true, url: 'https://site.test/s/view' } };
+    assert.equal(viewerInvite('restricted', links), null);
+    assert.equal(viewerInvite('public', links), null);
+    assert.equal(viewerInvite('link', links), links.viewer.url);
+    assert.equal(viewerInvite('link', { viewer: { on: true } }), null);
   });
 
   it('tracks sent messages', () => {
@@ -300,6 +361,13 @@ describe('the page report (chrome protocol)', async () => {
     assert.equal(saveIndicator({ saved: 'unsaved', actions: [{ id: 'save_now' }] }), 'retry');
     assert.equal(saveIndicator({ saved: 'unsaved', actions: [{ id: 'save_now', disabled: true }] }), 'unsaved');
     assert.equal(saveIndicator({ saved: 'saved', actions: [{ id: 'save_now' }] }), 'none');
+  });
+
+  it('shows edits waiting to be saved, with the page\'s why', () => {
+    assert.equal(saveIndicator({ saved: 'waiting' }), 'waiting');
+    assert.deepEqual(normalizeReport({ saved: 'waiting', savedWhy: 'Not saved yet' }), { saved: 'waiting', savedWhy: 'Not saved yet' });
+    assert.equal(normalizeReport({ saved: 'saving', savedWhy: 'Not saved yet' }).savedWhy, undefined, 'a why only goes with waiting');
+    assert.equal(normalizeReport({ saved: 'waiting', savedWhy: 'x'.repeat(400) }).savedWhy?.length, 300);
   });
 
   it('lists one export row per format or variant', () => {
@@ -484,6 +552,18 @@ describe('peers and following', async () => {
   const { MAX_CHROME_PEERS } = await import('@openartifactsai/protocol');
   const { followedPeer, inkOnColor, normalizeReport, offersFollow, ownName, peerColorOf, peerInitials } = await import('../src/shell/model.ts');
 
+  it('offers invitations only with Follow and keeps only recognized actions in a sharing warning', () => {
+    assert.equal(normalizeReport({ following: null, leading: false }).leading, false);
+    assert.equal(normalizeReport({ following: null, leading: 'no' }).leading, undefined);
+    assert.equal(normalizeReport({ leading: true }).leading, undefined);
+    const notice = { tone: 'warning', text: 'Check who can see these results.' };
+    const action = { id: 'sources', label: 'View sources' };
+    assert.deepEqual(normalizeReport({ shareNotice: { ...notice, action } }).shareNotice, { ...notice, action });
+    for (const item of [{ id: 'grant', label: 'Grant' }, { id: 'publish', label: '  ' }, 1]) {
+      assert.deepEqual(normalizeReport({ shareNotice: { ...notice, action: item } }).shareNotice, notice);
+    }
+  });
+
   it('keeps valid peers once each, and following as a key or null', () => {
     const report = normalizeReport({
       peers: [
@@ -527,6 +607,24 @@ describe('peers and following', async () => {
     assert.equal(ownName('  Ada '), 'Ada');
     assert.equal(ownName('You'), '');
     assert.equal(ownName(''), '');
+  });
+});
+
+describe('where the page has the Shell\'s toasts go', async () => {
+  const { MAX_TOAST_PLACE } = await import('@openartifactsai/protocol');
+  const { normalizeReport, toastPlaceOf } = await import('../src/shell/model.ts');
+
+  it('keeps a place of two numbers, rounded and cut to the largest', () => {
+    assert.deepEqual(normalizeReport({ toastPlace: { top: 172, end: 12 } }).toastPlace, { top: 172, end: 12 });
+    assert.deepEqual(toastPlaceOf({ top: 171.6, end: 0 }), { top: 172, end: 0 });
+    assert.deepEqual(toastPlaceOf({ top: 50_000, end: MAX_TOAST_PLACE + 1 }), { top: MAX_TOAST_PLACE, end: MAX_TOAST_PLACE });
+  });
+
+  it('counts anything else as no place: null, a missing or negative side, one that is not a finite number', () => {
+    for (const raw of [null, undefined, 'top', [172, 12], {}, { top: 172 }, { top: -1, end: 12 }, { top: 172, end: -0.5 }, { top: '172', end: 12 }, { top: Number.NaN, end: 12 }, { top: 172, end: Number.POSITIVE_INFINITY }]) {
+      assert.equal(toastPlaceOf(raw), null, JSON.stringify(raw));
+      assert.equal('toastPlace' in normalizeReport({ toastPlace: raw }), false, JSON.stringify(raw));
+    }
   });
 });
 
@@ -637,7 +735,8 @@ describe('the Ask pane for an artifact no session owns', () => {
     // person's choice while it is offered.
     assert.equal(handOverPick(choices, ''), 'session:copilot:a');
     assert.equal(handOverPick(choices, 'app:c2'), 'app:c2');
-    assert.equal(handOverPick(choices, 'session:gone'), 'session:copilot:a');
+    assert.equal(handOverPick(choices, 'session:gone'), '', 'a draft must not go to another session');
+    assert.equal(handOverPick(choices, 'app:gone'), '', 'a draft must not go to another app');
     assert.equal(handOverPick({ sessions: [], apps: choices.apps, recent: withRecent.recent, idle: [] }, ''), 'app:c2');
     assert.equal(handOverPick({ sessions: [], apps: choices.apps, recent: withRecent.recent, idle: [] }, 'session:codex:t1'), 'session:codex:t1');
     assert.equal(handOverPick({ sessions: [], apps: [], recent: withRecent.recent, idle: [] }, ''), 'session:antigravity:c1');

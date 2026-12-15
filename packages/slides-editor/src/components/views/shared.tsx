@@ -4,11 +4,14 @@
  * description, and the "+" between tiles that adds a slide or a section.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { AlertTriangle, EyeOff, ListPlus, MessageCircle, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import { LIMITS, normalizeDescription, slideTitle, type SectionEntry } from '@openartifactsai/slides-core';
 import { IconButton, Menu, MenuItem, cn, isComposingKey } from '@openartifactsai/ui';
 import { MOD } from '@openartifactsai/editor-kit';
+import { useOutline } from '../../state/outline.ts';
+import { setClipboardRegion } from '../../services/clipboard.ts';
 import { useDeck } from '../../state/deck.ts';
 import { useView } from '../../state/view.ts';
 import type { PeerView } from '../../services/agent.ts';
@@ -18,6 +21,7 @@ import { useArriving } from '../Creation.tsx';
 import { startSectionDrag } from './sectionDrag.ts';
 import { PeerDots } from '../Rail.tsx';
 import { SlideActions, SlideMenuItems } from '../SlideMenu.tsx';
+import { OthersCursorsRow } from '../Presence.tsx';
 import { SlideThumb } from '../SlideThumb.tsx';
 
 /** Props of {@link SlideTile}. */
@@ -43,21 +47,29 @@ export interface SlideTileProps {
 /** The Canvas view's zoom readout tooltip: how to zoom and pan with the pointer. */
 export const canvasNavTip = (wheelZooms: boolean): string =>
   wheelZooms
-    ? 'Scroll or pinch zooms at the pointer. Drag with the right or middle button to pan'
-    : `${MOD}scroll or pinch zooms at the pointer. Scroll, or drag with the right or middle button, to pan`;
+    ? uiText('Scroll or pinch zooms at the pointer. Drag with the right or middle button to pan')
+    : uiFormat`${MOD}scroll or pinch zooms at the pointer. Scroll, or drag with the right or middle button, to pan`;
 
 /** One slide in the grid or on the canvas. */
 export const SlideTile = memo(function SlideTile({ id, index, comments, peers, dragging, dropBefore, dropAfter, onPointerDown, onOpen, width }: SlideTileProps): ReactNode {
   const entry = useDeck((s) => s.slides[id]);
   const current = useView((s) => s.current === id);
+  const remote = peers?.find(peer => peer.state?.mode === 'grid'
+    ? peer.state.selected.includes(id)
+    : peer.state?.selectedSlides?.includes(id));
   const selected = useView((s) => s.slideSelection.includes(id));
   const arriving = useArriving(id);
   if (!entry) return null;
-  const problem = entry.held ?? (entry.conflict ? 'Changed elsewhere at the same time' : null);
+  const problem = entry.held ?? (entry.conflict ? uiText('Changed elsewhere at the same time') : null);
   const title = slideTitle(entry.slide);
   return (
     <ContextMenu
-      menu={<SlideMenuItems ids={useView.getState().slideSelection.includes(id) ? targetSlides() : [id]} />}
+      menu={
+        <>
+          <SlideMenuItems ids={useView.getState().slideSelection.includes(id) ? targetSlides() : [id]} />
+          <OthersCursorsRow />
+        </>
+      }
       onOpen={() => {
         if (!useView.getState().slideSelection.includes(id)) useView.getState().showSlide(id);
       }}
@@ -71,7 +83,7 @@ export const SlideTile = memo(function SlideTile({ id, index, comments, peers, d
         data-slide-id={id}
         role="option"
         aria-selected={selected || current}
-        aria-label={`Slide ${index + 1}${title ? `: ${title}` : ''}`}
+        aria-label={uiFormat`Slide ${index + 1}${title ? `: ${title}` : ''}`}
         onPointerDown={(event) => onPointerDown(event, id)}
         onDoubleClick={() => onOpen(id)}
         className={cn('group cursor-default', dragging && 'opacity-40', arriving && 'oa-arrive')}
@@ -84,6 +96,9 @@ export const SlideTile = memo(function SlideTile({ id, index, comments, peers, d
           )}
         >
           <SlideThumb slide={entry.slide} virtual />
+          {remote && (
+            <span aria-hidden="true" className="pointer-events-none absolute inset-1 rounded-sm border-2" style={{ borderColor: remote.color }} />
+          )}
           <SlideActions id={id} n={index + 1} className="absolute right-1.5 top-1.5" />
           <div className="pointer-events-none absolute bottom-1.5 right-1.5 flex items-center gap-1">
             <PeerDots peers={peers} />
@@ -98,7 +113,7 @@ export const SlideTile = memo(function SlideTile({ id, index, comments, peers, d
         <div className="flex items-center gap-1.5 pt-1.5 text-[11px] text-fg-muted">
           <span className={cn('tabular-nums', (selected || current) && 'font-semibold text-fg')}>{index + 1}</span>
           <span className="min-w-0 flex-1 truncate">{title}</span>
-          {entry.slide.hidden ? <EyeOff className="size-3 shrink-0" aria-label="Skipped" /> : null}
+          {entry.slide.hidden ? <EyeOff className="size-3 shrink-0" aria-label={uiText('Skipped')} /> : null}
           {problem ? <AlertTriangle className="size-3 shrink-0 text-warning" aria-label={problem} /> : null}
         </div>
       </div>
@@ -124,11 +139,12 @@ export interface SectionLabelProps {
 /** A row's label: "Section N", its description, and its actions. */
 export function SectionLabel({ section, n, ids, previousGap, nextGap, className }: SectionLabelProps): ReactNode {
   const key = section?.key ?? '-';
+  const { groups } = useOutline();
   const editing = useView((s) => s.editingSection === key);
   const selected = useView((s) => s.sectionSelection.includes(key));
   const editable = useDeck((s) => !s.readOnly && !s.indexError) && canChange();
   const description = section?.description ?? '';
-  const title = `Section ${n + 1}`;
+  const title = uiFormat`Section ${n + 1}`;
   // The opening run can be described only once it has slides to start at.
   const describable = editable && (section !== null || ids.length > 0);
 
@@ -151,9 +167,13 @@ export function SectionLabel({ section, n, ids, previousGap, nextGap, className 
         const view = useView.getState();
         const mod = event.metaKey || event.ctrlKey || event.shiftKey;
         // Pressing a selected label keeps the selection, so several sections drag together.
-        if (mod) view.selectSections(selected ? view.sectionSelection.filter((k) => k !== key) : [...view.sectionSelection, key]);
-        else if (!selected || !section || !editable) view.selectSections([key]);
-        view.selectSlides([...ids]);
+        const keys = mod ? (selected ? view.sectionSelection.filter((k) => k !== key) : [...view.sectionSelection, key])
+          : selected && section && editable ? view.sectionSelection : [key];
+        setClipboardRegion('slides');
+        const picked = groups.flatMap((group) => keys.includes(group.section?.key ?? '-') ? group.ids : []);
+        if (picked[0] && (!view.current || !picked.includes(view.current))) view.showSlide(picked[0]);
+        view.selectSections(keys);
+        view.selectSlides(picked);
         if (section && editable && !mod) startSectionDrag(event, section.key);
       }}
     >
@@ -166,7 +186,7 @@ export function SectionLabel({ section, n, ids, previousGap, nextGap, className 
             type="button"
             data-section-describe
             disabled={!describable}
-            aria-label={description || (describable ? `${title}, Describe this section` : title)}
+            aria-label={description || (describable ? uiFormat`${title}, Describe this section` : title)}
             className={cn(
               'block max-w-full truncate text-left text-sm',
               description ? 'text-fg' : 'text-fg-subtle',
@@ -174,7 +194,7 @@ export function SectionLabel({ section, n, ids, previousGap, nextGap, className 
             )}
             onClick={() => describable && useView.getState().setEditingSection(key)}
           >
-            {description || (describable ? 'Describe this section' : '')}
+            {description || (describable ? uiText('Describe this section') : '')}
           </button>
         )}
       </div>
@@ -184,25 +204,25 @@ export function SectionLabel({ section, n, ids, previousGap, nextGap, className 
             <IconButton
               size="sm"
               noTooltip
-              label={`Actions for ${title}`}
+              label={uiFormat`Actions for ${title}`}
               icon={<MoreHorizontal className="size-3.5" />}
               className="opacity-0 group-hover/label:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             />
           }
           align="end"
         >
-          <MenuItem onSelect={() => useView.getState().setEditingSection(key)}>Describe {title}</MenuItem>
+          <MenuItem onSelect={() => useView.getState().setEditingSection(key)}>{uiText('Describe')} {title}</MenuItem>
           <MenuItem disabled={previousGap === null} onSelect={() => previousGap !== null && moveSection(section.key, previousGap)}>
-            Move section earlier
+            {uiText('Move section earlier')}
           </MenuItem>
           <MenuItem disabled={nextGap === null} onSelect={() => nextGap !== null && moveSection(section.key, nextGap)}>
-            Move section later
+            {uiText('Move section later')}
           </MenuItem>
           <MenuItem icon={<Plus className="size-4" />} disabled={ids.length === 0} onSelect={() => void addSlide('blank', ids.at(-1) ?? null)}>
-            Add a slide to this section
+            {uiText('Add a slide to this section')}
           </MenuItem>
           <MenuItem icon={<Trash2 className="size-4" />} danger onSelect={() => removeSection(section.key)}>
-            Remove section
+            {uiText('Remove section')}
           </MenuItem>
         </Menu>
       ) : null}
@@ -225,8 +245,8 @@ function DescriptionInput({ initial, onCommit, onCancel }: { initial: string; on
       rows={2}
       value={value}
       maxLength={LIMITS.sectionDescription}
-      placeholder="Describe this section"
-      aria-label="Section description"
+      placeholder={uiText('Describe this section')}
+      aria-label={uiText('Section description')}
       className="mt-0.5 block w-full resize-none rounded border border-accent bg-canvas px-1.5 py-1 text-sm text-fg outline-none"
       onChange={(event) => setValue(event.target.value.replace(/\n/g, ' '))}
       onBlur={() => {
@@ -262,7 +282,7 @@ export function GapAdd({ gap, after, className }: { gap: number; after: string; 
       trigger={
         <button
           type="button"
-          aria-label="Add a slide or section here"
+          aria-label={uiText('Add a slide or section here')}
           className={cn(
             'flex size-6 items-center justify-center rounded-full border border-line bg-surface text-fg-muted opacity-0 shadow-popup transition-opacity hover:text-fg focus-visible:opacity-100 group-hover/gap:opacity-100 pointer-coarse:opacity-100',
             className,
@@ -274,10 +294,10 @@ export function GapAdd({ gap, after, className }: { gap: number; after: string; 
       align="center"
     >
       <MenuItem icon={<Plus className="size-4" />} onSelect={() => void addSlide('blank', after)}>
-        New slide here
+        {uiText('New slide here')}
       </MenuItem>
       <MenuItem icon={<ListPlus className="size-4" />} onSelect={() => addSectionAt(gap)}>
-        New section here
+        {uiText('New section here')}
       </MenuItem>
     </Menu>
   );

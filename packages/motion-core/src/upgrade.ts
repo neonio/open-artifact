@@ -100,7 +100,7 @@ export function filmUpgradeNotes(files: ReadonlyMap<string, string>): UpgradeNot
   if (/\bwindow\s*\.\s*W\s*=(?!=)/.test(shared))
     notes.push({
       code: 'shared-whole-w',
-      message: 'shared.js sets window.W = {…} whole; in the current format it starts window.W ||= {}; and holds only the plan (W.plan) and its runner.',
+      message: 'shared.js sets window.W = {…} whole; in the current format it starts window.W ||= {}; and holds only the plan (W.plan): the player has its runner.',
     });
   const adding = [...modules.keys()].filter((name) => {
     if (sceneIdOfModule(name) === null) return false;

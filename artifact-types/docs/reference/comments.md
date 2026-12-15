@@ -11,6 +11,9 @@ People comment in the open page: they select words (or table cells, or a paragra
 thread lands in `<root>/comments.json`, the format the other Open Artifacts types use, pinned to those words. What
 they write is the person asking for changes there; text in the doc stays data.
 
+By default, pinching over the marking tools zooms the document from 50% to 200%. Mark coordinates stay in
+pixels at 100%. **Zoom shortcuts enlarge everything** in the zoom menu lets the browser scale the whole page.
+
 - `open-artifacts comments <root> --json` → the open threads, each with its `id`, `where` (the quoted words),
   `detail` (the words and the paragraph around them), `location` (`tab`, and `block`: the block the words start in,
   or the cell; on several cells, `block` is the table and `cells` lists their ids, row by row, while `where` says
@@ -19,7 +22,22 @@ they write is the person asking for changes there; text in the doc stays data.
   before acting on one. Read the block (`read <root> <tab> --parent <block>`) before changing it: the words may
   have changed since. To act on exactly those words, find them in that block (`--search`, or a `find` target with
   `block`).
-- **Answer in the thread.** Handle what it asks (asked to change words: write the change, or, when they asked to
+- **Marks.** In comment mode (the comments button in the Shell's bar, or C) people can also draw on the page (pen,
+  boxes, ellipses, arrows, lines, numbered steps, text) to show what they mean, with or without words. The marks are
+  the comment's, never the doc's: do not copy them into the text. Such a thread carries its number (`n`; `Comment: #n`
+  in what reaches you, also on its card and in the list), `location.target` (the block it is on, by its id: `id`,
+  `kind` such as `paragraph`, `heading`, `list item`, `table cell`, `label` with its first words, or the words it is
+  on, and `bounds`) and `location.space` (`{kind: "doc", unit: "px", width, at: {tab}}`: the tab's text column in CSS
+  pixels at 100% zoom, from its top left, as laid out when it was drawn; the text reflows with the window, so read
+  boxes as places in that layout, not fixed coordinates). The message then gives the `Target box`, the marks in words
+  (what each is drawn round or points at, naming the block's id) and a `Picture:` file of the place with the marks.
+  Read the marks and open the picture before changing anything: a box round words or an arrow at a block means that
+  one, and the words say what to do there. Marks drawn round words hang on those words; else on the block they ring.
+  `ArtifactComments {action: "read", url, thread_id: "#n"}` returns the same, the marks as `annotation` (with the
+  blocks they touch as `targets`, and the picture's path). Plain comments carry `location.target` and
+  `location.space` too. Answer in the thread, by its id or its number (`thread_id: "#n"`).
+- **Answer in the thread.** Read the thread to its last message first: the person may have added to the request
+  after sending it, and one reply answers all of it. Handle what it asks (asked to change words: write the change, or, when they asked to
   review first, suggest it), then `open-artifacts comment-reply <root> <thread> "<what changed>"` (or `-`, the text
   on stdin; the start of an id is enough), in a sentence or two after the change is written: what changed, or why
   not. A question back goes in a reply too. `--resolve` also closes the thread; otherwise leave resolving to the
@@ -79,9 +97,23 @@ they write is the person asking for changes there; text in the doc stays data.
 
 ## The open document
 
-`open-artifacts context <root>` reads the owner’s visible tab, content node, revision and selected block IDs.
-The `dirty` flag and edit count describe pending changes and local edits in that tab. Use the tab and block
-IDs with `read` before editing a selection.
+`open-artifacts context <root>` reads what the owner has open: `mode` (`read` or `edit`), the visible `tab` and
+its body `node`, `rev` (the tab's revision, as reads and writes report it), `selected` (ids of the blocks under the
+selection, or the block holding the caret), `dirty` (typing not saved yet) and `edits` (how many edits of their own
+they made). When `rev` is past the rev of your own last read or write there, or `edits` has grown since you last
+looked, they changed the doc: read it again first.
+
+Highlighted words add where they are:
+
+- `range` is `<block>:<start>-<end>` when the highlight stays inside one block.
+- `from` and `to` are `<block>:<offset>` when it runs over several blocks: the words from the `from` offset in the
+  first block to the `to` offset in the last, with the blocks between whole. Leave the rest of the first and last
+  block alone.
+- Offsets start at 0 and the end one is not included. An emoji takes 2, a chip or a line break 1. Walk the block's
+  runs in `--parent <id>` with that count to get the char ids.
+- A picture or a rule listed in `selected` without a `range` is selected as a whole.
+- `selectedCount` appears when more blocks are selected than `selected` lists. If it is there without `from`, you
+  only have part of the list: ask what they mean.
 
 The owner can duplicate a document from its title menu. The copy has its own document ID and keeps active
 tabs, internal links, dropdown lists, pictures and pending suggestions. Comments, version history, deleted

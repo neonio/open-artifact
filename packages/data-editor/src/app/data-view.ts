@@ -4,6 +4,7 @@
  * on a moment so it doesn't flash), and the refresh tooltip's freshness.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getSourceRuleProblems, type Dataset, type DatasetRun } from '@openartifactsai/data-core';
 import type { PageCheckUnruled } from '../page/check.ts';
@@ -46,7 +47,7 @@ export function useMinimumOnFlag(flag: boolean, minMs: number): boolean {
 export function freshnessTips(at: number | null, stale: boolean, now: number): string[] {
   if (at === null) return [];
   const when = formatShortDateTime(at);
-  return [isJustNow(at, now) ? `Data as of now (${when}).` : `Data as of ${formatTimeAgo(at, now)} (${when}).`, ...(stale ? [STALE_NUMBERS_TIP] : [])];
+  return [isJustNow(at, now) ? uiFormat`Data as of now (${when}).` : uiFormat`Data as of ${formatTimeAgo(at, now)} (${when}).`, ...(stale ? [STALE_NUMBERS_TIP] : [])];
 }
 
 export interface DashboardData {

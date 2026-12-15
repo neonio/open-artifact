@@ -34,7 +34,7 @@ describe('what the restore offer says', () => {
 
   it('names several slides and when the edits were made', () => {
     assert.equal(offerWords([{ number: 5, changed: false }, { number: 2, changed: false }], false, 'about 4 minutes ago').sentence, 'Found unsaved changes to slides 2 and 5 from about 4 minutes ago. Restore them?');
-    assert.equal(offerWords([], true, 'moments ago').sentence, 'Found unsaved changes to the outline from moments ago. Restore them?');
+    assert.equal(offerWords([], true, 'moments ago').sentence, 'Found unsaved changes to the outline (title, sections and slide order) from moments ago. Restore them?');
   });
 
   it('warns that Restore replaces a slide changed since', () => {

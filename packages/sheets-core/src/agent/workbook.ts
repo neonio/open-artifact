@@ -29,13 +29,15 @@ export interface SheetContents {
   columnWidths?: { columns: Runs; widthInPixels: number }[];
   rowHeights?: { rows: Runs; heightInPixels: number }[];
   mergedRanges?: { range: { topLeft: { r: string; c: string }; bottomRight: { r: string; c: string } } }[];
-  dropdowns?: { dropdownId: string; options: { optionId: string; label: string; color: unknown }[] }[];
+  dropdowns?: { dropdownId: string; options: { optionId: string; label: string; color: unknown }[]; allowsSeveral?: boolean }[];
   lastFrozenRow?: string | null;
   lastFrozenColumn?: string | null;
   areGridlinesHidden?: boolean;
   rowGroups?: { groupId: string; ends: { first: string; last: string }; isCollapsed: boolean }[];
   columnGroups?: { groupId: string; ends: { first: string; last: string }; isCollapsed: boolean }[];
   cellTables?: { cellTableId: string; cellTable: CellTable; liveCellTable?: CellTable | null }[];
+  /** Saved filters and sorts of the sheet's tables; `opensItsTable` marks the one each table opens in for everyone. */
+  namedViews?: { namedViewId: string; namedView: { name: string; cellTableId: string }; opensItsTable?: boolean }[];
   conditionalFormats?: { conditionalFormatId: string; ranges: unknown[]; liveRanges?: unknown[]; priority?: number; effect: unknown }[];
   /** The charts that lie over the sheet (charts.ts): where each lies, and the view (the chart) it shows. */
   placements?: { placementId: string; placement: Placement; liveTopLeft?: CellIds | null }[];
@@ -109,7 +111,8 @@ export interface WorkbookContents {
   sheets: SheetContents[];
   views?: { viewId: string; view: ChartView }[];
   /** The workbook's named ranges; `address` is what each names now ("Sheet1!A2:A9"), null once its cells are gone. */
-  namedRanges?: { namedRangeId: string; namedRange: { name: string }; address?: string | null }[];
+  /** Each name and, while they are there, the cells it stands for (a reference of a formula). */
+  namedRanges?: { namedRangeId: string; namedRange: { name: string; cells?: EngineMessage | null }; address?: string | null }[];
 }
 
 

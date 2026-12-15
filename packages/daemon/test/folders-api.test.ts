@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import {
+  FOLDER_ERRORS,
   FOLDER_LIMITS,
   type ArtifactView,
   type DaemonState,
@@ -247,8 +248,50 @@ test('Artifact publish files a new artifact in the library folder library_folder
   }
   assert.equal(daemon.store.list().length, count, 'no record made');
 
-  // On a call that makes nothing it is ignored, as location is.
-  const wrote = (await daemon.tools.call('Artifact', { action: 'publish', url: plain.url, files: { 'notes.md': 'hi' }, library_folder: 'fld_0000000000nothere' }, caller)) as { error?: unknown };
-  assert.equal(wrote.error, undefined, JSON.stringify(wrote));
+  // A write with it is refused and points to move: filing an artifact that exists is its own action.
+  const wrote = (await daemon.tools.call('Artifact', { action: 'publish', url: plain.url, files: { 'notes.md': 'hi' }, library_folder: into.id }, caller)) as {
+    error?: { code: string; fix?: string };
+  };
+  assert.equal(wrote.error?.code, 'invalid_argument', JSON.stringify(wrote));
+  assert.match(String(wrote.error?.fix), /action: "move"/);
   assert.equal(daemon.store.get(plainId)?.folderId, undefined);
+  assert.equal(existsSync(join(daemon.store.get(plainId)!.root, 'notes.md')), false, 'nothing written');
+});
+
+test('Artifact list scope folders lists the library folders; Artifact move files an artifact, with from as a condition', async () => {
+  const caller = { harness: 'myide', session: 'folders-move', workspace: home };
+  const top = await folder('Agent area');
+  const inner = await folder('TEST', top.id);
+  const listedFolders = (await daemon.tools.call('Artifact', { action: 'list', scope: 'folders' }, caller)) as {
+    folders?: Array<{ id: string; name: string; path: string; parent: string | null; shared: boolean }>;
+    error?: unknown;
+  };
+  assert.equal(listedFolders.error, undefined, JSON.stringify(listedFolders));
+  assert.deepEqual(listedFolders.folders!.find((f) => f.id === inner.id), { id: inner.id, name: 'TEST', path: 'Agent area / TEST', parent: top.id, shared: false });
+  assert.deepEqual(listedFolders.folders!.find((f) => f.id === top.id), { id: top.id, name: 'Agent area', path: 'Agent area', parent: null, shared: false });
+
+  const made = await artifact('To be filed');
+  const url = `open-artifacts://artifact/${made.id}`;
+  const into = (await daemon.tools.call('Artifact', { action: 'move', url, library_folder: inner.id }, caller)) as Record<string, unknown>;
+  assert.equal(into.error, undefined, JSON.stringify(into));
+  assert.deepEqual(into.library_folder, { id: inner.id, path: 'Agent area / TEST' });
+  assert.equal(into.moved, true);
+  assert.equal(daemon.store.get(made.id)?.folderId, inner.id);
+
+  const stale = (await daemon.tools.call('Artifact', { action: 'move', url, library_folder: 'top', from: 'top' }, caller)) as { error?: { code: string; message: string } };
+  assert.equal(stale.error?.code, FOLDER_ERRORS.movedElsewhere, JSON.stringify(stale));
+  assert.match(stale.error!.message, /TEST/);
+  const back = (await daemon.tools.call('Artifact', { action: 'move', url, library_folder: 'top', from: inner.id }, caller)) as Record<string, unknown>;
+  assert.equal(back.error, undefined, JSON.stringify(back));
+  assert.equal(back.library_folder, null);
+  assert.equal(daemon.artifactView(daemon.store.get(made.id)!).folderId, null);
+  assert.equal(((await daemon.tools.call('Artifact', { action: 'move', url, library_folder: 'top' }, caller)) as Record<string, unknown>).moved, false);
+
+  for (const [wrong, code] of [['fld_0000000000nothere', 'not_found'], ['TEST', 'invalid_argument'], ['', 'invalid_argument']] as const) {
+    const out = (await daemon.tools.call('Artifact', { action: 'move', url, library_folder: wrong }, caller)) as { error?: { code: string } };
+    assert.equal(out.error?.code, code, JSON.stringify(wrong));
+  }
+  const noUrl = (await daemon.tools.call('Artifact', { action: 'move', url: 'open-artifacts://artifact/art_nothere000000', library_folder: inner.id }, caller)) as { error?: { code: string } };
+  assert.equal(noUrl.error?.code, 'not_found');
+  assert.equal(daemon.artifactView(daemon.store.get(made.id)!).folderId, null);
 });

@@ -21,28 +21,29 @@ interface ChartToastProps {
   onGone: (byUser: boolean) => void;
 }
 export function ChartToast({ title, onGone }: ChartToastProps) {
-  let toasts = useToasts();
-  let isTakenDownRef = React.useRef(false);
-  let putUpToast = React.useEffectEvent(
-    () => (
-      (isTakenDownRef.current = false),
-      toasts.add({
-        title: <UncommentableToastText>{title}</UncommentableToastText>,
-        onClose: ({ byUser }: ToastCloseInfo) => {
-          if (!isTakenDownRef.current) onGone(byUser);
-        },
-      })
+  let toasts = useToasts(),
+    isTakenDownRef = React.useRef(!1),
+    putUpToast = React.useEffectEvent(
+      () => (
+        (isTakenDownRef.current = !1),
+        toasts.add({
+          title: <UncommentableToastText>{title}</UncommentableToastText>,
+          onClose: ({ byUser }: ToastCloseInfo) => {
+            if (!isTakenDownRef.current) onGone(byUser);
+          },
+        })
+      ),
     ),
+    takeDownToast = React.useEffectEvent((toastId: string) => {
+      ((isTakenDownRef.current = !0), toasts.close(toastId));
+    });
+  return (
+    React.useEffect(() => {
+      let toastId = putUpToast();
+      return () => takeDownToast(toastId);
+    }, []),
+    null
   );
-  let takeDownToast = React.useEffectEvent((toastId: string) => {
-    isTakenDownRef.current = true;
-    toasts.close(toastId);
-  });
-  React.useEffect(() => {
-    let toastId = putUpToast();
-    return () => takeDownToast(toastId);
-  }, []);
-  return null;
 }
 interface ChartNotAddedToastProps {
   why: WhyChartNotAdded;

@@ -12,7 +12,9 @@
  *   where the daemon copies the newest runtime a host brought, so uninstalling that host does not take it away.
  *
  * The one that starts is the highest version whose protocols meet the caller's, within the person's pin
- * (`settings.json` `runtime.pin`) when any candidate is; ties go to the caller's own. Everything here reads files only.
+ * (`settings.json` `runtime.pin`) when any candidate is; ties go to the caller's own, except an own runtime its host's
+ * package manager replaces in place ({@link OwnRuntime.copy}), which gives way to its copy in the shared folder.
+ * Everything here reads files only; `runtime-copy.ts` makes the copies.
  *
  * Runtime folders of Open Artifact 0.22 and earlier name their entry and their package field differently
  * ({@link LEGACY_RUNTIME}); they are still runtimes here.
@@ -73,6 +75,8 @@ export interface RuntimesFile {
 export interface RuntimeCandidate extends RuntimeSource {
   /** The file to run with Node (`<dir>/scripts/open-artifacts.mjs`, or the caller's own entry). */
   bin: string;
+  /** The caller's own, to be started from its copy in the shared folder ({@link OwnRuntime.copy}). */
+  copy?: boolean;
 }
 
 /** The caller's own runtime: a folder, or an entry file (a source checkout). */
@@ -81,6 +85,14 @@ export interface OwnRuntime {
   bin?: string;
   version: string;
   protocols?: ProtocolRange;
+  /**
+   * The host's package manager replaces `dir` in place (a plugin under `node_modules`; `createHarness` sets this for a
+   * runtime declared `update: "bundled"`). It is then never started where it is but from its copy in
+   * `<home>/runtime/<version>/`, which `ensureDaemon` makes first when there is none: a daemon working in the host's
+   * folder would keep it from being replaced (on Windows the rename fails). Only when the copy cannot be made does it
+   * start where it is.
+   */
+  copy?: boolean;
 }
 
 // ---- versions and ranges -----------------------------------------------------------------------------------------
@@ -321,7 +333,7 @@ export function ownCandidate(own: OwnRuntime | undefined): RuntimeCandidate | nu
     const info = runtimeInfo(own.dir);
     const bin = own.bin ?? info?.bin;
     if (!bin || !existsSync(bin)) return null;
-    return { source: 'own', dir: resolve(own.dir), bin, version: own.version, protocols: own.protocols ?? info?.protocols ?? LEGACY_PROTOCOLS };
+    return { source: 'own', dir: resolve(own.dir), bin, version: own.version, protocols: own.protocols ?? info?.protocols ?? LEGACY_PROTOCOLS, ...(own.copy ? { copy: true } : {}) };
   }
   if (!own.bin || !existsSync(own.bin)) return null;
   return { source: 'own', dir: null, bin: own.bin, version: own.version, protocols: own.protocols ?? LEGACY_PROTOCOLS };
@@ -354,6 +366,9 @@ export function missingRuntimes(home: string): RuntimeRecord[] {
 
 const SOURCE_RANK: Record<RuntimeSource['source'], number> = { own: 0, shared: 1, registered: 2 };
 
+/** Order on a tie: the caller's own, the shared copy, a registered one; an own runtime to be copied after its copy. */
+const rankOf = (c: RuntimeCandidate): number => (c.source === 'own' && c.copy ? 1.5 : SOURCE_RANK[c.source]);
+
 /** Whether this process's Node meets a runtime folder's `engines.node` (the caller's own runs already; no range: yes). */
 function runsOnThisNode(c: RuntimeCandidate): boolean {
   if (c.source === 'own' || !c.dir) return true;
@@ -363,7 +378,8 @@ function runsOnThisNode(c: RuntimeCandidate): boolean {
 
 /**
  * The candidates that may start a daemon for a caller speaking `protocols`, best first: those within `pin` (when any
- * is), each highest version first; on a tie the caller's own, then the shared copy. Empty when none speaks the
+ * is), each highest version first; on a tie the caller's own (after the shared copy when it is to be started from its
+ * copy), then the shared copy. Empty when none speaks the
  * caller's protocols. A runtime folder whose `package.json` `engines.node` this process's Node does not meet is left
  * out: the daemon runs with this process's executable (in a single executable, the Node inside it).
  */
@@ -373,7 +389,7 @@ export function rankRuntimes(candidates: readonly RuntimeCandidate[], options: {
   const pool = pinned.length ? pinned : usable;
   const seen = new Set<string>();
   return [...pool]
-    .sort((a, b) => compareVersions(b.version, a.version) || SOURCE_RANK[a.source] - SOURCE_RANK[b.source])
+    .sort((a, b) => compareVersions(b.version, a.version) || rankOf(a) - rankOf(b))
     .filter((c) => {
       const key = realOrResolved(c.bin);
       if (seen.has(key)) return false;

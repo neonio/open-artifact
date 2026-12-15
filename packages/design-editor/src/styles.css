@@ -117,9 +117,18 @@ body,
   visibility: hidden;
 }
 
-/* Reuse the frame's raster during scripted zoom. At rest the browser can sharpen it at the final scale. */
-[data-canvas-surface][data-zooming] [data-live-board][data-live-visible] {
+/* Prepare tiny previews as they appear so the first gesture doesn't promote every
+ * frame at once. Let larger frames sharpen at the final scale after pan or zoom. */
+[data-live-visible][data-live-small],
+[data-canvas-surface][data-moving] [data-live-board]:is([data-live-visible], [data-live-small]) {
+  visibility: visible;
   will-change: transform;
+}
+
+/* A quick reversal can bring back a whole row. Keep it outside the clip until
+ * the gesture ends, leaving the frame's transform intact for hit testing. */
+[data-canvas-surface][data-moving] [data-live-small][inert] {
+  translate: calc(-100vw - 100%) 0;
 }
 
 /* Creation tools keep their crosshair over the engine's canvas, which sets its own cursor. */

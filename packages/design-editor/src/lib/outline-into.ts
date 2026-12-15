@@ -3,6 +3,7 @@
  * take them.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { TemplateModel } from '@openartifactsai/dc';
 import { isLockedObject, type Canvas } from '@openartifactsai/design-core';
 import { isHiddenLayer } from './outline.ts';
@@ -14,7 +15,7 @@ export interface IntoView {
   playing: string | null;
 }
 
-export const SOURCE_CHANGED = 'Couldn’t drop that: the artboard it came from just changed. Drag it again.';
+export const SOURCE_CHANGED = uiText('Couldn\u2019t drop that: the artboard it came from just changed. Drag it again.');
 
 /**
  * Whether rows dragged from `from` (the artboard the elements are in, or the

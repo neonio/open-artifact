@@ -6,6 +6,7 @@
  * leaving does not hide it and another hovered link does not replace it.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Rect } from '@openartifactsai/design-core';
@@ -74,8 +75,8 @@ export function HoverLink({ link }: HoverLinkProps) {
       {opens ? (
         <button
           type="button"
-          aria-label={`Open ${shown.href}`}
-          title="Open in a new tab"
+          aria-label={uiFormat`Open ${shown.href}`}
+          title={uiText("Open in a new tab")}
           className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-chrome-muted outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:bg-chrome-hover"
           onClick={() => window.open(opens, '_blank', 'noopener,noreferrer')}
         >

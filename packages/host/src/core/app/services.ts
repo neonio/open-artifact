@@ -18,6 +18,7 @@ import type { ArtifactRole, ArtifactRow, Principal } from '../types.ts';
 export const IMPORT_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface AppServices {
+  titles: import('../titles.ts').SiteTitles;
   events: HostEvents;
   /** The live role lookup (decision 15), configured with the same `groupsOf` as the rooms. */
   access: AccessCache;

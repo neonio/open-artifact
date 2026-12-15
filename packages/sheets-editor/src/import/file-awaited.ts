@@ -51,7 +51,7 @@ export const HEADER_WIDTH_PIXELS = {
 };
 export const WIDEST_HEADER_PIXELS = 360;
 export const withoutImportUndoOffer = (undoOffer: UndoOffer | null) =>
-  undoOffer?.kind === 'tableImportedAsNewSheet' || undoOffer?.kind === 'tableImportedIntoSheet' ? null : undoOffer;
+  undoOffer?.kind === 'tableImportedAsNewSheet' ? null : undoOffer;
 export const awaitFileToImport = (state: PageState, isAskedByKey: boolean): PageState =>
   isModalOpen(state)
     ? state
@@ -82,3 +82,5 @@ export const awaitFileAgain = (state: PageState, fileAwaited: FileAwaited | null
     refusedCount: (fileAwaited?.refusedCount ?? 0) + 1,
   },
 });
+
+export let IMPORT_PLAN_VERSION = 2;

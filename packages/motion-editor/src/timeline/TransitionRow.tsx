@@ -1,11 +1,12 @@
+import { videoFlags } from '../host/flags.ts';
 import type { ReactElement } from 'react';
-import { ENTER_CHOICES, TIMELINE_SETTINGS } from '@openartifactsai/motion-core';
+import { ENTER_CHOICES } from '@openartifactsai/motion-core';
 import { Menu, MenuCheckboxItem } from '@openartifactsai/ui';
 import { sceneEntrance, setSceneEnter } from '../recut/actions.ts';
 import * as recutWords from '../recut/words.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { registerTimelineLane, type LaneContext } from './lanes.ts';
 import { playedEntrance, sceneDone, timeToX } from './timeline-math.ts';
 import * as words from './words.ts';
@@ -15,7 +16,7 @@ export const TRANSITION_ROW_HEIGHT = 12;
 /** One entrance on the row: as wide as it plays, starting at the cut; it opens a pick of entrances. */
 function Entrance({ index, name, kind, dur, left, width }: { index: number; name: string; kind: 'fade' | 'push' | 'wipe' | 'iris'; dur: number; left: number; width: number }): ReactElement {
   const playing = usePlayback((s) => s.playing);
-  const writable = useWorking((s) => s.readOnlyReason === null && s.activity !== 'working');
+  const writable = useWorking((s) => editingShown(s) && s.activity !== 'working');
   const agent = useWorking((s) => s.name);
   const label = recutWords.enterSays(name, kind, dur);
   const entrance = sceneEntrance(index);
@@ -70,6 +71,6 @@ function TransitionRow({ context }: { context: LaneContext }): ReactElement | nu
 
 /** Adds the entrances row to the timeline, when the timeline has rows. */
 export function installTransitionRow(): () => void {
-  if (!TIMELINE_SETTINGS.rows) return () => undefined;
+  if (!videoFlags().timelineRows || !videoFlags().transitions) return () => undefined;
   return registerTimelineLane({ id: 'transitions', order: 10, height: TRANSITION_ROW_HEIGHT, render: (context) => <TransitionRow context={context} /> });
 }

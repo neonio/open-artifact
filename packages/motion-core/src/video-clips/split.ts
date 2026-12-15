@@ -1,3 +1,4 @@
+import { retimeFields } from '../controls/tuning.ts';
 import { MAX_MODULES, MAX_SCENES } from '../limits.ts';
 import { isSceneId, sceneModuleName } from '../names.ts';
 import { parseRetouchedRecord } from '../records/retouched.ts';
@@ -79,7 +80,12 @@ export function splitClipScene(texts: ClipSceneTexts, form: ClipSceneForm, film:
   if (id === null) return { ok: false, reason: 'other' };
   const second = roundToMs(share.dur - first);
   const scene = raw.scenes[share.index]!;
-  const scenes = [...raw.scenes.slice(0, share.index), { ...scene, dur: first }, { ...scene, id, dur: second }, ...raw.scenes.slice(share.index + 1)];
+  const scenes = [
+    ...raw.scenes.slice(0, share.index),
+    { ...scene, dur: first },
+    { ...scene, id, dur: second, controls: retimeFields(scene.controls, (t) => t - first) },
+    ...raw.scenes.slice(share.index + 1),
+  ];
   return {
     ok: true,
     split: {

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { ClockPart, Film, FilmClock, FilmProblem, PlaySeconds, ScenesFile } from '@openartifactsai/motion-core';
 import type { Chapter, ConsoleLevel, ErrorPhase, SceneReport, StageMeta } from '@openartifactsai/motion-stage';
+import type { LoadedFilmFaces } from '../engine/film-faces.ts';
 import { NO_RECORDS, type FilmRecords } from '../engine/records.ts';
 
 /** Where the stage is: no film to load, loading one, playing one, or stopped by an error. */
@@ -40,6 +41,10 @@ export interface FilmState {
   stageProblem: StageProblem | null;
   console: ConsoleLine[];
   loadMs: number | null;
+  /** Where a laid video runs the film on past its scenes to; 0 when none does. */
+  laidEnd: number;
+  /** The typefaces the film on show was loaded with; `null` when it is in the system's fonts. */
+  faces: LoadedFilmFaces | null;
 }
 
 export const useFilm = create<FilmState>()(() => ({
@@ -55,12 +60,15 @@ export const useFilm = create<FilmState>()(() => ({
   stageProblem: null,
   console: [],
   loadMs: null,
+  laidEnd: 0,
+  faces: null,
 }));
 
 const NO_PARTS: readonly ClockPart[] = [];
 const NO_CHAPTERS: readonly Chapter<PlaySeconds>[] = [];
 
-export const selectDuration = (state: FilmState): number => state.meta?.duration ?? 0;
+/** How long the film plays: its scenes, and on to the end of a laid video that runs past them. */
+export const selectDuration = (state: FilmState): number => (state.meta === null ? 0 : Math.max(state.meta.duration, state.laidEnd));
 export const selectFps = (state: FilmState): number => state.meta?.fps ?? 30;
 export const selectParts = (state: FilmState): readonly ClockPart[] => state.clock?.parts ?? NO_PARTS;
 export const selectChapters = (state: FilmState): readonly Chapter<PlaySeconds>[] => state.meta?.chapters ?? NO_CHAPTERS;

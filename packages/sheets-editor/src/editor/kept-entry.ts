@@ -54,6 +54,7 @@ export function parseKeptEntry(saved: unknown): KeptEntry | null {
   let {
     kind,
     isTypedOverCell,
+    onlySearchesOptions,
     mayHoldTextOfOthers,
     isBegunToListFunctions,
     holdsOneLine,
@@ -66,6 +67,7 @@ export function parseKeptEntry(saved: unknown): KeptEntry | null {
   if (arrowsActOn !== undefined && arrowsActOn !== 'cells' && arrowsActOn !== 'text') return null;
   if (
     !isTrueOrMissing(isTypedOverCell) ||
+    !isTrueOrMissing(onlySearchesOptions) ||
     !isTrueOrMissing(mayHoldTextOfOthers) ||
     !isTrueOrMissing(isBegunToListFunctions) ||
     !isTrueOrMissing(holdsOneLine) ||
@@ -93,6 +95,9 @@ export function parseKeptEntry(saved: unknown): KeptEntry | null {
       }),
       ...(isTypedOverCell && {
         isTypedOverCell,
+      }),
+      ...(onlySearchesOptions && {
+        onlySearchesOptions,
       }),
       ...(mayHoldTextOfOthers && {
         mayHoldTextOfOthers,
@@ -228,8 +233,37 @@ export function keepEntryWhilePageIsLeft(
     for (let unsubscribe of unsubscribers) unsubscribe();
   };
 }
+
+export function decodeTextAs(bytes: Uint8Array, encoding: string | undefined): string | null {
+  if (encoding === void 0) return null;
+  try {
+    return new TextDecoder(encoding, {
+      fatal: !0,
+    }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
 export const KEPT_ENTRY_STORAGE_KEY = 'sheets-entry';
 export const isEntryRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 export const isTrueOrMissing = (value: unknown): value is true | undefined => value === true || value === undefined;
 export const KEPT_ENTRY_MAX_AGE_MS = 1000;
 export const KEPT_UNSAVED_ENTRY_MAX_AGE_MS = 15000;
+
+export const LEGACY_ENCODING_LOCALES: Record<string, string[]> = {
+  shift_jis: ['ja'],
+  'euc-kr': ['ko'],
+  gb18030: ['zh-CN', 'zh-SG'],
+  big5: ['zh-HK', 'zh-TW'],
+  'windows-874': ['th'],
+  'windows-1250': ['bs', 'cs', 'hr', 'hu', 'pl', 'ro', 'sk', 'sl', 'sq'],
+  'windows-1251': ['be', 'bg', 'kk', 'ky', 'mk', 'mn', 'ru', 'uk'],
+  'windows-1253': ['el'],
+  'windows-1254': ['az', 'tr', 'uz'],
+  'windows-1255': ['he'],
+  'windows-1256': ['ar', 'ur'],
+  'windows-1257': ['et', 'lt', 'lv'],
+};
+
+export const legacyEncodingOfLocale = (locale: string): string | undefined =>
+  Object.entries(LEGACY_ENCODING_LOCALES).find(([, locales]) => locales.some((prefix) => locale === prefix || locale.startsWith(`${prefix}-`)))?.[0];

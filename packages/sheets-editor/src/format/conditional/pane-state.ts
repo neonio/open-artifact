@@ -22,6 +22,7 @@ import { closeSidePane } from '../../chips/dropdowns.ts';
 import { isSameJsonValue } from '../../model/same-json.ts';
 import { IF_QUEUED_DEFAULTS } from '../../model/edit-effects.ts';
 import { withAddedTest } from './rule-edits.ts';
+import { conditionalFormatSuggestionsOf } from './agent-prompts.ts';
 import type { FontMark, PageState } from '../../state/initial-state.ts';
 import type { ColorProperty } from '../../i18n/format-labels.ts';
 import type { PageTransition, QueueEditEffect } from '../../state/transitions.ts';
@@ -255,8 +256,6 @@ export interface ShownInRulesPane {
 /** The conditional formats open in the side pane, on a card or in the menu. */
 export interface ConditionalFormatsPane {
   drawnAs: ConditionalFormatsDrawnAs;
-  /** The words typed in the menu, when it opened from them. */
-  wordsOfMenu: string | null;
   sheetId: SheetId;
   openedAtChangeCount: number;
   isAskedForRules: boolean;
@@ -449,16 +448,7 @@ export function rulesOfAgentToKeep({ workbookChangeCount }: Pick<PageState, 'wor
 }
 export function openConditionalFormatsAs(state: PageState, drawnAs: ConditionalFormatsDrawnAs): PageState {
   let pane = conditionalRulesOfPane(state);
-  if (pane?.drawnAs === 'menu' && drawnAs === 'card') {
-    let rulesKept = isPlainRulesMenu(pane) ? state.rulesOfAgentKept : rulesOfAgentToKeep(state, pane);
-    return openConditionalFormatsAs(
-      {
-        ...closeSidePane(state),
-        rulesOfAgentKept: rulesKept,
-      },
-      'card',
-    );
-  }
+  if (pane?.drawnAs === 'menu' && drawnAs === 'card') return openConditionalFormatsAs(closeSidePane(state), 'card');
   if (pane !== null) return pane.drawnAs !== 'pane' && drawnAs === 'pane' ? showRulesInPane(state, pane) : closeSidePane(state);
   let kept = rulesOfAgentKeptNow(state);
   return withConditionalFormatsPane(
@@ -469,7 +459,6 @@ export function openConditionalFormatsAs(state: PageState, drawnAs: ConditionalF
     },
     {
       drawnAs,
-      wordsOfMenu: null,
       sheetId: state.sheetId,
       openedAtChangeCount: state.workbookChangeCount,
       isAskedForRules: false,
@@ -563,8 +552,8 @@ export const ruleWithTestBeingAdded = (rule: RuleInIds, testBeingAdded: TestBein
         }),
       }
     : rule;
-export const isPlainRulesMenu = (pane: Pick<ConditionalFormatsPane, 'drawnAs' | 'wordsOfMenu'> | null): boolean =>
-  pane?.drawnAs === 'menu' && pane.wordsOfMenu === null;
+export const isPlainRulesMenu = (pane: Pick<ConditionalFormatsPane, 'drawnAs'> | null): boolean =>
+  pane?.drawnAs === 'menu';
 export const showRulesInPane = (state: PageState, pane: ConditionalFormatsPane): PageState =>
   withConditionalFormatsPane(
     {
@@ -575,7 +564,6 @@ export const showRulesInPane = (state: PageState, pane: ConditionalFormatsPane):
     {
       ...withRulesOfAgentKept(state, pane),
       drawnAs: 'pane',
-      wordsOfMenu: null,
       inWords: null,
     },
   );
@@ -592,7 +580,7 @@ export const cornerCellIdsOf = (sheetId: SheetId, { topLeft, bottomRight }: Rang
   },
 ];
 export const tableOfRuleRange = (reads: WorkbookReads, sheetId: SheetId, { ranges: [firstRange] }: Pick<RuleInIds, 'ranges'>): TableOfRecords | null =>
-  reads.conditionalFormatSuggestions(...cornerCellIdsOf(sheetId, firstRange))?.table ?? null;
+  conditionalFormatSuggestionsOf(reads,...cornerCellIdsOf(sheetId, firstRange))?.table ?? null;
 export const isCardFarFromSelection = ({ drawnAs, forSelection }: Pick<ConditionalFormatsPane, 'drawnAs' | 'forSelection'>): boolean =>
   drawnAs === 'card' && forSelection?.isFarFromWhatIsSelected === true;
 export const cellsToAskAgentAbout = ({ about, toAskAgentAbout = about }: Pick<RulesForSelection, 'about' | 'toAskAgentAbout'>): RangeCorners =>

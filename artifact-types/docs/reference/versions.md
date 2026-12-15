@@ -19,3 +19,7 @@ doc's versions are per tab, below.)
   `--history` lists. Restoring what the tab already holds answers `noop`.
 - Restore only when the person asks: it rewinds everyone's edits since, not just yours. To take back part of your
   own change, write it back instead.
+
+A drawing keeps its published appearance with a saved version. Restoring it creates a fresh publication.
+A version that still holds a proposed drawing cannot be restored. Choose a version after the decision or
+bring back the specific text you need. See `reference/charts.md` to inspect a picture at a particular revision.

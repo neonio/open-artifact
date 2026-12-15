@@ -7,7 +7,7 @@
 // The daemon says where a request stands (`request/state`, with what was sent) as soon as it waits; the send's answer
 // comes after the wake merge window, and the pane added the message again then.
 //
-//  (a) Sent: the pane shows the message once, once the send has answered.
+//  (a) Drafts stay through closing the pane. Sending shows the message once and leaves later edits alone.
 //  (b) The turn takes it (`UserPromptSubmit`) and ends (`Stop`, with the agent's last message): the pane shows the reply
 //      once, under the one message.
 //  (c) After a reload, still one message and one reply.
@@ -166,7 +166,18 @@ describe("the Shell's Ask pane with a session that runs on hooks", { skip: skip(
       assert.ok(await until(() => page.evaluate(`document.activeElement === ${field}`), 5000), `the Ask field has no focus: ${await page.evaluate('document.activeElement?.outerHTML.slice(0, 200)')}`);
       await page.cdp('Input.insertText', { text: WORDS });
       assert.ok(await until(() => page.evaluate(`${field}.value === ${JSON.stringify(WORDS)}`), 5000), `the Ask field holds ${JSON.stringify(await page.evaluate(`${field}.value`))}`);
+      await click(page, `${PANE}.querySelector('button[aria-label="Hide"]')`, 'Hide');
+      assert.ok(await page.waitFor(`!${PANE}`, 5000), 'the Ask pane did not close');
+      await openPane(page);
+      assert.ok(await page.waitFor(`document.activeElement === ${field}`, 5000), 'the Ask field did not regain focus');
+      assert.equal(await page.evaluate(`${field}.value`), WORDS, 'closing the pane lost the draft');
+      await page.press('Enter', { alt: true });
+      assert.equal(await page.evaluate(`${field}.value`), WORDS + '\n', 'Alt+Enter should add a line');
+      await page.cdp('Input.insertText', { text: '保留配色' });
       await page.press('Enter');
+      // During the wake merge window the person can already write their next request.
+      await page.evaluate(`${field}.select()`);
+      await page.cdp('Input.insertText', { text: 'Next draft' });
 
       // (a) The send answers after the wake merge window; the daemon said the request waits before that.
       assert.ok(await until(async () => {
@@ -176,6 +187,8 @@ describe("the Shell's Ask pane with a session that runs on hooks", { skip: skip(
       await sleep(500);
       let now = await pane(page);
       assert.equal(now.sent.filter(text => text.includes(WORDS)).length, 1, `the message shows ${now.sent.length} times: ${JSON.stringify(now.sent)}`);
+      assert.ok(now.sent[0].includes('保留配色'), 'the second line did not reach the sent message');
+      assert.equal(await page.evaluate(`${field}.value`), 'Next draft', 'the send erased the next draft');
 
       // (b) The session's next turn takes it, and its Stop hook hands the agent's last message over.
       const taken = hook('UserPromptSubmit', { prompt: 'go on' });
@@ -194,6 +207,7 @@ describe("the Shell's Ask pane with a session that runs on hooks", { skip: skip(
       await sleep(1000);
       assert.ok(await until(() => page.evaluate(`Boolean(${ASK_BUTTON})`).catch(() => false), 30000), 'the Shell did not load again');
       await openPane(page);
+      assert.equal(await page.evaluate(`${field}.value`), '', 'a draft only lives for this page');
       assert.ok(await until(async () => ((await pane(page))?.replies.length ?? 0) > 0, 15000), `no reply after the reload: ${JSON.stringify(await pane(page))}`);
       now = await pane(page);
       assert.equal(now.sent.length, 1, `after the reload the message shows ${now.sent.length} times`);

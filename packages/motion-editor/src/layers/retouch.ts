@@ -3,10 +3,15 @@
  * being dragged on the stage without writing them, and makes each write an undo step.
  */
 
+import { announce } from '@openartifactsai/editor-kit';
 import { errorToast, toast } from '@openartifactsai/ui';
 import {
+  PALETTE_RETOUCH_PROPERTIES,
   RETOUCHED_MODULE,
+  paletteLink,
+  readSays,
   serializeRetouchedRecord,
+  withCopySays,
   setRetouchProperty,
   type RetouchChange,
   type RetouchLayer,
@@ -16,13 +21,15 @@ import {
 } from '@openartifactsai/motion-core';
 import type { LayerRow } from '@openartifactsai/motion-stage/protocol';
 import { filmEngine } from '../engine/engine-context.ts';
+import { filmColors } from '../engine/records.ts';
 import { pushUndo } from '../engine/undo.ts';
 import { writeFilmDocument } from '../host/live-film.ts';
 import { useFilm } from '../stores/film.ts';
 import { useWorking } from '../stores/working.ts';
-import { applyChange, entryOf, entryTarget, knownEntryId, pairChange, takesEntries, touchKey, type EntryLook, type SeenTarget } from './entry.ts';
+import { appliesAcrossWords, applyChange, entryOf, entryTarget, knownEntryId, pairChange, takesEntries, touchKey, type EntryLook, type SeenTarget } from './entry.ts';
 import { liveKey, useLayers } from './store.ts';
 import { CANNOT_WRITE, CHANGE_STALE, RECORD_FULL } from './words.ts';
+import { TEXT_CHANGE_REDONE, TEXT_CHANGE_UNDONE, TEXT_CHANGED, TEXT_RESET, WORDS_STEP } from '../text/words.ts';
 
 export const RETOUCHED_PATH = `modules/${RETOUCHED_MODULE}`;
 /** A value being dragged is written once the drag is let go, or has rested this long. */
@@ -59,7 +66,8 @@ export function rowEntry(row: LayerRow, look: EntryLook | null): RetouchLayer | 
   return entryOf(currentRecord(), id);
 }
 
-function remember(target: RetouchTarget, row: LayerRow, look: EntryLook & { kin: string }, properties: readonly RetouchProperty[]): void {
+/** Notes that this page made or used `target` for the row, and set `properties` on it, in this reading. */
+export function remember(target: RetouchTarget, row: LayerRow, look: EntryLook & { kin: string }, properties: readonly RetouchProperty[]): void {
   useLayers.setState((state) => {
     const seen: SeenTarget[] = [
       ...state.seen.filter((each) => !(each.thing === row.id && each.cls === look.cls && each.kin === look.kin)),
@@ -100,6 +108,21 @@ function replay(steps: readonly Step[], which: 'before' | 'after'): void {
 }
 
 /**
+ * A colour set by hand names the palette colours it came from and went to, when the film's code writes them, so it
+ * follows them when the palette changes.
+ */
+function withPaletteLink(change: RetouchChange | null): RetouchChange | null {
+  if (change === null || change.value === null || !isPaletteProperty(change.property)) return change;
+  const { film, records } = useFilm.getState();
+  const value = change.value;
+  if (film === null || value === undefined || typeof value.was !== 'string' || typeof value.v !== 'string') return change;
+  const link = paletteLink(value.was, value.v, filmColors(film), records.recolored?.colors ?? []);
+  return Object.keys(link).length === 0 ? change : ({ ...change, value: { ...value, ...link } } as RetouchChange);
+}
+
+const isPaletteProperty = (property: RetouchProperty): boolean => (PALETTE_RETOUCH_PROPERTIES as readonly RetouchProperty[]).includes(property);
+
+/**
  * Writes changes on one or more things as one undo step. `label` names it for undo's toast. False when nothing was
  * written (the record is full, the page may not write, the film changed under the reading).
  */
@@ -119,7 +142,7 @@ export function setLayerProperties(changes: readonly LayerChange[], label: strin
     if (!takesEntries(change.row, change.look)) continue;
     const look = change.look;
     const target = entryTarget(change.row, look, record, useLayers.getState().seen, lost, digits, change.property);
-    const pair = pairChange(change.property, look[change.property] as Value | undefined, change.v);
+    const pair = withPaletteLink(pairChange(change.property, look[change.property] as Value | undefined, change.v, appliesAcrossWords(look, change.property, entryOf(record, target.id))));
     if (pair === null) continue;
     const before = (entryOf(record, target.id)?.[change.property] ?? null) as RetouchChange['value'];
     const result = applyChange(record, target, pair);
@@ -139,6 +162,80 @@ export function setLayerProperties(changes: readonly LayerChange[], label: strin
 
 export const setLayerProperty = (change: LayerChange, label: string): boolean => setLayerProperties([change], label);
 
+const recordNow = (): RetouchedRecord => currentRecord() ?? { layers: [] };
+
+/**
+ * Writes a change to whole entries as one undo step: `apply` makes it on the record as it is at the time (null: the
+ * record has no room), `back` takes it back. `said`: what is announced as it is done, redone and undone.
+ */
+export function writeEntryStep(
+  label: string,
+  apply: (record: RetouchedRecord) => RetouchedRecord | null,
+  back: (record: RetouchedRecord) => RetouchedRecord,
+  said: readonly [done: string, redone: string, undone: string],
+): boolean {
+  dropLive([]);
+  if (useLayers.getState().revision !== useFilm.getState().revision) {
+    toast.add({ title: CHANGE_STALE });
+    return false;
+  }
+  const after = apply(recordNow());
+  if (after === null) {
+    toast.add({ title: RECORD_FULL });
+    return false;
+  }
+  if (!save(after)) return false;
+  announce(said[0]);
+  pushUndo({
+    label,
+    undo: () => void (save(back(recordNow())) && announce(said[2])),
+    redo: () => {
+      const again = apply(recordNow());
+      if (again !== null && save(again)) announce(said[1]);
+    },
+  });
+  return true;
+}
+
+/** Words for a line of a duplicate; `''` gives the line back the words of what it copies. */
+export interface CopyWords {
+  id: string;
+  key: string;
+  text: string;
+}
+
+/**
+ * Writes words into duplicates' lines as one undo step. `quietly`: with no step of its own (it goes with the change
+ * that asked for it), and nothing said when the duplicate is gone. False when nothing could be written.
+ */
+export function sayCopyWords(lines: readonly CopyWords[], quietly = false): boolean {
+  const record = recordNow();
+  const copies = record.layers.filter((layer) => layer.copy !== undefined && lines.some((line) => line.id === layer.id));
+  if (copies.length === 0) {
+    if (!quietly) toast.add({ title: CHANGE_STALE });
+    return false;
+  }
+  const after = withCopySays(record, lines);
+  if (after === null) {
+    toast.add({ title: RECORD_FULL });
+    return false;
+  }
+  if (after === record) return true;
+  if (quietly) return save(after);
+  const before = lines.map((line) => ({ ...line, text: readSays(copies.find((copy) => copy.id === line.id) ?? {}).get(line.key) ?? '' }));
+  if (!save(after)) return false;
+  announce(lines.every((line) => line.text === '') ? TEXT_RESET : TEXT_CHANGED);
+  const put = (words: readonly CopyWords[], said: string): void => {
+    const next = withCopySays(recordNow(), words);
+    if (next !== null && save(next)) announce(said);
+  };
+  pushUndo({ label: WORDS_STEP, undo: () => put(before, TEXT_CHANGE_UNDONE), redo: () => put(lines, TEXT_CHANGE_REDONE) });
+  return true;
+}
+
+/** Lays a record on the stage without writing it (a duplicate being dragged out). */
+export const showRecord = (record: RetouchedRecord): void => void filmEngine()?.send({ type: 'retouch', record });
+
 let commitTimer: ReturnType<typeof setTimeout> | undefined;
 let waiting: { changes: LayerChange[]; label: string } | null = null;
 
@@ -154,11 +251,8 @@ function dropLive(changes: readonly LayerChange[]): void {
   useLayers.setState({ live: next });
 }
 
-/**
- * Shows values being dragged on the stage without writing them; they are written when the drag is let go
- * ({@link commitLive}) or rests for {@link RETOUCH_COMMIT_WAIT_MS}.
- */
-export function previewLayerProperties(changes: readonly LayerChange[], label: string): void {
+/** Puts `changes` on the stage as they would stand once written, writing nothing. */
+function showLive(changes: readonly LayerChange[]): void {
   const state = useLayers.getState();
   const live = new Map(state.live);
   let record = currentRecord() ?? { layers: [] };
@@ -166,14 +260,31 @@ export function previewLayerProperties(changes: readonly LayerChange[], label: s
     if (!takesEntries(change.row, change.look)) continue;
     live.set(liveKey(change.row.id, change.property), change.v ?? '');
     const target = entryTarget(change.row, change.look, record, state.seen, state.report?.lost ?? [], () => 0, change.property);
-    const pair = pairChange(change.property, change.look[change.property] as Value | undefined, change.v);
+    const pair = pairChange(change.property, change.look[change.property] as Value | undefined, change.v, appliesAcrossWords(change.look, change.property, entryOf(record, target.id)));
     if (pair !== null) record = applyChange(record, target, pair).record;
   }
   useLayers.setState({ live });
   filmEngine()?.send({ type: 'retouch', record });
+}
+
+/**
+ * Shows values being dragged on a control on the stage without writing them; they are written when the drag is let go
+ * ({@link commitLive}) or rests for {@link RETOUCH_COMMIT_WAIT_MS}.
+ */
+export function previewLayerProperties(changes: readonly LayerChange[], label: string): void {
+  showLive(changes);
   waiting = { changes: [...changes], label };
   if (commitTimer !== undefined) clearTimeout(commitTimer);
   commitTimer = setTimeout(commitLive, RETOUCH_COMMIT_WAIT_MS);
+}
+
+/**
+ * Shows where a layer is being dragged to on the picture. Nothing is written however long the pointer rests: the
+ * drag writes when it is let go and leaves the record as it was when it is called off.
+ */
+export function showLayerDrag(changes: readonly LayerChange[]): void {
+  commitLive();
+  showLive(changes);
 }
 
 /** Writes the values being dragged. */

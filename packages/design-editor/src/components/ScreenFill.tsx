@@ -4,6 +4,7 @@
  * choosing Fit brings the canvas back with the screen fitted in it.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@openartifactsai/ui';
 import { useDocument } from '../state/document.ts';
@@ -32,8 +33,8 @@ export function ScreenFill({ path }: { path: string }) {
   }, []);
 
   const navigate = (target: string): void => {
-    if (useDocument.getState().canvas.boards[target]) openScreen(target);
-    else toast.add({ title: 'That artboard is not on the canvas', description: target });
+    if (useDocument.getState().canvas.boards[target]) openScreen(target, false, true);
+    else toast.add({ title: uiText('That artboard is not on the canvas'), description: target });
   };
 
   return (

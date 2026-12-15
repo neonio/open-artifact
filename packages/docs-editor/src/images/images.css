@@ -132,3 +132,168 @@
   width: 4px;
   height: 32px;
 }
+
+/* A video's own controls: Play over the first frame, then a bar that fades while it plays. */
+.doc-video {
+  position: relative;
+  display: block;
+  line-height: 0;
+}
+
+.doc-video button {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+.doc-video button:focus-visible,
+.doc-video-seek:focus-visible {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 1px;
+}
+
+.doc-video-start,
+.doc-video-bar {
+  color: var(--doc-text);
+  background: color-mix(in srgb, var(--doc-page, #fff) 60%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--doc-text) 20%, transparent), 0 1px 2px rgb(0 0 0 / 0.06);
+  backdrop-filter: blur(8px);
+}
+
+.doc-video .doc-video-start {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+.doc-video .doc-video-start:hover {
+  background: color-mix(in srgb, var(--doc-page, #fff) 70%, transparent);
+}
+
+.doc-video:not([data-state="rest"]) .doc-video-start,
+.doc-video[data-state="rest"] .doc-video-bar {
+  display: none;
+}
+
+.doc-video-bar {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  box-sizing: border-box;
+  height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font: 500 12px/1 var(--doc-sans, system-ui);
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.2s;
+}
+
+.doc-video[data-state="playing"]:not(:hover):not(:has(:focus-visible)) .doc-video-bar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s 1.2s;
+}
+
+@media (hover: none) {
+  .doc-video[data-state="playing"]:not(:hover):not(:has(:focus-visible)) .doc-video-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.doc-video .doc-video-button {
+  width: 28px;
+  height: 28px;
+}
+
+.doc-video .doc-video-button:hover {
+  background: color-mix(in srgb, var(--doc-text) 10%, transparent);
+}
+
+.doc-video .doc-video-button[data-muted="true"] svg {
+  opacity: 0.5;
+}
+
+.doc-video-time {
+  padding: 0 2px;
+  white-space: nowrap;
+}
+
+.doc-video-seek {
+  flex: 1;
+  min-width: 40px;
+  height: 16px;
+  margin: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+.doc-video-seek:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.doc-video-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 / calc(var(--doc-video-at, 0) * (100% - 10px) + 5px) 100% no-repeat,
+    color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.doc-video-seek::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: currentColor;
+  appearance: none;
+}
+
+.doc-video-seek::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.doc-video-seek::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.doc-video-seek::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media print {
+  .doc-video-start,
+  .doc-video-bar {
+    display: none;
+  }
+}
+
+/* A picture waiting for its new crop to be cut. */
+.doc-crop-waiting {
+  opacity: 0.6;
+  transition: opacity 120ms;
+}

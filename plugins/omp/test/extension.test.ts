@@ -177,18 +177,19 @@ describe('omp-open-artifacts', () => {
   });
 
   it('waits for a slow call with no deadline of its own, and stops waiting on Esc', async () => {
-    let finish!: (result: ToolCallResult) => void;
-    const { omp } = await started({ onToolCall: () => new Promise<ToolCallResult>((done) => (finish = done)) });
+    const replies: Array<(result: ToolCallResult) => void> = [];
+    const { omp } = await started({ onToolCall: () => new Promise<ToolCallResult>((done) => replies.push(done)) });
     const abort = new AbortController();
     const call = callTool(omp, 'Artifact', { action: 'export' }, abort.signal);
-    await new Promise((done) => setTimeout(done, 50));
+    await until(() => replies.length === 1, 'the first export to reach the daemon');
     abort.abort();
     await assert.rejects(call, /Cancelled/);
-    finish({ ok: true });
+    replies[0]({ ok: true });
 
     const slow = callTool(omp, 'Artifact', { action: 'export' });
+    await until(() => replies.length === 2, 'the second export to reach the daemon');
     await new Promise((done) => setTimeout(done, 50));
-    finish({ ok: true });
+    replies[1]({ ok: true });
     assert.deepEqual((await slow).details, { ok: true });
   });
 

@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 /**
  * What is selected on the canvas, and how a click, a Shift-click or a
  * marquee changes it.
@@ -280,16 +281,24 @@ export function inspectorRoute(selection: Selection): InspectorRoute {
   }
 }
 
-const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+export function selectionSummary(counts: SelectionCounts, location: 'in' | 'on'): string {
+  const elements = counts.elements === 1 ? uiText('1 element') : uiFormat`${counts.elements} elements`;
+  const where = counts.elementBoards === 1 ? elements : location === 'on'
+    ? uiFormat`${elements} on ${counts.elementBoards} artboards`
+    : uiFormat`${elements} in ${counts.elementBoards} artboards`;
+  if (!counts.objects) return where;
+  const objects = counts.objects === 1 ? uiText('1 canvas object') : uiFormat`${counts.objects} canvas objects`;
+  return uiFormat`${where} and ${objects}`;
+}
 
 /**
  * The label of the selection bar's Duplicate or Delete for a mixed
  * selection: `Duplicate 3 elements on 2 artboards and 1 canvas object (⌘D)`.
  */
 export function crossFileActionLabel(verb: 'Duplicate' | 'Delete', counts: SelectionCounts, shortcut?: string): string {
-  const where = counts.elementBoards === 1 ? '' : ` on ${counts.elementBoards} artboards`;
-  const objects = counts.objects ? ` and ${plural(counts.objects, 'canvas object')}` : '';
-  return `${verb} ${plural(counts.elements, 'element')}${where}${objects}${shortcut ? ` (${shortcut})` : ''}`;
+  const summary = selectionSummary(counts, 'on');
+  const label = verb === 'Delete' ? uiFormat`Delete ${summary}` : uiFormat`Duplicate ${summary}`;
+  return shortcut ? `${label} (${shortcut})` : label;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -334,7 +343,7 @@ export function paintRoles(kinds: Iterable<PaintKind>): PaintRole[] {
 }
 
 /** What a merged row shows for several members: their one value, or `Mixed` when they differ. */
-export const MIXED = 'Mixed';
+export const MIXED = uiText('Mixed');
 
 export function mergedValue(values: readonly string[]): string {
   if (!values.length) return '';

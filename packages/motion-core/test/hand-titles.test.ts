@@ -30,6 +30,7 @@ import {
   titleSpan,
   withBaseColor,
   type HandTitle,
+  refitSceneTitles,
 } from '../src/index.ts';
 
 const title = (fields: Partial<HandTitle> = {}): HandTitle => ({ id: 'a1', scene: 'intro', text: 'Hello', x: 0.5, y: 0.5, size: 0.07, ink: 'main', ...fields });
@@ -142,7 +143,8 @@ describe('hand titles: times', () => {
     assert.deepEqual(titleSpan({ scene: 'a' }, parts), { part: 0, at: 0, end: 8 });
     assert.deepEqual(titleSpan({ scene: 'a', from: 1, to: 2 }, parts), { part: 0, at: 2, end: 4 });
     assert.deepEqual(titleSpan({ scene: 'b', from: 1 }, parts), { part: 1, at: 9, end: 13 });
-    assert.equal(titleSpan({ scene: 'b', from: 5 }, parts), null);
+    // Starting at the scene's end, it is brought in to end with the scene.
+    assert.deepEqual(titleSpan({ scene: 'b', from: 5 }, parts), { part: 1, at: 10, end: 13 });
     assert.equal(titleSpan({ scene: 'z' }, parts), null);
     assert.deepEqual(titleRunBounds(parts, 1), { lo: 8, hi: 13, before: 0, after: 2 });
   });
@@ -270,5 +272,24 @@ describe('hand titles: edits', () => {
     assert.deepEqual(keepTitleInFrame({ x: 0.5, y: 0.5 }, { w: 2000, h: 100 }, frame), { x: 1, y: 0.5 });
     assert.equal(snapToMiddle(0.505, 1000), 0.5);
     assert.equal(snapToMiddle(0.51, 1000), 0.51);
+  });
+});
+
+describe('titles laid out again while one moves', () => {
+  it('fits the touched scenes\u2019 timed titles into the scene and gives a fitted one an end', () => {
+    const base = { text: 'T', x: 0.5, y: 0.5, size: 0.08, ink: 'main' as const };
+    const titles: HandTitle[] = [
+      { ...base, id: 'a', scene: 's1', from: 1, to: 8 },
+      { ...base, id: 'b', scene: 's1', from: 6 },
+      { ...base, id: 'c', scene: 's2', from: 1, to: 9 },
+    ];
+    const parts = [
+      { scene: 's1', own: 0, nat: 4, p0: 0, dur: 4 },
+      { scene: 's2', own: 0, nat: 4, p0: 4, dur: 4 },
+    ];
+    const laid = refitSceneTitles(titles, parts, new Set(['s1']));
+    assert.ok((laid[0]!.to ?? 0) <= 4);
+    assert.equal(laid[1]!.to, 4);
+    assert.equal(laid[2], titles[2]);
   });
 });

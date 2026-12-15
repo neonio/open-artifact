@@ -3,7 +3,8 @@
 import type { VideoFileFacts, VideoPartProblem } from './problem.ts';
 
 export type VideoJob =
-  | { job: 'read'; file: Blob }
+  /** `longest`: the size is the one the clip shows longest (recordings can change size partway). */
+  | { job: 'read'; file: Blob; longest?: boolean }
   | { job: 'convert'; file: Blob; start: number; end: number; facts: VideoFileFacts };
 
 export type VideoJobAnswer =

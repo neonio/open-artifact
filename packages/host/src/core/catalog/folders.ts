@@ -233,10 +233,6 @@ export function chainCte(seed: string): string {
   return `oa_chain(id, n) AS (${seed} UNION ALL SELECT f.parent_id, c.n + 1 FROM oa_chain c JOIN folders f ON f.id = c.id WHERE f.parent_id IS NOT NULL AND c.n < 64)`;
 }
 
-/** Whether a folder is shared by itself: a share (any), or an open link while its general access is `link`. */
-export const SHARED_HERE =
-  "(EXISTS (SELECT 1 FROM folder_grants g WHERE g.folder_id = folders.id) OR (folders.general_access = 'link' AND EXISTS (SELECT 1 FROM folder_links l WHERE l.folder_id = folders.id AND l.enabled = 1))) AS oa_shared";
-
 /** A new folder id: `fld_` + base36 time + 16 hex digits (an artifact id's suffix). */
 export function newFolderId(now: Date = new Date()): string {
   const time = now.getTime().toString(36).padStart(9, '0');

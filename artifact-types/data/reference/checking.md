@@ -16,6 +16,12 @@ page good or a fix changes nothing.
 
 ## `check`
 
+Separate the file check from the browser's report. Run `open-artifacts check <root> --json` and look for
+`pageCheck` beside `findings`. A first visit while no agent turn is active keeps a report only on failure.
+A clean first visit can clear a previous failure. A null status by itself cannot establish that anyone saw
+the latest version. After a change, keep the tab visible for about ten seconds and check again. A `stale`
+flag means the report predates a change in the files, datasets or dashboard settings. Also read `runs`.
+
 `check` judges the page. Within seconds of a change to a file, or to a filter's `rules` that fixes or breaks them,
 it gets a new `at` and says `checking`. `still_loading` means a query is running or waiting on the person. That is
 no fault and can outlast your turn, so hand over and look again if you can. `not_shown` means their tab is hidden.
@@ -30,8 +36,9 @@ else is wrong, `check` disappears and `runs` names that query.
 (with `where`, the drawing it threw in, when it was one), and
 marks that disagree with the data. `reauth`, `absent`, `connect` and `unchosen` wait on the person: `reauth` is a
 server that refused its credentials, `absent` a connector that isn't in their `connectors.json`, is turned off
-there or can't be started or reached, though `absent` can also be a tool the connector lacks, a mistake in the
-dataset. `connect` and `unchosen` come from a host that asks the person before a page uses a connector. `declined`
+there or cannot be reached. When the server answers but the saved tool is gone, check its current tools
+and correct the dataset. A viewer waiting for a shared query sees who needs to update it. The raw connector
+diagnostic stays with the owner. `connect` and `unchosen` come from a host that asks the person before a page uses a connector. `declined`
 is a connector turned off for this dashboard, or a page that can't reach connectors at all: its message says which.
 Read `runs` whatever `check` says: only it has marks that disagree, and news of a write to neither a file nor a
 rule, such as a dataset's query. Until loads finish, it may still describe the previous ones.

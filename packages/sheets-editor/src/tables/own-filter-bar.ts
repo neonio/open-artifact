@@ -1,15 +1,10 @@
 import type { ColumnId, RowId, SheetId } from '@openartifactsai/sheets-core';
-import {
-  drawnOwnFiltersOfSheet,
-  rowsOutOfViewByOwnFiltersOn,
-  lookStampOfWorkbook,
-  areOwnFiltersInForce,
-  areSortedRowsInOrder,
-  isFilterTableEmpty,
-  isConnectedTableFilterUnlooked,
-  isOwnFilterOfConnectedTable,
-} from './own-filters.ts';
+import { drawnOwnFiltersOfSheet, rowsOutOfViewByOwnFiltersOn, lookStampOfWorkbook, areOwnFiltersInForce, areSortedRowsInOrder, isFilterTableEmpty, isConnectedTableFilterUnlooked, isOwnFilterOfConnectedTable, isOwnFilterSortable } from './own-filters.ts';
+import { onceLazily, sortColumnsSaid } from './filter-button.ts';
+import type { SortColumnSaid } from './filter-button.ts';
 import { columnsOfFilterItem } from './filter-model.ts';
+import type { FilterLine } from './filter-model.ts';
+import type { SortKeyOfColumn } from '../state/event-reducer.ts';
 import { namedViewsOfFilterBar } from './named-view-model.ts';
 import type { NamedViewsOfTable } from './named-view-model.ts';
 import { areasToA1AsStored } from '../formulas/from-words/where.ts';
@@ -24,18 +19,29 @@ export interface OwnFilterBarSort {
   c: ColumnId;
   said: SaidOfSortColumn[];
   canBeForEveryone: boolean;
+  by: SortKeyOfColumn[];
+}
+/** The sort the bar offers to make or change: its table, whether it can be changed, and its columns as said, worked out when asked. */
+export interface OwnFilterBarToSort {
+  tableKey: string;
+  canBeChanged: boolean;
+  columns: () => SortColumnSaid[];
 }
 /** A line of a filter on the bar, and the one column it tests, if it tests only one. */
 export interface OwnFilterBarLine {
   tableKey: string;
   lineIndex: number;
   line: SaidOfFilterItem[];
+  /** The line of the filter as asked. */
+  asks: FilterLine;
   c: ColumnId | null;
 }
 /** The bar over a sheet with filters of the viewer's own: what it filters and sorts by, and what it offers. */
 export interface OwnFilterBar {
   sheetId: SheetId;
   sort: OwnFilterBarSort | null;
+  /** The sort the bar offers to make or change: `null` where the tables cannot be sorted. */
+  toSort: OwnFilterBarToSort | null;
   namedViews: NamedViewsOfTable | null;
   isNothingAsked: boolean;
   /** `null` while the counts are not known or a refresh is offered. */
@@ -74,30 +80,41 @@ export function ownFilterBar(state: PageState, reads: WorkbookReads): OwnFilterB
   return bar;
 }
 export function buildOwnFilterBar(state: PageState, reads: WorkbookReads, ownFilters: OwnFilter[]): OwnFilterBar {
-  const { sheetId } = state;
+  let { sheetId } = state;
   let isConnectedTableUnlooked = ownFilters.some((ownFilter) => isConnectedTableFilterUnlooked(reads, ownFilter));
-  const rowsOfFilters = isConnectedTableUnlooked ? [] : ownFilters.flatMap(({ rows }) => rows ?? []);
-  const isRefreshOffered =
+  let rowsOfFilters = isConnectedTableUnlooked ? [] : ownFilters.flatMap(({ rows }) => rows ?? []);
+  let isRefreshOffered =
     !isConnectedTableUnlooked &&
     (ownFilters.some(({ unanswered, sort }) => unanswered !== null || sort?.isRefused === true) ||
       !areOwnFiltersInForce(state, reads, sheetId, ownFilters) ||
       !areSortedRowsInOrder(state, reads, sheetId, ownFilters));
-  const [sort = null] = ownFilters.flatMap((ownFilter): OwnFilterBarSort | OwnFilterBarSort[] => {
+  let [sort = null] = ownFilters.flatMap((ownFilter): OwnFilterBarSort | OwnFilterBarSort[] => {
     if (ownFilter.sort === null) return [];
-    const { by, said } = ownFilter.sort;
+    let { by, said } = ownFilter.sort;
     return {
       tableKey: ownFilter.key,
-      c: by[0].c,
+      c: by[0]!.c,
       said,
       canBeForEveryone: isFilterTableEmpty(ownFilter) && !isOwnFilterOfConnectedTable(reads, ownFilter),
+      by,
     };
   });
-  const dayTries = ownFilters.flatMap(
-    ({ unanswered }) => (unanswered?.why === 'dayIsNotKnown' ? [unanswered.tries] : []),
+  let sortedOrOnly = ownFilters.find((ownFilter) => ownFilter.sort !== null) ?? (ownFilters.length === 1 ? ownFilters[0] : undefined);
+  let canBeSorted = sortedOrOnly !== undefined && isOwnFilterSortable(reads, sortedOrOnly);
+  let dayTries = ownFilters.flatMap(({ unanswered }) =>
+    unanswered?.why === 'dayIsNotKnown' ? [unanswered.tries] : [],
   );
   return {
     sheetId,
     sort,
+    toSort:
+      sortedOrOnly !== undefined && (sortedOrOnly.sort !== null || canBeSorted)
+        ? {
+            tableKey: sortedOrOnly.key,
+            canBeChanged: canBeSorted,
+            columns: onceLazily(() => sortColumnsSaid(reads, sortedOrOnly)),
+          }
+        : null,
     namedViews: namedViewsOfFilterBar(reads, ownFilters),
     isNothingAsked: ownFilters.every(({ filter }) => filter === null),
     records:
@@ -107,17 +124,19 @@ export function buildOwnFilterBar(state: PageState, reads: WorkbookReads, ownFil
             inView: rowsOfFilters.reduce((total, { recordsInView }) => total + recordsInView, 0),
             all: rowsOfFilters.reduce((total, { records }) => total + records, 0),
           },
-    lines: ownFilters.flatMap(
-      ({ key, lines, filter }) =>
-        lines.map((line, lineIndex): OwnFilterBarLine => {
-          const [onlyColumn, ...otherColumns] = [...new Set(filter?.allOf[lineIndex]?.anyOf.flatMap(columnsOfFilterItem) ?? [])];
-          return {
-            tableKey: key,
-            lineIndex,
-            line,
-            c: otherColumns.length > 0 ? null : (onlyColumn ?? null),
-          };
-        }),
+    lines: ownFilters.flatMap(({ key, lines, filter }) =>
+      lines.flatMap((line, lineIndex): OwnFilterBarLine | OwnFilterBarLine[] => {
+        let asks = filter?.allOf[lineIndex];
+        if (asks === undefined) return [];
+        let [onlyColumn, ...otherColumns] = [...new Set(asks.anyOf.flatMap(columnsOfFilterItem))];
+        return {
+          tableKey: key,
+          lineIndex,
+          line,
+          asks,
+          c: otherColumns.length > 0 ? null : (onlyColumn ?? null),
+        };
+      }),
     ),
     cellsBesideOutOfView: isRefreshOffered
       ? ''

@@ -8,7 +8,8 @@ import type { ColorProperty } from '../i18n/format-labels.ts';
 import type { TooltipSide } from '../kit/tooltip.tsx';
 import { BarIconButton, BarSeparator } from './bar-buttons.tsx';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import { FONT_SIZE_CHOICES, VERTICAL_ALIGN_CHOICES } from '../format/toolbar-size-choices.ts';
+import { fontSizeChoices } from '../selection/cells-seen.ts';
+import { VERTICAL_ALIGN_CHOICES } from '../format/toolbar-size-choices.ts';
 import { HORIZONTAL_ALIGNMENTS } from '../format/toolbar-choices.ts';
 import { HORIZONTAL_ALIGN_ICONS, VERTICAL_ALIGN_ICONS, isWrapTextOn, wrapTextToggled } from './toolbar/text-menus.tsx';
 import { horizontalAlignmentLabel, verticalAlignmentLabel, cellColorName } from '../i18n/format-labels.ts';
@@ -16,10 +17,12 @@ import { numberFormatExampleLabel } from '../i18n/menu-labels.ts';
 import { exampleOfChoice } from '../format/number-format-choices.ts';
 import { colorsEqual, STANDARD_HUE_COLORS, NO_COLOR, BLACK_COLOR } from '../model/colors.ts';
 import { fillPaintStyle } from '../grid/cell-drawing.tsx';
-import { shownCellColor } from '../format/cell-colors.ts';
+import { shownCellColor, PAGE_TEXT_COLORS } from '../format/cell-colors.ts';
+import { NoFillSlash } from '../format/color-picker/swatches.tsx';
 /** A menu of the bar whose choices can show in the row of tools in its place. */
 export type DockedBarChoice = 'align' | 'fontSize' | 'numberFormat' | 'textColor' | 'fillColor';
 export interface DockedBarChoicesProps {
+  isPolishOn?: boolean;
   of: DockedBarChoice;
   shared: SharedCellFormat;
   numberFormatOfSelection: NumberFormatOrControlChoice | null;
@@ -31,6 +34,7 @@ export interface DockedBarChoicesProps {
   onGoing: () => void;
 }
 export function DockedBarChoices({
+  isPolishOn = false,
   of,
   shared,
   numberFormatOfSelection,
@@ -40,10 +44,12 @@ export function DockedBarChoices({
   onAllAsked,
   onGoing,
 }: DockedBarChoicesProps) {
+  let isAutomaticText = (color: Color) => isPolishOn && of === 'textColor' && color.kind === 'none';
+  let isNoFill = (color: Color) => isPolishOn && of === 'fillColor' && color.kind === 'none';
   React.useLayoutEffect(() => onGoing, [onGoing]);
   let currentColor = of === 'fillColor' ? shared.fillColor : shared.font.color;
   return <><span className="sheet-back-in-docked-bar"><BarIconButton {...DOCKED_TOOL_PROPS} icon="CaretLeft" label={sheetMessages.backToTools()} onClick={onBack} /></span>{of === 'fontSize' &&
-        FONT_SIZE_CHOICES.map(
+        fontSizeChoices(isPolishOn).map(
           (size) =>
             (<Button key={size} variant="ghost" pressed={shared.font.size === size} onClick={() =>
                   onChosen({
@@ -72,7 +78,7 @@ export function DockedBarChoices({
         )}{(of === 'textColor' || of === 'fillColor') &&
         DOCKED_COLORS[of].map(
           (color) =>
-            (<button key={JSON.stringify(color)} type="button" className="sheet-swatch sheet-swatch-in-docked-bar" aria-label={cellColorName(of, color)} aria-pressed={currentColor !== null && colorsEqual(currentColor, color)} data-has-fill={color.kind !== 'none' || undefined} style={fillPaintStyle(shownCellColor(of, color))} onClick={() =>
+            (<button key={JSON.stringify(color)} type="button" className="sheet-swatch sheet-swatch-in-docked-bar" aria-label={cellColorName(of, color, isPolishOn)} aria-pressed={currentColor !== null && colorsEqual(currentColor, color)} data-has-fill={color.kind !== 'none' || isAutomaticText(color) || undefined} data-is-slashed={isNoFill(color) || undefined} data-is-square={isPolishOn || undefined} style={fillPaintStyle(isAutomaticText(color) ? PAGE_TEXT_COLORS :shownCellColor(of, color))} onClick={() =>
                   onChosen(
                     of === 'fillColor'
                       ? {
@@ -81,10 +87,10 @@ export function DockedBarChoices({
                       : {
                           textColor: color,
                         },
-                  )} />),
+                  )}>{isNoFill(color) && <NoFillSlash />}</button>),
         )}{of !== 'fontSize' &&
         of !== 'align' &&
-        <><BarSeparator /><Button variant="ghost" aria-label={DOCKED_ALL_CHOICES_LABELS[of]()} onClick={onAllAsked}>{sheetMessages.allChoices()}</Button></>}</>;
+        <><BarSeparator /><Button variant="ghost" aria-label={isPolishOn && of === 'fillColor' ? sheetMessages.allFillColors() : DOCKED_ALL_CHOICES_LABELS[of]()} onClick={onAllAsked}>{sheetMessages.allChoices()}</Button></>}</>;
 }
 export const DOCKED_BAR_CHOICES: readonly DockedBarChoice[] = ['align', 'fontSize', 'numberFormat', 'textColor', 'fillColor'];
 export const isDockedBarChoice = (choice: string | null): choice is DockedBarChoice =>

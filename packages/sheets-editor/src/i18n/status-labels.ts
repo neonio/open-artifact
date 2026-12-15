@@ -1,3 +1,4 @@
+import { PEOPLE_LIST_GROUP_LABELS } from '../chips/dropdown-presets.ts';
 import { likelyHasKeyboard } from '../kit/platform.ts';
 import type { FigureOfCells } from '../selection/figures.ts';
 import type { SelectedRangeView } from '../view/page-view.ts';
@@ -221,6 +222,19 @@ export const cellsSelectedText = (
               summary: selectionSummaryText(summary),
             },
           );
+
+/** The active cell said with the range selected around it. */
+export const cellWithSelectionLabel = (cell: string, cells: string): string =>
+  translateMessage(
+    {
+      defaultMessage: '{cell}. {cells} selected',
+      id: 'D5IwHlXuyw',
+    },
+    {
+      cell,
+      cells,
+    },
+  );
 export const savingStoppedText = (): string =>
   translateMessage({
     defaultMessage: 'Changes can’t be saved from this page any more. Reload it to keep working.',
@@ -283,8 +297,9 @@ export const linkPositionText = (position: number, count: number, address: strin
       )
     : translateMessage(
         {
-          defaultMessage: '{count, plural, one {Link: {address}} other {Link {position} of {count}: {address}}}',
-          id: 'NCL6sXT5xv',
+          defaultMessage:
+            '{count, plural, =1 {Link: {address}} one {Link {position} of {count}: {address}} other {Link {position} of {count}: {address}}}',
+          id: 'mytGbMJlZx',
         },
         {
           position,
@@ -295,25 +310,17 @@ export const linkPositionText = (position: number, count: number, address: strin
 export const linkCountLabel = (count: number): string =>
   translateMessage(
     {
-      defaultMessage: '{count, plural, one {Contains a link} other {Contains # links}}',
-      id: 'dCj8XZT0If',
+      defaultMessage: '{count, plural, =1 {Contains a link} one {Contains # link} other {Contains # links}}',
+      id: 'Tcsf3IqkQP',
     },
     {
       count,
     },
   );
 export const commentModeHint = (hasKeyboard: boolean = likelyHasKeyboard()): string =>
-  hasKeyboard
-    ? translateMessage({
-        defaultMessage: 'Click a cell to comment. Press Esc to exit.',
-        id: 'E/mXoTcPld',
-      })
-    : translateMessage({
-        defaultMessage: 'Tap a cell to comment.',
-        id: 'ZOVxl27AHu',
-      });
+  hasKeyboard ? PEOPLE_LIST_GROUP_LABELS.commentModeByClick() : PEOPLE_LIST_GROUP_LABELS.commentModeByTap();
 export const readOnlyText = (): string =>
   translateMessage({
     defaultMessage: 'You can’t edit this Sheet. Ask an owner for edit access.',
-    id: '6GbxQyLQKU',
+    id: 'hlgmB9BgXM',
   });

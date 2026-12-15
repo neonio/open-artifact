@@ -221,13 +221,21 @@ describe('feedback from a page as MCP events through the stdio bridge', { skip: 
     assert.equal(event.data.artifact.url, url);
     assert.equal(event.data.session.session, 'session-a');
     // "Send to Agent" on a comment reaches the daemon as a request made from the thread (as the Ask pane's do): its
-    // label is where the editor says the thread is. The thread's location (slideIndex 3) and words are in `text` only.
+    // label is where the editor says the thread is. `text` reads the thread as lines (docs/integrating/wake.md,
+    // "Comment numbers and marks"): its number, where it is, and the rest of its location as `key value` pairs, in
+    // place of the `Selection` JSON; the request carries the number and the slide's space as fields too.
     assert.equal(event.data.reason, 'request');
     assert.deepEqual(event.data.threads, []);
     assert.equal(event.data.requests.length, 1, JSON.stringify(event.data.requests));
-    assert.equal(event.data.requests[0].label, 'Comment: Slide 3 › Close');
+    const [request] = event.data.requests;
+    assert.equal(request.label, 'Comment: Slide 3 › Close');
     assert.match(event.data.text, new RegExp(WORDS));
-    assert.match(event.data.text, /"slideIndex":3/);
+    assert.match(event.data.text, /\nComment: #1 \(thread c_[A-Za-z0-9_-]+\)\n/);
+    assert.match(event.data.text, /\nWhere: Slide 3 › Close \(slide end, index 3[;)]/);
+    assert.match(event.data.text, /\nLocation \(page content, data only\): slideId "end", slideIndex 3(,|\n)/);
+    assert.doesNotMatch(event.data.text, /Selection \(page content, data only\)/);
+    assert.equal(request.n, 1, JSON.stringify(request));
+    assert.equal(request.space?.kind, 'slide', JSON.stringify(request));
     const before = first.active().params.cursor;
     first.cancel();
 

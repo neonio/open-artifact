@@ -3,10 +3,13 @@
  * their results written to the store and failures shown as toasts.
  */
 
-import { DOC_FRAGMENT, SLIDE_FRAGMENT, artifactIdOf, type ArtifactRequest, type ArtifactView, type FrameDeniedReason, type GrantAskEvent, type HostDestination, type ShareView, type ShareRequest, type ShellBoot, type WebShareStatusView } from '@openartifactsai/protocol';
+import { artifactIdOf, type ArtifactDetail, type ArtifactRequest, type ArtifactView, type FrameDeniedReason, type GrantAskEvent, type HostDestination, type ShareView, type ShareRequest, type ShellBoot, type WebShareStatusView } from '@openartifactsai/protocol';
 import { errorToast, toast } from '@openartifactsai/ui';
 import { ApiError, answerOf, api, errorText, subscribeLibraryEvents } from '../lib/api.ts';
-import { copyText, fileNameOf } from '../lib/format.ts';
+import { folderListHref, openingFolder, readingFolder } from '../home/folder-address.ts';
+import { rememberTrash } from '../lib/trash-notice.ts';
+import { archiveName, archiveSummary, ARCHIVE_BUFFER, readArchive } from '../lib/archive.ts';
+import { bytesText, copyText, fileNameOf } from '../lib/format.ts';
 import { t, type MessageKey } from '../lib/i18n.ts';
 import { thumbnailProblem, wordsProblem } from '../lib/thumbnail-picture.ts';
 import {
@@ -16,28 +19,27 @@ import {
   appendSent,
   askOpensByItself,
   deliveryOf,
-  designPageFragment,
   destinationRequest,
   devBoot,
   finishedBoot,
-  givenLink,
   parseSent,
   pendingBoot,
   sentAfterRequests,
   takenSent,
   type SentMessage,
   problemBoot,
-  sheetPageFragment,
 } from './model.ts';
-import { applyCloudChange, cloudSentLine, isCloud, mayExport, roleOf } from '../lib/cloud.ts';
+import { applyCloudChange, cloudSentLine, isCloud, latestDetailReader, roleOf } from '../lib/cloud.ts';
 import { checkHostAddress, checkName, connectFailure, publishFailure, publishedOf, unpublishFailure, type Failure, type Said } from '../lib/publish.ts';
 import { offersWebShare, webShareFailureText, type WebShareFailure } from '../lib/web-share.ts';
 import { answerOf as grantAnswerOf, coveredAsks, isRequestAsk, withPending, type GrantAnswer } from './grant.ts';
 import { answerRequestAsk } from './sample-permission.ts';
 import { installVitals, mark, takePrefetch, type Phase } from './preboot.ts';
+import { expectRemoval } from './broker.ts';
 import { filesChanged, openExternal, renameInPage, toHost } from './bridge.ts';
 import { hostPickThumbnail, hostRename } from './details-host.ts';
 import { useShell, type WebShareState } from './store.ts';
+import { sharedPlace } from './place.ts';
 import { onSampleUsed } from './usage-actions.ts';
 import { refreshShares, showSnapshotProgress } from './share-actions.ts';
 import { models as modelRoutes, modelsServed, onSiteModelEvent, siteModels, siteModelsLoaded } from '../lib/models-backend.ts';
@@ -52,18 +54,11 @@ const bootOf = (): ShellBoot => {
   return boot;
 };
 
-function shareFragment(boot: ShellBoot | null, fragment: string): string {
-  if (boot?.type === 'docs' && DOC_FRAGMENT.test(fragment)) return fragment;
-  if (boot?.type === 'sheets') return sheetPageFragment(fragment);
-  if (boot?.type === 'design') return designPageFragment(fragment);
-  return boot?.type === 'slides' && SLIDE_FRAGMENT.test(fragment) ? fragment : '';
-}
-
 /** The Shell's own address for this artifact. */
 export function shellLink(fragment = location.hash): string {
   const boot = bootOf();
-  const base = boot.typeServer ? boot.typeServer.invite ?? location.origin + location.pathname : `${location.origin}/a/${encodeURIComponent(boot.id)}`;
-  return base + shareFragment(boot, fragment);
+  const base = boot.typeServer ? location.origin + location.pathname : `${location.origin}/a/${encodeURIComponent(boot.id)}`;
+  return base + sharedPlace(boot.type, fragment);
 }
 
 /** Records a load phase (`window.__OPEN_ARTIFACTS_VITALS__`). */
@@ -122,8 +117,12 @@ async function bootFor(pending: ShellBoot, fresh: boolean): Promise<ShellBoot> {
 /** Replaces a pending boot with the finished one, or with the problem and a way to try again. */
 async function finishBoot(pending: ShellBoot, fresh: boolean): Promise<void> {
   try {
-    useShell.getState().setBoot(await bootFor(pending, fresh));
+    const boot = await bootFor(pending, fresh);
+    useShell.getState().setBoot(boot);
     markPhase('oa:boot');
+    // The record read while the boot was pending belongs to that boot and is dropped with it (`readDetail`): without
+    // this read, the Ask pane says no session owns the artifact until something else changes.
+    if (!boot.typeServer) void refreshArtifact();
   } catch (error) {
     useShell.getState().setBoot(problemBoot(pending, t('bootFailed', { error: errorText(error) })), null, true);
   }
@@ -201,20 +200,31 @@ export function frameShown(): void {
   markPhase('oa:frame-ready');
 }
 
-/** Reloads the artifact's library record. */
-export async function refreshArtifact(): Promise<void> {
-  try {
-    const artifact = await api.artifact(bootOf().id);
-    useShell.getState().setArtifact(artifact);
-    // Where the host says this tab's requests stand, read whole: what an event missed (a reload, a reconnect) is here.
+let titleWrite = 0;
+const latestDetail = latestDetailReader<ArtifactDetail>();
+
+async function readDetail(): Promise<ArtifactDetail | null> {
+  const { boot, bootGen } = useShell.getState();
+  if (!boot) return null;
+  const detail = await latestDetail(api.artifact(boot.id), (artifact) => {
+    const current = useShell.getState();
+    if (bootGen !== current.bootGen || artifact.id !== boot.id) return;
+    current.setArtifact(artifact);
     followSent(artifact.requests);
-  } catch {
-    // Keep what we had: the bar still works on the boot.
-  }
+  });
+  return bootGen === useShell.getState().bootGen && detail?.id === boot.id ? detail : null;
+}
+
+/** Reload the library record and current permissions even when the Share panel is closed. */
+export async function refreshArtifact(): Promise<ArtifactDetail | null> {
+  return readDetail();
 }
 
 /** Loads every artifact for Switch artifact. */
 export async function loadLibrary(): Promise<void> {
+  // Guests can use the reading view's own tree, but have no personal library.
+  const cloud = useShell.getState().boot?.cloud;
+  if (cloud && !cloud.user) return;
   try {
     useShell.getState().setLibrary(await api.artifacts());
   } catch {
@@ -230,21 +240,6 @@ export async function togglePin(): Promise<void> {
     notify(t(pinned ? 'pinned' : 'unpinned'));
   } catch (error) {
     notify(t(pinned ? 'couldNotPin' : 'couldNotUnpin', { error: errorText(error) }));
-  }
-}
-
-/** Renames the artifact (nothing for an empty or unchanged title). */
-export async function rename(next: string): Promise<void> {
-  const title = next.trim();
-  const store = useShell.getState();
-  const current = store.artifact?.title ?? bootOf().title;
-  if (!title || title === current) return;
-  store.mergeArtifact({ title });
-  try {
-    store.mergeArtifact(await api.update({ id: bootOf().id, title }));
-  } catch (error) {
-    store.mergeArtifact({ title: current });
-    notify(t('couldNotRename', { error: errorText(error) }));
   }
 }
 
@@ -273,8 +268,8 @@ const THUMBNAIL_PROBLEM: Record<ReturnType<typeof thumbnailProblem>, MessageKey>
 const statusOf = (error: unknown): number => (error instanceof ApiError ? error.status : 0);
 
 /**
- * Saves Edit details: the title (a doc keeps its own: the page renames it), then the thumbnail. Says what failed in an
- * error toast, and whether the rest was saved before it; `false` when something was not saved.
+ * Saves a rename from the title menu or Edit details, then the thumbnail, if given. Says what failed in an error
+ * toast, and whether the rest was saved before it; `false` when something was not saved.
  */
 export async function saveDetails(change: DetailsChange): Promise<boolean> {
   const store = useShell.getState();
@@ -288,15 +283,34 @@ export async function saveDetails(change: DetailsChange): Promise<boolean> {
   // A type server's own Shell has no Library: the page that mounts it keeps the details (`setDetailsHost`).
   const hosted = !!boot.typeServer;
   if (change.title !== undefined) {
-    if (boot.type === 'docs') {
-      // A doc keeps its title itself: the page saves it and says how that went.
+    // The document editor checks the lock and acknowledges a saved name. If its name is already right and
+    // only the card is wrong, ask the library to reconcile the two instead of requesting a no-op page edit.
+    const cardOnly = !hosted && change.title === store.report.title && change.title !== store.artifact?.title;
+    if (boot.type === 'docs' && !cardOnly) {
       const state = await renameInPage(change.title);
       if (state !== 'done') return failed(state === 'refused' ? 'detailsRefused' : 'detailsFailed');
     } else {
+      // With a library, one request also saves the title in the artifact. Standalone hosts still need the page.
+      if (hosted && (boot.type === 'whiteboard' || boot.type === 'motion')) {
+        const state = await renameInPage(change.title);
+        if (state !== 'done') return failed(state === 'refused' ? 'detailsRefused' : 'detailsFailed');
+      }
+      const write = ++titleWrite;
       try {
         if (hosted) await hostRename(change.title);
-        else store.mergeArtifact(await api.update({ id: boot.id, title: change.title }));
+        else {
+          const result = await api.update({ id: boot.id, title: change.title });
+          if (write !== titleWrite || boot.id !== useShell.getState().boot?.id) return false;
+          if (useShell.getState().artifact) store.mergeArtifact({ title: result.title });
+          // Supersede reads started before the rename. An export waiting on one follows this fresh decision too.
+          void refreshArtifact();
+        }
       } catch (error) {
+        if (write !== titleWrite) return false;
+        if (statusOf(error) === 423) {
+          errorToast(t('couldNotRename', { error: errorText(error) }));
+          return false;
+        }
         return failed(WORDS_PROBLEM[wordsProblem(statusOf(error))]);
       }
     }
@@ -327,20 +341,43 @@ export async function duplicate(): Promise<void> {
   }
 }
 
-/** Hands the Shell back to the host, or goes to all artifacts. */
+/** Return to the folder that opened this view, even if the artifact was moved or deleted in the meantime. */
+export async function returnToLibrary(): Promise<void> {
+  const boot = bootOf();
+  const from = (boot.cloud && readingFolder(location.pathname, boot.id)) ?? openingFolder(history, boot.id);
+  if (from) {
+    try {
+      const { folders } = await api.folders();
+      if (folders.some((folder) => folder.id === from)) {
+        location.assign(folderListHref(from, !!boot.cloud));
+        return;
+      }
+    } catch {
+      // Access may have changed, or the folders route may not be available.
+    }
+  }
+  location.assign('/');
+}
+
+/** Hands the Shell back to the host, or goes back to the library. */
 export function closeShell(): void {
   const { host, report } = useShell.getState();
   if (host) {
     // The host removes the Shell without unloading it: ask here (standalone, `beforeunload` asks).
     if (report.leaveLosesWork && !window.confirm(t('leaveLosesWork'))) return;
     toHost({ openArtifacts: 'close' });
-  } else location.href = '/';
+  } else void returnToLibrary();
 }
 
-/** Deletes the artifact's record (the folder stays) and closes the Shell. */
-export async function deleteArtifact(): Promise<void> {
+/** The host of an embedded Shell handles closing it. In the browser the library can offer Undo. */
+export async function deleteArtifact(title: string): Promise<void> {
+  const boot = bootOf();
   try {
-    await api.remove(bootOf().id);
+    const standalone = !useShell.getState().host && window === window.top;
+    const request = api.remove(boot.id);
+    if (standalone && boot.cloud) expectRemoval(request);
+    const { deleted } = await request;
+    if (standalone) rememberTrash(deleted, title, boot.cloud?.user?.id ?? null);
     closeShell();
   } catch (error) {
     notify(t('couldNotDelete', { error: errorText(error) }));
@@ -375,46 +412,16 @@ export async function sendToDestination(destination: HostDestination, agent: str
   }
 }
 
-/** Copies the Shell's link. */
+/** Copies the Shell's link; says it failed when the clipboard would not take it. */
 export async function copyShellLink(fragment?: string): Promise<void> {
-  await copyText(shellLink(fragment));
-  notify(t('linkCopied'));
+  if (await copyText(shellLink(fragment))) notify(t('linkCopied'));
+  else errorToast(t('linkNotCopied'));
 }
 
-/**
- * Copy link (the title menu's, a slide's, a sheet's): the link the Export tab copies, so it opens for someone else,
- * with `fragment` (the page's own place, the address bar's by default). For the owner of an artifact that shares,
- * that is the invite link of its least role at the network address (copying it opens sharing on the network, as
- * there, and the note says so), or a cloud host's own address. For anyone else, a type that cannot share, or with
- * every link off, the Shell's own address.
- */
-export async function copyGivenLink(fragment = location.hash): Promise<void> {
-  const shares = await loadGivenLink();
-  const view = shares ? useShell.getState().share.view : null;
-  const given = view ? givenLink(view) : null;
-  if (!view || !given) return copyShellLink(fragment);
-  const opens = !view.lan && !view.cloud;
-  if (!(await copyShareLink(given.which, given.url, fragment))) return notify(useShell.getState().share.error || t('linkCopied'));
-  notify(t(opens ? 'linkCopiedNetwork' : 'linkCopied'));
-}
-
-/**
- * Loads the sharing state {@link copyGivenLink} picks from, when this viewer gives out invite links and it is not
- * loaded yet. The title menu calls it as it opens, so Copy link then copies at once, in the click (Safari copies
- * nothing after a wait). Resolves whether this viewer gives out invite links.
- */
-export async function loadGivenLink(): Promise<boolean> {
-  const boot = useShell.getState().boot;
-  const shares = !!boot && roleOf(boot) === 'owner' && (!boot.typeServer || !!boot.typeServer.sharePath);
-  const { view, unsupported } = useShell.getState().share;
-  if (shares && !view && !unsupported) await refreshShare();
-  return shares;
-}
-
-/** Copies the artifact's folder path. */
+/** Copies the artifact's folder path; says it failed when the clipboard would not take it. */
 export async function copyPath(): Promise<void> {
-  await copyText(bootOf().root);
-  notify(t('pathCopied'));
+  if (await copyText(bootOf().root)) notify(t('pathCopied'));
+  else errorToast(t('pathNotCopied'));
 }
 
 // ---- sharing -----------------------------------------------------------------------------------------------------
@@ -456,26 +463,26 @@ async function readShare(change?: Omit<ShareRequest, 'id'>): Promise<boolean> {
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * Copies a link and shows "Copied" on its button for a moment. A role's
- * link answers only once the artifact is shared on the network, so copying
- * one turns that on. A role's link carries `fragment` (the slide, the
- * sheet, the design page) as far as the type shares it. Resolves `false`
- * when turning it on failed.
+ * Copy the address or invitation the person picked. Only a button explicitly offering to start LAN
+ * sharing may do that, after the clipboard succeeds.
  */
-export async function copyShareLink(which: string, url: string, fragment = location.hash): Promise<boolean> {
+export async function copyShareLink(which: string, url: string, openNetwork = false): Promise<void> {
+  const fragment = location.hash;
   const store = useShell.getState();
-  const page = which === 'page' ? '' : shareFragment(store.boot, fragment);
-  await copyText(url + page);
+  const page = which === 'page' ? '' : sharedPlace(store.boot?.type, fragment);
+  if (!(await copyText(url + page))) {
+    errorToast(t('linkNotCopied'));
+    return;
+  }
   store.patchShare({ copied: which });
   if (copiedTimer) clearTimeout(copiedTimer);
   copiedTimer = setTimeout(() => {
     if (useShell.getState().share.copied === which) useShell.getState().patchShare({ copied: null });
   }, 1600);
-  const view = store.share.view;
-  // A cloud host's links work wherever its general access lets them: there is no network to open. Neither does the
-  // web address of a published artifact.
-  if (which !== 'page' && which !== 'web' && view && !view.lan && !view.cloud) return refreshShare({ lan: true });
-  return true;
+  if (openNetwork && !(await refreshShare({ lan: true }))) {
+    store.patchShare({ copied: null });
+    errorToast(useShell.getState().share.error || t('shareNoAnswer'));
+  }
 }
 
 /**
@@ -493,15 +500,16 @@ export async function changeCloudShare(change: Omit<ShareRequest, 'id'>): Promis
 }
 
 /**
- * Whether the person may download or export now (a cloud host's broker asks before a page saves a file): anyone but
- * a viewer; a viewer when the owner lets viewers export, read from the sharing state (loaded first when it is not).
+ * Check at the start of an export and again at delivery. The boot and panel are only display hints: the user might
+ * have changed role while this tab was open, or missed the site's settings event while offline.
  */
 export async function cloudMayExport(): Promise<boolean> {
-  const role = roleOf(useShell.getState().boot);
-  if (role !== 'viewer') return true;
-  const booted = useShell.getState().boot?.cloud?.settings;
-  if (!useShell.getState().share.view?.cloud && !booted) await refreshShare();
-  return mayExport(role, useShell.getState().share.view?.cloud?.settings ?? booted);
+  const { boot, bootGen } = useShell.getState();
+  if (!boot?.cloud) return false;
+  const detail = await readDetail();
+  if (bootGen !== useShell.getState().bootGen) return false;
+  if (!detail?.permissions) throw new Error(t('exportCheckFailed'));
+  return detail.permissions.export;
 }
 
 // ---- publishing to the web ----------------------------------------------------------------------------------------
@@ -902,45 +910,90 @@ export function webSharePanelClosed(): void {
 
 let zipping = false;
 
+/** The archive was refused for a reason the person can act on (too large, a type that has none, the site's rule). */
+class ArchiveRefused extends Error {}
+
 /**
  * Downloads the artifact's folder as a zip (the Export tab's last row): a
  * `HEAD` first, so a folder that will not zip (too large, or a type that
  * cannot) says so here instead of in the browser's download list; then a
- * plain link, which the browser streams to disk however large it is.
+ * plain link for large folders, with progress and cancellation while a
+ * bounded design system archive is being prepared.
  */
 export async function downloadArchive(): Promise<void> {
   if (zipping) return;
   zipping = true;
   const boot = bootOf();
   const url = api.archiveUrl(boot.id);
+  const control = new AbortController();
+  const signal = control.signal;
+  const progress = boot.type === 'design-system' ? toast.add({
+    title: t('archivePreparing'), timeout: 0,
+    actionProps: { children: t('archiveCancel'), onClick: () => control.abort() },
+  }) : null;
   try {
     let head: Response;
     try {
-      head = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+      head = await fetch(url, { method: 'HEAD', cache: 'no-store', signal });
     } catch (error) {
       throw new Error(t('archiveFailed', { error: errorText(error) }));
     }
     if (!head.ok) {
-      if (head.status === 413) throw new Error(t('archiveTooLarge'));
-      if (head.status === 409) throw new Error(t('archiveUnsupported', { type: boot.typeTitle }));
+      if (head.status === 413) throw new ArchiveRefused(t('archiveTooLarge'));
+      if (head.status === 409) throw new ArchiveRefused(t('archiveUnsupported', { type: boot.typeTitle }));
       // A HEAD has no body: the site's refusal (a plugin's sentence) is read from a GET, refused just as early.
       if (head.status === 403) {
-        const refusal = await fetch(url, { cache: 'no-store' }).then((response) => response.json() as Promise<{ message?: unknown }>).catch(() => null);
-        if (typeof refusal?.message === 'string' && refusal.message) throw new Error(refusal.message);
+        const refusal = await fetch(url, { cache: 'no-store', signal }).then((response) => response.json() as Promise<{ message?: unknown }>).catch(() => null);
+        if (typeof refusal?.message === 'string' && refusal.message) throw new ArchiveRefused(refusal.message);
       }
       throw new Error(t('archiveFailed', { error: `HTTP ${head.status}` }));
     }
+    const name = archiveName(fileNameOf(head.headers.get('Content-Disposition')));
+    const estimate = progress ? archiveSummary(head.headers) : null;
+    let blob: Blob | undefined;
+    let count: number | undefined;
+    let omitted = estimate?.omitted ?? 0;
+    if (progress && estimate && estimate.bound <= ARCHIVE_BUFFER) {
+      const answer = await fetch(url, { cache: 'no-store', signal });
+      if (!answer.ok) throw new Error(t('archiveFailed', { error: `HTTP ${answer.status}` }));
+      const latest = archiveSummary(answer.headers) ?? estimate;
+      let next = 0;
+      const result = await readArchive(answer, (bytes) => {
+        const now = performance.now();
+        if (now < next) return;
+        next = now + 150;
+        toast.update(progress, { title: t('archiveReceiving', { size: bytesText(bytes) }) });
+      });
+      if (!result) throw new Error(t('archiveIncomplete'));
+      count = result.files;
+      omitted = latest.omitted + Math.max(0, latest.files - result.files);
+      blob = result.blob;
+    }
+    signal.throwIfAborted();
     const link = document.createElement('a');
-    link.href = url;
-    link.download = '';
+    const href = blob ? URL.createObjectURL(blob) : url;
+    link.href = href;
+    link.download = blob ? name : '';
     link.style.display = 'none';
     document.body.append(link);
-    link.click();
-    link.remove();
-    toast.add({ title: t('archiveStarted', { name: fileNameOf(head.headers.get('Content-Disposition')) || 'folder.zip' }), description: t('archiveHint') });
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      if (blob) setTimeout(() => URL.revokeObjectURL(href), 60_000);
+    }
+    const description = [
+      count === undefined ? '' : t('archiveFiles', { count }),
+      omitted ? t('archiveOmitted', { count: omitted }) : t('archiveHint'),
+    ].filter(Boolean).join(' ');
+    toast.add({ title: t('archiveStarted', { name }), description, ...(omitted ? { type: 'warning', timeout: 0 } : {}) });
   } catch (error) {
-    notify(errorText(error));
+    if (signal.aborted) return notify(t('archiveCancelled'));
+    // A refusal says why and what to do instead; anything else is a download that broke.
+    if (error instanceof ArchiveRefused) notify(error.message);
+    else toast.add({ title: errorText(error), type: 'error' });
   } finally {
+    if (progress) toast.close(progress);
     zipping = false;
   }
 }
@@ -982,16 +1035,22 @@ function followSent(
   if (requests?.length) keepSent(sentAfterRequests(useShell.getState().sent, requests));
 }
 
-/** Sends a message to the owner agent. Resolves `true` when it was sent. */
-export async function ask(text: string, agent: string): Promise<boolean> {
+/** What goes with a message besides its words: the images the daemon kept for it, and their names for the pane's log. */
+export interface SentImages {
+  ids: string[];
+  names: string[];
+}
+
+/** Sends a message to the owner agent, with any `images` the person added. Resolves `true` when it was sent. */
+export async function ask(text: string, agent: string, images?: SentImages): Promise<boolean> {
   const body = text.trim();
   if (!body) return false;
   const store = useShell.getState();
   store.setAskStatus(t('sending'));
   try {
-    const out = await api.ask({ id: bootOf().id, text: body });
+    const out = await api.ask({ id: bootOf().id, text: body, ...(images?.ids.length ? { attachments: images.ids } : {}) });
     const delivery = deliveryOf(out.via, out.status);
-    const sent = appendSent(useShell.getState().sent, { text: body, at: new Date().toISOString(), delivery, ...(out.id ? { id: out.id } : {}) });
+    const sent = appendSent(useShell.getState().sent, { text: body, at: new Date().toISOString(), delivery, ...(out.id ? { id: out.id } : {}), ...(images?.names.length ? { images: images.names } : {}) });
     store.setSent(sent);
     try {
       sessionStorage.setItem(sentKey(), JSON.stringify(sent));
@@ -1044,8 +1103,8 @@ function owned(artifact: ArtifactView): void {
 }
 
 /** Keeps a request the person handed over with the artifact in the pane's log. */
-function logHandOver(shown: string, delivery: SentMessage['delivery'], id?: string): void {
-  keepSent(appendSent(useShell.getState().sent, { text: shown, at: new Date().toISOString(), delivery, ...(id ? { id } : {}) }));
+function logHandOver(shown: string, delivery: SentMessage['delivery'], id?: string, images?: SentImages): void {
+  keepSent(appendSent(useShell.getState().sent, { text: shown, at: new Date().toISOString(), delivery, ...(id ? { id } : {}), ...(images?.names.length ? { images: images.names } : {}) }));
 }
 
 /**
@@ -1054,16 +1113,20 @@ function logHandOver(shown: string, delivery: SentMessage['delivery'], id?: stri
  * request and take-over prompt): for a session it is sent first, so it waits for the artifact and is delivered as the
  * session gets it; a new session starts with it. `shown` is what the pane's log says was sent. `move`: the artifact has
  * an owner session and leaves it; it moves first, so what is written goes to the session picked, not the one it
- * leaves. The pane then shows the new owner, beside the page where there is room. Resolves an error to show, or `null`.
+ * leaves. `images` go with `text` (the person's words). The pane then shows the new owner, beside the page where there
+ * is room. Resolves an error to show, or `null`.
  */
-export async function handOver(to: HandOverTo, text: string | null, shown?: string, move = false): Promise<string | null> {
+export async function handOver(to: HandOverTo, text: string | null, shown?: string, move = false, images?: SentImages): Promise<string | null> {
   const store = useShell.getState();
-  const id = bootOf().id;
+  const { id, prompt } = bootOf();
   const body = text?.trim() || null;
+  const attachments = body && images?.ids.length ? images.ids : undefined;
+  // The agent needs the prompt too, but the Ask history shows only what the person wrote.
+  const send = (text: string) => api.ask({ id, text, ...(prompt && { userText: text === prompt ? '' : shown }), ...(attachments ? { attachments } : {}) });
   try {
     if ('adapter' in to) {
-      const out = await api.start(id, to.adapter, body ?? undefined, { model: to.model, effort: to.effort, move });
-      if (body) logHandOver(shown || body, 'delivered');
+      const out = await api.start(id, to.adapter, body ?? undefined, { model: to.model, effort: to.effort, move, ...(attachments ? { attachments } : {}) });
+      if (body) logHandOver(shown || body, 'delivered', undefined, images);
       owned(out.artifact);
       store.setAskStatus(t(out.session ? 'startedSession' : 'startedSessionAdopts', { app: to.label }));
     } else if (move) {
@@ -1072,8 +1135,8 @@ export async function handOver(to: HandOverTo, text: string | null, shown?: stri
       store.setAskStatus(t('movedTo', { session: to.label }));
       if (body) {
         try {
-          const sent = await api.ask({ id, text: body });
-          logHandOver(shown || body, deliveryOf(sent.via, sent.status), sent.id);
+          const sent = await send(body);
+          logHandOver(shown || body, deliveryOf(sent.via, sent.status), sent.id, images);
         } catch (error) {
           // It moved; what was written did not go: the box keeps it, to send to the new owner.
           return t('notSent', { error: errorText(error) });
@@ -1081,9 +1144,9 @@ export async function handOver(to: HandOverTo, text: string | null, shown?: stri
       }
     } else {
       if (body && waitingRequest !== body) {
-        const sent = await api.ask({ id, text: body });
+        const sent = await send(body);
         waitingRequest = body;
-        logHandOver(shown || body, deliveryOf(sent.via, sent.status), sent.id);
+        logHandOver(shown || body, deliveryOf(sent.via, sent.status), sent.id, images);
       }
       const out = await api.assign(id, to.session);
       waitingRequest = null;
@@ -1156,6 +1219,12 @@ export async function answerGrant(ask: GrantAskEvent, answer: GrantAnswer): Prom
 
 /** Follows `/api/open-artifacts.events`: refreshes the artifact, forgets the library, passes file changes to the page. */
 export function startEvents(): () => void {
+  const refreshSite = (): void => {
+    if (useShell.getState().boot?.cloud) void refreshArtifact();
+  };
+  const visible = (): void => { if (!document.hidden) refreshSite(); };
+  document.addEventListener('visibilitychange', visible);
+  window.addEventListener('online', refreshSite);
   const stop = subscribeLibraryEvents((event) => {
     const boot = useShell.getState().boot;
     if (!boot) return;
@@ -1221,7 +1290,7 @@ export function startEvents(): () => void {
       default:
         break;
     }
-  });
+  }, { onOpen: refreshSite });
   // On a site, this browser's own calls (`lib/models-backend.ts`): the same three events, from this window.
   const stopSite = onSiteModelEvent((event) => {
     if (event.type === 'grant/ask') useShell.getState().addGrantAsk(event);
@@ -1230,6 +1299,8 @@ export function startEvents(): () => void {
   });
   void loadPendingAsks();
   return () => {
+    document.removeEventListener('visibilitychange', visible);
+    window.removeEventListener('online', refreshSite);
     stop();
     stopSite();
   };

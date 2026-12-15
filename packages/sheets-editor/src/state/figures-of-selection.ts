@@ -1,3 +1,4 @@
+import type { ReadsWithTextMeasurer } from './controller.ts';
 import type { SheetId } from '@openartifactsai/sheets-core';
 import type { PageState } from './initial-state.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
@@ -5,17 +6,22 @@ import type { CellArea } from '../selection/model.ts';
 import { nonEmptyValueOfCell, DATE_TIME_FORMAT_KINDS, sumFigures } from '../selection/figures.ts';
 import { numberFormatOfCell } from '../model/workbook.ts';
 import { isGeneralPattern } from '../model/cell-format.ts';
+import { formatOfFixedValues, type FixedValue } from '../formulas/fix/errors-offer.tsx';
 import { isSameCell, mergedAreaOrCellOf, isSameArea, isSameSelection } from '../selection/model.ts';
 import { areasOfAllRanges, coveredCellCount } from '../selection/several-ranges.ts';
-import { shownPiecesOfArea, makeIsCellFilteredOut } from '../tables/filtered-rows.ts';
+import { layoutOfView } from '../grid/layout.ts';
+import { shownPiecesOfArea, makeIsCellFilteredOut, makeIsCellOutOfSight } from '../tables/filtered-rows.ts';
+/** The figures of the shown cells of the ranges: their count, and the sum, average, least and greatest of their numbers; with `figuresDatesAndTimes`, of their dates and times when they hold no other numbers. */
 export function figuresOfShownCells(
   reads: WorkbookReads,
   sheetId: SheetId,
   ranges: readonly CellArea[],
   isLeftOut: (cell: CellId) => boolean,
+  figuresDatesAndTimes: boolean,
 ): Figures | null {
   let seenCells = ranges.length > 1 ? new Set<string>() : null;
   let numbers: number[] = [];
+  let datesAndTimes: FixedValue[] = [];
   let count: number = 0;
   let pattern: string | null = null;
   let areAllGeneral: boolean = true;
@@ -25,11 +31,16 @@ export function figuresOfShownCells(
       if (cellValue === null || isLeftOut(cellId)) continue;
       let cellKey = seenCells === null ? '' : `${cellId.rowId} ${cellId.columnId}`;
       if (seenCells?.has(cellKey) === true) continue;
-      seenCells?.add(cellKey);
-      count += 1;
-      if (cellValue.kind !== 'number') continue;
+      if ((seenCells?.add(cellKey), (count += 1), cellValue.kind !== 'number')) continue;
       let numberFormat = numberFormatOfCell(reads, cellId);
-      if (DATE_TIME_FORMAT_KINDS.has(numberFormat.kind)) continue;
+      if (DATE_TIME_FORMAT_KINDS.has(numberFormat.kind)) {
+        if (figuresDatesAndTimes)
+          datesAndTimes.push({
+            value: cellValue.value,
+            format: numberFormat,
+          });
+        continue;
+      }
       pattern = numbers.length === 0 || pattern === numberFormat.pattern ? numberFormat.pattern : null;
       areAllGeneral &&= isGeneralPattern(numberFormat.pattern);
       numbers.push(cellValue.value);
@@ -41,7 +52,12 @@ export function figuresOfShownCells(
       written: null,
     },
   };
-  let numberFigures = numbers.length === 0 ? null : sumFigures(numbers, areAllGeneral);
+  if (numbers.length === 0)
+    return {
+      ...formatOfFixedValues(reads, datesAndTimes),
+      ...figuresOfCount,
+    };
+  let numberFigures = sumFigures(numbers, areAllGeneral);
   if (numberFigures === null) return figuresOfCount;
   let sharedPattern = areAllGeneral ? null : pattern;
   let figureOf = (figureValue: number, valueWritten: number = figureValue): Figure => {
@@ -68,7 +84,14 @@ export function figuresOfShownCells(
     ...figuresOfCount,
   };
 }
-export function updateFiguresOfSelection(stateBefore: PageState | null, state: PageState, reads: WorkbookReads, isDue: boolean): PageState {
+/** Works the figures of the selection out again when the selected cells or the workbook changed; with `isPolishOn`, cells out of sight are left out and dates and times are figured too. */
+export function updateFiguresOfSelection(
+  stateBefore: PageState | null,
+  state: PageState,
+  reads: ReadsWithTextMeasurer,
+  isDue: boolean,
+  isPolishOn: boolean = false,
+): PageState {
   let figuresBefore = state.figuresOfSelection;
   let isWorkbookUnchanged =
     stateBefore !== null &&
@@ -84,6 +107,7 @@ export function updateFiguresOfSelection(stateBefore: PageState | null, state: P
       state.rangeWalked === stateBefore.rangeWalked &&
       state.otherRanges === stateBefore.otherRanges &&
       state.rowsOutOfViewByOwnFilters === stateBefore.rowsOutOfViewByOwnFilters &&
+      state.ownCollapsing === stateBefore.ownCollapsing &&
       !(isDue && figuresBefore.areDue)) ||
     state.mode.kind === 'editing'
   )
@@ -102,14 +126,16 @@ export function updateFiguresOfSelection(stateBefore: PageState | null, state: P
     areas.length === 1 && firstArea !== undefined && activeArea !== null && isSameArea(firstArea, activeArea);
   let cellCount = coveredCellCount(areas);
   if (cellCount < 2 || isOneMergedArea || cellCount > MAX_CELLS_FIGURED) return withFigures(NO_FIGURES_OF_SELECTION);
+  let layout = isPolishOn ? layoutOfView(state, reads) : null;
   let cellsKey = [
     state.sheetId,
-    ...areas.flatMap(
-      (area) => shownPiecesOfArea(state, reads, area).map((piece: CellArea) => Object.values(piece).join(',')),
-    ),
+    ...(layout === null ? [] : [JSON.stringify([layout.rowsOutOfSight, layout.columnsOutOfSight])]),
+    ...areas.flatMap((area) => shownPiecesOfArea(state, reads, area).map((piece) => Object.values(piece).join(','))),
   ].join(' ');
   let workbookKey = `${state.workbookChangeCount} ${state.formulasWorkedOutCount}`;
-  let areSameCells = isWorkbookUnchanged ? cellsKey === figuresBefore.ofCells : stateBefore !== null && isSameSelection(stateBefore, state);
+  let areSameCells = isWorkbookUnchanged
+    ? cellsKey === figuresBefore.ofCells
+    : stateBefore !== null && isSameSelection(stateBefore, state);
   if (areSameCells && workbookKey === figuresBefore.ofWorkbook && !figuresBefore.areDue) return state;
   if (!isDue && cellCount > MAX_CELLS_FIGURED_AT_ONCE) {
     if (areSameCells && figuresBefore.areDue) return state;
@@ -120,7 +146,8 @@ export function updateFiguresOfSelection(stateBefore: PageState | null, state: P
       ofCells: cellsKey,
     });
   }
-  let figures = figuresOfShownCells(reads, state.sheetId, areas, makeIsCellFilteredOut(state, reads));
+  let isLeftOut = (isPolishOn ? makeIsCellOutOfSight : makeIsCellFilteredOut)(state, reads);
+  let figures = figuresOfShownCells(reads, state.sheetId, areas, isLeftOut, isPolishOn);
   return withFigures({
     figures,
     areDue: false,

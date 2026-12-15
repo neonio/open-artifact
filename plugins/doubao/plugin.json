@@ -1,11 +1,11 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "open-artifacts",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "description": "让豆包工作在本地电脑任务里做幻灯片、设计稿、白板、表格、数据看板、文档和动画短片：作品存成本机文件夹，在浏览器里打开，可以查看、修改、评论和导出。Slide decks, designs, whiteboards, sheets, dashboards, docs and motion as local folders that open in the browser.",
   "author": {
-    "name": "Jim Liu 宝玉",
-    "url": "https://github.com/JimLiu"
+    "name": "openartifactsai",
+    "url": "https://github.com/openartifactsai"
   },
   "homepage": "https://github.com/openartifactsai/open-artifacts",
   "repository": "https://github.com/openartifactsai/open-artifacts",

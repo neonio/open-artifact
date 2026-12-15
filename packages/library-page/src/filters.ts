@@ -42,7 +42,7 @@ export function isFiltered(f: Filters): boolean {
  * older answer does not name).
  */
 export function sharedOn(a: Pick<PageArtifact, 'shared' | 'webShare' | 'shares'>): string[] {
-  if (a.shares) return [...new Set(a.shares.map((share) => share.site))];
+  if (a.shares) return [...new Set(a.shares.filter((share) => share.shared === undefined || share.shared).map((share) => share.site))];
   return [...(a.shared ? [LOCAL] : []), ...(a.webShare ? [WEB] : [])];
 }
 
@@ -101,19 +101,26 @@ export interface ListQuery {
   sessionTitle?: (sessionId: string) => string;
 }
 
-/** The artifacts the page lists: filtered, searched (title, session title, folder, project) and sorted. */
+/** The artifacts the page lists: filtered, searched (title, a page's description, session title, folder, project) and sorted. */
 export function visibleArtifacts(list: readonly PageArtifact[], { filters, query, now, locale, sessionTitle }: ListQuery): PageArtifact[] {
   const q = query.trim().toLowerCase();
   const kept = list.filter((a) => {
     if (filters.types.length > 0 && !filters.types.includes(a.type)) return false;
     if (filters.projects.length > 0 && !filters.projects.includes(a.project ?? NO_PROJECT)) return false;
     if (filters.pinned && !a.pinned) return false;
+    if (filters.sharing === 'private' && a.shares?.some((share) => share.shared === null)) return false;
     if (filters.sharing !== 'any' && isShared(a) !== (filters.sharing === 'shared')) return false;
     if (filters.sharing === 'shared' && filters.site !== null && !sharedOn(a).includes(filters.site)) return false;
     if (!inRange(a.openedAt, filters.date, now)) return false;
     if (!q) return true;
     const session = a.sessionId && sessionTitle ? sessionTitle(a.sessionId) : '';
-    return a.title.toLowerCase().includes(q) || session.toLowerCase().includes(q) || a.root.toLowerCase().includes(q) || (a.project ?? '').toLowerCase().includes(q);
+    return (
+      a.title.toLowerCase().includes(q) ||
+      (a.description ?? '').toLowerCase().includes(q) ||
+      session.toLowerCase().includes(q) ||
+      a.root.toLowerCase().includes(q) ||
+      (a.project ?? '').toLowerCase().includes(q)
+    );
   });
   return sortArtifacts(kept, filters.sort, locale);
 }

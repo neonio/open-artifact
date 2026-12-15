@@ -83,21 +83,10 @@ pub fn compare_numbers(a: f64, b: f64) -> Ordering {
     compared_number(a).partial_cmp(&compared_number(b)).unwrap_or(Ordering::Equal)
 }
 
-/// How two texts compare: in any case, character by character.
+/// How two texts compare: as the workbook's locale orders them, then character by character in any case
+/// ([`crate::order_of_texts`]).
 pub fn compare_texts(a: &str, b: &str) -> Ordering {
-    let mut x = a.chars().flat_map(char::to_lowercase);
-    let mut y = b.chars().flat_map(char::to_lowercase);
-    loop {
-        match (x.next(), y.next()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(p), Some(q)) => match p.cmp(&q) {
-                Ordering::Equal => {}
-                other => return other,
-            },
-        }
-    }
+    crate::order_of_texts::compare(a, b)
 }
 
 /// The order of kinds of values: numbers, then text, then booleans.

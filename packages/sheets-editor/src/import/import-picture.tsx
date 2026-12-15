@@ -7,12 +7,39 @@ import { showSheet } from '../state/sheet-tabs.ts';
 import { pageViewOf } from '../view/page-view.ts';
 import { loadSheetsEngineOnce } from '../engine/loader.ts';
 import { createWorkbookReader, newIdCode } from '../engine/core-reads.ts';
-import { importPreviewOnGrid, NOTHING_DRAWN_ANYWAY } from './bring-in.ts';
+import { NOTHING_DRAWN_ANYWAY, importEditSoFar } from './bring-in.ts';
 import { importPlanSoFar, isImportPlanComing } from './import-review.ts';
 import { importPictureLineCount } from './picture-lines-and-focus.ts';
+import { jsx } from 'react/jsx-runtime';
 import { gridlinesDataAttribute, PlainGridDrawing } from '../grid/grid-drawing.tsx';
 import { zoomedStyle } from '../grid/zoom.ts';
 import { joinImportWordsWithCommas, moreImportColumnsWords } from './csv-file.tsx';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
+import * as ReactDOM from 'react-dom';
+import { namedViewMessages, namedViewLimitWhyOff } from '../tables/named-view-messages.ts';
+import { isAddressComposing } from '../ui/address-field.tsx';
+import { cleanNamedViewName } from '../tables/named-view-actions.ts';
+import { useLayerFocusContext, Layers } from '../ui/repeated-key-guards.tsx';
+import { useCoarsePointerMedia } from '../app/media-queries.ts';
+import { Menu } from '../kit/menu.tsx';
+import { Switch } from '../kit/switch.tsx';
+import { filterMessages } from '../tables/filter-messages.ts';
+import { Icon } from '../kit/icon.tsx';
+import { ListRowTooltip } from '../ui/list-under-cell.tsx';
+import { ToolbarMenu } from '../ui/format-toolbar.tsx';
+import { MenuTriggerButton } from '../ui/menu-trigger.tsx';
+import { OverflowTooltip, Tooltip } from '../kit/tooltip.tsx';
+import { MenuItemWithWhyOff } from '../ui/menu-item-why-off.tsx';
+import { Button } from '../kit/button.tsx';
+import { GroupButton } from '../kit/button-group.tsx';
+import { useMenuSearchInputFocus } from '../kit/menu-field-focus.ts';
+import type { MenuItemProps } from '../kit/menu.tsx';
+import type { BaseUIEvent } from '@base-ui/react/types';
+import type { MenuOpenChange } from '../ui/sheet-tabs/add-sheet.tsx';
+import type { NamedViewsMenuProps } from '../tables/named-views-menu.tsx';
+import type { NamedViewName, NamedViewOfTable, NamedViewsOfTable } from '../tables/named-view-model.ts';
+import type { NamedViewChange } from '../tables/named-view-actions.ts';
+import { BusyButtonGroup } from './preview-table.tsx';
 import { MAX_PREVIEW_COLUMNS } from './preview.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { Edit, SheetId } from '@openartifactsai/sheets-core';
@@ -220,27 +247,27 @@ export async function fillImportPictureCore(
     ...reader.readEverything(),
     ...NO_TEXT_MEASURES,
   });
-  let queueEdit = (edit: Edit) =>
+  let queueEdit2 = (edit: Edit) =>
     core.answer({
       kind: 'queueEdit',
       opId: crypto.randomUUID(),
       newIdCode: newIdCode(),
       edit,
     });
-  queueEdit({
+  queueEdit2({
     kind: 'setLocale',
     locale,
   });
   let mostRecords = columnWidths !== null ? MIN_IMPORT_COLUMN_WIDTH : importColumnWidthOf(open);
-  let importEdit = importPreviewOnGrid(open, readEverything(), mostRecords, unfolded, columnWidths === null ? null : 0);
-  let answer = importEdit === null ? null : queueEdit(importEdit);
-  if (answer?.kind !== 'editQueued' || answer.placeChanged === null) return null;
+  let importEdit = importEditSoFar(open, readEverything(), mostRecords, unfolded, columnWidths === null ? null : 0);
+  let answer = queueEdit2(importEdit);
+  if (answer.kind !== 'editQueued' || answer.placeChanged === null) return null;
   let { sheetId } = answer.placeChanged;
   let reads = columnWidths === null ? null : readEverything();
   for (let [columnIndex, width] of (columnWidths ?? []).entries()) {
     let columnId = reads?.cellIdAt(sheetId, 0, columnIndex)?.columnId;
     if (columnId !== undefined)
-      queueEdit({
+      queueEdit2({
         kind: 'setColumnWidths',
         sheetId,
         oneColumn: columnId,
@@ -261,18 +288,14 @@ export function useImportPicture({ open, locale, size, zoom, unfolded, isPlayed 
   let [cannotDraw, setCannotDraw] = React.useState<ImportOfAFile | null>(null);
   let filledRef = React.useRef<FilledImportPicture | null>(null);
   let playedRef = React.useRef<FilledToPlayFrom | null>(null);
-  let isPlayedRef = React.useRef(isPlayed);
+  let isPlayedNow = React.useEffectEvent(() => isPlayed);
   React.useEffect(() => {
-    isPlayedRef.current = isPlayed;
     if (!isPlayed) playedRef.current = null;
   }, [isPlayed]);
   let scrollRef = React.useRef(TOP_LEFT_SCROLL);
   let mostScrollTopRef = React.useRef(0);
   let sizeRef = React.useRef(size);
-  let zoomRef = React.useRef(zoom);
-  React.useEffect(() => {
-    zoomRef.current = zoom;
-  }, [zoom]);
+  let unzoomed = React.useEffectEvent((pixels: number) => pixels / zoom);
   let plainPictureAt = React.useCallback((scroll: ScrollOfPicture) => {
     let played = playedRef.current?.filled ?? null;
     let view =
@@ -296,7 +319,7 @@ export function useImportPicture({ open, locale, size, zoom, unfolded, isPlayed 
         if (!run.isStill || filled === 'notWanted') return;
         let view = filled === null ? null : importPictureView(filled, sizeRef.current, scrollRef.current);
         if (filled === null || view === null) return setCannotDraw(openShown);
-        if (isPlayedRef.current) {
+        if (isPlayedNow()) {
           let columnWidths = importPictureColumnWidths(filled, sizeRef.current);
           let { headerLine, linesLeftOut } = importPlanSoFar(openShown).plan;
           let filledFor = JSON.stringify([headerLine, linesLeftOut, unfolded, columnWidths]);
@@ -499,7 +522,7 @@ export function useImportPicture({ open, locale, size, zoom, unfolded, isPlayed 
       if (!isInPictureBox(event.target)) return;
       if (isForPageToScroll(event.target, event.deltaX, event.deltaY)) return;
       event.preventDefault();
-      let scale = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 / zoomRef.current : LINE_SCROLL_PX;
+      let scale = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? unzoomed(1) : LINE_SCROLL_PX;
       scrollBy(event.deltaX * scale, event.deltaY * scale);
     };
     let finger: FingerOnPicture | null = null;
@@ -508,15 +531,15 @@ export function useImportPicture({ open, locale, size, zoom, unfolded, isPlayed 
       finger = singleFingerOf([...touches], isOutsideCells);
     };
     let onTouchMove = (event: TouchEvent) => {
-      let move = fingerMoveFrom(finger, [...event.touches]);
-      if (move === null) return;
-      if (isForPageToScroll(event.target, move.right, move.down)) {
+      let fingerMove = fingerMoveFrom(finger, [...event.touches]);
+      if (fingerMove === null) return;
+      if (isForPageToScroll(event.target, fingerMove.right, fingerMove.down)) {
         finger = null;
         return;
       }
       event.preventDefault();
-      scrollBy(move.right / zoomRef.current, move.down / zoomRef.current);
-      finger = move.finger;
+      scrollBy(unzoomed(fingerMove.right), unzoomed(fingerMove.down));
+      finger = fingerMove.finger;
     };
     let onTouchEnd = () => {
       finger = null;
@@ -722,6 +745,505 @@ export function ImportProposalOverlay({
               ...(columnsNotDrawn > 0 ? [moreImportColumnsWords(columnsNotDrawn)] : []),
             ])}</div>)}</div></div>;
 }
+
+/** What of the named views is open: the list of them, or the field to save a new one. */
+export type ViewsOpen = 'list' | 'newView';
+/** What of the named views is open, and for which table. */
+interface ViewsNotice {
+  what: ViewsOpen | null;
+  of: string | null;
+}
+/** What of a table's named views is open, and how to open or shut it. */
+export interface ViewsOpened {
+  what: ViewsOpen | null;
+  open(what: ViewsOpen | null, event: Event | null): void;
+}
+/** Whether the list of views stays open after a mouse click on a row, and the handlers that tell it. */
+export interface ViewsCardStaying {
+  isStaying: boolean;
+  onPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
+  /** Takes the click of a row; Base UI hands row clicks over with `preventBaseUIHandler`. */
+  stayIfByMouse(event: React.MouseEvent<Element>): void;
+}
+interface ViewNameFieldProps {
+  ref: React.Ref<HTMLInputElement>;
+  views: NamedViewsOfTable;
+  typed: string;
+  isTaken: boolean;
+  onTyped: (typed: string) => void;
+  onEntered: () => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+}
+interface ViewSearchFocusProps {
+  field: React.RefObject<HTMLInputElement | null>;
+}
+interface ViewRenameFieldProps {
+  views: NamedViewsOfTable;
+  view: NamedViewName;
+  /** Whether the rename was given up, so leaving the field keeps the name. */
+  isGivenUp: () => boolean;
+  onRenamed: (name: string) => void;
+  onShut: () => void;
+}
+interface ViewMenuSwitchItemProps extends MenuItemProps {
+  isOn: boolean;
+}
+/** Whether a view is the one its table opens with, and how to set it. */
+interface ViewAsDefault {
+  isOn: boolean;
+  set: (isOn: boolean) => void;
+}
+/** Where a row sits in the list of views, for readers. */
+interface PlaceInList {
+  'aria-posinset': number;
+  'aria-setsize': number;
+}
+interface ViewsSaveToMenuProps {
+  views: NamedViewsOfTable;
+  /** The view, or `null` for the table's rows as they are. */
+  view: NamedViewOfTable | null;
+  place: PlaceInList;
+  /** `null` when the view cannot be made the one the table opens with. */
+  asDefault: ViewAsDefault | null;
+  isOpen: boolean;
+  setIsOpen: (isOpen: boolean) => void;
+  isListStaying: boolean;
+  onChanged: (change: NamedViewChange) => void;
+}
+interface ViewsCardBodyProps extends Pick<NamedViewsMenuProps, 'views' | 'onPicked' | 'onChanged'> {
+  onShut: () => void;
+}
+interface ViewsCardProps extends NamedViewsMenuProps {
+  opened: ViewsOpened;
+}
+/** Saving the filter and sort as a new view, or over the view in hand. */
+type ViewSave = { kind: 'save'; name: string } | { kind: 'update'; namedViewId: string };
+interface ViewSaveRowsProps {
+  views: NamedViewsOfTable;
+  name: string;
+  asDefault: ViewAsDefault;
+  onChanged: (save: ViewSave) => void;
+}
+interface NewViewFieldProps {
+  views: NamedViewsOfTable;
+  opened: ViewsOpened;
+  /** The name a new view takes when none is typed. */
+  nameOffered: string;
+  refOfButton: React.Ref<HTMLElement>;
+  onChanged: (tableKey: string, change: NamedViewChange) => void;
+}
+
+export function useViewsCardStaying(onShut: () => void): ViewsCardStaying {
+  let isInFormatMenu = React.useContext(InFormatMenuContext),
+    isByMouseRef = React.useRef(!1),
+    isPressedSinceRef = React.useRef(!1),
+    [menuStaying, setMenuStaying] = React.useState<Element | null>(null),
+    shut = React.useEffectEvent(() => onShut());
+  return (
+    React.useEffect(() => {
+      if (menuStaying === null) return;
+      let watch = new AbortController(),
+        listenerOptions = {
+          capture: !0,
+          signal: watch.signal,
+        },
+        shutIfLeft = () => {
+          let isLeft = isPressedSinceRef.current && !hasFieldOrOpenPopup(menuStaying);
+          if (((isPressedSinceRef.current = !1), !isLeft)) return;
+          (setMenuStaying(null), shut());
+        },
+        timer = setTimeout(shutIfLeft, VIEWS_CARD_STAY_MS),
+        doc = menuStaying.ownerDocument;
+      doc.addEventListener(
+        'pointerdown',
+        () => {
+          (clearTimeout(timer), (isPressedSinceRef.current = !1));
+        },
+        listenerOptions,
+      );
+      for (let eventType of ['pointerup', 'pointercancel'])
+        doc.addEventListener(
+          eventType,
+          () => {
+            (clearTimeout(timer), (timer = setTimeout(shutIfLeft, VIEWS_CARD_STAY_MS)));
+          },
+          listenerOptions,
+        );
+      return (
+        doc.addEventListener(
+          'keydown',
+          ({ key }) => {
+            if (!NON_TYPING_KEY_PATTERN.test(key)) ReactDOM.flushSync(shutIfLeft);
+          },
+          listenerOptions,
+        ),
+        () => {
+          (watch.abort(), clearTimeout(timer));
+        }
+      );
+    }, [menuStaying]),
+    {
+      isStaying: menuStaying !== null,
+      onPointerDown: ({ pointerType }) => {
+        isByMouseRef.current = pointerType === 'mouse';
+      },
+      stayIfByMouse(event) {
+        let isClickByMouse = isByMouseRef.current && event.detail > 0;
+        isByMouseRef.current = !1;
+        let menu = event.currentTarget.closest('[role="menu"]');
+        if (!isInFormatMenu || !isClickByMouse || menu === null) return;
+        if (menu.contains(menu.ownerDocument.activeElement)) return;
+        ((event as BaseUIEvent<React.MouseEvent<Element>>).preventBaseUIHandler(), (isPressedSinceRef.current = !0), setMenuStaying(menu));
+      },
+    }
+  );
+}
+
+export function useViewsNotice(of: string | null, onOpenChange: MenuOpenChange): ViewsOpened {
+  let [notice, setNotice] = React.useState<ViewsNotice>({
+      what: null,
+      of,
+    }),
+    what = notice.of === of ? notice.what : null,
+    openedByRef = React.useRef<Event | null>(null),
+    isOpen = what !== null;
+  return (
+    React.useEffect(() => {
+      if (!isOpen) return;
+      return ((openedByRef.current = null), onOpenChange(!0, null), () => onOpenChange(!1, openedByRef.current));
+    }, [isOpen, onOpenChange]),
+    {
+      what,
+      open(whatNow, event) {
+        ((openedByRef.current = event),
+          setNotice({
+            what: whatNow,
+            of,
+          }));
+      },
+    }
+  );
+}
+
+export function ViewNameField({ ref, views, typed, isTaken, onTyped, onEntered, onKeyDown }: ViewNameFieldProps) {
+  let takenId = React.useId(),
+    wasFocusedRef = React.useRef(!1);
+  return <div className="sheet-view-name"><input ref={ref} className="ui-reset m-0 block w-full border-0 bg-transparent py-1 text-body font-normal text-primary outline-none placeholder:text-muted focus-visible:outline-hidden" aria-label={namedViewMessages.name()} aria-invalid={isTaken || void 0} aria-describedby={isTaken ? takenId : void 0} placeholder={namedViewMessages.name()} value={typed} maxLength={views.limits.longestNameOfANamedViewInCharacters} spellCheck={!1} autoComplete="off" autoCorrect="off" onChange={({ target }) => onTyped(target.value)} onFocus={({ currentTarget }) => {
+          if (!wasFocusedRef.current) currentTarget.select();
+          wasFocusedRef.current = !0;
+        }} onMouseDown={(event) => event.stopPropagation()} onKeyDown={(event) => {
+          if ((onKeyDown?.(event), event.key !== 'Enter' || isAddressComposing(event.nativeEvent))) return;
+          (event.preventDefault(), onEntered());
+        }} />{isTaken &&
+        <p id={takenId} role="alert" className="pb-1 text-footnote text-danger">{namedViewMessages.nameTaken()}</p>}</div>;
+}
+
+export function useViewSearchFocus({ field }: ViewSearchFocusProps) {
+  return (
+    useMenuSearchInputFocus(field),
+    React.useEffect(() => {
+      let win = field.current?.ownerDocument.defaultView ?? null;
+      if (win === null) return;
+      let frame = win.requestAnimationFrame(() => {
+        frame = win.requestAnimationFrame(() =>
+          field.current?.focus({
+            preventScroll: !0,
+          }),
+        );
+      });
+      return () => win.cancelAnimationFrame(frame);
+    }, [field]),
+    null
+  );
+}
+
+export function ViewRenameField({ views, view, isGivenUp, onRenamed, onShut }: ViewRenameFieldProps) {
+  let fieldRef = React.useRef<HTMLInputElement>(null),
+    isUntouchedRef = React.useRef(!0),
+    [typed, setTyped] = React.useState<string | null>(null),
+    [isTakenShown, setTakenShown] = React.useState(!1),
+    name = cleanNamedViewName(typed ?? view.name),
+    isTaken = isViewNameTaken(views, name, view.namedViewId),
+    rename = () => {
+      if (!isTaken && name !== '' && name !== view.name && !isUntouchedRef.current && !isGivenUp()) onRenamed(name);
+      isUntouchedRef.current = !0;
+    },
+    { giveAfterClose } = useLayerFocusContext(),
+    renameOnLeave = React.useEffectEvent((doc: Document | undefined) => {
+      (rename(),
+        setTimeout(() => {
+          if (doc === void 0 || doc.activeElement !== doc.body || !doc.hasFocus()) return;
+          giveAfterClose();
+        }));
+    });
+  React.useLayoutEffect(() => {
+    let doc = fieldRef.current?.ownerDocument;
+    return () => renameOnLeave(doc);
+  }, []);
+  let isCoarsePointer = useCoarsePointerMedia();
+  return <><ViewNameField ref={fieldRef} views={views} typed={typed ?? view.name} isTaken={isTakenShown} onTyped={(typedNow) => {
+          ((isUntouchedRef.current = !1), setTyped(typedNow), setTakenShown(!1));
+        }} onEntered={() => {
+          if (isTaken) return setTakenShown(!0);
+          return (rename(), onShut());
+        }} onKeyDown={(event) => {
+          if (!(event.key === 'Escape' && !isAddressComposing(event.nativeEvent)) && event.key !== 'Tab') event.stopPropagation();
+          if (event.key === 'ArrowDown' && !isAddressComposing(event.nativeEvent))
+            firstMenuItemOf(event.currentTarget)?.focus({
+              preventScroll: !0,
+            });
+        }} />{!isCoarsePointer &&
+        jsx(useViewSearchFocus, {
+          field: fieldRef,
+        })}</>;
+}
+
+export function ViewMenuSwitchItem({ isOn, ...itemProps }: ViewMenuSwitchItemProps) {
+  return <Menu.Item {...itemProps} role="menuitemcheckbox" aria-checked={isOn} data-is-switch={!0} keepOpen={!0} trailing={<span aria-hidden={!0} inert={!0} className="flex"><Switch checked={isOn} disabled={itemProps.disabled === !0} /></span>}>{namedViewMessages.defaultView()}</Menu.Item>;
+}
+
+export function ViewsSaveToMenu({
+  views,
+  view,
+  place,
+  asDefault,
+  isOpen,
+  setIsOpen,
+  isListStaying,
+  onChanged,
+}: ViewsSaveToMenuProps) {
+  let isGivenUpRef = React.useRef(!1);
+  React.useEffect(() => {
+    if (isOpen) isGivenUpRef.current = !1;
+  }, [isOpen]);
+  let name = view?.name ?? filterMessages.allRows();
+  return <Menu.Submenu open={isOpen} onOpenChange={(isOpenNow, { reason }) => {
+      if (isListStaying && reason === 'sibling-open' && isFocusInViewName()) return;
+      setIsOpen(isOpenNow);
+    }}><Menu.SubmenuTrigger {...place} aria-label={namedViewMessages.optionsOf(name)} label="" openOnHover={!1} className="sheet-view-dots" render={(triggerProps) =>
+          <div {...triggerProps}><Icon name="DotsHorizontal" size="sm" /></div>}>{name}</Menu.SubmenuTrigger><Layers.Submenu className="sheet-card-of-view" onKeyDownCapture={(event) => {
+          let { key, target, currentTarget } = event;
+          if (key === 'Escape' && !isAddressComposing(event.nativeEvent)) isGivenUpRef.current = !0;
+          let field = currentTarget.querySelector('input[aria-label]');
+          if (key !== 'ArrowUp' || target !== firstMenuItemOf(currentTarget)) return;
+          if (!(field instanceof HTMLElement)) return;
+          (event.preventDefault(),
+            event.stopPropagation(),
+            field.focus({
+              preventScroll: !0,
+            }));
+        }} header={view !== null &&
+          (<ViewRenameField views={views} view={view} isGivenUp={() => isGivenUpRef.current} onRenamed={(renamed) =>
+              onChanged({
+                kind: 'rename',
+                namedViewId: view.namedViewId,
+                name: renamed,
+              })} onShut={() => setIsOpen(!1)} />)}>{asDefault !== null &&
+            <ViewMenuSwitchItem isOn={asDefault.isOn} disabled={view === null && asDefault.isOn} onClick={() => asDefault.set(!asDefault.isOn)} />}{asDefault !== null && view !== null && DIVIDER_UNDER_FIELD}{view !== null &&
+            (<Menu.Item onClick={() => {
+                ((isGivenUpRef.current = !0),
+                  onChanged({
+                    kind: 'delete',
+                    namedViewId: view.namedViewId,
+                  }));
+              }}>{namedViewMessages.delete()}</Menu.Item>)}</Layers.Submenu></Menu.Submenu>;
+}
+
+export function viewsInFirstOrder(all: readonly NamedViewOfTable[], idOfDefault: string | null) {
+  let [firstOrder] = React.useState(() => [...new Set([idOfDefault, null, ...all.map(({ namedViewId }) => namedViewId)])]);
+  return [
+    ...firstOrder.flatMap((id) => (id === null ? [null] : (all.find(({ namedViewId }) => namedViewId === id) ?? []))),
+    ...all.filter(({ namedViewId }) => !firstOrder.includes(namedViewId)),
+  ];
+}
+
+export function ViewsCardBody({ views, onPicked, onChanged, onShut }: ViewsCardBodyProps) {
+  const { tableKey, inHand, isAnythingAsked } = views,
+    { isStaying, onPointerDown, stayIfByMouse } = useViewsCardStaying(onShut),
+    [optionsOpenOf, setOptionsOpenOf] = React.useState<string | null>(null),
+    { idOfDefault } = views,
+    listed = viewsInFirstOrder(views.all, idOfDefault),
+    [hadDefault, setHadDefault] = React.useState(!1);
+  if (idOfDefault !== null && !hadDefault) setHadDefault(!0);
+  return <Menu.Group aria-label={namedViewMessages.savedViews()}>{listed.map((view, index) => {
+      const place = {
+          'aria-posinset': index + 1,
+          'aria-setsize': listed.length,
+        },
+        name = view?.name ?? filterMessages.allRows(),
+        isInHand = view === null ? inHand === null && !isAnythingAsked : view.namedViewId === inHand?.namedViewId,
+        namedViewId = view?.namedViewId ?? null,
+        isDefault = namedViewId === idOfDefault,
+        hasOptions = onChanged !== null && (view !== null || hadDefault),
+        rowKey = namedViewId ?? '';
+      return (<div key={rowKey} role="presentation" className="sheet-view-row" data-has-dots={hasOptions || void 0}><Menu.Item {...place} role="menuitemradio" aria-checked={isInHand} label={name} {...(isDefault && {
+                hint: namedViewMessages.isDefault(),
+              })} onPointerDown={onPointerDown} onClick={(event) => {
+                if (onChanged !== null && !isViewToBeSaved(views)) stayIfByMouse(event);
+                if (!isStaying || event.detail !== 2) onPicked(tableKey, namedViewId);
+              }} onDoubleClick={() => {
+                if (isStaying && hasOptions && view !== null) setOptionsOpenOf(rowKey);
+              }}><ListRowTooltip className="block">{name}</ListRowTooltip></Menu.Item>{hasOptions &&
+              (<ViewsSaveToMenu views={views} view={view} place={place} asDefault={namedViewId !== null && views.idsOfOtherTables.includes(namedViewId)
+                    ? null
+                    : {
+                        isOn: isDefault,
+                        set: (isOn) =>
+                          onChanged(tableKey, {
+                            kind: 'setDefault',
+                            namedViewId: isOn ? namedViewId : null,
+                          }),
+                      }} isOpen={optionsOpenOf === rowKey} isListStaying={isStaying} setIsOpen={(isOpenNow) => setOptionsOpenOf((openOf) => (isOpenNow ? rowKey : openOf === rowKey ? null : openOf))} onChanged={(change) => onChanged(tableKey, change)} />)}</div>);
+    })}</Menu.Group>;
+}
+
+export function ViewsCard({ views, opened, onPicked, onChanged }: ViewsCardProps) {
+  let toolbarRef = React.useRef<HTMLButtonElement>(null),
+    canChange = onChanged !== null,
+    { inHand, isAnythingAsked } = views,
+    isOpen = opened.what === 'list',
+    name = inHand?.name ?? (isAnythingAsked && canChange ? namedViewMessages.newView() : filterMessages.allRows());
+  return <ToolbarMenu isOpen={isOpen} button={<MenuTriggerButton ref={toolbarRef} variant="ghost" size="xs" chevron="toolbar" flush="start" className="sheet-view-first-button shrink-0 text-accent" aria-label={namedViewMessages.button(
+        !isViewInHandEdited(views) ? name : canChange ? namedViewMessages.unsaved(name) : namedViewMessages.changedForYou(name),
+      )}><OverflowTooltip className="sheet-view-first-name min-w-0 truncate font-semibold">{name}</OverflowTooltip></MenuTriggerButton>} tooltip={null} onOpenChange={(isOpenNow, event) => {
+      if (isOpenNow !== isOpen) opened.open(isOpenNow ? 'list' : null, event);
+    }} toolbar={toolbarRef} side="bottom" placedBy={{
+      align: 'start',
+    }}><div role="presentation" className="sheet-views-listed"><ViewsCardBody views={views} onPicked={onPicked} onChanged={onChanged} onShut={() => opened.open(null, null)} /></div></ToolbarMenu>;
+}
+
+export function viewSaveOfName(views: NamedViewsOfTable, name: string): ViewSave | null {
+  if (!isViewNameTaken(views, name, null))
+    return isAtMostNamedViews(views)
+      ? null
+      : {
+          kind: 'save',
+          name,
+        };
+  let toUpdate = viewInHandToUpdate(views);
+  return toUpdate === null || isViewNameTaken(views, name, toUpdate.namedViewId)
+    ? null
+    : {
+        kind: 'update',
+        namedViewId: toUpdate.namedViewId,
+      };
+}
+
+export function ViewSaveRows({ views, name, asDefault, onChanged }: ViewSaveRowsProps) {
+  let isCoarsePointer = useCoarsePointerMedia(),
+    save = viewSaveOfName(views, name),
+    toUpdate = viewInHandToUpdate(views);
+  return <div role="presentation" className="sheet-rows-for-view-name">{save?.kind !== 'update' &&
+        (<><ViewMenuSwitchItem label="" isOn={asDefault.isOn} onClick={({ currentTarget, detail }) => {
+                if ((asDefault.set(!asDefault.isOn), detail > 0 && !isCoarsePointer)) currentTarget.closest('[role="menu"]')?.querySelector('input')?.focus();
+              }} />{DIVIDER_UNDER_FIELD}</>)}{save?.kind === 'update' && toUpdate !== null
+        ? <Menu.Item label="" {...ENTER_ROW_PROPS} onClick={() => onChanged(save)}>{namedViewMessages.saveOver(toUpdate.name)}</Menu.Item>
+        : isViewNameTaken(views, name, null)
+          ? <Menu.Item disabled={!0} label="">{namedViewMessages.nameTakenInRow()}</Menu.Item>
+          : (<MenuItemWithWhyOff icon="Add" label="" {...(save !== null && ENTER_ROW_PROPS)} disabled={save === null} whyOff={namedViewLimitWhyOff(views.limits.mostNamedViewsInASheet)} onClick={() =>
+                onChanged({
+                  kind: 'save',
+                  name,
+                })}>{namedViewMessages.add(name)}</MenuItemWithWhyOff>)}</div>;
+}
+
+export function NewViewField({ views, opened, nameOffered, refOfButton, onChanged }: NewViewFieldProps) {
+  let toolbarRef = React.useRef<HTMLDivElement>(null),
+    [typed, setTyped] = React.useState(''),
+    [isAsDefault, setAsDefault] = React.useState(!1),
+    isToBeSaved = isViewToBeSaved(views),
+    isOpen = opened.what === 'newView',
+    [wasOpen, setWasOpen] = React.useState(isOpen);
+  if (wasOpen !== isOpen) {
+    if ((setWasOpen(isOpen), isOpen)) setAsDefault(!1);
+  }
+  if (
+    (React.useEffect(() => {
+      if (isOpen && !isToBeSaved) opened.open(null, null);
+    }),
+    !isToBeSaved)
+  )
+    return null;
+  let change = (save: ViewSave) =>
+      onChanged(
+        views.tableKey,
+        save.kind === 'save' && isAsDefault
+          ? {
+              ...save,
+              asDefault: !0,
+            }
+          : save,
+      ),
+    nameOf = (typedNow: string) => (cleanNamedViewName(typedNow) === '' ? nameOffered : cleanNamedViewName(typedNow)),
+    toUpdate = viewInHandToUpdate(views),
+    saveMenu = <ToolbarMenu isOpen={isOpen} button={toUpdate === null
+          ? <Menu.Trigger render={<Button ref={refOfButton} size="xs">{namedViewMessages.saveView()}</Button>} />
+          : <Menu.Trigger render={<GroupButton ref={refOfButton} iconOnly={!0} tooltip={!1} icon={<Icon name="CaretDown" size="xs" className="text-secondary" />} className="sheet-view-save-arrow" aria-label={namedViewMessages.saveAsNew()} />} />} tooltip={null} onOpenChange={(isOpenNow, event) => {
+        if (isOpenNow !== isOpen) opened.open(isOpenNow ? 'newView' : null, event);
+      }} toolbar={toolbarRef} side="bottom" placedBy={{
+        align: 'end',
+      }} field={{
+        name: nameOffered,
+        nameSaid: namedViewMessages.nameOfNewView(nameOffered),
+        typed,
+        onTyped: setTyped,
+        mostUnits: views.limits.longestNameOfANamedViewInCharacters,
+        renderRowsFor: (typedNow) =>
+          (<ViewSaveRows views={views} name={nameOf(typedNow)} asDefault={{
+              isOn: isAsDefault,
+              set: setAsDefault,
+            }} onChanged={change} />),
+        onEntered(typedNow) {
+          let save = viewSaveOfName(views, nameOf(typedNow));
+          if (save === null) return 'stay';
+          return (change(save), 'shut');
+        },
+        saidOf(typedNow) {
+          let save = viewSaveOfName(views, nameOf(typedNow));
+          if (save?.kind === 'update' && toUpdate !== null) return namedViewMessages.saveOver(toUpdate.name);
+          if (save !== null) return !1;
+          return isViewNameTaken(views, nameOf(typedNow), null)
+            ? namedViewMessages.nameTaken()
+            : namedViewLimitWhyOff(views.limits.mostNamedViewsInASheet);
+        },
+      }}>{null}</ToolbarMenu>;
+  return <div ref={toolbarRef} className="sheet-view-save">{toUpdate === null
+        ? saveMenu
+        : (<BusyButtonGroup variant="joined" size="xs" aria-label={namedViewMessages.save()}><Tooltip content={namedViewMessages.saveOver(toUpdate.name)}><GroupButton ref={refOfButton} aria-label={namedViewMessages.saveOver(toUpdate.name)} onClick={() =>
+                    change({
+                      kind: 'update',
+                      namedViewId: toUpdate.namedViewId,
+                    })}>{namedViewMessages.save()}</GroupButton></Tooltip>{saveMenu}</BusyButtonGroup>)}</div>;
+}
+
+export const VIEWS_CARD_STAY_MS = 400;
+
+export const NON_TYPING_KEY_PATTERN = /^(?:Shift|Control|Alt|Meta|CapsLock|Escape)$/u;
+
+export const hasFieldOrOpenPopup = (element: Element) => element.querySelector('input, [aria-expanded="true"]') !== null;
+
+export const isViewInHandEdited = ({ inHand, isAnythingAsked }: Pick<NamedViewsOfTable, 'inHand' | 'isAnythingAsked'>) => (inHand === null ? isAnythingAsked : inHand.isEdited);
+
+export const isViewToBeSaved = (views: Pick<NamedViewsOfTable, 'inHand' | 'isAnythingAsked'>) => views.isAnythingAsked && isViewInHandEdited(views);
+
+export const hasViewsOrAsked = (views: Pick<NamedViewsOfTable, 'all'>, isAsked: boolean) => views.all.length > 0 || isAsked;
+
+export const viewInHandToUpdate = ({ inHand }: Pick<NamedViewsOfTable, 'inHand'>) => (inHand === null || inHand.isChangedByOthers ? null : inHand);
+
+export const isAtMostNamedViews = ({ allInSheet, limits }: Pick<NamedViewsOfTable, 'allInSheet' | 'limits'>) => allInSheet.length >= limits.mostNamedViewsInASheet;
+
+export const isViewNameTaken = (views: Pick<NamedViewsOfTable, 'allInSheet'>, name: string, namedViewIdKept: string | null) =>
+  views.allInSheet.some((other) => other.namedViewId !== namedViewIdKept && other.name.toLowerCase() === name.toLowerCase());
+
+export const firstMenuItemOf = (element: Element) => element.closest('[role="menu"]')?.querySelector<HTMLElement>('[role^="menuitem"]') ?? null;
+
+export const DIVIDER_UNDER_FIELD = <div role="presentation" className="sheet-divider-under-field -mx-1.5 my-1" />;
+
+export const isFocusInViewName = () => Boolean(document.activeElement?.closest('.sheet-card-of-view .sheet-view-name'));
+
+export const ENTER_ROW_PROPS = {
+  className: 'sheet-row-under-enter',
+};
 export const singleFingerOf = ([firstTouch, secondTouch]: Touch[], isOutsideCells: boolean): FingerOnPicture | null =>
   firstTouch === undefined || secondTouch !== undefined || isOutsideCells
     ? null
@@ -773,7 +1295,7 @@ export const importDialogLabels = {
   sheet: () =>
     translateMessage({
       defaultMessage: 'Sheet',
-      id: '40Qvd5GZiU',
+      id: 'QelpPyB9C7',
     }),
   empty: () =>
     translateMessage({
@@ -786,17 +1308,17 @@ export const importDialogLabels = {
       id: '6NxWwU70kQ',
     }),
 };
-export const columnsToCheckLabel = (count: number) =>
+export const columnNthLabel = (nth: number) =>
   translateMessage(
     {
       defaultMessage: '{count, plural, one {# column to check} other {# columns to check}}',
       id: 'LSa7gkQzV2',
     },
     {
-      count,
+      count: nth,
     },
   );
-export const columnNthLabel = (nth: number) =>
+export const addBackColumnLabel = (nth: number) =>
   translateMessage(
     {
       defaultMessage: 'Column {nth, number}',
@@ -806,7 +1328,7 @@ export const columnNthLabel = (nth: number) =>
       nth,
     },
   );
-export const addBackColumnLabel = (nth: number) =>
+export const notInSheetLabel = (nth: number) =>
   translateMessage(
     {
       defaultMessage: 'Add back column {nth, number}',
@@ -814,16 +1336,6 @@ export const addBackColumnLabel = (nth: number) =>
     },
     {
       nth,
-    },
-  );
-export const notInSheetLabel = (sheetName: string) =>
-  translateMessage(
-    {
-      defaultMessage: 'Not in {sheetName}',
-      id: 'Pi6p8qrQLi',
-    },
-    {
-      sheetName,
     },
   );
 export const addBackLineLabel = (line: number) =>
@@ -971,7 +1483,6 @@ export const isSameImportOpen = (first: ImportOfAFile | null, second: ImportOfAF
     first.plan === second.plan &&
     first.soFar?.plan === second.soFar?.plan &&
     first.byHand === second.byHand &&
-    first.answers === second.answers &&
-    first.destinationChosen === second.destinationChosen);
+    first.answers === second.answers);
 export const PICTURE_COLUMN_MEASURE_HEIGHT = 96;
 export const IMPORT_SHIMMER_WIDTH_PX = 100;

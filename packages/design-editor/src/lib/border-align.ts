@@ -22,6 +22,7 @@
  * browser's.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { attributeValue, parseStyle, styleMap, type BoxSides, type HtmlElement, type StylePatch } from '@openartifactsai/dc';
 
 export type BorderAlignment = 'inside' | 'center' | 'outside';
@@ -33,18 +34,18 @@ export const ALIGNMENTS: readonly BorderAlignment[] = ['inside', 'center', 'outs
 export const nextAlignment = (current: BorderAlignment): BorderAlignment => ALIGNMENTS[(ALIGNMENTS.indexOf(current) + 1) % ALIGNMENTS.length]!;
 
 /** Button names and announcements: "Border alignment: Center". */
-export const alignmentName = (alignment: BorderAlignment): string => `Border alignment: ${alignment[0]!.toUpperCase()}${alignment.slice(1)}`;
+export const alignmentName = (alignment: BorderAlignment): string => uiFormat`Border alignment: ${alignment[0]!.toUpperCase()}${alignment.slice(1)}`;
 
 /** Why the alignment can't change, when it can't. */
 export const ALIGN_REFUSALS = {
-  color: 'To align the border, first give it a color',
-  sides: 'To align the border, first make it the same on all four sides',
-  outline: 'To align the border, first remove this element’s outline',
-  code: 'This border is set in code, so it can’t be aligned here',
+  color: uiText('To align the border, first give it a color'),
+  sides: uiText('To align the border, first make it the same on all four sides'),
+  outline: uiText('To align the border, first remove this element\u2019s outline'),
+  code: uiText('This border is set in code, so it can\u2019t be aligned here'),
 } as const;
 
 /** Each side's width is set only on a border aligned inside. */
-export const SIDES_NEED_INSIDE = 'To set each side, first align the border inside';
+export const SIDES_NEED_INSIDE = uiText('To set each side, first align the border inside');
 
 /** The attribute holding the focus ring an aligned border gives a focusable element. */
 export const FOCUS_STYLE_ATTRIBUTE = 'style-focus-visible';

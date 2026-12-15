@@ -37,12 +37,14 @@ import {
   LOCAL_SITE,
   type ShareConvertFacts,
   OpenArtifactsError,
+  SHARE_ROLES_WIDEST_FIRST,
   SHARES_ROUTES,
   SITES_ROUTES,
   SITE_UNKNOWN,
   WEB_SHARE_ROUTES,
   type ShareFacts,
   type ShareListed,
+  type ShareRole,
   type ShareSiteView,
   type SharesView,
   type SiteSignInResult,
@@ -319,7 +321,7 @@ export function siteLine(site: SiteView): string {
     site.enabled ? site.state.replace('_', ' ') : 'off',
     ways,
     who,
-    `${count(site.shared, 'artifact')} shared`,
+    `${count(site.shared, 'artifact')} ${site.id === LOCAL_SITE ? 'shared' : 'published'}`,
     ...(site.isDefault ? ['default'] : []),
     ...(site.agentMayPublish ? ['agents may share'] : []),
   ]
@@ -344,7 +346,7 @@ export function siteText(site: SiteView): string {
   if (ways.length) lines.push(`  Shares as ${ways.join(' or ')}.`);
   if (site.caps.live?.guests === false) lines.push('  A live artifact’s link works only for people signed in to the site.');
   if (!site.caps.live && site.caps.upgrade?.live) lines.push(`  Live artifacts: paid feature (upgrade at ${site.caps.upgrade.url}).`);
-  lines.push(`  ${count(site.shared, 'artifact')} of this computer shared there.`);
+  lines.push(`  ${count(site.shared, 'artifact')} ${site.id === LOCAL_SITE ? 'shared on this network' : 'published here from this computer'}.`);
   if (site.url) lines.push(`  An agent's session ${site.agentMayPublish ? 'may' : 'may not'} share there (open-artifacts site ${site.id} --agent-may-publish ${site.agentMayPublish ? 'off' : 'on'}).`);
   if (site.signIn) lines.push(`  Signing in: open ${site.signIn.verification_uri_complete} and check the code ${site.signIn.user_code}.`);
   if (site.insecure) lines.push('  Plain http: what is sent there can be read on the way.');
@@ -472,17 +474,52 @@ export async function siteCommand(sub: string | undefined, io: ShareCommandIo): 
   }
 }
 
+/** Only the role explicitly requested, or a viewer invitation for status. Never fall back to the widest role. */
+function invitation(card: ShareSiteView, role?: ShareRole): string | null {
+  if (!role || !card.site.enabled || card.site.state !== 'ready' || card.target?.access !== 'link') return null;
+  const link = card.target.links?.[role];
+  return link?.on ? link.url || null : null;
+}
+
+/** The JSON output retains the switches but omits all other invitation URLs, including copies in the panel data. */
+function commandCard(card: ShareSiteView, role?: ShareRole): ShareSiteView {
+  const target = card.target;
+  if (target?.sync === 'snapshot') return card;
+  const invite = invitation(card, role);
+  const links = Object.fromEntries(Object.entries(target?.links ?? card.local?.links ?? {}).map(([key, link]) =>
+    [key, { on: link.on, ...(invite && role === key ? { url: invite } : {}) }],
+  ));
+  return {
+    ...card,
+    target: target && { ...target, url: invite ?? card.live?.view_url ?? null, ...(target.links ? { links } : {}) },
+    ...(card.local ? { local: { ...card.local, links, tailnet: undefined } } : {}),
+    ...(card.sharing ? { sharing: { ...card.sharing, links } } : {}),
+  };
+}
+
 /** One share as a line. */
-function cardLine(card: ShareSiteView, lingering = false): string {
+function cardLine(card: ShareSiteView, lingering = false, role?: ShareRole): string {
   const t = card.target;
   if (!t) return `${card.site.id}\tnot shared${card.offers.length ? ` (can share: ${card.offers.join(', ')})` : card.refusal ? ` (${card.refusal.message})` : ''}`;
-  const state = t.state === 'failed' ? `failed${t.error ? `: ${t.error.message}` : ''}` : t.state === 'working' ? 'working' : 'shared';
+  let state = 'shared';
+  if (t.state === 'failed') state = `failed${t.error ? `: ${t.error.message}` : ''}`;
+  else if (t.state === 'working') state = 'working';
+  else if (t.shared === null) state = 'sharing unconfirmed (check on site)';
+  else if (t.shared === false) state = t.site === LOCAL_SITE ? 'links off' : 'sync only';
+  const invite = lingering ? null : invitation(card, role);
+  const live: string[] = [];
+  if (card.live?.view_url) live.push(`address: ${card.live.view_url}`);
+  if (t.links && !lingering) {
+    const states = SHARE_ROLES_WIDEST_FIRST.filter((key) => t.links?.[key]).map((key) => `${key} ${t.links![key]?.on ? 'on' : 'off'}`);
+    if (states.length) live.push(`links: ${states.join(', ')}`);
+  }
+  if (invite) live.push(`${role} invitation: ${invite}`);
   return [
     card.site.id,
     t.sync,
     state,
-    t.url ?? '(links off)',
-    t.access + (t.role ? ` ${t.role}` : ''),
+    ...(t.sync === 'live' ? live : [t.url ?? '(links off)']),
+    ...(t.shared === null && !t.links ? [] : [t.access + (t.role && t.sync === 'snapshot' ? ` ${t.role}` : '')]),
     ...(t.guests === false && t.access === 'link' ? ['anyone signed in with the link'] : []),
     ...(t.redirectedFrom ? [`was the snapshot ${t.redirectedFrom}, which redirects here`] : []),
     ...(t.behind ? ['changed since'] : []),
@@ -497,8 +534,8 @@ function cardNotes(card: ShareSiteView): string[] {
 }
 
 /** An artifact's shares as lines. */
-export function sharesText(view: SharesView): string {
-  const lines = [`${view.id}:`, ...view.sites.flatMap((card) => [`  ${cardLine(card)}`, ...cardNotes(card)]), ...view.lingering.flatMap((card) => [`  ${cardLine(card, true)}`, ...cardNotes(card)])];
+export function sharesText(view: SharesView, role: ShareRole = 'viewer'): string {
+  const lines = [`${view.id}:`, ...view.sites.flatMap((card) => [`  ${cardLine(card, false, role)}`, ...cardNotes(card)]), ...view.lingering.flatMap((card) => [`  ${cardLine(card, true)}`, ...cardNotes(card)])];
   for (const [site, ended] of Object.entries(view.ended ?? {})) lines.push(`  ${site}\tended (${ended.status})\t${ended.url}`);
   if (!view.enabled) lines.push('Sharing to the web is turned off on this computer.');
   for (const warning of view.warnings ?? []) lines.push(`Note: ${warning}`);
@@ -533,7 +570,11 @@ async function siteShareCommand(target: string | undefined, rawSite: string | un
     const { shares } = await io.call<{ shares: ShareListed[] }>(SHARES_ROUTES.list, undefined, { site });
     if (json) return out({ shares });
     if (!shares.length) return out(site ? `Nothing shared on ${site}.` : 'Nothing shared.');
-    const where = (t: ShareListed['target']): string => t.url ?? (t.visibility === 'folder' ? '(in shared folders only)' : '(links off)');
+    const where = (t: ShareListed['target']): string => {
+      if (t.site === LOCAL_SITE) return t.shared === false ? '(links off)' : '(on this network)';
+      const address = t.url ?? '(in shared folders only)';
+      return t.shared === false ? `${address} (sync only)` : t.shared === null ? `${address} (sharing unconfirmed)` : address;
+    };
     return out(shares.map((s) => `${s.target.site}\t${s.target.sync}\t${where(s.target)}\t${s.title}\t${s.artifact ?? '(not on this computer)'}`).join('\n'));
   }
   const usageLine =
@@ -565,14 +606,16 @@ async function siteShareCommand(target: string | undefined, rawSite: string | un
   if ((update || stop || statusOnly || refresh || ownLink !== undefined) && (sync || access || role || noCopy || copy || auto || withType || data)) throw usage(usageLine);
   if (args.length) throw usage(`What is ${args.join(' ')}? ${usageLine}`);
   const at = site ? ` --site ${site}` : '';
-  const show = (view: SharesView, said?: string): void => out(json ? view : `${said ? `${said}\n` : ''}${sharesText(view)}`);
+  const show = (view: SharesView, said?: string, requested: ShareRole = 'viewer'): void => out(json
+    ? { ...view, sites: view.sites.map((card) => commandCard(card, requested)), lingering: view.lingering.map((card) => commandCard(card)) }
+    : `${said ? `${said}\n` : ''}${sharesText(view, requested)}`);
   // `--site`: that site only (a turned-off one included); without it, every site.
   const only = (view: SharesView): SharesView => (site ? { ...view, sites: view.sites.filter((c) => c.site.id === site), lingering: view.lingering.filter((c) => c.site.id === site) } : view);
 
   if (statusOnly) {
-    const view = await io.call<SharesView>(SHARES_ROUTES.get, undefined, { id: target });
+    const view = await io.call<SharesView>(SHARES_ROUTES.get, undefined, { id: target, fresh: '1' });
     if (site && ![...view.sites, ...view.lingering].some((c) => c.site.id === site)) throw new OpenArtifactsError(SITE_UNKNOWN, `No site ${site} on this computer.`, { fix: 'open-artifacts site list shows the sites.' });
-    return json ? out(only(view)) : show(only(view));
+    return show(only(view));
   }
   if (refresh) {
     // As the site has it now (a snapshot stopped elsewhere, taken down, restored).
@@ -627,11 +670,19 @@ async function siteShareCommand(target: string | undefined, rawSite: string | un
   const sites = await io.call<SitesView>(SITES_ROUTES.list);
   const chosen = site ?? sites.defaultSite ?? undefined;
   if (!chosen) throw new OpenArtifactsError('invalid_argument', 'No site to share to: name one.', { fix: 'open-artifacts site list shows the sites; pass --site <site>.' });
+  const started = (view: SharesView, said: string): void => {
+    const selected = view.sites.filter((card) => card.site.id === chosen);
+    const card = selected[0];
+    if ((role || access === 'link' || chosen === LOCAL_SITE) && card?.target?.sync !== 'snapshot' && (!card || !invitation(card, role ?? 'viewer'))) {
+      throw new OpenArtifactsError('conflict', `No confirmed ${role ?? 'viewer'} invitation on ${chosen}. Check sharing there before sending a link.`);
+    }
+    return show({ ...view, sites: selected, lingering: [] }, said, role ?? 'viewer');
+  };
   const command = `open-artifacts share ${target} --site ${chosen}${sync ? ` --sync ${sync}` : ''}${access ? ` --access ${access}` : ''}${role ? ` --role ${role}` : ''}${noCopy ? ' --no-copy' : ''}${auto ? ` --auto ${auto}` : ''}${withType ? ' --with-type' : ''}${data ? ' --data' : ''}`;
   if (chosen === LOCAL_SITE) {
     io.personOnly('share-start', command);
     const view = await io.call<SharesView>(SHARES_ROUTES.start, { id: target, site: chosen, ...(access ? { access } : {}), ...(role ? { role } : {}) });
-    return show(view, json ? undefined : 'Shared on this network.');
+    return started(view, 'Shared on this network.');
   }
   const facts = await io.call<ShareFacts>(SHARES_ROUTES.facts, undefined, { id: target, site: chosen, sync });
   if (facts.convert) {
@@ -671,5 +722,5 @@ async function siteShareCommand(target: string | undefined, rawSite: string | un
   let view = facts.sync === 'snapshot' ? await withProgress(io, facts.id, run) : await run;
   if (facts.live?.asksForData && !data && !json) io.say(`Its live data did not go with it: ${command} --data, or the Share panel, sends it.`);
   if (auto === 'on' && facts.sync === 'snapshot' && !facts.convert) view = await settings(chosen);
-  return show(view, json ? undefined : facts.convert ? `Turned into ${facts.sync === 'live' ? 'a live artifact' : 'a snapshot'} on ${chosen}.` : `Shared on ${chosen}.`);
+  return started(view, facts.convert ? `Turned into ${facts.sync === 'live' ? 'a live artifact' : 'a snapshot'} on ${chosen}.` : `${facts.sync === 'live' ? 'Published' : 'Shared'} on ${chosen}.`);
 }

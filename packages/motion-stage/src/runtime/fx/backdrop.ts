@@ -1,3 +1,8 @@
+import { observeTime } from '../frame-dependency.ts';
+import { gradeFrame, readGrade, type Grade } from './grade.ts';
+import { scriptOffset } from '../script-scope.ts';
+import { sampler } from './tables.ts';
+import type { lighting } from './light/index.ts';
 import { toHex, toHexAlpha } from './color.ts';
 import { readColor } from './css-color.ts';
 import type { GlPainter } from './gl.ts';
@@ -5,6 +10,11 @@ import type { UniformValue } from './glsl.ts';
 import { stepKey } from './key.ts';
 import type { KeyContext } from './key.ts';
 import { mix32 } from './numbers.ts';
+import { firstLook, laidPointsOn, noteDrawn, paintedAwake, paintsPicture, paintThrough } from './painted.ts';
+import { pictureId, pictureSize } from './picture.ts';
+import { activeScene, adjustment, markEffect, tuneRevision } from '../kit/controls.ts';
+import { film } from '../film.ts';
+import { grainOver } from './paint.ts';
 import type { Frame } from './paint.ts';
 
 export type PaintDraw = (c: CanvasRenderingContext2D, data: unknown, f: Frame) => void;
@@ -12,6 +22,7 @@ export type ThingDraw = (c: CanvasRenderingContext2D, o: Record<string, unknown>
 
 /** What the backdrops need of the stage around them. */
 export interface FxHost {
+  lighting: ReturnType<typeof lighting>;
   frame(): number;
   filmTime(): number;
   reseed(seed: number): void;
@@ -84,13 +95,17 @@ export class Backdrop {
   readonly canvas: HTMLCanvasElement;
   readonly label: string;
   private readonly context: CanvasRenderingContext2D;
-  private readonly holder: HTMLElement;
+  readonly holder: HTMLElement;
   private readonly standIns = new Map<string, HTMLElement>();
   private steps: Step[] = [];
   private askedIn = -1;
+  private gradeForFrame: Grade | null = null;
+  private askedAt = 0;
   private drawn = '';
+  private timeOfSample: number | null = null;
   private broken = false;
   private readonly host: FxHost;
+  private readonly owner = film.kit ? activeScene(film.kit) : undefined;
   readonly W: number;
   readonly H: number;
 
@@ -118,16 +133,32 @@ export class Backdrop {
     into.insertBefore(holder, into.firstChild);
     into.insertBefore(canvas, holder);
     this.canvas = canvas;
+    if (film.kit) {
+      markEffect(film.kit, '_warm', this.owner);
+      markEffect(film.kit, '_grain', this.owner);
+    }
     this.context = context;
     this.holder = holder;
   }
 
-  private record(step: Step): void {
+  private beginFrame(): void {
     const frame = this.host.frame();
     if (this.askedIn !== frame) {
       this.askedIn = frame;
+      // Painting can run after another scene has taken over the stage.
+      this.askedAt = this.host.filmTime() + scriptOffset();
       this.steps = [];
+      this.gradeForFrame = null;
     }
+  }
+
+  grade(values: unknown): void {
+    this.beginFrame();
+    this.gradeForFrame = this.host.gl ? readGrade(values) : null;
+  }
+
+  private record(step: Step): void {
+    this.beginFrame();
     this.steps.push(step);
   }
 
@@ -140,7 +171,16 @@ export class Backdrop {
     if (typeof draw !== 'function') throw new TypeError('bg.paint takes a function: (c, d, f) => …');
     const still = !!options && typeof options === 'object' && Reflect.get(options, 'still') === true;
     const paint = (c: CanvasRenderingContext2D, data: unknown, f: Frame): void => void Reflect.apply(draw, undefined, [c, data, f]);
-    return (data?: unknown) => this.record({ kind: 'paint', draw: paint, data, still });
+    const blur = still ? Number(Reflect.get(Object(options), 'blur')) : 0;
+    const drawLayer: PaintDraw = !(blur > 0)
+      ? paint
+      : (c, data, f) => {
+          const key = stepKey(data, { ...this.host.keys, frame: this.host.frame() });
+          const name = 'backdrop/' + this.host.keys.idOf(paint) + '/' + key;
+          const plate = this.host.lighting.lens(name, f, this.W, this.H, blur, (brush) => paint(brush, data, f));
+          c.drawImage(plate, 0, 0, this.W, this.H);
+        };
+    return (data?: unknown) => this.record({ kind: 'paint', draw: drawLayer, data, still });
   }
 
   thingStep(name: unknown, options: unknown, draw: unknown): (props?: Record<string, unknown>) => void {
@@ -172,6 +212,14 @@ export class Backdrop {
       s.backgroundColor = typeof props.color === 'string' ? props.color : '';
       s.display = '';
       this.record({ kind: 'thing', draw: thing, props, standIn: own });
+      if (!paintedAwake()) return;
+      // So that its outlines can be read, for a person to pull their points.
+      const t = this.askedAt;
+      if (firstLook(own)) paintsPicture(own, this.probe(thing, props, t));
+      noteDrawn(own, t, this.W, (c, k) => {
+        c.scale(k, k);
+        this.drawThing(c, thing, props, lookOf(own), { W: this.W, H: this.H, pw: this.W * k, ph: this.H * k, px: k, T: t });
+      });
     };
   }
 
@@ -202,21 +250,27 @@ export class Backdrop {
       this.blank();
       return;
     }
-    const T = this.host.filmTime();
+    const T = this.askedAt;
     const at = (still: boolean): string => (still ? '' : '@' + T);
     const keys = { ...this.host.keys, frame: this.host.frame() };
     const looks = new Map<Step, ThingLook>();
     const shaderValues = new Map<Step, Map<string, UniformValue>>();
-    let key = mode.pw + 'x' + mode.ph;
+    const grain = film.kit ? adjustment(film.kit, '_grain', this.owner) : 0;
+    const temperature = film.kit ? adjustment(film.kit, '_warm', this.owner) : 0;
+    let key = mode.pw + 'x' + mode.ph + ':' + (film.kit ? tuneRevision(film.kit) : 0);
+    const under = readColor(getComputedStyle(this.canvas).backgroundColor);
+    key += ':' + toHexAlpha(under);
+    if (this.gradeForFrame) key += ':' + JSON.stringify(this.gradeForFrame);
+    if (grain > 0 || this.gradeForFrame?.grain) key += ':' + Math.floor(T * 24);
     try {
       for (const step of this.steps) {
-        if (step.kind === 'paint') key += '|p' + stepKey(step.data, keys) + at(step.still);
+        if (step.kind === 'paint') key += '|p' + keys.idOf(step.draw) + ':' + stepKey(step.data, keys) + at(step.still);
         else if (step.kind === 'thing') {
           const look = lookOf(step.standIn);
           looks.set(step, look);
-          key += '|t' + stepKey(step.props, keys) + JSON.stringify(look) + at(false);
+          key += '|t' + keys.idOf(step.draw) + ':' + stepKey(step.props, keys) + JSON.stringify(look) + (laidPointsOn(step.standIn)?.key ?? '') + at(false);
         } else {
-          const values = this.uniformValues(step.values);
+          const values = uniforms(step.values, this.canvas);
           shaderValues.set(step, values);
           key += '|s' + step.memo.id + (mode.hold && step.memo.held ? ':held' : JSON.stringify([...values]));
         }
@@ -225,7 +279,8 @@ export class Backdrop {
       this.fail(error);
       return;
     }
-    if (key === this.drawn) return;
+    if (key === this.drawn && (this.timeOfSample === null || this.timeOfSample === T)) return;
+    this.timeOfSample = null;
     const c = this.context;
     this.canvas.width = mode.pw;
     this.canvas.height = mode.ph;
@@ -233,23 +288,68 @@ export class Backdrop {
     const f: Frame = { W: this.W, H: this.H, pw: mode.pw, ph: mode.ph, px, T };
     try {
       this.host.reseed(mix32(Math.round(T * 1000)) ^ mix32(this.label.length + this.steps.length));
-      const under = readColor(getComputedStyle(this.canvas).backgroundColor);
       if (under[3] >= 1) {
         c.fillStyle = toHex(under);
         c.fillRect(0, 0, mode.pw, mode.ph);
       }
-      for (const step of this.steps) {
+      observeTime(
+        () => {
+          this.timeOfSample = T;
+        },
+        () => {
+          for (const step of this.steps) {
+            c.save();
+            c.setTransform(px, 0, 0, px, 0, 0);
+            if (step.kind === 'paint') step.draw(c, step.data, step.still ? { ...f, T: 0 } : f);
+            else if (step.kind === 'thing') this.drawStep(c, step, looks.get(step), f);
+            else this.drawShader(c, step.body, shaderValues.get(step) ?? new Map(), step.memo, mode, f);
+            c.restore();
+          }
+        },
+      );
+      // Color only the painted surface. Text, controls and videos can share its scene box.
+      if (temperature) {
         c.save();
-        c.setTransform(px, 0, 0, px, 0, 0);
-        if (step.kind === 'paint') step.draw(c, step.data, step.still ? { ...f, T: 0 } : f);
-        else if (step.kind === 'thing') this.drawThing(c, step.draw, step.props, looks.get(step), f);
-        else this.drawShader(c, step.body, shaderValues.get(step) ?? new Map(), step.memo, mode, f);
+        c.globalCompositeOperation = 'soft-light';
+        c.fillStyle = temperature < 0 ? 'rgb(31 107 255)' : 'rgb(255 138 31)';
+        c.globalAlpha = 0.45 * Math.abs(temperature);
+        c.fillRect(0, 0, mode.pw, mode.ph);
         c.restore();
+      }
+      if (grain > 0) grainOver(c, f, 0.6 * grain, 'overlay');
+      if (this.gradeForFrame && this.host.gl) {
+        try {
+          gradeFrame(c, this.host.gl, f, this.gradeForFrame);
+        } catch (error) {
+          // Keep all the paint already on screen when the GPU cannot do the final pass.
+          this.host.tell('Could not grade "' + this.label + '": ' + String(error));
+          this.drawn = '';
+          return;
+        }
       }
       this.drawn = key;
     } catch (error) {
       this.fail(error);
     }
+  }
+
+  /** The thing standing in as `standIn`, drawn alone on a clear canvas the size the backdrop was last painted at. */
+  thingAlone(standIn: Element): HTMLCanvasElement | null {
+    if (this.broken || this.askedIn !== this.host.frame()) return null;
+    const step = this.steps.find((each): each is Extract<Step, { kind: 'thing' }> => each.kind === 'thing' && each.standIn === standIn);
+    if (step === undefined) return null;
+    const [pw, ph] = [Math.max(1, this.canvas.width), Math.max(1, this.canvas.height)];
+    const alone = Object.assign(document.createElement('canvas'), { width: pw, height: ph });
+    const c = alone.getContext('2d');
+    if (c === null) return null;
+    const px = pw / this.W;
+    try {
+      c.setTransform(px, 0, 0, px, 0, 0);
+      this.drawStep(c, step, lookOf(step.standIn), { W: this.W, H: this.H, pw, ph, px, T: this.askedAt });
+    } catch {
+      return null;
+    }
+    return alone;
   }
 
   private fail(error: unknown): void {
@@ -258,28 +358,22 @@ export class Backdrop {
     this.blank();
   }
 
-  private uniformValues(given: ReadonlyMap<string, unknown>): Map<string, UniformValue> {
-    const out = new Map<string, UniformValue>();
-    for (const [name, value] of given) {
-      if (typeof value === 'string') {
-        const color = readColor(value, this.canvas);
-        out.set(name, [color[0], color[1], color[2]]);
-      } else if (typeof value === 'number' || typeof value === 'boolean') {
-        if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('uniform "' + name + '" is not a number');
-        out.set(name, value);
-      } else if (Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
-        const items: ArrayLike<unknown> = Array.isArray(value) ? value : (value as Float64Array);
-        const list = Array.from(items, (v) => (typeof v === 'number' ? v : NaN));
-        if (!list.every(Number.isFinite)) throw new Error('uniform "' + name + '" is not a number');
-        out.set(name, list);
-      } else throw new Error('uniform "' + name + '" is not a number');
-    }
-    return out;
+  /** A thing drawn once on a one-pixel canvas, as its first call does, to tell whether it paints a picture. */
+  private probe(draw: ThingDraw, props: ThingProps, t: number): (c: CanvasRenderingContext2D) => void {
+    return (c) => draw(c, { ...props, color: toHexAlpha(readColor(props.color)) }, { W: this.W, H: this.H, pw: 1, ph: 1, px: 1 / this.W, T: t });
+  }
+
+  /** A thing, with the points a person pulled laid on its outlines; never on one that paints a picture. */
+  private drawStep(c: CanvasRenderingContext2D, step: Extract<Step, { kind: 'thing' }>, look: ThingLook | undefined, f: Frame): void {
+    const change = laidPointsOn(step.standIn);
+    if (change && !paintsPicture(step.standIn, this.probe(step.draw, step.props, f.T))) paintThrough(c, change.meet, () => this.drawThing(c, step.draw, step.props, look, f));
+    else this.drawThing(c, step.draw, step.props, look, f);
   }
 
   private drawThing(c: CanvasRenderingContext2D, draw: ThingDraw, props: ThingProps, look: ThingLook | undefined, f: Frame): void {
     if (look?.hidden) return;
     const size = look?.size ?? 1;
+    if (typeof props.ghost === 'number') c.globalAlpha *= Math.min(1, Math.max(0, props.ghost));
     c.translate(props.x, props.y);
     if (props.turn) c.rotate((props.turn * Math.PI) / 180);
     if (size !== 1) c.scale(size, size);
@@ -303,4 +397,27 @@ export class Backdrop {
     held.getContext('2d')?.drawImage(picture, 0, 0);
     memo.held = held;
   }
+}
+
+export function uniforms(given: ReadonlyMap<string, unknown>, canvas?: HTMLCanvasElement): Map<string, UniformValue> {
+  const out = new Map<string, UniformValue>();
+  for (const [name, value] of given) {
+    if (sampler(value)) out.set(name, value);
+    else if (typeof value === 'string') {
+      const color = readColor(value, canvas);
+      out.set(name, [color[0], color[1], color[2]]);
+    } else if (typeof value === 'object' && value !== null && pictureSize(value) !== null) {
+      const [w, h] = pictureSize(value) ?? [0, 0];
+      out.set(name, { picture: value as TexImageSource, key: 'picture ' + pictureId(value) + ' ' + w + 'x' + h });
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('uniform "' + name + '" is not a number');
+      out.set(name, value);
+    } else if (Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
+      const items: ArrayLike<unknown> = Array.isArray(value) ? value : (value as Float64Array);
+      const list = Array.from(items, (v) => (typeof v === 'number' ? v : NaN));
+      if (!list.every(Number.isFinite)) throw new Error('uniform "' + name + '" is not a number');
+      out.set(name, list);
+    } else throw new Error('uniform "' + name + '" is not a number');
+  }
+  return out;
 }

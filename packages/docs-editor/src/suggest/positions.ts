@@ -72,3 +72,15 @@ export function rangesOf(doc: PMNode, id: string): Array<{ from: number; to: num
   });
   return out;
 }
+
+/** The suggestions the range touches, in the order they come. */
+export function suggestionsIn(doc: PMNode, from: number, to: number): string[] {
+  const ids = new Set<string>();
+  if (from >= to) return [];
+  doc.nodesBetween(from, to, node => {
+    const id = suggestIdOfNode(node) ?? (node.isInline ? suggestIdOfMarks(node) : null);
+    if (id) ids.add(id);
+    return true;
+  });
+  return [...ids];
+}

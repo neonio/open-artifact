@@ -81,8 +81,9 @@ export function segmentIntersectsBox(x1: number, y1: number, x2: number, y2: num
 export const TEXT_ALIGN_FRACTION: Readonly<Record<TextAlign, number>> = { left: 0, center: 0.5, right: 1 };
 
 /** A text box with a little room around it (where arrows stop short of text). */
-export function padTextBox(box: Box): Box {
-  return { x: box.x - 4, y: box.y - 2, w: box.w + 8, h: box.h + 4 };
+export function padTextBox(box: Box, weight = 0): Box {
+  const above = weight / 2 + 2;
+  return { x: box.x - 4, y: box.y - above, w: box.w + 8, h: box.h + 2 * above };
 }
 
 /** Elements by id, built when the caller did not pass one. */
@@ -292,12 +293,12 @@ export function textBoxesCrossedByArrow(arrow: ArrowElement, line: ArrowGeometry
   texts.forEach(({ id, box }, index) =>
     values.set([box.x, box.y, box.w, box.h, typeof arrow.from !== 'string' || arrow.from === id ? 1 : 0, typeof arrow.to !== 'string' || arrow.to === id ? 1 : 0], index * 6),
   );
-  const elbow = line.elbow ?? [];
-  const elbowValues = new Float64Array(elbow.length * 2);
-  elbow.forEach((point, index) => elbowValues.set([point[0], point[1]], index * 2));
+  const route = line.elbow ?? line.curve?.points;
+  const elbowValues = new Float64Array((route?.length ?? 0) * 2);
+  route?.forEach((point, index) => elbowValues.set([point[0], point[1]], index * 2));
   const crossed = wbGeom().text_boxes_crossed_by_arrow(
     Float64Array.of(line.x1, line.y1, line.x2, line.y2),
-    line.elbow !== undefined,
+    route !== undefined,
     elbowValues,
     Float64Array.from(arrowPolyline(line, arrowHeads(arrow))),
     values,
@@ -307,7 +308,7 @@ export function textBoxesCrossedByArrow(arrow: ArrowElement, line: ArrowGeometry
 
 /** The padded boxes where an arrow's line is cut for text it crosses. */
 export function arrowTextKnockouts(arrow: ArrowElement, line: ArrowGeometry, byId: ElementsById, measures?: ElementMeasures): Box[] {
-  return textBoxesCrossedByArrow(arrow, line, byId, measures).map(padTextBox);
+  return textBoxesCrossedByArrow(arrow, line, byId, measures).map((box) => padTextBox(box, arrow.weight));
 }
 
 /**

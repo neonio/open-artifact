@@ -91,7 +91,7 @@ describe('speaker-notes toggle', () => {
 
   it('labels the toggle', () => {
     const state = { notes: 'off' as const, fullscreen: true, coarse: false, blockedBefore: false };
-    assert.equal(notesToggleLabel(state), 'Show speaker notes (leaves full screen—click the slide to return)');
+    assert.equal(notesToggleLabel(state), 'Show speaker notes (if full screen ends, click the slide to return)');
     assert.equal(notesToggleLabel({ ...state, fullscreen: false }), 'Show speaker notes');
     assert.equal(notesToggleLabel({ ...state, coarse: true }), 'Show speaker notes');
     assert.equal(notesToggleLabel({ ...state, blockedBefore: true }), 'Show speaker notes');

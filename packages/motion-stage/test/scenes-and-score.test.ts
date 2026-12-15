@@ -193,3 +193,52 @@ describe('the pictures scenes come on over', () => {
     assert.equal(store.pick('night'), 'loaded');
   });
 });
+
+describe('cues on the scene clock', () => {
+  it('omits lost times instead of piling their sounds on the opening beat', () => {
+    const notices: string[] = [];
+    const previous = console.warn;
+    console.warn = (message: string) => notices.push(message);
+    try {
+      const score = recordScore((S) => {
+        const missing = new Map<string, number>().get('removed');
+        S.scene(missing, (n: BandNote) => n('fx', 0, 1, null, 1, 'typing'));
+        S.scene(Object(4), (n: BandNote) => n('fx', 0, 1, null, 1, 'toggle'));
+        S.scene(0, (n: BandNote, at: BandAt) => {
+          n('fx', at(NaN), 1, null, .6, 'error');
+          n('keys', Infinity, 1, 60);
+          n('fx', at(1), 1, null, .6, 'success');
+        });
+        S.note('bass', 42, { t: missing });
+        S.chord('keys', [64, 67], { beat: NaN });
+        S.pattern('keys', 'xx', { from: Object(0) });
+        S.run('keys', [72, 60], { t: NaN });
+        S.drum('kick', { t: Infinity });
+        S.drums({ hat: 'X' }, { from: NaN });
+        S.fx('thud', missing);
+        S.ticks([NaN, 4]);
+        S.note('piano', 60, { t: missing, beat: 4 });
+        S.fx('pop');
+      });
+      assert.deepEqual(score.events.map((e) => [e.patch, e.t]), [['pop', 0], ['success', 1], ['piano', 2], ['tick', 4]]);
+      assert.equal(notices.length, 1);
+      assert.match(notices[0]!, /12/);
+    } finally {
+      console.warn = previous;
+    }
+  });
+
+  it('selects the same sound family across scenes, independent of effect edits', () => {
+    const family = (pitch: number, effect: string) => recordScore((S) => {
+      S.note('bass', pitch, { t: 0 });
+      S.scene(0, (n: BandNote) => n('fx', 0, 1, null, .5, effect));
+      S.scene(2, (n: BandNote) => n('keys', 1, 1, 60, .5, 'Page'));
+    }).events.map((e) => e.params?.deal);
+    const [bass, toggle, page] = family(42, 'toggle');
+    assert.equal(bass, undefined);
+    assert.ok(toggle && toggle <= 9999);
+    assert.equal(toggle, page);
+    assert.equal(toggle, family(42, 'swipe')[1]);
+    assert.notEqual(toggle, family(41, 'toggle')[1]);
+  });
+});

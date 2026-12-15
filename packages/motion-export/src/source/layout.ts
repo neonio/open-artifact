@@ -19,6 +19,7 @@ export interface SourceAsset {
   name: string;
   mime: AssetMime;
   bytes: Uint8Array;
+  preview?: { at: number; dur: number };
 }
 
 /** A typeface the video uses, with its files and the licence text that must go with them; null when there is none. */
@@ -33,6 +34,7 @@ export interface SourceFolderInput {
   title: string;
   date: Date;
   script: string;
+  transcript?: string;
   modules: readonly SourceModule[];
   assets: readonly SourceAsset[];
   fonts: readonly SourceFont[];
@@ -93,7 +95,9 @@ export function sourceFolder(input: SourceFolderInput): SourceFolder {
     fontEntries.push({ name: root + folder + licenceFileName(font.licence), data: font.licenceText ?? '' });
     return { family: font.family, licence: font.licence, files };
   });
+  const previews = Object.fromEntries(assets.flatMap((a) => (a.preview ? [[a.name, a.preview]] : [])));
   const film = {
+    ...(Object.keys(previews).length ? { previews } : {}),
     version: 1,
     title: input.title,
     created: input.date.toISOString(),
@@ -106,8 +110,16 @@ export function sourceFolder(input: SourceFolderInput): SourceFolder {
   const readme = sourceReadme({
     day: dayOf(input.date),
     standalone: input.standalone !== null,
-    parts: ['cut.js', 'film.json', ...(modules.length > 0 ? ['modules/'] : []), ...(assets.length > 0 ? ['assets/'] : [])],
+    parts: [
+      'cut.js',
+      'film.json',
+      ...(modules.length > 0 ? ['modules/'] : []),
+      ...(assets.length > 0 ? ['assets/'] : []),
+      ...(input.transcript ? ['transcript.txt'] : []),
+    ],
     assets: assets.length > 0,
+    records: modules.filter((m) => m.kind === 'json').map((m) => m.name),
+    previews: Object.keys(previews).length > 0,
     fonts: fonts.length > 0,
     midi: midi !== null,
     fontsLeftOut,
@@ -116,6 +128,7 @@ export function sourceFolder(input: SourceFolderInput): SourceFolder {
   const entries: ZipEntry[] = [
     { name: root + 'README.txt', data: readme },
     ...(input.standalone !== null ? [{ name: root + 'index.html', data: input.standalone }] : []),
+    ...(input.transcript ? [{ name: root + 'transcript.txt', data: input.transcript }] : []),
     { name: root + 'cut.js', data: input.script },
     { name: root + 'film.json', data: JSON.stringify(film, null, 2) + '\n' },
     ...(midi !== null ? [{ name: root + SCORE_MIDI_FILE, data: midi }] : []),

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AllComments, CommentComposer, CommentPopover, CommentsLayer, ThreadCard } from '@openartifactsai/editor-kit/react';
 import { useToasts } from '../kit/toast.tsx';
 import { COMMENT_CARD_WIDTH } from './card-places.ts';
+import { SheetMarks, usePostedViewKind } from './SheetMarks.tsx';
 import {
   closeCommentCard,
   closeCommentComposer,
@@ -76,6 +77,8 @@ function CardFrame({ children }: CardFrameProps): ReactNode {
 /** The comment cards and composer over the cells, and the list of every comment. */
 export function PageCommentsLayer(): ReactNode {
   const toasts = useToasts();
+  // The open card shows the marks' picture while the marks cannot be drawn on the cells as they are now.
+  usePostedViewKind();
   useEffect(() => setCommentNotifier((notice) => void toasts.add(notice)), [toasts]);
   const available = useComments((state) => state.available);
   const active = useComments((state) => state.active);
@@ -100,6 +103,7 @@ export function PageCommentsLayer(): ReactNode {
   };
   return createPortal(
     <>
+      <SheetMarks />
       <CommentsLayer mark={COMMENTS_LAYER_MARK} style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 45 }} onEscape={closeTop}>
         {thread !== undefined && cardAt !== null ? (
           <CommentPopover key={thread.id} corner={inView(cardAt, frame)} viewport={viewport} width={COMMENT_CARD_WIDTH} onEscape={closeCommentCard}>

@@ -368,8 +368,11 @@ export interface Comments {
   anchorFor(element: Element): { path: string; x: number; y: number };
   /** Unsubscribe with the returned function. A handled send ends on the page. */
   onSendToAgent(listener: (payload: { threadId?: string; text?: string; anchor?: Json; label?: string; detail?: string }) => void | CommentSendDecision | Promise<void | CommentSendDecision>): () => void;
-  sendToAgent(options: Record<string, Json>): Promise<unknown>;
-  canSendToAgent(): Promise<'available' | 'no_session' | 'off'>;
+  sendToAgent(options: { threadId?: string; text?: string; label?: string; anchor?: Json; detail?: string; operation?: string }): Promise<
+    | { status: 'handled'; reply?: string }
+    | { status: 'delivered' | 'resumed' | 'inbox' | 'failed' | 'unknown'; threadId: string; commentId: string; thread: unknown; reply?: string }
+  >;
+  canSendToAgent(): Promise<'available' | 'no_session' | 'off' | 'writers_only'>;
 }
 
 // ---- the object -----------------------------------------------------------------------------------------------------
@@ -392,11 +395,59 @@ export interface Capabilities {
   permissions: Permissions;
   sample: Sample;
   mcp: Mcp;
+  /** Always there, never declared. */
+  hot: Hot;
+}
+
+/** How the replaced view's state came through: `ok`, or why there is none. */
+export type HotHandoff = 'ok' | 'empty' | 'snapshot_error' | 'snapshot_timeout' | 'unclonable' | 'oversize' | 'unavailable';
+
+export interface HotRestartOptions {
+  /** Lowercase letters, digits and `._:-`, at most 64: the next view's `from.note`. */
+  note?: string;
+  /** Start fresh, with nothing handed over. */
+  required?: 'hard-reload';
+}
+
+/** A change of the artifact's files, offered to a page that called `hot.accept`. */
+export interface HotUpdate {
+  readonly from: { readonly ver: string };
+  readonly to: { readonly ver: string };
+  /** The changed files, relative to the artifact, or null when not known. */
+  readonly changed: readonly string[] | null;
+  /** Stay: the address moves to the new version, so relative URLs load the new files. */
+  adopt(): void;
+  /** Stay as it is until the page calls `hot.restart()`. */
+  defer(): void;
+  /** Reload now (also what happens when the handler decides nothing). */
+  restart(options?: HotRestartOptions): void;
+}
+
+/** What the page keeps across a reload for a change of its files. */
+export interface Hot {
+  /** What the replaced view's `snapshot` returned, or `{}` on a fresh load. */
+  readonly data: unknown;
+  /** The replaced view, or null on a fresh load. */
+  readonly from: { readonly ver: string; readonly handoff: HotHandoff; readonly note?: string } | null;
+  /** How many handovers led to this view. */
+  readonly gen: number;
+  /** Aborted as this view is about to be replaced. */
+  readonly signal: AbortSignal;
+  /** What to hand over: plain JSON, at most 256 KB, returned or resolved within `timeoutMs`. */
+  snapshot(take: (options: { readonly timeoutMs: number }) => unknown): void;
+  /** Runs `start(data)` once; a promise it returns holds the view back until it settles (at most 5 s). */
+  ready(start: (data: unknown) => unknown): void;
+  /** Lets the page decide what a change of its files does. */
+  accept(handle: (update: HotUpdate) => unknown): void;
+  /** Reloads now, handing the snapshot over unless `required` is `hard-reload`. */
+  restart(options?: HotRestartOptions): void;
 }
 
 export interface PageRuntime {
   /** The runtime contract this computer serves. */
   readonly contract: string;
+  /** What the page keeps across a reload for a change of its files. */
+  readonly hot: Hot;
   /** A capability's namespace, or null (not declared, or not available here). */
   use<K extends keyof Capabilities>(name: K): Promise<Capabilities[K] | null>;
   use(name: string): Promise<unknown | null>;

@@ -9,6 +9,13 @@ pub mod js;
 pub mod routing;
 pub mod shape_paths;
 pub mod ink;
+pub mod brush;
+pub mod trajectory;
+pub mod nib;
+pub mod pigment;
+pub mod materials;
+pub mod draft;
+pub mod replay;
 pub mod snapping;
 pub mod arrow_layout;
 pub mod labels;
@@ -17,6 +24,8 @@ pub mod bend_drag;
 pub mod hit_test;
 pub mod free_space;
 pub mod geometry;
+pub mod figure;
+pub mod lettering;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

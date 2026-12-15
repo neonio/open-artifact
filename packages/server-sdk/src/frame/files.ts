@@ -78,6 +78,7 @@ const TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.wasm': 'application/wasm',
   '.xml': 'application/xml',
+  '.msg': 'application/vnd.ms-outlook',
   '.glb': 'model/gltf-binary',
   '.fbx': 'model/x-fbx',
   '.stl': 'model/stl',

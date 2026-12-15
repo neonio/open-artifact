@@ -6,7 +6,7 @@ import type { WorkbookReads } from '../model/workbook.ts';
 import type { FormatCommand } from './format-commands.ts';
 import type { NumberFormatOrControlChoice } from './number-format-choices.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import { toolSearchWords } from '../tools/search-words.ts';
+import { searchWordsOfFormats } from '../ui/toolbar/decimal-places.tsx';
 import {
   PHONE_NUMBER_FORMAT,
   NUMBER_FORMAT_CHOICES,
@@ -15,17 +15,13 @@ import {
   isNorthAmericanLocale,
 } from './number-format-choices.ts';
 import { toolUnavailableText } from '../i18n/chip-labels.ts';
-import {
-  numberFormatChoiceLabel,
-  commandSearchStopWords,
-  checkboxAndDropdownSearchWords,
-  customFormatOfferLabel,
-  commandMatchCountText,
-} from '../i18n/format-labels.ts';
-import { numberFormatIconOf } from '../ui/toolbar/number-format-menu.tsx';
+import { numberFormatChoiceLabel, commandSearchStopWords, customFormatOfferLabel, commandMatchCountText, customFormatTypedLabel } from '../i18n/format-labels.ts';
+import { numberFormatIconOf, CELL_KIND_LABELS } from '../ui/toolbar/number-format-menu.tsx';
 import { localeMessages, languageNameOfLocale } from '../messages/locale.ts';
 import { timeZoneMessages, shortTimeZoneLabel } from '../ui/locale-time-zone-pick.ts';
 import { hasSearchWords, MATCH_RANK_OTHER_WORDS, queryMatchesOtherWords, searchCommands } from '../ui/search-menu/matching.ts';
+import { presetsInBothLocales, splitPresetsOfList, presetLabelsInBothLocales } from '../chips/dropdown-presets.ts';
+import { foldWordForMatch, widthOfWords } from '../formulas/word-tokens.ts';
 import {
   customFormatRowLabel,
   isAgentBusyOrDone,
@@ -33,7 +29,6 @@ import {
   CustomFormatRowInView,
   CUSTOM_FORMAT_ROW_PROPS,
 } from './custom-format-row.tsx';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
 import { CommandRows } from '../ui/menu-with-field.tsx';
 import type { CustomFormatList } from './custom-format-row.tsx';
 /** A cell control that can be put in the cells from the number format menu, in place of a format. */
@@ -65,7 +60,11 @@ export interface NumberFormatCommand {
   isNoFormat?: true;
   icon: IconName;
   isTicked?: boolean;
-  actsOn: 'cells' | 'activeCell' | 'file';
+  actsOn?: 'cells' | 'activeCell' | 'file';
+  /** A setting of the whole file, ranked after the rows for cells. */
+  isForWholeFile?: true;
+  /** The row's label in English, so English words find it in another language too. */
+  inEnglish?: { label: string };
   whyNot: string | null;
   run: () => void;
   /** An example of the format, or the setting's value, at the end of the row. */
@@ -110,11 +109,11 @@ export function numberFormatCommands({
   let phoneNumberCommand: NumberFormatCommand = {
     id: 'bar.numberFormat.phoneNumber',
     label: sheetMessages.phoneNumber(),
-    otherWords: toolSearchWords('phoneNumber'),
+    otherWords: searchWordsOfFormats('phoneNumber'),
     isSoughtByOtherWords: true,
     icon: 'Phone',
-    isTicked: choiceOfSelection === null && !doesFormatTakeControlOff && patternOfSelection === PHONE_NUMBER_FORMAT.pattern,
-    actsOn: 'cells',
+    isTicked:
+      choiceOfSelection === null && !doesFormatTakeControlOff && patternOfSelection === PHONE_NUMBER_FORMAT.pattern,
     whyNot: null,
     run: () =>
       onChosen({
@@ -128,12 +127,11 @@ export function numberFormatCommands({
     ...inPlaceOfFormat.map(
       ({ what, icon, label, fits, whyNotNow }): NumberFormatCommand => ({
         id: `bar.insert.${what}`,
-        label,
-        otherWords: toolSearchWords(INSERT_OTHER_WORDS_KEYS[what]),
+        label: CELL_KIND_LABELS[what](),
+        otherWords: searchWordsOfFormats(INSERT_OTHER_WORDS_KEYS[what]),
         isNoFormat: true,
         icon,
         isTicked: choiceOfSelection === what,
-        actsOn: what === 'person' ? 'activeCell' : 'cells',
         whyNot: fits ? (whyNotNow ?? null) : toolUnavailableText(label),
         run: () => onInsertChosen(what),
         atEnd: null,
@@ -142,30 +140,29 @@ export function numberFormatCommands({
     ...(areFormatsOnOffer ? NUMBER_FORMAT_CHOICES : [])
       .filter((choice) => formatsThatFit.includes(choice))
       .map((choice): NumberFormatCommand => {
-      let example = exampleOfChoice(examples, choice);
-      return {
-        id: `bar.numberFormat.${choice}`,
-        label: numberFormatChoiceLabel(choice),
-        otherWords: [...(isCurrencyCodeOffered(choice) ? [choice] : toolSearchWords(choice)), example],
-        icon: numberFormatIconOf(choice).icon,
-        isTicked: choiceOfSelection === choice,
-        actsOn: 'cells',
-        whyNot: null,
-        run: () =>
-          onChosen({
-            numberFormatChoice: choice,
-          }),
-        atEnd: example,
-      };
-    }),
+        let example = exampleOfChoice(examples, choice);
+        return {
+          id: `bar.numberFormat.${choice}`,
+          label: numberFormatChoiceLabel(choice),
+          otherWords: [...(isCurrencyCodeOffered(choice) ? [choice] : searchWordsOfFormats(choice)), example],
+          icon: numberFormatIconOf(choice).icon,
+          isTicked: choiceOfSelection === choice,
+          whyNot: null,
+          run: () =>
+            onChosen({
+              numberFormatChoice: choice,
+            }),
+          atEnd: example,
+        };
+      }),
     ...(areFormatsOnOffer && isNorthAmericanLocale(locale) ? [phoneNumberCommand] : []),
     {
       id: 'bar.locale',
       label: localeMessages.locale(),
-      otherWords: toolSearchWords('locale'),
+      otherWords: searchWordsOfFormats('locale'),
+      isForWholeFile: true,
       isNoFormat: true,
       icon: 'Globe',
-      actsOn: 'file',
       whyNot: null,
       run: onLocaleAsked,
       atEnd: languageNameOfLocale(locale),
@@ -173,10 +170,10 @@ export function numberFormatCommands({
     {
       id: 'bar.timeZone',
       label: timeZoneMessages.timeZone(),
-      otherWords: toolSearchWords('timeZone'),
+      otherWords: searchWordsOfFormats('timeZone'),
+      isForWholeFile: true,
       isNoFormat: true,
       icon: 'Clock',
-      actsOn: 'file',
       whyNot: null,
       run: onTimeZoneAsked,
       atEnd: shortTimeZoneLabel(timeZone),
@@ -190,7 +187,7 @@ export function looksLikeFormatPattern(text: string) {
   return DATE_CODE_ONLY_PATTERN.test(withoutAmPm) && (withoutAmPm !== text || DATE_CODE_RUN_PATTERN.test(text));
 }
 export function withoutLittleWords(words: string[]) {
-  let littleWords = new Set(formatSearchWords(commandSearchStopWords()));
+  let littleWords = new Set(presetsInBothLocales(() => formatSearchWords(commandSearchStopWords())));
   return words.filter((word) => !littleWords.has(word));
 }
 export function wordsInAnyOrder(words: string[]) {
@@ -215,14 +212,12 @@ export function formatWordFormsOf(text: string) {
 export function otherWordForms({ id, otherWords = [], atEnd, isNoFormat }: NumberFormatCommand) {
   let skippedWords = new Set(
     id === 'bar.insert.checkbox' || id === 'bar.insert.dropdown'
-      ? checkboxAndDropdownSearchWords()
-          .split(/[,،、，]/)
-          .map((word) => word.trim().toLowerCase())
+      ? splitPresetsOfList(customFormatOfferLabel).map(foldWordForMatch)
       : [],
   );
   return otherWords
-    .filter((word) => isNoFormat === true || word !== atEnd)
-    .filter((word) => !skippedWords.has(word.toLowerCase()))
+    .filter((word) => isNoFormat === !0 || word !== atEnd)
+    .filter((word) => !skippedWords.has(foldWordForMatch(word)))
     .map(formatWordFormsOf);
 }
 export function namedOrBegunFormats(rows: NumberFormatCommand[], typed: string): NamedOrBegunFormats {
@@ -242,13 +237,17 @@ export function namedOrBegunFormats(rows: NumberFormatCommand[], typed: string):
     if (form.inOrder === '') break;
     let rowsWithForm = (formsOf: (row: NumberFormatCommand) => WordForm[][]) =>
       ordered.filter((row) => formsOf(row).some((forms) => forms[formIndex]?.inAnyOrder === form.inAnyOrder));
-    let begun = (formIndex === 1 && endsInLittleWord ? [] : ordered).filter(
-      (row) =>
-        soughtWordForms(row).some((forms) => forms[formIndex]?.inOrder.startsWith(form.inOrder) === true),
-    );
-    let namedRows = [rowsWithForm(labelWordForms), begun.length > 0 ? [] : rowsWithForm(otherWordForms)].find(
-      ({ length }) => length > 0,
-    );
+    let rowsBegunBy = (formsOf: (row: NumberFormatCommand) => WordForm[][]) =>
+      (formIndex === 1 && endsInLittleWord ? [] : ordered).filter((row) =>
+        formsOf(row).some((forms) => forms[formIndex]?.inOrder.startsWith(form.inOrder) === true),
+      );
+    let isFoundInLocale = rowsWithForm(labelWordForms).length + rowsBegunBy(soughtWordForms).length > 0;
+    let rowAsSought = (row: NumberFormatCommand) => (isFoundInLocale ? row : rowWithEnglishWords(row));
+    let begun = rowsBegunBy((row) => soughtWordForms(rowAsSought(row)));
+    let namedRows = [
+      rowsWithForm((row) => labelWordForms(rowAsSought(row))),
+      begun.length > 0 ? [] : rowsWithForm(otherWordForms),
+    ].find(({ length }) => length > 0);
     if (namedRows !== undefined)
       return {
         named: namedRows,
@@ -287,8 +286,12 @@ export function numberFormatEnterAction(rows: NumberFormatCommand[], typed: stri
     };
   return (
     named.length > 0
-      ? rest.every((row) => row.label.startsWith(first.label))
-      : withoutLittleWords(formatSearchWords(typed)).join('').length >= MATCH_RANK_OTHER_WORDS
+      ? rest.every(
+          (row) =>
+            row.label.startsWith(first.label) ||
+            rowWithEnglishWords(row).label.startsWith(rowWithEnglishWords(first).label),
+        )
+      : widthOfWords(withoutLittleWords(formatSearchWords(typed)).join('')) >= MATCH_RANK_OTHER_WORDS
   )
     ? {
         does: 'takes',
@@ -312,7 +315,6 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
       ),
   };
   let typed = written.text;
-  let enteredRef = React.useRef(false);
   let [isEntered, setIsEntered] = React.useState(false);
   let typePattern = (typedText: string) =>
     props.onChosen({
@@ -320,12 +322,12 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
       typedSoFar: typedText.trim(),
     });
   let saidOfTyped = (typedInField: string, withEnterHint: boolean) => {
-    let rows = numberFormatCommands(props);
+    let rows = numberFormatRowsInBothLocales(props);
     let enterAction = numberFormatEnterAction(rows, typedInField, props.areFormatsOnOffer);
     let enterLabel = (
       {
         takes: enterAction.does === 'takes' ? enterAction.row.label : null,
-        typesOn: customFormatRowLabel(written) ?? customFormatOfferLabel(typedInField.trim()),
+        typesOn: customFormatRowLabel(written) ?? customFormatTypedLabel(typedInField.trim()),
         nothing: null,
       } satisfies Record<NumberFormatEnterAction['does'], string | null>
     )[enterAction.does];
@@ -337,7 +339,6 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
       typedText.trim() !== '' && !isEntered && !isAgentBusyOrDone(written) && saidOfTyped(typedText, withEnterHint),
     typed,
     onTyped(typedText: string) {
-      enteredRef.current = false;
       setIsEntered(false);
       written.onTyped(typedText);
     },
@@ -346,12 +347,11 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
       handleCustomFormatKey(
         written,
         event,
-        !enteredRef.current && numberFormatEnterAction(numberFormatCommands(props), typed, props.areFormatsOnOffer).does === 'typesOn',
+        numberFormatEnterAction(numberFormatRowsInBothLocales(props), typed, props.areFormatsOnOffer).does === 'typesOn',
       ),
-    hasRowsAtRest: true,
     renderRowsFor(searchTyped: string) {
       if (searchTyped.trim() === '') return null;
-      let rows = numberFormatCommands(props);
+      let rows = numberFormatRowsInBothLocales(props);
       let shownRows = numberFormatRowsFor(rows, searchTyped);
       let enterAction = numberFormatEnterAction(rows, searchTyped, props.areFormatsOnOffer);
       let isPatternUnderEnter = enterAction.does === 'typesOn';
@@ -362,11 +362,9 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
         (<CustomFormatRowInView list={written} isUnderEnter={isPatternUnderEnter} rowToDialog={(description) =>
             (<Menu.Item icon="Sliders" labelDir="auto" description={description} descriptionLines={2} {...CUSTOM_FORMAT_ROW_PROPS} keepOpen {...(isPatternUnderEnter && {
                 className: 'sheet-row-under-enter',
-              })} onClick={(event) => {
-                if (written.isActTooSoon()) return;
-                swallowRestOfPress(event);
+              })} onClick={() => {
                 typePattern(searchTyped);
-              }}>{customFormatOfferLabel(searchTyped.trim())}</Menu.Item>)} />);
+              }}>{customFormatTypedLabel(searchTyped.trim())}</Menu.Item>)} />);
       let separator = props.areFormatsOnOffer && shownRows.length > 0 && (<Menu.Separator />);
       return <>{isPatternUnderEnter && patternRow}{isPatternUnderEnter && separator}<Menu.Group aria-label={sheetMessages.cellType()}><CommandRows commands={isFirstUnderEnter
                 ? [
@@ -376,13 +374,11 @@ export function numberFormatSearchField(props: NumberFormatSearchProps) {
                     },
                     ...rest,
                   ]
-                : shownRows} isRowUnderEnterLit isOneChoice hintOf={({ id }: NumberFormatCommand) => rows.find((row) => row.id === id)?.atEnd ?? null} isPointerCoarse={props.isPointerCoarse} describe={() => null} onTaken={({ run }: NumberFormatCommand) => run()} /></Menu.Group>{!isPatternUnderEnter && separator}{!isPatternUnderEnter && patternRow}</>;
+                : shownRows} isOneChoice hintOf={({ id }: NumberFormatCommand) => rows.find((row) => row.id === id)?.atEnd ?? null} isPointerCoarse={props.isPointerCoarse} describe={() => null} onTaken={({ run }: NumberFormatCommand) => run()} /></Menu.Group>{!isPatternUnderEnter && separator}{!isPatternUnderEnter && patternRow}</>;
     },
     onEntered(typedNow: string): 'stay' | 'shut' {
-      let enterAction = numberFormatEnterAction(numberFormatCommands(props), typedNow, props.areFormatsOnOffer);
+      let enterAction = numberFormatEnterAction(numberFormatRowsInBothLocales(props), typedNow, props.areFormatsOnOffer);
       if (enterAction.does === 'nothing') return 'stay';
-      if (enteredRef.current) return 'stay';
-      enteredRef.current = true;
       setIsEntered(true);
       if ('row' in enterAction) enterAction.row.run();
       else typePattern(typedNow);
@@ -397,6 +393,8 @@ export const INSERT_OTHER_WORDS_KEYS = {
   person: 'insertPerson',
   date: 'insertDate',
 };
+export const numberFormatRowsInBothLocales = (props: NumberFormatSearchProps): NumberFormatCommand[] =>
+  presetLabelsInBothLocales(() => numberFormatCommands(props));
 export const MAX_FORMAT_ROWS = 100;
 export const FORMAT_LITERAL_PATTERN = /"[^"]*"|\[[^\]]*\]|\\./gu;
 export const LONG_LETTER_RUN_PATTERN = /\p{L}{3,}/gu;
@@ -413,18 +411,18 @@ export const AM_PM_PATTERN = /AM\/PM|A\/P/gi;
 export const DATE_CODE_ONLY_PATTERN = /^[dmyhs\P{L}]*$/iu;
 export const DATE_CODE_RUN_PATTERN = /([dmyhs])\1|[dmyhs]\P{L}+[dmyhs]/iu;
 export const formatSearchWords = (text: string): string[] =>
-  text
-    .normalize('NFD')
-    .replaceAll(/\p{M}/gu, '')
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+|[\p{S}%#@*]/gu) ?? [];
+  foldWordForMatch(text).match(/[\p{L}\p{M}\p{N}]+|[\p{S}%#@*]/gu) ?? [];
 export const formatWordFormsCache = new Map<string, WordForm[]>();
 export const labelWordForms = ({ label, atEnd, isNoFormat }: NumberFormatCommand) =>
-  [label, ...label.split(/[()]/), ...((isNoFormat === true ? null : atEnd)?.match(/^[\p{S}%]|[\p{S}%]$/gu) ?? [])].map(formatWordFormsOf);
+  [label, ...label.split(/[()（）]/), ...((isNoFormat === true ? null : atEnd)?.match(/^[\p{S}%]|[\p{S}%]$/gu) ?? [])].map(formatWordFormsOf);
 export const soughtWordForms = ({ label, otherWords = [], isSoughtByOtherWords }: NumberFormatCommand) =>
   (isSoughtByOtherWords === true ? otherWords : [label]).map(formatWordFormsOf);
 export const isExampleTyped = ({ atEnd, isNoFormat }: NumberFormatCommand, typed: string) =>
   isNoFormat !== true && atEnd?.toLowerCase() === typed.trim().toLowerCase();
+export const rowWithEnglishWords = (row: NumberFormatCommand): NumberFormatCommand => ({
+  ...row,
+  ...row.inEnglish,
+});
 export const numberFormatRowsFor = (rows: NumberFormatCommand[], typed: string): NumberFormatCommand[] => {
   let { named, begun } = namedOrBegunFormats(rows, typed);
   let searchable = rows.filter((row) => row.isSoughtByOtherWords !== true || queryMatchesOtherWords(row, typed));

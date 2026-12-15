@@ -19,7 +19,9 @@
 // `open-artifacts publish <folder>`. On the cloud page the owner comments with "Send to <agent>" on, and the comment
 // reaches the agent's session (`open-artifacts wait`). A file written in the local folder shows on the open cloud page:
 // the daemon's folder watcher pushes it (`link.files`), the host's type server sees an outside change in the artifact's
-// folder and tells the open page over its event stream, and the page draws it with no reload.
+// folder and tells the open page over its event stream, and the page draws it with no reload. Then the owner draws on the
+// cloud page with the annotation tools and sends it: the agent reads the comment's number, the mark and the picture's path
+// in the local folder, where the picture already is; the cloud page's list shows its thumbnail again after a fresh load.
 //
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -28,6 +30,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { findChrome, launch } from './lib/browser.mjs';
+import { COMMENTS_BUTTON, postMarks } from './lib/host-page.mjs';
 import { requestWithHost, until } from './lib/http.mjs';
 import { browserOff, removeTmp, repoRoot, tmpDir } from './lib/target.mjs';
 
@@ -322,8 +325,10 @@ describe('cloud host in Chrome', { skip: skip() }, () => {
     assert.ok(await page.waitFor("location.hostname.endsWith('.content.localhost') && document.querySelector('#wb-e1')", 30000), 'the cloud page did not draw the board');
 
     // 4. Comment with "Send to <agent>" on: the comment reaches the agent's session.
-    await clickOn(page, "document.querySelector('header [data-comments-button] button[aria-label=\"Comments\"]')", 'Comments');
-    // The Shell's Comments button puts the framed board in comment mode (the board places comments itself).
+    // The board offers marks in comment mode, so on the cloud page too the Shell's button reads "Comment or mark".
+    assert.ok(await page.waitFor(`${COMMENTS_BUTTON}?.getAttribute('aria-label') === 'Comment or mark'`, 15000), `the comments button: ${await page.evaluate(`${COMMENTS_BUTTON}?.getAttribute('aria-label')`)}`);
+    await clickOn(page, COMMENTS_BUTTON, 'Comment or mark');
+    // The Shell's comments button puts the framed board in comment mode (the board places comments itself).
     assert.ok(await page.waitFor("document.querySelector('header [data-comments-button] button[aria-pressed=true]')", 15000), 'no comment mode');
     const center = await page.evaluate(`(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     await page.click(...center);
@@ -350,7 +355,54 @@ describe('cloud host in Chrome', { skip: skip() }, () => {
       `the local write did not show on the cloud page\n${ctx.daemonLog.slice(-1500)}`,
     );
     assert.equal(await inFrameLayer(page, 'performance.timeOrigin'), before, 'the framed page reloaded');
+
+    // 6. Marks on the cloud page: the annotation tools, a pen stroke across the title, posted with "Send to <agent>".
+    await postMarks(page, 'Circle this, from the cloud', "document.querySelector('#wb-e1')");
+    const marked = await cli(['wait', '--timeout', '30000']);
+    assert.equal(marked.code, 0, marked.stdout + marked.stderr);
+    // What the agent reads: the thread's number, where it is, the mark in board units, and the picture's path in the
+    // linked folder on this computer (the host names it under the artifact folder; the daemon makes it its own).
+    const told = JSON.parse(marked.stdout).messages.join('\n');
+    assert.match(told, /Circle this, from the cloud/);
+    assert.match(told, /\nComment: #2 \(thread c_[A-Za-z0-9_-]+\)\n/);
+    assert.match(told, /\nWhere: Text "Whiteboard element test" \(page p1; /);
+    assert.match(told, /\nMarks \(1\), same units:\n {2}1\. red freehand stroke, /);
+    const pictureLine = /\nPicture: (.+)\n/.exec(told)?.[1];
+    assert.ok(pictureLine, told);
+    assert.match(pictureLine, /[\\/]_comments[\\/]m_[A-Za-z0-9_-]+[\\/]marked\.png$/);
+    assert.equal(path.dirname(path.dirname(path.dirname(pictureLine))), fs.realpathSync(folder), `the picture is not in the local folder: ${pictureLine}`);
+    // The daemon brings the picture into the folder before it tells the agent: it is there when the agent hears.
+    assert.ok(fs.existsSync(pictureLine), `the picture is not in the local folder when the agent is told: ${pictureLine}\nfolder: ${fs.readdirSync(folder)}\n${ctx.daemonLog.slice(-1500)}`);
+    assert.equal(fs.readFileSync(pictureLine).subarray(1, 4).toString('latin1'), 'PNG');
+    const messageId = path.basename(path.dirname(pictureLine));
+    // Its thumbnail came along too, and comments.json names both.
+    assert.ok(fs.existsSync(path.join(folder, '_comments', messageId, 'thumb.webp')), 'no thumbnail in the local folder');
+    const keptThread = JSON.parse(fs.readFileSync(path.join(folder, 'comments.json'), 'utf8')).threads.find(t => t.messages[0].text === 'Circle this, from the cloud');
+    assert.deepEqual(keptThread?.messages[0].annotation?.picture && { file: keptThread.messages[0].annotation.picture.file, thumb: keptThread.messages[0].annotation.picture.thumb }, { file: 'marked.png', thumb: 'thumb.webp' });
+
+    // The cloud page shows the picture again: the list's row for the thread has its thumbnail, served by the host.
+    const thumbOf = text => `[...(document.querySelector('[data-comments-panel-layer]')?.shadowRoot?.querySelectorAll('article') ?? [])].find(a => a.textContent.includes(${JSON.stringify(text)}))?.querySelector('[data-annotation-thumb] img')`;
+    const thumbShown = text => `(img => !!img && img.complete && img.naturalWidth > 0)(${thumbOf(text)})`;
+    const showList = async p => {
+      await clickOn(p, "document.querySelector('header button[aria-label=\"More comment options\"]')", 'More comment options');
+      await clickOn(p, "[...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.includes('Show all comments'))", 'Show all comments');
+    };
+    await page.press('Escape');
+    await showList(page);
+    assert.ok(await page.waitFor(thumbShown('Circle this, from the cloud'), 15000), `no thumbnail in the cloud page's list: ${JSON.stringify(await page.evaluateAll(`(img => img && [img.src, img.complete, img.naturalWidth])(${thumbOf('Circle this, from the cloud')})`))}`);
     assert.deepEqual(page.problems, []);
     await page.close();
+
+    // This computer's own address of the artifact leads to its cloud page (a published artifact is viewed there), which
+    // shows the picture again after a fresh load.
+    const local = await owner.load(`http://127.0.0.1:${daemonPort}/a/${id}`, { ready: "document.querySelector('iframe')", ignore: IGNORE });
+    try {
+      assert.equal(await local.evaluate('location.href'), `${app}/a/${id}`);
+      await showList(local);
+      assert.ok(await local.waitFor(thumbShown('Circle this, from the cloud'), 15000), `no thumbnail in the list after a fresh load: ${JSON.stringify(await local.evaluateAll(`(img => img && [img.src, img.complete, img.naturalWidth])(${thumbOf('Circle this, from the cloud')})`))}`);
+      assert.deepEqual(local.problems, []);
+    } finally {
+      await local.close();
+    }
   });
 });

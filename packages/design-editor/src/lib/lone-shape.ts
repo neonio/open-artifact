@@ -5,6 +5,7 @@
  * stacks as the graphic.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { attributeValue, elementChildren, parseStyle, type HtmlElement } from '@openartifactsai/dc';
 
 const SHAPE_TAGS = new Set(['path', 'line', 'circle', 'rect', 'ellipse', 'polygon', 'polyline']);
@@ -72,7 +73,7 @@ export function layerOf(element: HtmlElement): HtmlElement {
   return loneGraphicOf(element) ?? element;
 }
 
-const SHAPE_NAMES: Record<string, string> = { rect: 'Rectangle', circle: 'Ellipse', ellipse: 'Ellipse', polygon: 'Polygon', polyline: 'Line', line: 'Line', path: 'Vector' };
+const SHAPE_NAMES: Record<string, string> = { rect: uiText('Rectangle'), circle: uiText('Ellipse'), ellipse: uiText('Ellipse'), polygon: uiText('Polygon'), polyline: uiText('Line'), line: uiText('Line'), path: uiText('Vector') };
 
 /** A paint or look declared on an element (style first, then the attribute). */
 function declared(element: HtmlElement, property: string): string | undefined {
@@ -83,12 +84,12 @@ function declared(element: HtmlElement, property: string): string | undefined {
 /** The layer name of a single-shape graphic. */
 export function loneShapeName(svg: HtmlElement, shape: HtmlElement): string {
   const headed = ['marker-start', 'marker-end'].some((name) => (declared(shape, name) ?? '').trim() && declared(shape, name)!.trim() !== 'none');
-  if (headed) return 'Arrow';
-  if (kidsHaveMarkers(svg) && (shape.tag === 'line' || shape.tag === 'polyline' || shape.tag === 'path')) return 'Line';
+  if (headed) return uiText('Arrow');
+  if (kidsHaveMarkers(svg) && (shape.tag === 'line' || shape.tag === 'polyline' || shape.tag === 'path')) return uiText('Line');
   const stretched = (attributeValue(svg, 'preserveAspectRatio') ?? '').trim() === 'none';
   const unfilled = [declared(svg, 'fill'), declared(shape, 'fill')].some((value) => value?.trim() === 'none');
-  if (shape.tag === 'path' && stretched && unfilled) return 'Drawing';
-  return SHAPE_NAMES[shape.tag] ?? 'Vector';
+  if (shape.tag === 'path' && stretched && unfilled) return uiText('Drawing');
+  return SHAPE_NAMES[shape.tag] ?? uiText('Vector');
 }
 
 function kidsHaveMarkers(svg: HtmlElement): boolean {

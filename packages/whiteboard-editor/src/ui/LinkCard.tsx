@@ -6,18 +6,20 @@
  * with a user name or password shows greyed out.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Check, Copy, LocateFixed, Pencil } from 'lucide-react';
 import { anchorSubtitle, anchorTitle, NOT_ON_THIS_BOARD } from '@openartifactsai/whiteboard-core';
 import { cn, isComposingKey } from '@openartifactsai/ui';
 import { LINK_COPIED_MS, linkAddressParts, linkCardPlace, type LinkCardPlace } from '../lib/link-card.ts';
+import { LINK_EDIT_MESSAGES, announce } from '../services/announce.ts';
 import { useBoard } from '../state/board.ts';
 import { useLinkCard, type LinkCardView } from '../state/link-card.ts';
 import { copyLinkAddress, editCardLink, hideLinkCard, installLinkCards, openCardLink, returnToLinkText, tabOutOfLinkCard } from '../services/link-card.ts';
 import { Card, ToolButton } from './chrome.tsx';
 
 /** Told on a card whose link the board does not open. */
-export const LINK_BLOCKED_MESSAGE = "This link can't be opened from here.";
+export const LINK_BLOCKED_MESSAGE = uiText("This link can't be opened from here.");
 
 /** The card on show. */
 export function LinkCard() {
@@ -66,7 +68,10 @@ function LinkCardBody({ card }: { card: LinkCardView }) {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (card.origin === 'editor') returnToLinkText();
+      if (card.origin === 'editor') {
+        returnToLinkText();
+        announce(LINK_EDIT_MESSAGES.dismissed);
+      }
       hideLinkCard();
     } else if (event.key === 'Tab' && tabOutOfLinkCard(event.target as Element, event.shiftKey)) {
       event.preventDefault();
@@ -78,7 +83,7 @@ function LinkCardBody({ card }: { card: LinkCardView }) {
     <Card
       ref={root}
       role="group"
-      aria-label="Link details"
+      aria-label={uiText("Link details")}
       data-wb-link-card=""
       data-side={place?.side}
       className="fixed z-[31] flex max-w-[min(420px,calc(100vw-16px))] items-center gap-1 p-1 pl-3"
@@ -98,7 +103,7 @@ function LinkCardBody({ card }: { card: LinkCardView }) {
       {card.blocked !== undefined ? <span className="shrink-0 px-1 text-[12px] text-chrome-muted">{LINK_BLOCKED_MESSAGE}</span> : null}
       <ToolButton
         size="lg"
-        label={copied ? 'Link copied' : 'Copy link'}
+        label={copied ? uiText('Link copied') : uiText('Copy link')}
         tipSide="bottom"
         icon={copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
         onClick={() => {
@@ -107,11 +112,11 @@ function LinkCardBody({ card }: { card: LinkCardView }) {
           });
         }}
       />
-      {card.editable ? <ToolButton size="lg" label="Edit link" tipSide="bottom" icon={<Pencil aria-hidden="true" />} onClick={() => editCardLink()} /> : null}
+      {card.editable ? <ToolButton size="lg" label={uiText("Edit link")} tipSide="bottom" icon={<Pencil aria-hidden="true" />} onClick={() => editCardLink()} /> : null}
       {inBoard ? (
-        target !== undefined ? <ToolButton size="lg" label="Go to" tip="Shows it on this board" tipSide="bottom" icon={<LocateFixed aria-hidden="true" />} onClick={() => openCardLink()} /> : null
+        target !== undefined ? <ToolButton size="lg" label={uiText("Go to")} tip={uiText("Shows it on this board")} tipSide="bottom" icon={<LocateFixed aria-hidden="true" />} onClick={() => openCardLink()} /> : null
       ) : card.target !== undefined ? (
-        <ToolButton size="lg" label="Open link" tip="Opens in a new tab" tipSide="bottom" aria-description="Opens in a new tab" icon={<ArrowUpRight aria-hidden="true" />} onClick={() => openCardLink()} />
+        <ToolButton size="lg" label={uiText("Open link")} tip={uiText("Opens in a new tab")} tipSide="bottom" aria-description={uiText("Opens in a new tab")} icon={<ArrowUpRight aria-hidden="true" />} onClick={() => openCardLink()} />
       ) : null}
     </Card>
   );

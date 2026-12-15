@@ -1,5 +1,5 @@
 import { MAX_CLIP_CAPTION_CHARS } from '../clip-sound.ts';
-import { readSaidLine, saidLineCode, SAID_LINES_HARD_MAX, type SaidLine } from './said.ts';
+import { readSaidLine, saidLineCode, splitSaidText, timeSaidLines, SAID_LINES_HARD_MAX, type SaidLine } from './said.ts';
 
 /** The shortest a caption is shown, in the video's seconds. */
 export const MIN_CAPTION_SECONDS = 0.3;
@@ -92,11 +92,41 @@ export function activeCaptionLine(lines: readonly SaidLine[], second: number): n
 
 const cleanWords = (text: string): string => text.replace(/\s+/gu, ' ').trim().slice(0, MAX_CAPTION_FIELD_LENGTH);
 
-/** Captions with one's words changed; words left empty take it out. */
+/**
+ * Captions with one's words changed; words left empty take it out. Words that read as several captions (sentences, or
+ * one too long for a line) become that many over the caption's time, unless it already held more than one and the
+ * new words keep to one line.
+ */
 export function replaceCaptionText(lines: readonly SaidLine[], index: number, text: string): SaidLine[] {
   const words = cleanWords(text);
-  if (index < 0 || index >= lines.length) return [...lines];
-  return words === '' ? lines.filter((_, at) => at !== index) : lines.map((line, at) => (at === index ? { ...line, text: words } : line));
+  const old = lines[index];
+  if (old === undefined) return [...lines];
+  if (words === '') return lines.filter((_, at) => at !== index);
+  const one = splitSaidText(old.text).length > 1 && !text.trim().includes('\n');
+  return [...lines.slice(0, index), ...captionPieces(text, old.at, old.at + old.dur, one), ...lines.slice(index + 1)];
+}
+
+/** Typed words as the captions they make from `start` to `end`: one, or several spread by what each says. */
+function captionPieces(text: string, start: number, end: number, one = false): SaidLine[] {
+  const words = cleanWords(text);
+  const pieces = splitSaidText(text);
+  if (one || pieces.length <= 1) return [{ at: start, dur: round(end - start), text: words }];
+  return timeSaidLines(pieces, start, end, SAID_LINES_HARD_MAX).map((line, at, all) => {
+    const from = at === 0 ? start : line.at;
+    return { ...line, at: from, dur: round((at === all.length - 1 ? end : line.at + line.dur) - from) };
+  });
+}
+
+/** The caption to move on to after caption `index` was changed into `after`: the last of several it became, or `null`. */
+export function captionSplitOff(before: readonly SaidLine[], after: readonly SaidLine[], index: number): SaidLine | null {
+  const count = after.length - before.length + 1;
+  return count > 1 ? (after[index + count - 1] ?? null) : null;
+}
+
+/** The caption to move on to after one was added: the last of several the words made, or `null`. */
+export function captionAddedOff(before: readonly SaidLine[], after: readonly SaidLine[]): SaidLine | null {
+  const made = after.filter((line) => !before.some((old) => old.at === line.at));
+  return made.length > 1 ? (made.at(-1) ?? null) : null;
 }
 
 /** How far caption `index` may start: after the one before it and before the one after, within the stretch. */
@@ -141,7 +171,7 @@ export function insertCaptionLine(lines: readonly SaidLine[], second: number, te
   const next = sorted.find((line) => line.at >= start);
   const room = Math.min(span.to, next === undefined ? Infinity : next.at) - start;
   const want = Math.max(MIN_NEW_CAPTION_SECONDS, [...words].length / CAPTION_CHARS_PER_SECOND);
-  return sortedCaptions([...sorted, { at: start, dur: round(Math.min(room, want)), text: words }]);
+  return sortedCaptions([...sorted, ...captionPieces(text, start, start + round(Math.min(room, want)))]).slice(0, SAID_LINES_HARD_MAX);
 }
 
 /** Captions with those said within the stretch put in place of `inside`'s (the rest, outside it, kept). */

@@ -324,6 +324,20 @@ export function localFrameEnv(root: string, ctx: SiteContext, options: LocalFram
     // page's origin answers GET and HEAD only, a snapshot's visit included).
     reader: () => owner,
     pageOrigin: () => contentOrigin,
+    // By name through the daemon's port (`<label>.type.localhost:<port>`, `<id>.frame.localhost:<port>`): the inner
+    // shell and the page on that port, and only they, for this request.
+    originsFor: (req) => {
+      const named = ctx.namedOrigins?.(req.headers.host) ?? null;
+      if (!named) return null;
+      const port = new URL(named.shell).port;
+      return {
+        shell: named.shell,
+        shellOrigins: [named.shell],
+        content: named.content,
+        connectSrc: [named.shell.replace(/^http:/, 'ws:')],
+        frameSrc: `http://*.frame.localhost${port ? `:${port}` : ''}`,
+      };
+    },
     withholdIdentity: false,
     people: () => [{ id: owner.id, name: owner.name, email: owner.email, avatarUrl: owner.avatarUrl, color: owner.color, level: owner.level }],
     admit: (req) => ctx.local(req.peer as IncomingMessage),
@@ -492,8 +506,8 @@ export class FrameSite extends FrameCore implements Site {
   }
 
   /** The visit's own session: no comments UI or agent in the inner shell, and `snapshot` (it waits for no one). */
-  override session(viewer: FrameViewer): FrameSession {
-    const session = super.session(viewer);
+  override session(viewer: FrameViewer, req?: FrameRequest): FrameSession {
+    const session = super.session(viewer, req);
     if (!isSnapshotViewer(viewer)) return session;
     return { ...session, snapshot: true, comments: { available: false, count: 0 }, agent: { available: false, name: null } };
   }

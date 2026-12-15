@@ -1,6 +1,6 @@
 import { makeIsFilterHeaderArea } from '../tables/table-drawing.ts';
 import { layoutOfView } from './layout.ts';
-import { makeIsInTableHeader, tablesToOutline } from '../tables/tables-in-view.ts';
+import { makeIsInTableHeader, tablesToOutline, tablesInViewToFormat } from '../tables/tables-in-view.ts';
 import { LIGHT_GRAY_HEX, hasFontOrBorderFormatting, DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
 import { cellColorsOfFormat, NO_CELL_COLORS } from '../format/cell-colors.ts';
 import type { WholeCellFormat } from '../model/cell-format.ts';
@@ -22,10 +22,20 @@ export interface CellLooks {
   formatOver(format: WholeCellFormat, cellId: Pick<CellId, 'rowId' | 'columnId'>): WholeCellFormat;
   lookOf(cellId: CellId, position: CellPosition): CellLook;
 }
-export function isHeaderGrayHidden(state: PageState, reads: ReadsWithTextMeasurer, cellId: CellId, position: CellPosition, look: CellLook): boolean {
+export function isHeaderGrayHidden(
+  state: PageState,
+  reads: ReadsWithTextMeasurer,
+  cellId: CellId,
+  position: CellPosition,
+  look: CellLook,
+): boolean {
   if (cellId.sheetId !== state.sheetId || !isPlainLightGrayLook(look, reads, cellId)) return false;
   let area = mergedAreaOrCellAt(reads, cellId, position);
-  return makeIsFilterHeaderArea(state, reads, layoutOfView(state, reads))(area) || makeIsInTableHeader(tablesToOutline(state, reads))(area);
+  return (
+    makeIsFilterHeaderArea(state, reads, layoutOfView(state, reads))(area) ||
+    makeIsInTableHeader(tablesToOutline(state, reads))(area) ||
+    makeIsInTableHeader(tablesInViewToFormat(state, reads))(area)
+  );
 }
 export const isPlainLightGrayFill = (format: Pick<WholeCellFormat, 'fillColor' | 'font'>): boolean =>
   format.fillColor.kind === 'rgb' &&

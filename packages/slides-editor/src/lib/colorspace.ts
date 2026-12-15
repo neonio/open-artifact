@@ -7,6 +7,7 @@
  * saturation, value and alpha are 0–1.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { contrastRatio, rgbaToHex, toRgba, type Rgba } from '@openartifactsai/slides-core';
 
 /** A color in HSV with alpha. */
@@ -59,6 +60,91 @@ export function colorLabel(value: string): string {
   const rgba = toRgba(value);
   if (!rgba || value.trim().toLowerCase() === 'transparent') return value;
   return rgbaToHex(rgba).toUpperCase();
+}
+
+/** Neutral names by the lowest OKLCH lightness each covers, lightest first. */
+const NEUTRALS: ReadonlyArray<readonly [number, string]> = [
+  [0.99, uiText('White')],
+  [0.9, uiText('Off-white')],
+  [0.74, uiText('Light gray')],
+  [0.58, uiText('Gray')],
+  [0.4, uiText('Dark gray')],
+  [0.24, uiText('Charcoal')],
+  [0, uiText('Black')],
+];
+
+/** A hue band: up to `below` degrees, its light, plain and dark names, and the lightness under which it is dark. */
+interface HueBand {
+  below: number;
+  light: string;
+  plain: string;
+  dark: string;
+  darkUnder: number;
+}
+
+const HUE_BANDS: readonly HueBand[] = [
+  { below: 12, light: uiText('Light pink'), plain: uiText('Pink'), dark: uiText('Dark pink'), darkUnder: 0.45 },
+  { below: 33, light: uiText('Light pink'), plain: uiText('Red'), dark: uiText('Dark red'), darkUnder: 0.45 },
+  { below: 78, light: uiText('Light orange'), plain: uiText('Orange'), dark: uiText('Dark orange'), darkUnder: 0.63 },
+  { below: 100, light: uiText('Light yellow'), plain: uiText('Yellow'), dark: uiText('Dark yellow'), darkUnder: 0.72 },
+  { below: 112, light: uiText('Light yellow'), plain: uiText('Yellow'), dark: uiText('Green'), darkUnder: 0.7 },
+  { below: 170, light: uiText('Light green'), plain: uiText('Green'), dark: uiText('Dark green'), darkUnder: 0.45 },
+  { below: 220, light: uiText('Light teal'), plain: uiText('Teal'), dark: uiText('Dark teal'), darkUnder: 0.45 },
+  { below: 282, light: uiText('Light blue'), plain: uiText('Blue'), dark: uiText('Dark blue'), darkUnder: 0.45 },
+  { below: 320, light: uiText('Light purple'), plain: uiText('Purple'), dark: uiText('Dark purple'), darkUnder: 0.4 },
+  { below: 332, light: uiText('Light pink'), plain: uiText('Pink'), dark: uiText('Purple'), darkUnder: 0.55 },
+  { below: 361, light: uiText('Light pink'), plain: uiText('Pink'), dark: uiText('Dark pink'), darkUnder: 0.45 },
+];
+
+/** The plain name of an opaque color: a neutral by lightness, else its hue band's light, plain or dark name (browns and beiges apart). */
+function nameOfOklch({ l, c, h }: Oklch): string {
+  const grayBelow = l > 0.9 && (h < 60 || h > 112) ? 0.012 : l > 0.45 && l < 0.8 ? 0.043 : 0.03;
+  if (c < grayBelow || l < 0.16) return NEUTRALS.find(([from]) => l >= from)![1];
+  const band = HUE_BANDS.find((b) => h < b.below)!;
+  const warm = band.below === 78 || band.below === 100;
+  if (warm && (l < 0.83 ? c < 0.09 : l < 0.9 && c < 0.07 && h > 60)) return l < 0.63 ? uiText('Brown') : uiText('Beige');
+  if (l > 0.8 ? c < 0.13 : l > 0.75 && c < 0.08) return band.light;
+  if (l < 0.5 && warm) return uiText('Brown');
+  return l < band.darkUnder ? band.dark : band.plain;
+}
+
+const COLOR_FUNCTIONS = ['rgb', 'rgba', 'hsl', 'hsla'];
+const within = (text: string, allowed: string): boolean => [...text.toLowerCase()].every((char) => allowed.includes(char));
+
+/** A hex code (3, 4, 6 or 8 digits) or an rgb()/hsl() call with plain numbers. */
+function isColorCode(text: string): boolean {
+  if (text.startsWith('#')) return [3, 4, 6, 8].includes(text.length - 1) && within(text.slice(1), '0123456789abcdef');
+  const open = text.indexOf('(');
+  if (open < 0 || !text.endsWith(')') || !COLOR_FUNCTIONS.includes(text.slice(0, open).toLowerCase())) return false;
+  const inside = text.slice(open + 1, -1);
+  return inside !== '' && [...inside].every((char) => char.trim() === '' || within(char, '0123456789.,%/deg-'));
+}
+
+/** A name a person would use for a written color ("Dark gray", "Light blue 40%"); undefined for anything but a visible color code. */
+export function colorName(value: string): string | undefined {
+  const text = value.trim();
+  const rgba = isColorCode(text) ? toRgba(text) : null;
+  if (!rgba || rgba.a === 0) return undefined;
+  const name = nameOfOklch(rgbaToOklch(rgba));
+  return rgba.a < 0.995 ? `${name} ${new Intl.NumberFormat().format(Math.round(rgba.a * 100))}%` : name;
+}
+
+/** Names for `values`, numbering repeats ("Blue", "Blue 2"); a name in `taken` counts as already used once. */
+export function colorNames(values: readonly string[], taken: readonly string[] = []): Array<string | undefined> {
+  const seen = new Map(taken.map((name) => [name, 1]));
+  return values.map((value) => {
+    const name = colorName(value);
+    if (name === undefined) return undefined;
+    const count = (seen.get(name) ?? 0) + 1;
+    seen.set(name, count);
+    return count === 1 ? name : `${name} ${new Intl.NumberFormat().format(count)}`;
+  });
+}
+
+/** Whether a swatch's label is only its color code, so a name says more. */
+export function labelIsColorCode(label: string): boolean {
+  const text = label.trim().toLowerCase();
+  return text.startsWith('#') || COLOR_FUNCTIONS.some((name) => text.startsWith(`${name}(`));
 }
 
 /** Two colors are the same opaque color (alpha ignored). */

@@ -15,9 +15,10 @@
  * Everyone sees the same countdown: the timer is the `board/timer` document.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Minus, Play, Plus, RotateCcw, Timer as TimerIcon } from 'lucide-react';
 import { isComposingKey } from '@openartifactsai/ui/keys';
-import { useEffect, useReducer, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useId, useReducer, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from 'react';
 import {
   DEFAULT_TIMER,
   TIMER_DONE_LINGER_MS,
@@ -46,14 +47,14 @@ import { usePreferences } from '../state/preferences.ts';
 import { ChromeButton, ChromePopover, Tip } from './chrome.tsx';
 
 /** Accessible name of the timer. */
-const SHARED_TIMER_LABEL = 'Shared timer';
+const SHARED_TIMER_LABEL = uiText('Shared timer');
 
 /** A click this soon after the panel switched to Reset (a double click on a step) is dropped. */
 const TIMER_CLICK_GUARD_MS = 400;
 
 /** Writes the timer for everyone (not an undo step: a timer is a live control). */
 function writeTimer(timer: TimerFields): void {
-  changeBoard((board) => ({ ...board, content: withTimerContent(board.content, timer) }), { label: 'Timer', history: false });
+  changeBoard((board) => ({ ...board, content: withTimerContent(board.content, timer) }), { label: uiText('Timer'), history: false });
 }
 
 /** The board's timer, or the default one when nobody set it yet. */
@@ -127,7 +128,7 @@ export function BoardTimer() {
     const next = nudgeTimerMinutes(timer, minutes, Date.now());
     if (next) writeTimer(next);
   };
-  const goLabel = running ? 'Pause' : paused ? 'Resume' : 'Start';
+  const goLabel = running ? 'Pause' : paused ? uiText('Resume') : uiText('Start');
 
   return (
     <span className="relative inline-flex" data-wb-timer="">
@@ -178,7 +179,7 @@ export function BoardTimer() {
               {editable ? (
                 <TimerLengthInput
                   ms={shownMs}
-                  name={resting ? `Timer length, ${formatTimerDuration(shownMs)}` : `Timer length, ${formatTimerDuration(shownMs)} left`}
+                  name={resting ? uiFormat`Timer length, ${formatTimerDuration(shownMs)}` : uiFormat`Timer length, ${formatTimerDuration(shownMs)} left`}
                   rests={resting}
                   draft={draft}
                   onDraft={setDraft}
@@ -192,11 +193,11 @@ export function BoardTimer() {
               <span className="wb-timer-slot">
                 <span className="wb-timer-pop wb-timer-steps" inert={paused}>
                   {[1, -1].map((minutes) => (
-                    <Tip key={minutes} label={minutes > 0 ? 'One minute more' : 'One minute less'} side={minutes > 0 ? 'top' : 'bottom'}>
+                    <Tip key={minutes} label={minutes > 0 ? uiText('One minute more') : uiText('One minute less')} side={minutes > 0 ? 'top' : 'bottom'}>
                       <button
                         type="button"
                         className="wb-timer-key"
-                        aria-label={minutes > 0 ? 'One minute more' : 'One minute less'}
+                        aria-label={minutes > 0 ? uiText('One minute more') : uiText('One minute less')}
                         disabled={nudgeTimerMinutes(timer, minutes, now) === undefined}
                         onClick={(event) => {
                           if (guarded(event.detail)) return;
@@ -210,11 +211,11 @@ export function BoardTimer() {
                   ))}
                 </span>
                 <span className="wb-timer-pop" inert={!paused}>
-                  <Tip label={`Reset to ${formatTimerFace(timer.durationMs)}`} side="bottom">
+                  <Tip label={uiFormat`Reset to ${formatTimerFace(timer.durationMs)}`} side="bottom">
                     <button
                       type="button"
                       className="wb-timer-key wb-timer-reset"
-                      aria-label="Reset"
+                      aria-label={uiText("Reset")}
                       onClick={(event) => {
                         if (guarded(event.detail)) return;
                         act('reset');
@@ -229,7 +230,7 @@ export function BoardTimer() {
             )}
           </div>
           <p className="sr-only" aria-live="polite">
-            {ended ? 'Time’s up' : paused ? 'Paused' : 'One shared countdown for this board'}
+            {ended ? uiText('Time\u2019s up') : paused ? uiText('Paused') : uiText('One shared countdown for this board')}
           </p>
           <i className="wb-timer-hair" data-on={running || paused ? '' : undefined} data-held={paused ? '' : undefined} style={{ '--wb-timer-left': left } as CSSProperties} aria-hidden="true" />
         </div>
@@ -296,6 +297,8 @@ function PauseGlyph() {
 
 /** What separates minutes from seconds when typed. */
 const TIMER_SEPARATORS = [':', '.', ','];
+/** Describes the minutes field: two digits move on to the seconds. */
+const TIMER_MINUTES_HINT = uiText('After two digits, focus moves to Seconds.');
 /** A whole length typed or pasted at once (`5:30`). */
 const TIMER_TYPED_PATTERN = /^\s*(\d{1,2})\s*[:.,]\s*([0-5]?\d)\s*$/;
 
@@ -338,6 +341,7 @@ function TimerLengthInput({
   onLength(ms: number): void;
 }) {
   const halfRefs = useRef<[HTMLInputElement | null, HTMLInputElement | null]>([null, null]);
+  const minutesHintId = useId();
   const fresh = useRef(true);
   const halves = fieldDigits(ms, draft);
 
@@ -417,7 +421,8 @@ function TimerLengthInput({
           className="wb-timer-half"
           style={{ flexGrow: halves[half].length }}
           role="spinbutton"
-          aria-label={half === 0 ? 'Minutes' : 'Seconds'}
+          aria-label={half === 0 ? uiText('Minutes') : uiText('Seconds')}
+          {...(half === 0 ? { 'aria-describedby': minutesHintId } : {})}
           aria-valuemin={0}
           aria-valuemax={half === 0 ? 99 : 59}
           aria-valuenow={Number(halves[half])}
@@ -449,6 +454,9 @@ function TimerLengthInput({
           }}
         />
       ))}
+      <span id={minutesHintId} hidden>
+        {TIMER_MINUTES_HINT}
+      </span>
     </span>
   );
 }

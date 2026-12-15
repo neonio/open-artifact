@@ -18,6 +18,9 @@ import { decodePoints, encodePoints } from '../geom-codec.ts';
 import { arrowHeads, type ArrowElement, type ArrowHeadKind } from '../schema.ts';
 import { drawArrowsInLines } from '../text/text-arrows.ts';
 import { resolveArrowEndGeometry, type ArrowGeometry, type BoardIndex, type ElementLayoutBoxResolver } from './layout.ts';
+import { partRouting } from './part-ends.ts';
+import { arrowEndNeighbor, arrowLineMiddle, curvePoint } from './bow.ts';
+import { pointToBoxDistance } from './end-snap.ts';
 import type { RouteBox, RoutePoint } from './routing.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -38,8 +41,10 @@ export const ARROW_LABEL_END_MARGIN = 12;
 export const ARROW_LABEL_HEAD_MARGIN = 5;
 /** Vertical padding of a label's hit box. */
 export const ARROW_LABEL_PAD_Y = 3.5;
-/** How arrows are stroked. */
-export const ARROW_STROKE = { width: 1.5, dash: [6, 5] as readonly number[], head: 7, wing: 0.62 } as const;
+/** How an arrow without a weight is stroked. */
+export const ARROW_STROKE = { width: 3, dash: [8, 8] as readonly number[], head: 10, wing: 0.6 } as const;
+/** The thin line a weighted arrow's look is scaled from. */
+export const THIN_ARROW_STROKE = { width: 1.5, dash: [6, 5] as readonly number[], head: 7, wing: 0.62 } as const;
 /**
  * How a flowing arrow moves: its dashes travel one dash period (a dash and
  * a gap) every `seconds`, so every flowing line on a board repeats together.
@@ -238,7 +243,96 @@ export function placeArrowLabel(
   endBoxes?: readonly [RouteBox | undefined, RouteBox | undefined],
 ): PlacedArrowLabel {
   if (line.elbow && line.elbow.length > 2) return placeElbowArrowLabelCached(line, heads, measure, endBoxes);
+  if (line.curve) return placeCurvedArrowLabel(line, line.curve.c, heads, measure, endBoxes);
   return placeLabel(line, heads, measure, endBoxes, false);
+}
+
+/** A label wrapped to sit in the gap between an arrow's end boxes, under the line, if it needs and has one. */
+function wrapIntoGap(
+  measure: LabelMeasure,
+  textWidth: number,
+  endBoxes: readonly [RouteBox | undefined, RouteBox | undefined] | undefined,
+  lineY: number,
+): { lines: LabelLine[]; centerX: number } | undefined {
+  const [one, other] = endBoxes ?? [];
+  if (!one || !other || measure.words.length < 2) return undefined;
+  const left = Math.min(one.x + one.w, other.x + other.w);
+  const room = Math.max(one.x, other.x) - left;
+  if (room <= 0) return undefined;
+  const fit = Math.max(room - 2 * ARROW_LABEL_GAP_PAD, ...measure.widths);
+  if (textWidth <= fit) return undefined;
+  const lines = wrapLabelWords(measure, fit);
+  const top = lineY + ARROW_LABEL_STROKE_CLEARANCE + ARROW_LABEL_GAP;
+  const bottom = Math.min(one.y + one.h, other.y + other.h);
+  return lines.length <= ARROW_LABEL_MAX_LINES && top < bottom ? { lines, centerX: left + room / 2 } : undefined;
+}
+
+/** The least distance along `normal` (from `least` up) at which `clearAt` holds: halved down while it holds, else stepped up to 48 further. */
+function nearestClearDistance(least: number, clearAt: (distance: number) => boolean): number {
+  if (!clearAt(least)) {
+    let distance = least;
+    while (distance < least + 48 && !clearAt(distance)) distance += 0.5;
+    return distance;
+  }
+  let [blocked, clear] = [0, least];
+  for (let step = 0; step < 12; step++) {
+    const between = (blocked + clear) / 2;
+    if (clearAt(between)) clear = between;
+    else blocked = between;
+  }
+  return clear;
+}
+
+/**
+ * {@link placeArrowLabel} on a curve: as on a straight line, measured along
+ * the line between the ends, but centered on the middle of the curve and kept
+ * clear of the curve itself.
+ */
+function placeCurvedArrowLabel(
+  line: ArrowGeometry,
+  control: LabelPoint,
+  heads: readonly [ArrowHeadKind, ArrowHeadKind],
+  measure: LabelMeasure,
+  endBoxes: readonly [RouteBox | undefined, RouteBox | undefined] | undefined,
+): PlacedArrowLabel {
+  const text = measure.words.join(' ');
+  const gaps = measure.space * Math.max(0, measure.words.length - 1);
+  const textWidth = measure.widths.reduce((sum, width) => sum + width, gaps);
+  const middle = arrowLineMiddle(line);
+  const chord = { x: line.x2 - line.x1, y: line.y2 - line.y1 };
+  const length = Math.hypot(chord.x, chord.y) || 1;
+  const wide = Math.abs(chord.x) >= Math.abs(chord.y);
+  // How much of the line a label laid flat on it covers, across or down.
+  const covers = Math.min(
+    Math.abs(chord.x) / length > 1e-6 ? ((textWidth + ARROW_LABEL_HALO_WIDTH) * length) / Math.abs(chord.x) : Infinity,
+    Math.abs(chord.y) / length > 1e-6 ? ((ARROW_LABEL_HEIGHT + ARROW_LABEL_HALO_WIDTH) * length) / Math.abs(chord.y) : Infinity,
+  );
+  const bare = heads.every((head) => head === 'none');
+  if ((length - covers) / 2 >= (bare ? ARROW_LABEL_END_MARGIN : ARROW_HEAD_LENGTH + ARROW_LABEL_HEAD_MARGIN))
+    return { x: middle.x - textWidth / 2, y: middle.y - ARROW_LABEL_HEIGHT / 2, w: textWidth, h: ARROW_LABEL_HEIGHT, onLine: true, lines: [text] };
+
+  const gap = wide ? wrapIntoGap(measure, textWidth, endBoxes, middle.y) : undefined;
+  const lines = gap?.lines ?? [{ text, w: textWidth }];
+  const w = Math.max(...lines.map((one) => one.w));
+  const h = lines.length > 1 ? lines.length * ARROW_LABEL_LINE_HEIGHT : ARROW_LABEL_HEIGHT;
+  const tips = [{ x: line.x1, y: line.y1 }, { x: line.x2, y: line.y2 }] as const;
+  const caps = (['from', 'to'] as const).flatMap((end, index) => {
+    const aim = arrowEndNeighbor(line, end);
+    return arrowEndCapPoints(heads[index]!, tips[index].x, tips[index].y, aim.x, aim.y);
+  });
+  const keepClearOf = [...Array.from({ length: 33 }, (_, step) => curvePoint(tips[0], control, tips[1], step / 32)), ...caps];
+  // Beside the line: below a wide line, right of a tall one; straight down when wrapped into the gap or the ends meet.
+  const flip = (wide ? chord.x : -chord.y) < 0 ? -1 : 1;
+  const down = gap !== undefined || (chord.x === 0 && chord.y === 0);
+  const normal = down ? { x: 0, y: 1 } : { x: (-chord.y / length) * flip, y: (chord.x / length) * flip };
+  const clearance = ARROW_LABEL_STROKE_CLEARANCE + ARROW_LABEL_GAP;
+  const boxAt = (distance: number): RouteBox => ({ x: (gap?.centerX ?? middle.x) + normal.x * distance - w / 2, y: middle.y + normal.y * distance - h / 2, w, h });
+  const clearAt = (distance: number): boolean => {
+    const box = boxAt(distance);
+    return keepClearOf.every((point) => pointToBoxDistance(box, point.x, point.y) >= clearance);
+  };
+  const distance = nearestClearDistance((h / 2) * Math.abs(normal.y) + (w / 2) * Math.abs(normal.x), clearAt);
+  return { ...boxAt(distance), onLine: false, lines: lines.map((one) => one.text) };
 }
 
 const elbowLabelCache = new Map<string, PlacedArrowLabel>();
@@ -284,12 +378,14 @@ export function placeElbowArrowLabel(
 }
 
 /** The boxes an arrow's ends attach to (`undefined` for free points). */
-export function arrowEndBoxes(arrow: Pick<ArrowElement, 'from' | 'to'>, board: BoardIndex, layoutBox: ElementLayoutBoxResolver): [RouteBox | undefined, RouteBox | undefined] {
+export function arrowEndBoxes(arrow: Pick<ArrowElement, 'from' | 'to' | 'fromSide' | 'toSide'>, board: BoardIndex, layoutBox: ElementLayoutBoxResolver): [RouteBox | undefined, RouteBox | undefined] {
+  const parts = partRouting(arrow, board, layoutBox);
+  const [ends, on] = parts === undefined ? [arrow, board] : [parts.arrow, parts.board];
   const boxOf = (ref: ArrowElement['from']): RouteBox | undefined => {
-    const end = resolveArrowEndGeometry(ref, board, layoutBox);
+    const end = resolveArrowEndGeometry(ref, on, layoutBox);
     return end !== undefined && 'w' in end ? end : undefined;
   };
-  return [boxOf(arrow.from), boxOf(arrow.to)];
+  return [boxOf(ends.from), boxOf(ends.to)];
 }
 
 /**

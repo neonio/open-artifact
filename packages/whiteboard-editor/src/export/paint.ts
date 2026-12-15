@@ -11,10 +11,9 @@
  * shared timer is not drawn.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
-  ARROW_CIRCLE_RADIUS,
   ARROW_LABEL_HALO_WIDTHS,
-  ARROW_STROKE,
   BOARD_THEME_COLORS,
   CONTAINER_TITLE_GAP,
   CONTAINER_TITLE_PADDING_X,
@@ -24,7 +23,14 @@ import {
   DEFAULT_TEXT_STYLE,
   FACE_STICKER_ART,
   IMAGE_FRAME_PADDING,
-  LINK_CARD_SIZE,
+  linkCardSize,
+  PAGE_CARD_SIZE,
+  PAGE_CARD_TOP_LEVEL,
+  DELETED_PAGE_NAME,
+  boardPageAnchorId,
+  type PageId,
+  type LinkElement,
+  type PictureMark,
   MAX_ELEMENT_SIZE,
   NOTE_AUTHOR_STYLE,
   NOTE_MIN_WIDTH,
@@ -33,15 +39,21 @@ import {
   STICKER_EMOJI,
   TABLE_CELL_PADDING,
   TEXT_LINE_HEIGHT,
+  TEXT_SIZE_STYLES,
   TEXT_PROFILES,
   textStyleForSize,
-  arrowCircleCenter,
+  arrowEndNeighbor,
+  arrowHeadPathData,
+  arrowRingCenter,
+  arrowStrokeLook,
+  fittedArrowDash,
+  weightedArrowLine,
   arrowEndBoxes,
   arrowFlowDashOffset,
   arrowFlowsBackward,
   arrowHeads,
   arrowTextKnockouts,
-  blockColorHex,
+  noteFillColor,
   boardInkColor,
   chipColorOn,
   containerTitleBandHeight,
@@ -56,8 +68,9 @@ import {
   hasRoomForContainerTitle,
   htmlDocumentTitle,
   iconStickerOf,
+  stickerDrawingKey,
+  stickerDrawingOf,
   imageCropNormalizedViewport,
-  inkColorOnFill,
   isEmojiStickerArt,
   isSvgBase64DataUrl,
   layoutBoxResolver,
@@ -82,12 +95,17 @@ import {
   shapeTextLineCount,
   showsTextPlaceholder,
   singleLineTitleText,
+  brushStrokeDrawing,
   strokeDrawing,
   strokePointsToPath,
+  arrowLineBounds,
+  elementBounds,
   tableCellPaints,
+  tableCellTextAlign,
   tableColumnIds,
   tableRowIds,
-  textBackdropColors,
+  noteUnderlays,
+  textBackdrops,
   textWithListPrefixes,
   themedInkColor,
   withMeasuredNoteHeights,
@@ -99,28 +117,42 @@ import {
   type ContainerElement,
   type ElementMeasures,
   type ElementsById,
+  type HtmlElement,
   type ImageElement,
+  type SketchWord,
   type NoteElement,
   type ShapeElement,
   type StickerElement,
+  type StrokeBrush,
+  type StrokeElement,
   type TableElement,
+  type NoteUnderlays,
+  type TextBackdrop,
   type TextElement,
 } from '@openartifactsai/whiteboard-core';
 import { avatarColor, avatarInk, initialsOf } from '../lib/avatar.ts';
 import { gridPitchAtZoom } from '../lib/camera.ts';
 import { iconStickerColor } from '../ui/StickerGlyph.tsx';
 import { emojiArtKey } from '../lib/noto-emoji.ts';
+import { paintPictureMarks, stickerPicture } from '../lib/sticker-picture.ts';
+import { sketchWordInk } from '../lib/screen-sketch.ts';
+import { embedPageBox, EMBED_PAGE_INSET } from '../lib/embed-shots.ts';
 import type { ExportFrame } from './frame.ts';
+import { wetStrokePictures, type WetStrokePictures } from './wet-strokes.ts';
+import { layBrushLayers, paintEditedDrawing, paintsDrawingEdits, type DrawPicture } from './drawing-edits.ts';
+import { drawingSize, layerCoverKey, layerUnderKey } from '../lib/drawing-paint.ts';
+import { LINE_EDGE, overlapsAnyBox, styledDrawingBoxes } from '../lib/line-edges.ts';
+import { drawnImagePenFor } from './drawn-svg.ts';
 import {
   EXPORT_CARD_COLORS,
   FACE_STICKER_RING_COLOR,
   SHAPE_EDGE_WIDTH,
   TABLE_LINE_COLORS,
   TABLE_RADIUS,
-  arrowEndNeighbor,
   arrowPathData,
   elementInkColor,
   faceStickerRingWidth,
+  labelInkColor,
   paperTextColor,
   rectPathData,
   stickerOutlineShadows,
@@ -129,9 +161,10 @@ import {
   tableHeadWeight,
   tableTintDividers,
   textAlignOf,
+  textInkColor,
   type TableCellDividers,
 } from './look.ts';
-import { clipToRect, drawRasterTextLines, layoutRasterTextLines, traceRoundedRect, type RasterLine, type TextLook } from './raster-text.ts';
+import { clipToRect, drawRasterTextLines, layoutRasterTextLines, rasterTableRowHeight, traceRoundedRect, type RasterLine, type TextLook } from './raster-text.ts';
 import { canvasFontFor, truncateToWidth } from './text-layout.ts';
 
 /** What a board picture is painted from. */
@@ -153,12 +186,27 @@ export interface PaintOptions {
   showAuthors: boolean;
   /** The display name of a person id (face sticker initials). */
   faceName(personId: string): string | undefined;
+  /** What a card of one of the board's pages shows: its name, the pages above it and its picture (`undefined`: deleted). */
+  pageCard?(page: PageId): PageCardFace | undefined;
+  /** Web embeds' pages as they looked, by element id (see `lib/embed-shots.ts`); the others draw as a card with their title. */
+  embedShots?: ReadonlyMap<string, CanvasImageSource>;
   /**
    * How far flowing arrows' dashes have travelled, 0 to 1 of one dash
    * period (`ARROW_FLOW`). Default 0: the dashes sit where a still dashed
    * line has them.
    */
   flowPhase?: number;
+  /** A picture of some items rather than of the board: no title bar or grid, and the paper behind them only when `paper`. */
+  itemsOnly?: { paper: boolean };
+  /** Wet paint of brush strokes shared by several pictures (the frames of an animation); else each picture paints its own. */
+  wetStrokes?: WetStrokePictures;
+}
+
+/** What a card of one of the board's pages shows. */
+export interface PageCardFace {
+  title: string;
+  subtitle: string;
+  picture: readonly PictureMark[];
 }
 
 /** The 2D context the painter draws with. */
@@ -238,9 +286,7 @@ export function layoutRasterTableCells(ctx: Ctx, table: TableElement, scheme: Co
       };
     }),
   );
-  const heights = laid.map(
-    (row) => Math.max(1, ...row.map((cell) => cell.lines.length)) * (row[0]?.look.px ?? 16) * TABLE_CELL_PADDING.line + 2 * TABLE_CELL_PADDING.padY + 1,
-  );
+  const heights = laid.map((row) => rasterTableRowHeight(row.map((cell) => cell.lines.length), row[0]?.look.px ?? 16));
   return { laid, heights };
 }
 
@@ -249,54 +295,67 @@ interface PaintScope {
   ctx: Ctx;
   options: PaintOptions;
   byId: ElementsById;
-  backdrops: ReadonlyMap<string, string>;
+  backdrops: ReadonlyMap<string, TextBackdrop>;
+  underlays: NoteUnderlays;
   dark: boolean;
   palette: (typeof BOARD_THEME_COLORS)[ColorScheme];
+  wet: WetStrokePictures;
+  /** Bounds of the styled drawings lines get a paper edge over. */
+  edgeBoxes: readonly Box[];
 }
 
 /** Paints an arrow: its line (knocked out under text it crosses), heads and label. */
 function paintArrow(scope: PaintScope, el: ArrowElement): void {
   const { ctx, options, byId, palette } = scope;
-  const line = measuredArrowGeometry(el, byId, options.measures);
-  if (!line) return;
+  const placedLine = measuredArrowGeometry(el, byId, options.measures);
+  if (!placedLine) return;
+  const heads = arrowHeads(el);
+  const look = arrowStrokeLook(el.weight);
+  const { line, ends } = weightedArrowLine(placedLine, heads, look);
   ctx.save();
   ctx.strokeStyle = themedInkColor(el.color, options.scheme);
-  ctx.lineWidth = ARROW_STROKE.width;
+  ctx.lineWidth = look.width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (el.dash) ctx.setLineDash([...ARROW_STROKE.dash]);
+  if (el.dash) ctx.setLineDash([...fittedArrowDash(line, heads, look)]);
   if (el.dash && el.flow) ctx.lineDashOffset = arrowFlowDashOffset(options.flowPhase ?? 0, arrowFlowsBackward(el));
-  const heads = arrowHeads(el);
-  ctx.save();
-  for (const knockout of arrowTextKnockouts(el, line, byId, options.measures)) ctx.clip(new Path2D(rectPathData(options.frame.board) + rectPathData(knockout)), 'evenodd');
-  ctx.stroke(new Path2D(arrowPathData(line, heads)));
-  ctx.restore();
+  const bounds = arrowLineBounds(placedLine);
+  const edged = overlapsAnyBox({ x: bounds.x0, y: bounds.y0, w: bounds.x1 - bounds.x0, h: bounds.y1 - bounds.y0 }, scope.edgeBoxes);
+  const dash = ctx.getLineDash();
+  const strokeArrow = (): void => {
+    ctx.save();
+    for (const knockout of arrowTextKnockouts(el, placedLine, byId, options.measures)) ctx.clip(new Path2D(rectPathData(options.frame.board) + rectPathData(knockout)), 'evenodd');
+    ctx.stroke(new Path2D(arrowPathData(line, heads)));
+    ctx.restore();
+    ctx.setLineDash([]);
+    (['from', 'to'] as const).forEach((end, index) => {
+      const kind = heads[index];
+      const endLook = ends[index]!;
+      const tip = end === 'from' ? { x: line.x1, y: line.y1 } : { x: line.x2, y: line.y2 };
+      const from = arrowEndNeighbor(line, end);
+      if (kind === 'arrow') ctx.stroke(new Path2D(arrowHeadPathData(tip, from, endLook, el.dash)));
+      if (kind === 'circle') {
+        const dot = arrowRingCenter(tip, from, endLook.ring);
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, endLook.ring, 0, 2 * Math.PI);
+        ctx.fillStyle = palette.paper;
+        ctx.fill();
+        ctx.stroke();
+      }
+    });
+    ctx.setLineDash(dash);
+  };
+  if (edged) {
+    ctx.save();
+    ctx.strokeStyle = palette.paper;
+    ctx.lineWidth = look.width + 2 * LINE_EDGE;
+    strokeArrow();
+    ctx.restore();
+  }
+  strokeArrow();
   ctx.setLineDash([]);
   ctx.lineDashOffset = 0;
-  const vHead = (tipX: number, tipY: number, fromX: number, fromY: number): void => {
-    const dx = tipX - fromX;
-    const dy = tipY - fromY;
-    const dist = Math.hypot(dx, dy) || 1;
-    const [ux, uy] = [dx / dist, dy / dist];
-    const [length, wing] = [ARROW_STROKE.head, ARROW_STROKE.head * ARROW_STROKE.wing];
-    ctx.beginPath();
-    ctx.moveTo(tipX - ux * length - uy * wing, tipY - uy * length + ux * wing);
-    ctx.lineTo(tipX, tipY);
-    ctx.lineTo(tipX - ux * length + uy * wing, tipY - uy * length - ux * wing);
-    ctx.stroke();
-  };
-  const circleHead = (tipX: number, tipY: number, fromX: number, fromY: number): void => {
-    const dot = arrowCircleCenter(tipX, tipY, fromX, fromY);
-    ctx.beginPath();
-    ctx.arc(dot.x, dot.y, ARROW_CIRCLE_RADIUS, 0, 2 * Math.PI);
-    ctx.fillStyle = palette.paper;
-    ctx.fill();
-    ctx.stroke();
-  };
-  const [toNeighbor, fromNeighbor] = [arrowEndNeighbor(line, 'to'), arrowEndNeighbor(line, 'from')];
-  if (heads[1] !== 'none') (heads[1] === 'circle' ? circleHead : vHead)(line.x2, line.y2, toNeighbor.x, toNeighbor.y);
-  if (heads[0] !== 'none') (heads[0] === 'circle' ? circleHead : vHead)(line.x1, line.y1, fromNeighbor.x, fromNeighbor.y);
-  paintArrowLabel(scope, el, line, heads);
+  paintArrowLabel(scope, el, placedLine, heads);
   ctx.restore();
 }
 
@@ -327,7 +386,7 @@ function paintArrowLabel(scope: PaintScope, el: ArrowElement, line: ArrowGeometr
       placed.lines.forEach((text, index) => ctx.strokeText(text, cx, top + index * lineHeight));
     }
   }
-  ctx.fillStyle = elementInkColor(el, options.scheme);
+  ctx.fillStyle = labelInkColor(el, options.scheme);
   placed.lines.forEach((text, index) => ctx.fillText(text, cx, top + index * lineHeight));
   ctx.textAlign = 'left';
 }
@@ -347,7 +406,7 @@ function paintNote(scope: PaintScope, el: NoteElement, turn: number): void {
   ctx.rotate((el.tilt * Math.PI) / 180);
   const angle = ((el.tilt + turn) * Math.PI) / 180;
   ctx.translate(-w / 2, -h / 2);
-  ctx.fillStyle = blockColorHex(el.color);
+  ctx.fillStyle = noteFillColor(el.color);
   for (const shadow of NOTE_SHADOWS[options.scheme]) {
     ctx.shadowColor = shadow.ink;
     ctx.shadowBlur = shadow.blur * options.frame.scale;
@@ -356,6 +415,21 @@ function paintNote(scope: PaintScope, el: NoteElement, turn: number): void {
     ctx.fillRect(0, 0, w, h);
   }
   ctx.shadowColor = 'transparent';
+  const under = scope.underlays.get(el.id);
+  if (under !== undefined) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.clip();
+    for (const each of under) {
+      ctx.save();
+      ctx.transform(...each.at);
+      ctx.fillStyle = each.fill;
+      ctx.fill(new Path2D(each.d));
+      ctx.restore();
+    }
+    ctx.restore();
+  }
   if (showAuthor && el.author !== undefined) {
     ctx.save();
     ctx.fillStyle = contrastTextColorOn(el.color);
@@ -437,8 +511,8 @@ function paintText(scope: PaintScope, el: TextElement): void {
   const backdrop = backdrops.get(el.id);
   const look: TextLook = {
     ...textStyleForSize(el.size),
-    ink: inkColorOnFill(el.color, backdrop, options.scheme),
-    chip: backdrop !== undefined ? chipColorOn(backdrop) : defaultChipColor(options.scheme),
+    ink: textInkColor(el, backdrop, options.scheme),
+    chip: backdrop !== undefined ? chipColorOn(backdrop.color) : defaultChipColor(options.scheme),
   };
   const lines = layoutRasterTextLines(ctx, el.text, look, el.wrap ?? Infinity, textAlignOf(el));
   ctx.save();
@@ -470,11 +544,20 @@ function stampStickerArt(scope: PaintScope, el: StickerElement, turn: number, dr
   draw(0);
 }
 
-/** Paints a sticker: a face (avatar disc and initials), a lucide icon or an emoji. */
+/** Paints a sticker: a face (avatar disc and initials), a lucide icon, an emoji or its own picture. */
 function paintSticker(scope: PaintScope, el: StickerElement, turn: number): void {
   const { ctx, options } = scope;
   const side = Math.min(el.w, el.h);
   const [cx, cy] = [el.x + el.w / 2, el.y + el.h / 2];
+  const drawing = stickerDrawingOf(el);
+  if (drawing !== undefined) {
+    const { marks } = stickerPicture(drawing, stickerDrawingKey(drawing));
+    const size = side * EMOJI_ART_SHARE;
+    ctx.save();
+    stampStickerArt(scope, el, turn, (dx) => paintPictureMarks(ctx, marks, cx - size / 2 - dx, cy - size / 2, size));
+    ctx.restore();
+    return;
+  }
   if (el.art === FACE_STICKER_ART && el.authorId !== undefined) {
     const radius = side / 2;
     ctx.save();
@@ -549,6 +632,71 @@ function paintCard(scope: PaintScope, box: Box, radius: number): void {
   ctx.fillStyle = dark ? DARK_THEME_INK : DARK_CONTRAST_TEXT;
 }
 
+/** Paints a web embed as it looks on the board: its tab with the page's title, the card below, and inside it the page as it looked, or nothing when no picture of it was taken. */
+function paintEmbed(scope: PaintScope, el: HtmlElement, shot: CanvasImageSource | undefined): void {
+  const { ctx, dark } = scope;
+  const page = embedPageBox(el);
+  const card = { x: el.x, y: page.y - EMBED_PAGE_INSET.edge, w: el.w, h: page.h + 2 * EMBED_PAGE_INSET.edge };
+  const title = htmlDocumentTitle(el.html) ?? uiText('Embed');
+  ctx.save();
+  ctx.font = canvasFontFor(12, 500);
+  const tabWidth = Math.max(0, Math.min(el.w - 16, ctx.measureText(title).width + 20));
+  paintCard(scope, { x: el.x + 8, y: el.y, w: tabWidth, h: EMBED_PAGE_INSET.tab + 8 }, 8);
+  ctx.fillStyle = dark ? 'rgba(255,255,255,.4)' : 'rgba(0,0,0,.465)';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, el.x + 18, el.y + EMBED_PAGE_INSET.tab / 2 + 2, Math.max(0, tabWidth - 20));
+  paintCard(scope, card, 8);
+  if (shot !== undefined) {
+    traceRoundedRect(ctx, page.x, page.y, page.w, page.h, 7);
+    ctx.clip();
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(shot, page.x, page.y, page.w, page.h);
+  }
+  ctx.restore();
+}
+
+/** Paints a card of one of the board's pages: its picture over its name and the pages above it. */
+function paintPageCard(scope: PaintScope, el: LinkElement, page: PageId): void {
+  const { ctx } = scope;
+  const face = scope.options.pageCard?.(page);
+  const { w, h, picture } = PAGE_CARD_SIZE;
+  ctx.save();
+  if (face === undefined) ctx.globalAlpha = 0.6;
+  paintCard(scope, { x: el.x, y: el.y, w, h }, 12);
+  const ink = ctx.fillStyle;
+  ctx.save();
+  traceRoundedRect(ctx, el.x, el.y, w, h, 12);
+  ctx.clip();
+  for (const mark of face?.picture ?? []) {
+    if ('points' in mark) {
+      ctx.beginPath();
+      mark.points.forEach(([x, y], index) => (index === 0 ? ctx.moveTo(el.x + x, el.y + y) : ctx.lineTo(el.x + x, el.y + y)));
+      ctx.strokeStyle = mark.line;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      continue;
+    }
+    traceRoundedRect(ctx, el.x + mark.x, el.y + mark.y, mark.w, mark.h, mark.round);
+    ctx.fillStyle = mark.fill;
+    ctx.fill();
+    if (mark.line !== undefined) {
+      ctx.strokeStyle = mark.line;
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.fillStyle = ink;
+  ctx.textBaseline = 'middle';
+  const measure = (text: string): number => ctx.measureText(text).width;
+  ctx.font = canvasFontFor(14, 600);
+  ctx.fillText(truncateToWidth(face?.title ?? el.title ?? DELETED_PAGE_NAME, w - 32, measure), el.x + 16, el.y + picture + 20);
+  ctx.font = canvasFontFor(11.5, 400);
+  ctx.globalAlpha *= 0.6;
+  ctx.fillText(truncateToWidth(face?.subtitle ?? PAGE_CARD_TOP_LEVEL, w - 32, measure), el.x + 16, el.y + picture + 40);
+  ctx.restore();
+}
+
 /** Paints a table: paper, header fill, tinted cells, cells and grid lines (in the paper color between tinted cells), rows snapped to whole pixels. */
 function paintTable(scope: PaintScope, el: TableElement): void {
   const { ctx, options, palette } = scope;
@@ -557,6 +705,7 @@ function paintTable(scope: PaintScope, el: TableElement): void {
   const lineColor = TABLE_LINE_COLORS[options.scheme];
   const head = tableHeadColors(el, options.scheme);
   const { laid, heights } = layoutRasterTableCells(ctx, el, options.scheme);
+  const columns = tableColumnIds(el);
   const { board, scale } = options.frame;
   const snapY = (y: number): number => board.y + Math.round((y - board.y) * scale) / scale;
   const height = snapY(box.y + heights.reduce((sum, rowHeight) => sum + rowHeight, 0)) - box.y;
@@ -570,7 +719,7 @@ function paintTable(scope: PaintScope, el: TableElement): void {
   laid.forEach((row, rowIndex) => {
     let x = box.x;
     const rowBottom = snapY(y + (heights[rowIndex] ?? 0));
-    for (const cell of row) {
+    row.forEach((cell, colIndex) => {
       const background = cell.head ? head.fill : cell.tint;
       if (background !== undefined) {
         ctx.fillStyle = background;
@@ -583,10 +732,10 @@ function paintTable(scope: PaintScope, el: TableElement): void {
       drawRasterTextLines(ctx, cell.lines, cell.look, x + TABLE_CELL_PADDING.padX, y + TABLE_CELL_PADDING.padY, cell.look.px * TABLE_CELL_PADDING.line, {
         side: textAlignOf(cell.shape),
         w: cell.shape.w - 2 * TABLE_CELL_PADDING.padX,
-        unpicked: el.textAlign === undefined,
+        unpicked: tableCellTextAlign(el, columns[colIndex] ?? '') === undefined,
       });
       x += cell.shape.w;
-    }
+    });
     y += heights[rowIndex] ?? 0;
     if (rowIndex < laid.length - 1) {
       ctx.fillStyle = lineColor;
@@ -607,16 +756,116 @@ function paintTable(scope: PaintScope, el: TableElement): void {
   ctx.restore();
 }
 
+/** Lines of `text` no wider than `width` (a word longer than that keeps its own line). */
+function sketchWordLines(text: string, width: number, measure: (text: string) => number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(/\s+/)) {
+    if (word === '') continue;
+    const longer = line === '' ? word : `${line} ${word}`;
+    if (line !== '' && measure(longer) > width + 0.5) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = longer;
+    }
+  }
+  if (line !== '') lines.push(line);
+  return lines;
+}
+
+/** Leaves out of the canvas the boxes over a word (moved parts lie there). */
+function clipSketchWord(ctx: Ctx, word: SketchWord): void {
+  if (word.under === undefined || word.under.length === 0) return;
+  const reach = 1e5;
+  ctx.beginPath();
+  ctx.rect(-reach, -reach, 2 * reach, 2 * reach);
+  for (const [left, top, right, bottom] of word.under) ctx.rect(left, top, right - left, bottom - top);
+  ctx.clip('evenodd');
+}
+
+/** Writes a screen sketch's words over its drawing (at the sketch's place on the board), as the board does. */
+export function drawSketchWords(ctx: Ctx, el: ImageElement, scheme: ColorScheme): void {
+  if (el.sketchAt === undefined || el.sketchWords === undefined) return;
+  ctx.save();
+  ctx.translate(el.x, el.y);
+  ctx.scale(el.w / el.sketchAt.w, el.h / el.sketchAt.h);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  for (const word of el.sketchWords) {
+    const style = TEXT_SIZE_STYLES[word.size];
+    const lineHeight = style.px * TEXT_LINE_HEIGHT;
+    ctx.save();
+    clipSketchWord(ctx, word);
+    ctx.font = canvasFontFor(style.px, style.weight);
+    const ink = sketchWordInk(word, el.style, scheme);
+    const measure = (text: string): number => ctx.measureText(text).width;
+    const lines = word.wrap === undefined ? [word.text] : sketchWordLines(word.text, word.wrap, measure);
+    const placed = lines.map((line, index) => ({
+      line,
+      x: word.center === true && word.wrap !== undefined ? word.x + (word.wrap - measure(line)) / 2 : word.x,
+      y: word.y + (index + 0.5) * lineHeight,
+    }));
+    if (ink.halo !== undefined) {
+      ctx.strokeStyle = ink.halo;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = style.px * 0.2;
+      for (const { line, x, y } of placed) ctx.strokeText(line, x, y);
+    }
+    ctx.fillStyle = ink.color ?? BOARD_THEME_COLORS[scheme].ink;
+    for (const { line, x, y } of placed) ctx.fillText(line, x, y);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+interface DrawingPaint extends Pick<PaintOptions, 'images' | 'imageSources'> {
+  scale: number;
+  wet: WetStrokePictures;
+  chalk?: boolean;
+}
+
+/** Paints the drawing in its own box, leaving position and rotation to the caller. */
+export function drawDrawing(ctx: Ctx, el: ImageElement, img: HTMLImageElement, options: DrawingPaint): boolean {
+  const draw = croppedDrawing(el, img);
+  if (!paintsDrawingEdits(el)) {
+    draw(ctx);
+    return true;
+  }
+  const size = drawingSize(el.src);
+  const edited = size && paintEditedDrawing(el, size, options.scale, options.chalk === true, options.wet, draw, {
+    under: (layer) => loadedPicture(options, el, layerUnderKey(el.id, layer)),
+    cover: (layer) => loadedPicture(options, el, layerCoverKey(el.id, layer)),
+  });
+  if (!edited) {
+    // Never substitute the uncut original for a drawing with parts erased.
+    if (Object.values(el.brushed ?? {}).some((stroke) => stroke.tool === 'away' && !stroke.spares)) return false;
+    draw(ctx);
+    return true;
+  }
+  ctx.drawImage(edited, 0, 0, el.w, el.h);
+  edited.width = 0;
+  return true;
+}
+
 /** Paints a picture (white frame, crop, tape) or a drawing (as is, cropped). */
 function paintImage(scope: PaintScope, el: ImageElement, turn: number): void {
   const { ctx, options } = scope;
   const img = options.images.get(options.imageSources.get(el.id) ?? el.src);
   const natural = img ? { w: img.naturalWidth, h: img.naturalHeight } : undefined;
   if (isSvgBase64DataUrl(el.src)) {
-    if (!img || !natural) return;
-    const view = el.crop ? imageCropNormalizedViewport(el, natural, el.crop) : undefined;
-    if (view) ctx.drawImage(img, view.x * natural.w, view.y * natural.h, view.w * natural.w, view.h * natural.h, el.x, el.y, el.w, el.h);
-    else ctx.drawImage(img, el.x, el.y, el.w, el.h);
+    if (!img) return;
+    ctx.save();
+    ctx.translate(el.x, el.y);
+    const shown = drawDrawing(ctx, el, img, {
+      images: options.images,
+      imageSources: options.imageSources,
+      scale: options.frame.scale,
+      wet: scope.wet,
+      chalk: paintsDrawingEdits(el) && drawnImagePenFor(el, options.elements, options.scheme) === 'chalk',
+    });
+    ctx.restore();
+    if (shown) drawSketchWords(ctx, el, options.scheme);
     return;
   }
   ctx.save();
@@ -646,6 +895,41 @@ function paintImage(scope: PaintScope, el: ImageElement, turn: number): void {
   ctx.restore();
 }
 
+function loadedPicture(options: DrawingPaint, el: ImageElement, key: string): DrawPicture | undefined {
+  const source = options.imageSources.get(key);
+  const img = source === undefined ? undefined : options.images.get(source);
+  return img && img.naturalWidth > 0 ? croppedDrawing(el, img) : undefined;
+}
+
+/** The picture and every layer used with it share the same crop. */
+function croppedDrawing(el: ImageElement, img: HTMLImageElement): DrawPicture {
+  const [w, h] = [img.naturalWidth, img.naturalHeight];
+  const cut = el.crop ? imageCropNormalizedViewport(el, { w, h }, el.crop) : undefined;
+  return (at) => {
+    if (cut) at.drawImage(img, cut.x * w, cut.y * h, cut.w * w, cut.h * h, 0, 0, el.w, el.h);
+    else at.drawImage(img, 0, 0, el.w, el.h);
+  };
+}
+
+/** Paints a brush stroke: in wet paint for the crayon, the marker and the brush (`wet-strokes.ts`), else as its vector layers (see `brush-strokes.ts`). */
+function paintBrushStroke(scope: PaintScope, el: StrokeElement, brush: StrokeBrush): void {
+  const { ctx } = scope;
+  const wet = scope.wet.paint(el, scope.options.scheme, scope.options.frame.scale);
+  if (wet !== undefined) {
+    ctx.save();
+    ctx.translate(el.x, el.y);
+    if (!scope.dark) ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(wet.image, wet.left, wet.top, wet.w, wet.h);
+    ctx.restore();
+    return;
+  }
+  ctx.save();
+  ctx.translate(el.x, el.y);
+  if (!scope.dark) ctx.globalCompositeOperation = 'multiply';
+  layBrushLayers(ctx, brushStrokeDrawing({ points: el.points, width: el.width, color: el.color, brush }, scope.options.scheme));
+  ctx.restore();
+}
+
 /** Paints one element (already rotated). */
 function paintElement(scope: PaintScope, el: BoardElement, turn: number): void {
   const { ctx, options } = scope;
@@ -662,11 +946,31 @@ function paintElement(scope: PaintScope, el: BoardElement, turn: number): void {
     case 'text':
       return paintText(scope, el);
     case 'stroke': {
+      const box = elementBounds(el);
+      const edged = box !== undefined && (el.brush === undefined || el.brush === 'pencil') && overlapsAnyBox(box, scope.edgeBoxes);
+      const drawing = strokeDrawing(el);
+      if (edged) {
+        ctx.save();
+        ctx.translate(el.x, el.y);
+        ctx.strokeStyle = scope.palette.paper;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (el.brush === undefined && drawing.filled) {
+          ctx.fillStyle = scope.palette.paper;
+          ctx.lineWidth = 2 * LINE_EDGE;
+          ctx.fill(new Path2D(drawing.d), 'nonzero');
+          ctx.stroke(new Path2D(drawing.d));
+        } else {
+          ctx.lineWidth = el.width + 2 * LINE_EDGE;
+          ctx.stroke(new Path2D(strokePointsToPath(el.points)));
+        }
+        ctx.restore();
+      }
+      if (el.brush !== undefined) return paintBrushStroke(scope, el, el.brush);
       ctx.save();
       ctx.translate(el.x, el.y);
       ctx.globalAlpha = scope.dark ? 0.95 : 0.92;
       if (!scope.dark) ctx.globalCompositeOperation = 'multiply';
-      const drawing = strokeDrawing(el);
       if (drawing.filled) {
         ctx.fillStyle = themedInkColor(el.color, options.scheme);
         ctx.fill(new Path2D(drawing.d), 'nonzero');
@@ -682,28 +986,22 @@ function paintElement(scope: PaintScope, el: BoardElement, turn: number): void {
     }
     case 'sticker':
       return paintSticker(scope, el, turn);
-    case 'html': {
-      ctx.save();
-      paintCard(scope, el, 10);
-      ctx.font = canvasFontFor(13, 500);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(htmlDocumentTitle(el.html) ?? 'Embed', el.x + el.w / 2, el.y + el.h / 2, Math.max(0, el.w - 24));
-      ctx.restore();
-      return;
-    }
+    case 'html':
+      return paintEmbed(scope, el, scope.options.embedShots?.get(el.id));
     case 'link': {
-      const { w, h } = LINK_CARD_SIZE;
+      const page = el.look === 'page' ? boardPageAnchorId(el.href) : undefined;
+      if (page !== undefined) return paintPageCard(scope, el, page);
+      const { w, h } = linkCardSize(el);
       ctx.save();
       paintCard(scope, { x: el.x, y: el.y, w, h }, 12);
       ctx.textBaseline = 'middle';
       const measure = (text: string): number => ctx.measureText(text).width;
       ctx.font = canvasFontFor(14, 600);
       const face = linkCardFace(el, scope.byId);
-      ctx.fillText(truncateToWidth(face.title, w - 32, measure), el.x + 16, el.y + 20);
+      ctx.fillText(truncateToWidth(face.title, w - 32, measure), el.x + 16, el.y + h / 2 - 8);
       ctx.font = canvasFontFor(11.5, 400);
       ctx.globalAlpha = 0.6;
-      ctx.fillText(truncateToWidth(face.subtitle, w - 32, measure), el.x + 16, el.y + 38);
+      ctx.fillText(truncateToWidth(face.subtitle, w - 32, measure), el.x + 16, el.y + h / 2 + 10);
       ctx.restore();
       return;
     }
@@ -773,31 +1071,39 @@ export function drawBoardCanvas(options: PaintOptions): HTMLCanvasElement {
     ctx,
     options,
     byId: new Map(elements.map((element) => [element.id, element])),
-    backdrops: textBackdropColors(withMeasuredNoteHeights(elements, measures), measures, scheme),
+    backdrops: textBackdrops(withMeasuredNoteHeights(elements, measures), measures, scheme),
+    underlays: noteUnderlays(elements, scheme, measures),
     dark: scheme === 'dark',
     palette,
+    wet: options.wetStrokes ?? wetStrokePictures(),
+    edgeBoxes: styledDrawingBoxes(elements, scheme),
   };
 
-  // Title bar.
-  ctx.fillStyle = palette.paper;
-  ctx.fillRect(0, 0, frame.width, frame.height);
-  ctx.fillStyle = boardInkColor(scheme);
-  ctx.font = canvasFontFor(24, 600);
-  ctx.textBaseline = 'middle';
-  ctx.fillText(options.title || 'Whiteboard', 24, frame.titleBar / 2, frame.width - 48);
-  ctx.strokeStyle = palette.grid;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, frame.titleBar - 0.5);
-  ctx.lineTo(frame.width, frame.titleBar - 0.5);
-  ctx.stroke();
+  const items = options.itemsOnly;
+  if (items === undefined || items.paper) {
+    ctx.fillStyle = palette.paper;
+    ctx.fillRect(0, 0, frame.width, frame.height);
+  }
+  if (items === undefined) {
+    // Title bar.
+    ctx.fillStyle = boardInkColor(scheme);
+    ctx.font = canvasFontFor(24, 600);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(options.title || uiText('Whiteboard'), 24, frame.titleBar / 2, frame.width - 48);
+    ctx.strokeStyle = palette.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, frame.titleBar - 0.5);
+    ctx.lineTo(frame.width, frame.titleBar - 0.5);
+    ctx.stroke();
+  }
 
   // The board.
   ctx.save();
   ctx.translate(0, frame.titleBar);
   ctx.scale(frame.scale, frame.scale);
   ctx.translate(-frame.board.x, -frame.board.y);
-  paintBoardGrid(ctx, frame.board, frame.scale, scheme);
+  if (items === undefined) paintBoardGrid(ctx, frame.board, frame.scale, scheme);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const el of elements) {
@@ -828,6 +1134,7 @@ export function drawBoardCanvas(options: PaintOptions): HTMLCanvasElement {
   }
   paintSectionTitles(scope);
   ctx.restore();
+  if (options.wetStrokes === undefined) scope.wet.release();
   return canvas;
 }
 

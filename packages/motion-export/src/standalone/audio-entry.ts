@@ -62,11 +62,17 @@ function makeScorePlayer(): ScorePlayer {
       const length = asPlayed.toFilm(duration);
       const plan = narration === null ? null : planNarration(narrationData(narration), length);
       const decoded = plan === null ? null : await decodeNarration(plan, takeBytes(new Set(plan.lines.map((line) => line.audio))));
-      player.load({ score: score === null ? null : scoreData(score), narration: decoded, timeline: identityTimeline(length) });
+      player.load({
+        score: score === null ? null : scoreData(score),
+        narration: decoded,
+        hush: narration?.hush ?? null,
+        timeline: identityTimeline(length),
+      });
       // The clips' own sound joins once their files are decoded.
       player.setFootage(await standaloneFootage(clips));
     },
-    start(t) {
+    start(t, rate = 1) {
+      player.setRate(rate);
       player.setMuted(false);
       player.play(t);
     },

@@ -4,6 +4,9 @@ import type {
   CellTable,
   CellTableRead,
   CellsBetween,
+  ReadAnswer,
+  ReadRequest,
+  Refused,
   ConditionalFormatContents,
   Edit,
   EditQueuedAnswer,
@@ -172,11 +175,6 @@ export function editAsStored(edit: Edit, ownRowOrderOf: OwnRowOrderLookup): Edit
         ...edit,
         mayLandIn: mayLandInAsStored(order, edit.toTopLeft.r, edit.mayLandIn),
       }));
-    case 'pasteValuesOfCells':
-      refuseIf(ownRowOrderOf(edit.cells.sheetId) !== null || ownRowOrderOf(edit.toSheetId) !== null);
-      return edit;
-    case 'importTableIntoSheet':
-      return checkedIn(edit.table.sheetId, () => refuseIf(edit.table.how.kind !== 'addRows'));
     case 'mergeCells':
       return checkedIn(edit.cells.sheetId, (order) => {
         let span = seenSpanOfRows(order, edit.cells.rows);
@@ -202,13 +200,12 @@ export function editAsStored(edit: Edit, ownRowOrderOf: OwnRowOrderLookup): Edit
       });
     case 'moveRows':
       return inOrder(edit.sheetId, edit, (order) => {
-        let [oneRow, otherRow] = rowEndsIn('stored', order, [edit.oneRow, edit.otherRow], spanUnlessItCutsTheOrder);
+        let movedSpans = mergedSpans(edit.rows.flatMap((rows) => order.seen.stretchesOf(rows)));
+        refuseIf(movedSpans.some((span) => spanCutsOwnRowOrder(order, span)));
         let moveTo = edit.afterRow === null ? 0 : (order.seen.indexOf(edit.afterRow) ?? 0) + 1;
         refuseIf(moveTo > order.firstIndex && moveTo < order.firstIndex + order.count);
         return {
           ...edit,
-          oneRow,
-          otherRow,
           afterRow: afterRowAsStored(order, edit.afterRow),
         };
       });
@@ -321,6 +318,8 @@ export function editAsStored(edit: Edit, ownRowOrderOf: OwnRowOrderLookup): Edit
     case 'enter':
     case 'addUserToCell':
     case 'removeUserFromCell':
+    case 'addOptionToCell':
+    case 'removeOptionFromCell':
     case 'setListLineChecked':
     case 'enterInCells':
     case 'enterTextWithLooksInCells':
@@ -372,13 +371,13 @@ export function editAsStored(edit: Edit, ownRowOrderOf: OwnRowOrderLookup): Edit
     case 'moveSheet':
     case 'renameSheet':
     case 'writeFromInteractive':
-    case 'resetInteractive':
     case 'saveDefaultsOfInteractive':
     case 'setTimeZone':
     case 'setLocale':
     case 'makeDropdown':
     case 'addDropdownOption':
     case 'setDropdownOptions':
+    case 'setWhetherDropdownAllowsSeveral':
       return edit;
     default:
       throw new RowNotNamedInTheWayError();
@@ -438,7 +437,7 @@ export function requestAsStored(request: SessionRequest, ownRowOrderOf: OwnRowOr
       return {
         ...withEditAsStored(request),
         ...(formatOrder !== undefined && {
-          ownRowOrder: {
+          ownRowOrder: request.ownRowOrder ?? {
             sheetId: formatOrder.sheetId,
             rows: firstNamedOrRefuse(formatOrder.order.seen.runsIn(formatOrder.order)),
           },
@@ -561,7 +560,6 @@ export function requestAsStored(request: SessionRequest, ownRowOrderOf: OwnRowOr
     case 'readValuesToFilterPivotTableBy':
     case 'readConditionalFormatsInIds':
     case 'readProposedFormulaValue':
-    case 'readWhatATableChanges':
     case 'readCellsOfTheDropdownAt':
     case 'readTypedFormula':
     case 'readTextToEdit':
@@ -690,7 +688,7 @@ export function answerAsSeen(
   };
   let syncStateAsSeen = <State extends SyncState>(syncState: State): State => ({
     ...syncState,
-    ...(syncState.editsOfOthers !== void 0 && {
+    ...(syncState.editsOfOthers !== undefined && {
       editsOfOthers: syncState.editsOfOthers.map(
         (editOfOther) => ({
           ...editOfOther,
@@ -741,17 +739,9 @@ export function answerAsSeen(
         ),
       };
     case 'table':
-      return { ...answer, read: tableReadIn('seen', order, answer.read) };
     case 'cellTableAt':
-      return {
-        ...answer,
-        cellTable: answer.cellTable === null ? null : cellTableIn('seen', order, answer.cellTable),
-      };
     case 'cellTables':
-      return {
-        ...answer,
-        cellTables: answer.cellTables.map((cellTable) => cellTableIn('seen', order, cellTable)),
-      };
+      return answerInRowOrder('seen', order, answer);
     case 'filteredRows': {
       let bodyEnds: RowEnds = [answer.firstRowOfBody, answer.lastRowOfBody];
       let [firstRowOfBody, lastRowOfBody] = rowEndsIn('seen', order, bodyEnds, coveringRowSpanIn);
@@ -799,10 +789,11 @@ export function answerAsSeen(
       let stretchWithTheCell = itemAt(stretchesBySource, answer.indexOfTheStretchWithTheCell)?.find(
         ({ top, bottom }: StretchOfADropdown) => {
           let span = spanOfRowEnds(order.seen, [top.r, bottom.r]);
-          return span !== null && cellIndex !== null && indexSpansOverlap(span, { firstIndex: cellIndex, count: 1 });
+          return ( span !== null && cellIndex !== null && indexSpansOverlap(span, { firstIndex: cellIndex, count: 1, })
+        );
         },
       );
-      let indexOfTheStretchWithTheCell = Math.max(0, stretchWithTheCell === void 0 ? 0 : stretches.indexOf(stretchWithTheCell));
+      let indexOfTheStretchWithTheCell = Math.max(0, stretchWithTheCell === undefined ? 0 : stretches.indexOf(stretchWithTheCell));
       return {
         ...answer,
         stretches,
@@ -841,7 +832,6 @@ export function answerAsSeen(
     case 'dropdownOptionsToOffer':
     case 'cellsThatADropdownWouldClear':
     case 'sharedCellFormat':
-    case 'whatATableChanges':
     case 'timeZone':
     case 'refused':
       return answer;
@@ -945,6 +935,57 @@ export function createOwnRowOrderSession(session: SessionAnswers): OwnRowOrderSe
     },
   };
 }
+
+/** An answer about tables with its rows put in the order of one side. */
+export function answerInRowOrder<A extends ReadAnswer | Refused>(side: RowOrderSide, order: OwnRowOrder, answer: A): A;
+export function answerInRowOrder(side: RowOrderSide, order: OwnRowOrder, answer: ReadAnswer | Refused): ReadAnswer | Refused {
+  if (answer.kind === 'table')
+    return {
+      ...answer,
+      read: tableReadIn(side, order, answer.read),
+    };
+  if (answer.kind === 'cellTables')
+    return {
+      ...answer,
+      cellTables: answer.cellTables.map((cellTable) => cellTableIn(side, order, cellTable)),
+    };
+  return answer.kind === 'cellTableAt' && answer.cellTable !== null
+    ? {
+        ...answer,
+        cellTable: cellTableIn(side, order, answer.cellTable),
+      }
+    : answer;
+}
+
+/** A question for the rules as the agent is told them, its cells named in the order they are stored in. */
+export function conditionalFormatsAskInOrder<Question extends ReadRequest>(question: Question, ownRowOrderOf: OwnRowOrderLookup): Question {
+  if (question.kind !== 'readConditionalFormatsAsAgentIsTold') return question;
+  let { sheetId, oneCorner, otherCorner } = question.cells;
+  return ifFoundElse(ownRowOrderOf)(sheetId, question, (order) => {
+    let [oneRow, otherRow] = rowEndsIn('seen', order, [oneCorner.r, otherCorner.r], coveringRowSpanIn),
+      cells: CellsBetween = {
+        sheetId,
+        oneCorner: {
+          ...oneCorner,
+          r: oneRow,
+        },
+        otherCorner: {
+          ...otherCorner,
+          r: otherRow,
+        },
+      };
+    return {
+      ...question,
+      cells,
+    };
+  });
+}
+
+/** The answer to a question about a sheet, its tables' rows put in the order they are stored in. */
+export function answerOfQuestionInOrder<A extends ReadAnswer | Refused>(question: ReadRequest, answer: A, ownRowOrderOf: OwnRowOrderLookup): A {
+  let order = 'sheetId' in question ? ownRowOrderOf(question.sheetId) : null;
+  return order === null ? answer : answerInRowOrder('stored', order, answer);
+}
 export const RowNotNamedInTheWayError = class extends Error {};
 export const namedOrRefuse = <T>(value: T | null | undefined): T => {
   if (value === null || value === void 0) throw new RowNotNamedInTheWayError();
@@ -1010,4 +1051,3 @@ export const rowsOfEditCells = (edit: Edit): CellBlock | null => {
   let cells = 'cells' in edit ? edit.cells : null;
   return cells !== null && 'rows' in cells ? cells : null;
 };
-export const rowEndsAsSeen = (order: OwnRowOrder, ends: RowEnds): RowEnds => rowEndsIn('seen', order, ends, coveringRowSpanIn);

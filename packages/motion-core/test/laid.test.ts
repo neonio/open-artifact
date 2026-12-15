@@ -3,14 +3,18 @@ import { describe, it } from 'node:test';
 import {
   LAID_ABOUT,
   MAX_LAID_ITEMS,
+  MAX_LAID_VIDEOS,
   clampLaidBox,
   cleanLaidName,
   detachClipSound,
   detachSoundBlocker,
   laidPictureOrder,
   laidSceneKey,
+  laidFilmEnd,
+  laidLatestStart,
   laidSpan,
   laidVideosLeftOut,
+  laidVideosLeftOutWhy,
   mergeLaid,
   moveLaidInOrder,
   moveLaidStart,
@@ -43,6 +47,8 @@ import {
   type LaidItem,
   type LaidPart,
   type LaidRecord,
+  withLaidMute,
+  withoutLaidMute,
 } from '../src/index.ts';
 
 const photo = (id: string, extra: Partial<LaidItem> = {}): LaidItem => ({ id, kind: 'photo', asset: 'pic.png', scene: 'intro', at: 0, dur: 2, ...extra });
@@ -155,19 +161,32 @@ describe('laid.json record', () => {
 });
 
 describe('laid placement', () => {
-  it('places an item on its scene, pulling a late start back from the end', () => {
+  it('places an item on its scene, pulling a late start back from the end, and lets it run on over the next', () => {
     assert.deepEqual(laidSpan(photo('a', { scene: '_1', at: 1, dur: 2 }), parts), { start: 5, end: 7, part: 1 });
-    assert.deepEqual(laidSpan(photo('a', { at: 9, dur: 2 }), parts), { start: 3.5, end: 4, part: 0 });
+    assert.deepEqual(laidSpan(photo('a', { at: 9, dur: 2 }), parts), { start: 3.5, end: 5.5, part: 0 });
     assert.equal(laidSpan(photo('a', { scene: 'gone' }), parts), null);
   });
 
-  it('moves to the scene under the playhead and keeps within it', () => {
+  it('moves to the scene under the playhead and keeps its length', () => {
     const placed = placeLaidAt(photo('a', { dur: 5 }), parts, 8.5);
     assert.equal(placed.scene, '_1');
     assert.equal(placed.at, 4.5);
-    assert.equal(placed.dur, 1.5);
-    assert.equal(setLaidDuration(photo('a', { at: 1 }), parts, 10).dur, 3);
-    assert.equal(setLaidDuration(photo('a'), parts, 0).dur, 0.1);
+    assert.equal(placed.dur, 5);
+    assert.equal(placeLaidAt(photo('a'), parts, 50).at, 5.9, 'no later than a tenth before the film’s end');
+    assert.equal(setLaidDuration(photo('a', { at: 1 }), 10).dur, 10);
+    assert.equal(setLaidDuration(photo('a'), 0).dur, 0.1);
+    assert.equal(setLaidDuration(video('v', { from: 2 }), 30, 12).dur, 10, 'no longer than what is left of the file');
+  });
+
+  it('lets a laid video run the film on past its scenes', () => {
+    const late = video('v', { scene: '_1', at: 3, dur: 6 });
+    assert.equal(laidFilmEnd(parts, [late]), 13);
+    assert.equal(laidFilmEnd(parts, [late], () => false), 10, 'a file that is not a video does not count');
+    assert.equal(laidFilmEnd(parts, [photo('p', { scene: '_1', at: 3, dur: 6 })]), 10);
+    assert.deepEqual(laidSpan(late, parts), { start: 7, end: 10, part: 1 });
+    assert.deepEqual(laidSpan(late, parts, 13), { start: 7, end: 13, part: 1 });
+    assert.deepEqual(laidSpan(video('w', { scene: '_1', at: 7, dur: 2 }), parts, 13), { start: 11, end: 13, part: 1 }, 'a video may start past the scenes');
+    assert.equal(laidLatestStart(parts, [late, photo('p')], photo('p')), 12.9);
   });
 
   it('moves the start of a video while its end and its moments stay', () => {
@@ -278,6 +297,13 @@ describe('laid placement', () => {
   it('leaves out a third video at once, keeping front ones first', () => {
     const items = [video('a', { dur: 3 }), video('b', { dur: 3 }), video('c', { dur: 3, layer: 'front' }), video('d', { scene: '_1', at: 3, dur: 2 })];
     assert.deepEqual([...laidVideosLeftOut(items, parts)], ['b']);
+    assert.deepEqual([...laidVideosLeftOutWhy(items, parts)], [['b', 'atOnce']]);
+  });
+
+  it('says a video past the most in all is left out for that', () => {
+    const items = Array.from({ length: MAX_LAID_VIDEOS + 1 }, (_, i) => video(`v${i}`, { at: i * 5, dur: 1 }));
+    const why = laidVideosLeftOutWhy(items, [{ key: 'intro', start: 0, dur: 60 }]);
+    assert.equal(why.get(`v${MAX_LAID_VIDEOS}`), 'most');
   });
 
   it('merges our change into what the page holds now', () => {
@@ -373,5 +399,16 @@ describe('laid lines', () => {
     const level = laidLineFrom({ x: 0.2, y: 0.5 }, { x: 0.6, y: 0.505 });
     assert.deepEqual(level.points, ['w', 'e']);
     assert.ok(Math.abs(level.box.y + level.box.h / 2 - 0.5025) < 1e-3);
+  });
+});
+
+describe('muting a scene’s clip sound in place', () => {
+  it('adds the mute once and takes it away again', () => {
+    const record: LaidRecord = { items: [], mutes: [] };
+    const muted = withLaidMute(record, 's1', 'clip.mp4');
+    assert.deepEqual(muted.mutes, [{ scene: 's1', asset: 'clip.mp4' }]);
+    assert.equal(withLaidMute(muted, 's1', 'clip.mp4'), muted);
+    assert.deepEqual(withoutLaidMute(muted, 's1', 'clip.mp4').mutes, []);
+    assert.equal(withoutLaidMute(record, 's1', 'clip.mp4'), record);
   });
 });

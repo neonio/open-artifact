@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('tiles', W.sheet({ tile: true }));"}

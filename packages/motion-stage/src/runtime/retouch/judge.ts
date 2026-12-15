@@ -1,7 +1,10 @@
-import { drawnValue, isArtWords, styleOf } from '../layers/parts.ts';
+import { drawnValue, isArtWords, pictured, styleOf } from '../layers/parts.ts';
+import { middleOf } from './place.ts';
 import type { Entry, Verdict } from './entry.ts';
 import { CORNERS, KEYS, propsOf, same, seenLook, trial } from './look.ts';
 import type { Key, Seen, Value } from './look.ts';
+import { STACK_NAMES } from '../fonts.ts';
+import { withNamedStack } from './named-stack.ts';
 
 /*
  * Whether a pair still holds on its thing: it yields only to a value the film gives this element itself. A value
@@ -83,7 +86,41 @@ export function bare<T>(stage: HTMLElement, el: Element, style: string | null, r
   }
 }
 
-const bareSeen = (stage: HTMLElement, el: Element, style: string | null): Seen | null => bare(stage, el, style, () => seenLook(getComputedStyle(el), el));
+/** How the film would draw the element but for what is its own; `named`: a stack its code names stands for its typeface. */
+function bareSeen(stage: HTMLElement, el: Element, style: string | null, named = false): Seen | null {
+  return bare(stage, el, style, () => {
+    const seen = seenLook(getComputedStyle(el), el);
+    if (named) withNamedStack(el, seen.values);
+    return seen;
+  });
+}
+
+/** Values an attribute may say that give the element nothing of its own. */
+const PASSED_ON = new Set(['currentcolor', 'inherit', 'unset', 'revert', 'revert-layer']);
+
+const isBlank = (c: string | undefined): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+/**
+ * Whether a declared font-family (or `font` shorthand) names its typeface itself: its family list starts with a
+ * family's name or with one of the four stacks' variables, not with a variable of the film's own.
+ */
+function namesItsTypeface(name: string, value: string): boolean {
+  let list = value.trim();
+  if (name === 'font') {
+    // In the shorthand the list starts at the last word before its first comma outside brackets.
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (depth === 0 && c === ',') break;
+      else if (depth === 0 && isBlank(c) && !isBlank(list[i + 1]) && list[i + 1] !== ',' && list[i + 1] !== undefined) start = i + 1;
+    }
+    list = list.slice(start);
+  }
+  return !list.startsWith('var(--') || STACK_NAMES.some((stack) => list.startsWith(`var(--${stack})`) || list.startsWith(`var(--${stack},`));
+}
 
 /** The style rules that find the element, nested ones too, none under a media rule that does not apply. A sheet that may not be read is passed over. */
 function rulesOf(el: Element): CSSStyleDeclaration[] {
@@ -153,10 +190,11 @@ function handed(stage: HTMLElement, el: Element, key: Key, v: Value, texts: read
           .map((d) => d.name + ': ' + d.value + (all || d.important ? ' !important' : ''))
           .concat(pin(el, key))
           .join('; '),
+        key === 'face',
       );
       return !seen || same(key, seen.values[key], v);
     };
-    return mine.length > 0 && mine.every((d) => d.value !== null) && (gives(true) || (!force && gives(false)));
+    return mine.length > 0 && mine.every((d) => d.value !== null && !(key === 'face' && namesItsTypeface(d.name, d.value))) && (gives(true) || (!force && gives(false)));
   });
 }
 
@@ -168,6 +206,8 @@ export function judge(stage: HTMLElement, el: Element, e: Entry, so: Verdict | n
   const cs = getComputedStyle(el);
   if (!must && cs.display === 'none') return so;
   const now = seenLook(cs, el);
+  const named = e.pairs.face !== undefined;
+  if (named) withNamedStack(el, now.values);
   let without: Seen | null = null;
   const shared = (key: Key, v: Value): boolean => {
     const set = Array.from(styleOf(el) ?? []);
@@ -176,12 +216,12 @@ export function judge(stage: HTMLElement, el: Element, e: Entry, so: Verdict | n
     // Else an svg text's attribute for the property, where what it says is what shows.
     const attribute = isArtWords(el) ? propsOf(key, el)[0] : undefined;
     const says = attribute !== undefined && WORN.includes(attribute) ? taken(el, attribute) : '';
-    const tried = says && !/^(currentcolor|inherit|unset|revert|revert-layer)$/i.test(says) ? bareSeen(stage, el, [attribute + ': ' + says + ' !important', ...pin(el, key)].join('; ')) : null;
+    const tried = says && !PASSED_ON.has(says.toLowerCase()) ? bareSeen(stage, el, [attribute + ': ' + says + ' !important', ...pin(el, key)].join('; '), named) : null;
     if (tried && same(key, tried.values[key], v)) return handed(stage, el, key, v, [attribute + ': ' + says], false);
     // Else the rules.
     const pinned = pin(el, key)[0];
-    const kept = pinned ? bareSeen(stage, el, pinned) : null;
-    const b = kept ?? (without ??= bareSeen(stage, el, null));
+    const kept = pinned ? bareSeen(stage, el, pinned, named) : null;
+    const b = kept ?? (without ??= bareSeen(stage, el, null, named));
     if (!b) return false;
     // Where the style attribute is left on, not being intact, only the rules that find the element by its id or a class of its own count.
     const ownRules = (): string[] => {
@@ -198,13 +238,16 @@ export function judge(stage: HTMLElement, el: Element, e: Entry, so: Verdict | n
     if (pinned && b === without && b.values.px !== now.values.px) return !ownRules().some((rule) => declarations(key, rule, el).some((d) => d.value === null));
     return same(key, b.values[key], v) || handed(stage, el, key, v, ownRules(), true);
   };
-  const verdict: Verdict = so ?? { round: now.round, art: isArtWords(el), own: {}, holds: {} };
+  const verdict: Verdict = so ?? { round: now.round, art: isArtWords(el), own: {}, holds: {}, free: { move: now.values.move, tall: now.values.tall }, mid: middleOf(el) };
+  if (now.values.move === null) verdict.free.move = null;
+  if (now.values.tall === null) verdict.free.tall = null;
   for (const key of KEYS) {
     const pair = e.pairs[key];
     if (!pair || verdict.holds[key] === false) continue;
     const value = now.values[key];
     if (!so) verdict.own[key] = !same(key, value, pair.was) && value !== null && shared(key, value) ? value : pair.was;
-    verdict.holds[key] = same(key, value, verdict.own[key] ?? pair.was);
+    // A stretch would change a face or a body in a photo or a video: it never holds there.
+    verdict.holds[key] = same(key, value, verdict.own[key] ?? pair.was) && !(key === 'tall' && pictured(el, new Map()));
   }
   return verdict;
 }

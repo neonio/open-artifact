@@ -41,8 +41,11 @@ export type InsertIcon =
   | 'date'
   | 'divider'
   | 'image'
+  | 'video'
   | 'ordered'
   | 'quote'
+  | 'toggle'
+  | 'footnote'
   | 'person'
   | 'agent'
   | 'tab';

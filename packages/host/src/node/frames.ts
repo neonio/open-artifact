@@ -29,19 +29,23 @@ import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { installedTypeCsp, titleInHtml, type ArtifactRole } from '@openartifactsai/protocol';
-import { FrameCore, FrameError, frameActions, LINK_GUARD, localTypeSource, pageDeclaration, storedFile, type FrameClientFiles, type FrameEnv, type FrameLevel, type FramePerson, type FrameReply, type FrameRequest, type FrameTypeSource, type FrameViewer } from '@openartifactsai/server-sdk/frame';
+import { FrameCore, FrameError, frameActions, LINK_GUARD, localTypeSource, pageDeclaration, storedFile, type FrameClientFiles, type FrameEnv, type FrameReply, type FrameRequest, type FrameTypeSource, type FrameViewer } from '@openartifactsai/server-sdk/frame';
 import type { TypeApiLike } from '@openartifactsai/server-sdk';
 import { acceptWebSocket } from '@openartifactsai/server-sdk/ws';
 import { refKey, type AccessCache, type CachedAccess, type PrincipalRef } from '../core/authz/access.ts';
 import type { Catalog } from '../core/catalog/catalog.ts';
 import type { HostEvents } from '../core/events.ts';
+import { mayAsk, mayExport } from '../core/app/library.ts';
 import { LINK_AUTHOR } from '../core/link/outbox.ts';
 import type { PageServices } from '../core/link/services.ts';
+import { frameColorOf, frameLevelOf, framePeople, recoverPageReader } from '../core/frame-people.ts';
 import { ConfigError } from '../core/config.ts';
 import { httpError } from '../core/http.ts';
 import { pageHostFits, pageHostMatches, pageHostOf, pageHostOpaque, pageHostSource, pageOriginOf } from '../core/page-host.ts';
 import { artifactOfContentHost, checkPageToken, contentOriginOf, verifyPageToken, type PageTokenUse } from '../core/page-token.ts';
 import type { ArtifactRow, HostConfig } from '../core/types.ts';
+
+export { frameLevelOf, framePeople };
 
 /** The type a page artifact names in its `.artifact.json`. */
 export const PAGE_TYPE = 'page';
@@ -133,30 +137,9 @@ interface Placed {
 
 /** Host-side state on a viewer the core keeps (symbols: never sent to a page). */
 const REF = Symbol('open-artifacts.frame.principal');
-const ROLE = Symbol('open-artifacts.frame.role');
+const ACCESS = Symbol('open-artifacts.frame.access');
 const OPAQUE = Symbol('open-artifacts.frame.page-host');
-type SiteViewer = FrameViewer & { [REF]?: PrincipalRef; [ROLE]?: ArtifactRole; [OPAQUE]?: string };
-
-/** A level of the frame core for a role on the site. */
-export function frameLevelOf(role: ArtifactRole): { level: FrameLevel; canComment: boolean } {
-  switch (role) {
-    case 'owner':
-      return { level: 'owner', canComment: true };
-    case 'editor':
-      return { level: 'admin', canComment: true };
-    case 'commenter':
-      return { level: 'view', canComment: true };
-    default:
-      return { level: 'view', canComment: false };
-  }
-}
-
-const COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#ab6400'];
-function colorOf(id: string): string {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return COLORS[h % COLORS.length]!;
-}
+type SiteViewer = FrameViewer & { [REF]?: PrincipalRef; [ACCESS]?: CachedAccess; [OPAQUE]?: string };
 
 /** The viewer a principal's current access makes. */
 function viewerOf(access: CachedAccess, ref: PrincipalRef): SiteViewer {
@@ -168,13 +151,15 @@ function viewerOf(access: CachedAccess, ref: PrincipalRef): SiteViewer {
     name: person.kind === 'anonymous' ? 'Anonymous' : person.name,
     email: person.kind === 'user' ? (person.email ?? null) : null,
     avatarUrl: person.kind === 'user' ? (person.avatar ?? null) : null,
-    color: colorOf(ref.id),
+    color: frameColorOf(ref.id),
     level,
     guest: person.kind === 'guest' || person.kind === 'anonymous',
     canComment,
+    canAskAgent: mayAsk(role, access.artifact),
+    canExport: mayExport(role, access.artifact),
   };
   viewer[REF] = ref;
-  viewer[ROLE] = role;
+  viewer[ACCESS] = access;
   return viewer;
 }
 
@@ -306,24 +291,6 @@ function refuse(res: ServerResponse, status: number, message: string): void {
   res.end(body);
 }
 
-/**
- * The people a page's `user` capability answers about: the owner and the users with a grant that has not expired
- * (share-link guests are not listed: each sees only themself).
- */
-export async function framePeople(catalog: Pick<Catalog, 'listGrants' | 'getUsers'>, artifact: ArtifactRow, now: Date): Promise<FramePerson[]> {
-  const grants = (await catalog.listGrants(artifact.id)).filter((g) => g.subjectKind === 'user' && (g.expiresAt === null || Date.parse(g.expiresAt) > now.getTime()));
-  const users = await catalog.getUsers([artifact.ownerUser, ...grants.map((g) => g.subject)]);
-  const out: FramePerson[] = [];
-  const add = (userId: string, role: ArtifactRole): void => {
-    const user = users.get(userId);
-    if (!user || out.some((p) => p.id === userId)) return;
-    out.push({ id: userId, name: user.name, email: user.email ?? null, avatarUrl: user.avatar ?? null, color: colorOf(userId), level: frameLevelOf(role).level });
-  };
-  add(artifact.ownerUser, 'owner');
-  for (const g of grants) add(g.subject, g.role as ArtifactRole);
-  return out;
-}
-
 /** The engine over the site's catalog. */
 export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
   const { config, catalog, cache, typeApi, types } = options;
@@ -379,8 +346,6 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
     return pageOriginOf(config, id, opaque);
   };
 
-  const people = (artifact: ArtifactRow): Promise<FramePerson[]> => framePeople(catalog, artifact, now());
-
   const touchComments = (room: Room): void => {
     const by = current.getStore();
     room.commentsBy.add(by ? (by.level === 'owner' ? 'owner' : by.id) : 'owner');
@@ -418,7 +383,10 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
       },
       reader: (req) => (req.peer as Placed | null)?.viewer ?? null,
       pageOrigin: (viewer) => pageOrigin(id, viewer),
-      people: async () => people((await catalog.getArtifact(id)) ?? artifact),
+      people: (viewer) => {
+        const access = (viewer as SiteViewer)[ACCESS];
+        return access ? framePeople(catalog, config, access, now()) : [];
+      },
       withholdIdentity: true,
       admit: (req) => !!(req.peer as Placed | null)?.viewer,
       type: type.source,
@@ -434,16 +402,17 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
       guard: LINK_GUARD,
       debug: () => false,
       daemon: { available: true, touch: (aid, body) => typeApi.touch(aid, body), presence: (aid) => typeApi.presence(aid) },
+      threadReceipts: (ids) => catalog.pageThreadReceipts(id, ids),
       agentHook: {
         // Who asked rides along when it was not the owner; the outbox refuses it unless editors may ask.
         thread: (view) => {
           const by = current.getStore();
-          const from = by && by.level !== 'owner' ? { name: by.name, role: by[ROLE] ?? 'editor' } : undefined;
+          const from = by && by.level !== 'owner' ? { name: by.name, role: by[ACCESS]?.role ?? 'editor' } : undefined;
           return typeApi.wake(id, { threads: [from ? { ...view, from } : view] });
         },
         request: (request) => {
           const by = current.getStore();
-          const from = by && by.level !== 'owner' ? { name: by.name, role: by[ROLE] ?? 'editor' } : undefined;
+          const from = by && by.level !== 'owner' ? { name: by.name, role: by[ACCESS]?.role ?? 'editor' } : undefined;
           return typeApi.wake(id, { requests: [from ? { ...request, from } : request] as never });
         },
       },
@@ -515,21 +484,13 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
     const named = pageHostOf(config, host);
     if (!named) return null;
     const known = await loadIndex(named.id);
-    let ref = known.get(named.opaque) ?? null;
-    if (!ref) {
-      // Not made here yet (another host's index, or a lost one): the owner's and the user grants' are worked out.
-      const artifact = await catalog.getArtifact(named.id);
-      if (!artifact) return null;
-      const epoch = await catalog.siteEpoch();
-      const candidates: PrincipalRef[] = [{ kind: 'user', id: artifact.ownerUser }];
-      for (const g of await catalog.listGrants(named.id)) if (g.subjectKind === 'user') candidates.push({ kind: 'user', id: g.subject });
-      for (const c of candidates) if (await pageHostMatches(config.signingKeys, named.opaque, named.id, c, epoch)) ref = c;
-      if (!ref) return null;
-    }
+    const ref = known.get(named.opaque) ?? (await recoverPageReader(catalog, config, named.id, named.opaque));
+    if (!ref) return null;
     const access = await accessOf(named.id, ref);
     if (!access) return null;
     // The epoch moved (every session signed out): the old host names nobody.
     if (!(await pageHostMatches(config.signingKeys, named.opaque, named.id, ref, access.epoch))) return null;
+    known.set(named.opaque, ref);
     const viewer = viewerOf(access, ref);
     viewer[OPAQUE] = named.opaque;
     return { viewer, artifact: access.artifact };
@@ -538,7 +499,7 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
   const useOf = (rest: string): PageTokenUse => (rest === '' || rest === '/' || rest === '/index.html' ? 'document' : rest === '/api/frame/events' ? 'socket' : 'api');
 
   const track = (room: Room, viewer: SiteViewer, end: () => void): (() => void) => {
-    const entry = { ref: viewer[REF]!, role: viewer[ROLE]!, end };
+    const entry = { ref: viewer[REF]!, role: viewer[ACCESS]!.role, end };
     room.connections.add(entry);
     return () => {
       room.connections.delete(entry);
@@ -575,8 +536,10 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
       if (!FrameCore.validClient(client)) return refuse(res, 400, 'Not a client id.');
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'Referrer-Policy': 'no-referrer' });
       const untrack = track(room, placed.viewer, () => res.end());
-      const closed = room.core.connect(request, client, { send: (obj) => void res.write(`data: ${JSON.stringify(obj)}\n\n`), end: () => res.end() });
-      const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+      // A refresh can end this stream just before it notifies the remaining viewers.
+      const write = (text: string): void => { if (!res.writableEnded) res.write(text); };
+      const closed = room.core.connect(request, client, { send: (obj) => write(`data: ${JSON.stringify(obj)}\n\n`), end: () => res.end() });
+      const ping = setInterval(() => write(': ping\n\n'), 25_000);
       req.on('close', () => {
         clearInterval(ping);
         closed();
@@ -632,6 +595,7 @@ export function createFrameEngine(options: FrameEngineOptions): FrameEngine {
         const access = await cache.role(id, c.ref);
         if (!access || access.role !== c.role) c.end();
       }
+      room.core.permissionsChanged();
     },
 
     connected(id) {

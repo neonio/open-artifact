@@ -7,7 +7,7 @@
 
 import type { DashboardFile } from '@openartifactsai/data-core';
 import { DASHBOARD_ENTRY_FILENAME, areDashboardFilesEqual } from '@openartifactsai/data-core';
-import { serializeNodeHtml, type DraftTwins, type PageKeptMarkup } from '../page/parse.ts';
+import { createPageTemplate, serializeNodeHtml, type DraftTwins, type PageKeptMarkup } from '../page/parse.ts';
 import type { PageHandle } from '../page/runtime.ts';
 import { LINK_ATTRIBUTES, applyLinkAttributes, isInlineWrapper, readInlineRuns, writeInlineRuns, type InlineRun } from './runs.ts';
 
@@ -38,6 +38,8 @@ export interface DraftEnded {
 export interface DraftVisit {
   el: Element;
   end(): DraftEnded | null;
+  preview(): DraftEnded | null;
+  signature(): string;
   /** One step of the visit's own history; false when it has none left that way. */
   turn(forward: boolean): boolean;
   dirty(): boolean;
@@ -65,12 +67,14 @@ export interface PageDraft {
   pass(): void;
   revert(): DraftEnded[];
   text(): string;
+  snapshot(): { html: string; matches(): boolean } | null;
   reads(node: Node): boolean;
   stands(files: readonly DashboardFile[]): boolean;
   subscribe(listener: () => void): () => void;
 }
 
-const DRAFT_INLINE_COPY_SELECTOR = 'b, i, a';
+// Stored elements the page made no copy of that the draft copies in itself: inline formatting, links and line breaks.
+const DRAFT_INLINE_COPY_SELECTOR = 'b, i, a, br';
 const DRAFT_CARRIED_SELECTOR = 'script, template, meta';
 
 export const draftStepTarget = (step: DraftStep): Node => ('words' in step ? step.words : step.place);
@@ -194,6 +198,46 @@ export function createPageDraft(files: readonly DashboardFile[], stored: Documen
     if (storedElement !== null) follow(storedElement, true);
   };
 
+  // Serialize a keyboard save against a detached copy. Neither the stored twins nor the active selection move.
+  const snapshot = (): ReturnType<PageDraft['snapshot']> => {
+    const copy = stored.cloneNode(true);
+    const at = done.at(-1);
+    const visit = visiting;
+    const signature = visit?.signature();
+    if (visit?.dirty()) {
+      const value = visit.preview();
+      if (!value || !(copy instanceof DocumentFragment)) return null;
+      const step = keepComments(value.step);
+      const original = draftStepTarget(step);
+      if (!(original instanceof Element)) return null;
+      const target = copy.querySelectorAll('*')[[...stored.querySelectorAll('*')].indexOf(original)];
+      if (!target) return null;
+      if ('words' in step) {
+        const duplicate = (run: InlineRun): InlineRun => {
+          if (typeof run === 'string') return run;
+          if ('ref' in run) return { ...run, ref: run.ref.cloneNode(true), ...(run.runs ? { runs: run.runs.map(duplicate) } : {}) };
+          return { ...run, runs: run.runs.map(duplicate) };
+        };
+        for (const node of unpaired(original)) target.before(node.cloneNode(true));
+        writeInlineRuns(target, step.runs.map(duplicate));
+      } else {
+        for (const kept of target.querySelectorAll(DRAFT_CARRIED_SELECTOR)) target.before(kept);
+        if (isBlankTextNode(target.previousSibling)) target.previousSibling.remove();
+        target.remove();
+      }
+    }
+    copy.normalize();
+    const html = serializeNodeHtml(copy);
+    if (!copy.isEqualNode(createPageTemplate(html).content)) return null;
+    return {
+      html,
+      matches: () => {
+        if (visit === visiting && done.at(-1) === at) return visiting?.signature() === signature;
+        return !visiting?.dirty() && serializeNodeHtml(stored) === html;
+      },
+    };
+  };
+
   const settle = (keep: boolean): void => {
     const current = visiting;
     if (current === null) return;
@@ -277,6 +321,7 @@ export function createPageDraft(files: readonly DashboardFile[], stored: Documen
       return steps.reverse();
     },
     text: () => serializeNodeHtml(stored),
+    snapshot,
     reads(node) {
       const copy = stored.cloneNode(true);
       copy.normalize();

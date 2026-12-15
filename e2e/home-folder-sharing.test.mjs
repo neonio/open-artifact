@@ -221,6 +221,8 @@ describe('sharing library folders from the library page', { skip: skip() }, () =
       assert.ok(await page.waitFor(`!!${q(CONFIRM)}`, 5000), 'the confirmation opens');
       // The site takes folders both ways: the choice is there; the version I update, picked.
       assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('${CONFIRM} [data-testid=folder-share-sync] [role=radio]')].map(e => e.dataset.value)`), ['live', 'snapshot']);
+      // Wait for the first set of facts. The dialog recenters when they replace the spinner.
+      assert.ok(await page.waitFor(`${q(`${CONFIRM} [data-testid=folder-share-facts]`)}?.dataset.sync === 'live'`, 10000), await body(page));
       await clickOn(page, `${CONFIRM} [data-testid=folder-share-sync] [role=radio][data-value=snapshot]`);
       assert.ok(await page.waitFor(`${q(`${CONFIRM} [data-testid=folder-share-facts]`)}?.dataset.sync === 'snapshot'`, 10000), await body(page));
       assert.equal(await text(page, `${CONFIRM} [data-testid=folder-share-subfolders]`), 'Its subfolder goes with it.');
@@ -460,6 +462,7 @@ describe('sharing library folders from the library page', { skip: skip() }, () =
       assert.ok(await page.waitFor(`${q(`${CONFIRM} [data-testid=folder-share-facts]`)}?.dataset.sync === 'live'`, 10000), await body(page));
       assert.ok(await page.waitFor(`!!${q(`${CONFIRM} [data-testid=folder-share-who]`)}`, 5000), 'it says who can open it');
       await dialogShot(page, CONFIRM, 'folder-confirm-live.png');
+      await clickOn(page, `${CONFIRM} [data-testid=folder-share-auto]`);
       await clickOn(page, `${CONFIRM} [data-testid=folder-share-confirm]`);
       assert.ok(await page.waitFor(`${q(CARD)}?.dataset.state === 'on' && ${q(CARD)}.dataset.sync === 'live'`, 20000), await body(page));
       const put = [...ctx.host.siteFolders.values()].find(f => f.key === ctx.night.id);
@@ -468,6 +471,30 @@ describe('sharing library folders from the library page', { skip: skip() }, () =
       assert.deepEqual([...put.folders.values()].map(f => f.name), ['Stars']);
       const view = await folder(ctx.night.id);
       assert.equal(view.shares.official.sync, 'live');
+      assert.equal(view.shares.official.auto, true);
+      const pick = async (name, value) => {
+        const selector = `${CARD} [data-testid=folder-share-${name}]`;
+        assert.ok(await page.waitFor(`${q(selector)} && !${q(selector)}.disabled`, 10000), name);
+        await page.evaluate(`${q(selector)}.value = ${J(value)}; ${q(selector)}.dispatchEvent(new Event('change', { bubbles: true }))`);
+      };
+      const auto = `${CARD} [data-testid=folder-share-auto-switch]`;
+      await clickOn(page, auto);
+      assert.ok(await until(async () => (await folder(ctx.night.id)).shares.official.auto === false, 10000));
+      await pick('new-role', 'commenter');
+      await clickOn(page, `${CARD} [data-testid=folder-share-people-field]`);
+      await page.type('guest@example.com');
+      await clickOn(page, `${CARD} [data-testid=folder-share-people-add]`);
+      const member = () => ctx.host.sharing.get(put.id)?.members.find(person => person.email === 'guest@example.com');
+      assert.ok(await until(() => member()?.role === 'commenter', 10000), 'invitation role');
+      await pick('member-role', 'editor');
+      assert.ok(await until(() => member()?.role === 'editor', 10000), 'changed role');
+      const invite = `${CARD} [data-testid=folder-share-viewer-invite]`;
+      assert.ok(await page.waitFor(`${q(invite)} && !${q(invite)}.disabled`, 10000));
+      await page.evaluate(`navigator.clipboard.writeText = async value => { window.copied = value; }`);
+      await clickOn(page, invite);
+      assert.ok(await page.waitFor('!!window.copied', 5000));
+      const token = ctx.host.sharing.get(put.id).links.viewer.token;
+      assert.ok((await page.evaluate('window.copied')) === ctx.host.url + '/s/' + token, 'the folder’s viewer invitation');
       assert.ok(await until(async () => (await folder(ctx.night.id)).shares.official.members[ctx.lantern.id]), JSON.stringify({ view: view.shares.official, put: { ...put, folders: [...put.folders.values()] } }));
       await clickOn(page, `${DIALOG} [data-testid=folder-share-done]`);
       assert.deepEqual(page.problems, []);

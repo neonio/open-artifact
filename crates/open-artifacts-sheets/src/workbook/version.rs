@@ -11,11 +11,11 @@ use crate::formula::Reference;
 /// The first version, and the oldest still read.
 pub const OLDEST: u32 = 17;
 /// The newest version.
-pub const NEWEST: u32 = 57;
+pub const NEWEST: u32 = 59;
 
 /// Whether the module reads a released version.
 pub fn is_known(v: u32) -> bool {
-    matches!(v, 17 | 20..=30 | 32..=34 | 36..=39 | 42..=57)
+    matches!(v, 17 | 20..=30 | 32..=34 | 36..=39 | 42..=59)
 }
 
 /// The version an edit of these operations is written in.
@@ -28,7 +28,8 @@ pub fn of_ops(ops: &[Op]) -> u32 {
 pub fn of_wire_ops(ops: &[Op], written: &[serde_json::Value]) -> u32 {
     ops.iter().zip(written).map(|(op, written)| {
         if let Some(grid) = written.get("grid").filter(|_| matches!(op, Op::SetCells { .. })) {
-            if grid.get("formulas").is_some() { 46 } else { 39 }
+            let inputs = match op { Op::SetCells { cells, .. } => cells.iter().filter_map(|c| c.input.as_ref()).map(of_input).max(), _ => None };
+            (if grid.get("formulas").is_some() { 46 } else { 39 }).max(inputs.unwrap_or(OLDEST))
         } else if let Op::SetCellFormats { formats, .. } = op {
             // Rows as lists of runs need 43, however many; rows not so, what the formats need.
             let listed = |rows: &serde_json::Value| rows.as_array().is_some_and(|r| r.iter().any(|run| run.get("runs").is_some()));
@@ -43,9 +44,10 @@ pub fn of_wire_ops(ops: &[Op], written: &[serde_json::Value]) -> u32 {
 
 fn of_op(op: &Op) -> u32 {
     match op {
-        // Cells written as a grid came in 39.
+        // Cells written as a grid came in 39, a grid's formulas as a dictionary in 46; what the inputs need besides (several options of a dropdown, 58).
         Op::SetCells { sheet_id, cells, form } if super::grid::is_grid(sheet_id, cells, *form) => {
-            if super::grid::uses_formula_dictionary(cells) { 46 } else { 39 }
+            let inputs = cells.iter().filter_map(|c| c.input.as_ref()).map(of_input).max().unwrap_or(OLDEST);
+            (if super::grid::uses_formula_dictionary(cells) { 46 } else { 39 }).max(inputs)
         }
         Op::SetCells { cells, .. } => cells.iter().filter_map(|c| c.input.as_ref()).map(of_input).max().unwrap_or(OLDEST),
         // Default values and limits of values came in 54.
@@ -105,6 +107,10 @@ fn of_op(op: &Op) -> u32 {
         Op::SetConnectedTables { .. } | Op::SetColumnsOfConnectedTable { .. } | Op::SetSnapshots { .. } => 48,
         Op::SetNamedRanges { .. } => 51,
         Op::SetProtections { .. } => 52,
+        // A dropdown that allows several came in 58.
+        Op::SetDropdowns { dropdowns, .. } if dropdowns.iter().any(|d| d.allows_several) => 58,
+        // A sheet removed for good, under the name it had, came in 59.
+        Op::DeleteSheet { removed_as: Some(_), .. } => 59,
         _ => OLDEST,
     }
 }
@@ -124,6 +130,8 @@ fn of_input(input: &Input) -> u32 {
             .max()
             .unwrap_or(OLDEST),
         Input::Users { .. } => 22,
+        // Several options of a dropdown came in 58.
+        Input::DropdownOptions { .. } => 58,
         // Lines of lists came in 38.
         Input::RichText { paragraphs } if paragraphs.iter().any(|p| p.list != super::rich::List::None) => 38,
         Input::RichText { .. } => 37,

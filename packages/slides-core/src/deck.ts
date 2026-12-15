@@ -211,6 +211,38 @@ export function parseDeckIndex(text: string | undefined): { index: DeckIndex; er
   }
 }
 
+/**
+ * Editing must not normalize a file it cannot write back. Preview and diagnostics
+ * still get the best readable outline, including one from a later format.
+ */
+export function editableDeckIndex(text: string): { index: DeckIndex; error?: string } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { index: normalizeDeckIndex({}), error: 'project/deck.json is not valid JSON.' };
+  }
+  const index = normalizeDeckIndex(data);
+  const invalid = { index, error: 'The structure of project/deck.json is invalid.' };
+  if (!isObject(data)) return invalid;
+  if (index.v > SOURCE_DECK_VERSION || (index.format?.v ?? 0) > 1) {
+    return { index, error: 'A newer version of Slides is needed to edit project/deck.json.' };
+  }
+  if (data.v !== undefined && (!Number.isSafeInteger(data.v) || index.v < 1)) return invalid;
+  if (data.title !== undefined && typeof data.title !== 'string') return invalid;
+  if (data.order !== undefined && (!Array.isArray(data.order) || !data.order.every(id => typeof id === 'string' && ID_PATTERN.test(id)))) return invalid;
+  if (data.format !== undefined) {
+    if (!isObject(data.format) || index.format?.v !== 1) return invalid;
+    const shared = data.format.shared;
+    if (shared !== undefined && (!Array.isArray(shared) || !shared.every(path => path === 'project/deck.css'))) return invalid;
+  }
+  for (const key of ['sections', 'faces'] as const) {
+    const map = data[key];
+    if (map !== undefined && (!isObject(map) || Object.keys(map).length !== Object.keys(index[key]).length)) return invalid;
+  }
+  return { index };
+}
+
 /** Writes the index: known keys first in a fixed order, then the rest as read. */
 export function serializeDeckIndex(index: DeckIndex): string {
   const out: Json = {};

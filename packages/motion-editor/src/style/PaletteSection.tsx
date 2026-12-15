@@ -4,6 +4,8 @@ import { cn } from '@openartifactsai/ui';
 import { PALETTE_WORDS, type PaletteCard } from '@openartifactsai/motion-core';
 import type { PaletteView } from './palette-model.ts';
 import { pickPalette } from './palette-actions.ts';
+import { peekPalette } from './peek-model.ts';
+import { useFilm } from '../stores/film.ts';
 
 interface SwatchProps {
   name: string;
@@ -12,9 +14,11 @@ interface SwatchProps {
   first: boolean;
   disabled: boolean;
   onPick: () => void;
+  /** The pointer came onto the card (true) or left it. */
+  onOver: (over: boolean) => void;
 }
 
-function PaletteSwatch({ name, card, first, disabled, onPick }: SwatchProps): ReactElement {
+function PaletteSwatch({ name, card, first, disabled, onPick, onOver }: SwatchProps): ReactElement {
   const even = card.role !== undefined;
   return (
     <Tip label={name}>
@@ -28,6 +32,10 @@ function PaletteSwatch({ name, card, first, disabled, onPick }: SwatchProps): Re
         onClick={() => {
           if (!card.on) onPick();
         }}
+        onPointerEnter={(event) => {
+          if (!card.on && !disabled && event.pointerType !== 'touch') onOver(true);
+        }}
+        onPointerLeave={() => onOver(false)}
         className={cn(
           'relative flex h-7 w-full min-w-0 overflow-hidden rounded-md outline-none ring-offset-chrome',
           'focus-visible:ring-2 focus-visible:ring-chrome-focus focus-visible:ring-offset-2 disabled:opacity-50 pointer-coarse:h-10',
@@ -67,6 +75,10 @@ export function PaletteSection({ view, canEdit }: { view: PaletteView; canEdit: 
   const groupRef = useRef<HTMLDivElement>(null);
   const on = view.states.findIndex((card) => card.on);
 
+  // A card that changes or goes stops being tried on the picture.
+  const revision = useFilm((state) => state.revision);
+  useEffect(() => () => peekPalette(null), [view.cards.length, canEdit, revision]);
+
   // A pick by keyboard moves the focus with the card on show once the film has it.
   useEffect(() => {
     const group = groupRef.current;
@@ -91,6 +103,7 @@ export function PaletteSection({ view, canEdit }: { view: PaletteView; canEdit: 
                 const choice = view.cards[index];
                 if (choice !== undefined) pickPalette(choice);
               }}
+              onOver={(over) => peekPalette(over ? (view.cards[index]?.pairs ?? null) : null)}
             />
           ))}
         </TipGroup>

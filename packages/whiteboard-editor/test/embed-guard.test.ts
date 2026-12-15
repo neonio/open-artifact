@@ -21,11 +21,12 @@ import {
   createKeyboardGuard,
   embedBootstrap,
   embedKeyboardStopMessage,
-  embedStopHint,
+  embedItemName,
+  EMBED_SILENCE_MESSAGES,
   isEmbedPortOffer,
   readEmbedPortMessage,
 } from '../src/elements/embed.ts';
-import { clearEmbedStop, embedEnterAction, embedKeyState, embedStopFor, stopEmbed, useEmbedStops } from '../src/elements/embed-control.ts';
+import { clearEmbedStop, embedEnterAction, embedKeyState, embedStopFor, setEmbedShown, stopEmbed, useEmbedStops } from '../src/elements/embed-control.ts';
 
 /** An embed running `html`. */
 function embed(id: string, html = '<p>Hi</p>'): HtmlElement {
@@ -112,6 +113,8 @@ function bootedEmbed(): {
   dispatched: unknown[];
   /** Dispatches `event` at `target` through the page's `dispatchEvent`. */
   dispatch(target: object, event: object): boolean;
+  /** The page's `window.boardEmbed`. */
+  api: EmbedApi;
 } {
   const listeners = new Map<string, Array<(event: FakeEvent) => void>>();
   const told: unknown[] = [];
@@ -231,7 +234,16 @@ function bootedEmbed(): {
     board(message) {
       port1.onmessage?.({ data: message });
     },
+    api: (context.window as { boardEmbed: EmbedApi }).boardEmbed,
   };
+}
+
+/** What an embed's code sees of the bridge. */
+interface EmbedApi {
+  read(): { title: string; self: string; canChange: boolean; items: unknown[] } | null;
+  onRead(fn: (board: unknown) => void): () => void;
+  change(edits: unknown, done?: (took: boolean) => void): boolean;
+  show(id: unknown): boolean;
 }
 
 describe('embed document', () => {
@@ -346,6 +358,88 @@ describe('embed document', () => {
     assert.equal(readEmbedPortMessage({ kind: 'key', key: 'Enter' }), undefined);
     assert.deepEqual(readEmbedPortMessage({ kind: 'echo', n: 4 }), { kind: 'echo', n: 4 });
     assert.equal(readEmbedPortMessage('echo'), undefined);
+    assert.deepEqual(readEmbedPortMessage({ kind: 'keypress', age: 2 }), { kind: 'keypress', age: 2 });
+    assert.deepEqual(readEmbedPortMessage({ kind: 'key', key: 'Undo', age: 1 }), { kind: 'key', key: 'Undo', age: 1 });
+    assert.deepEqual(readEmbedPortMessage({ kind: 'change', edits: '[]', nth: 1 }), { kind: 'change', edits: '[]', nth: 1 });
+    assert.equal(readEmbedPortMessage({ kind: 'change', edits: [], nth: 1 }), undefined);
+    assert.deepEqual(readEmbedPortMessage({ kind: 'show', id: 'n1' }), { kind: 'show', id: 'n1' });
+  });
+});
+
+describe('an embed that reads the board', () => {
+  const copy = JSON.stringify({ v: 1, title: 'Retro', items: [{ id: 'n1', type: 'note' }] });
+
+  it('reads nothing until the board sends a copy, then hears each copy with its own id', () => {
+    const page = bootedEmbed();
+    const heard: unknown[] = [];
+    page.api.onRead((board) => heard.push(board));
+    assert.equal(page.api.read(), null);
+    page.board({ copy, self: 'e1', canChange: false });
+    assert.deepEqual(page.api.read(), { v: 1, title: 'Retro', items: [{ id: 'n1', type: 'note' }], self: 'e1', canChange: false });
+    assert.equal(heard.length, 1);
+    const late: unknown[] = [];
+    page.api.onRead((board) => late.push(board));
+    assert.equal(late.length, 1, 'a reader that comes late hears the copy at once');
+    page.board({ copy: null });
+    assert.equal(page.api.read(), null);
+  });
+
+  it('sends a list of edits only when it can change the board, one at a time, and calls done with the answer', () => {
+    const page = bootedEmbed();
+    assert.equal(page.api.change([{ id: 'n1', x: 1 }]), false, 'no copy yet');
+    page.board({ copy, self: 'e1', canChange: false });
+    assert.equal(page.api.change([{ id: 'n1', x: 1 }]), false, 'read only');
+    page.board({ copy, self: 'e1', canChange: true });
+    const answers: boolean[] = [];
+    assert.equal(page.api.change([{ id: 'n1', x: 1 }], (took) => answers.push(took)), true);
+    assert.deepEqual(page.told.at(-1), { kind: 'change', edits: '[{"id":"n1","x":1}]', nth: 1 });
+    assert.equal(page.api.change([{ id: 'n1', x: 2 }]), false, 'waits for the answer');
+    page.board({ answered: 1, took: true });
+    assert.deepEqual(answers, [true]);
+    assert.equal(page.api.change([{ id: 'n1', x: 'y'.repeat(30_000) }]), false, 'too long');
+    assert.equal(page.api.change([{ id: 'n1', x: 2 }]), true);
+  });
+
+  it('asks to show an item once it has a copy', () => {
+    const page = bootedEmbed();
+    assert.equal(page.api.show('n1'), false);
+    page.board({ copy, self: 'e1', canChange: false });
+    assert.equal(page.api.show('n'.repeat(41)), false);
+    assert.equal(page.api.show(7), false);
+    assert.equal(page.api.show('n1'), true);
+    assert.deepEqual(page.told.at(-1), { kind: 'show', id: 'n1' });
+  });
+
+  it('reports keys that work a control, without a modifier', () => {
+    const page = bootedEmbed();
+    page.fire('keydown', { key: ' ' });
+    page.fire('keydown', { key: 'ArrowDown' });
+    page.fire('keydown', { key: 'Enter', ctrlKey: true });
+    page.fire('keydown', { key: 'a' });
+    assert.deepEqual(
+      page.told.filter((message) => (message as { kind?: string }).kind === 'keypress').length,
+      2,
+    );
+  });
+
+  it('turns undo and redo into the board’s, only where the embed can change the board', () => {
+    const page = bootedEmbed();
+    page.fire('pointerdown');
+    const before = page.told.length;
+    const undo = page.fire('keydown', { key: 'z', metaKey: true });
+    assert.equal(undo.held, false, 'read only: the page keeps the key');
+    assert.equal(page.told.length, before);
+    page.board({ copy, self: 'e1', canChange: true });
+    const keys = (init: Partial<FakeEvent>): unknown => {
+      const before = page.told.length;
+      const event = page.fire('keydown', init);
+      return [event.held, page.told.slice(before).map((message) => (message as { key?: string }).key)];
+    };
+    assert.deepEqual(keys({ key: 'z', metaKey: true }), [true, ['Undo']]);
+    assert.deepEqual(keys({ key: 'Z', ctrlKey: true, shiftKey: true }), [true, ['Redo']]);
+    assert.deepEqual(keys({ key: 'y', ctrlKey: true }), [true, ['Redo']]);
+    assert.deepEqual(keys({ key: 'y', metaKey: true }), [false, []]);
+    assert.deepEqual(keys({ key: 'z', metaKey: true, altKey: true }), [false, []]);
   });
 });
 
@@ -383,6 +477,16 @@ describe('createHeartbeat', () => {
       beats += 1;
     }
     assert.equal(beats, EMBED_MISSES_TO_STOP);
+  });
+
+  it('goes silent sooner while Enter has handed the embed the keyboard, and is late after two misses', () => {
+    const heart = createHeartbeat();
+    heart.beat(true);
+    assert.equal(heart.beat(true).verdict, 'ok');
+    assert.ok(!heart.late);
+    assert.equal(heart.beat(true).verdict, 'ok');
+    assert.ok(heart.late);
+    assert.equal(heart.beat(true).verdict, 'silent');
   });
 
   it('does not count beats skipped while the page is hidden', () => {
@@ -434,21 +538,29 @@ describe('createKeyboardGuard', () => {
 });
 
 describe('stopped embeds', () => {
-  it('says why, and only an embed stopped for the keyboard runs again in place', () => {
-    assert.equal(EMBED_STOP_MESSAGES.silent, 'It stopped responding.');
-    assert.equal(EMBED_STOP_MESSAGES.keyboard, 'It kept taking over the keyboard.');
-    assert.ok(canRunEmbedAgain('keyboard'));
-    assert.equal(embedStopHint('keyboard'), undefined);
-    for (const reason of ['navigated', 'flooded', 'silent'] as const) {
-      assert.ok(!canRunEmbedAgain(reason));
-      assert.equal(embedStopHint(reason), 'Reopen the board to run it again.');
-    }
+  it('says why; an embed stopped for the keyboard or for not responding runs again in place', () => {
+    assert.equal(EMBED_STOP_MESSAGES.silent, 'Web embed stopped. It wasn’t responding.');
+    assert.equal(EMBED_STOP_MESSAGES.keyboard, 'Web embed disabled: It kept taking over the keyboard.');
+    assert.equal(EMBED_STOP_MESSAGES.navigated, 'Web embed disabled. It navigated away from its content. Reopen the board to run it again.');
+    for (const reason of ['keyboard', 'silent'] as const) assert.ok(canRunEmbedAgain(reason));
+    for (const reason of ['navigated', 'flooded'] as const) assert.ok(!canRunEmbedAgain(reason));
   });
 
   it('names the embed when announcing a keyboard stop, cutting long titles', () => {
-    assert.equal(embedKeyboardStopMessage(undefined), 'An embed was stopped: it kept taking over the keyboard. Press Return on it to run it again.');
-    assert.ok(embedKeyboardStopMessage('Clock').startsWith('Clock was stopped'));
-    assert.ok(embedKeyboardStopMessage('x'.repeat(40)).startsWith('x'.repeat(30) + '… was stopped'));
+    assert.equal(embedKeyboardStopMessage(undefined, 'Return'), 'A web embed was disabled: It kept taking over the keyboard. Press Return on it to run it again.');
+    assert.equal(embedKeyboardStopMessage('Clock', 'Enter'), 'Clock was disabled: It kept taking over the keyboard. Press Enter on it to run it again.');
+    assert.ok(embedKeyboardStopMessage('x'.repeat(31), 'Enter').startsWith('x'.repeat(31) + ' was disabled'));
+    assert.ok(embedKeyboardStopMessage('x'.repeat(40), 'Enter').startsWith('x'.repeat(30) + '… was disabled'));
+  });
+
+  it('says what an embed that is not running normally is, after its name', () => {
+    assert.equal(embedItemName('Web embed', 'runs'), 'Web embed');
+    assert.equal(embedItemName('Web embed', 'hung'), 'Web embed, not responding');
+    assert.equal(embedItemName('Web embed', 'stopped'), 'Web embed, stopped');
+    assert.equal(embedItemName('Web embed', 'off'), 'Web embed, disabled');
+    assert.equal(EMBED_SILENCE_MESSAGES.stopped(1), 'The board stopped a web embed. It wasn’t responding.');
+    assert.equal(EMBED_SILENCE_MESSAGES.stopped(2), 'The board stopped 2 web embeds. They weren’t responding.');
+    assert.equal(EMBED_SILENCE_MESSAGES.takenBack(true, 'Return'), 'Back on the board. To use the web embed, press Return on it.');
   });
 
   it('keeps a stop for the HTML it stopped; Enter uses a running embed and runs a keyboard-stopped one again', () => {
@@ -466,8 +578,15 @@ describe('stopped embeds', () => {
     stopEmbed('e1', element.html, 'navigated');
     assert.equal(embedKeyState(element), undefined);
     assert.equal(embedEnterAction(element), undefined);
+    stopEmbed('e1', element.html, 'silent');
+    assert.equal(embedEnterAction(element), 'run-again');
     clearEmbedStop('e1');
     assert.equal(embedKeyState(element), 'runs');
+    // One not responding now runs again on Enter too.
+    setEmbedShown('e1', 'hung');
+    assert.equal(embedEnterAction(element), 'run-again');
+    setEmbedShown('e1', undefined);
+    assert.equal(embedEnterAction(element), 'use');
   });
 
   it('has nothing for Enter to do to an empty or refused embed', () => {

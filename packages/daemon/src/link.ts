@@ -19,9 +19,10 @@
  *
  * A pulled path counts as a person's edit (`changed_files`) when a `files` event named it, or when nothing explains
  * it otherwise: not when the agent's own forwarded call wrote it (a `link.call` is not echoed as an event), and never
- * for `comments.json` (comments reach the agent as wakes).
+ * for `comments.json` or the pictures of annotated comments under `_comments/` (comments reach the agent as wakes).
  *
- * Each remote has one event stream (`link.events`): `wake` goes to the wake router as a page's wake does, `files`
+ * Each remote has one event stream (`link.events`): `wake` goes to the wake router as a page's wake does (after a sync
+ * when it names a picture of marks, so the file is in the working copy when the agent opens it), `files`
  * starts a sync, `artifact` renames or unlinks, `data-refresh` asks for a dashboard's live data to be run again here
  * (`data-refresh.ts` holds that rule). Each event is acknowledged once handled.
  */
@@ -30,6 +31,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, watch, type Dirent, type FSWatcher } from 'node:fs';
 import { dirname, extname, join, sep } from 'node:path';
 import {
+  ANNOTATION_DIR,
   OpenArtifactsError,
   artifactUrl,
   linkSynced,
@@ -69,6 +71,8 @@ import {
   WEB_SHARE_DISABLED,
   sharingOf,
 } from '@openartifactsai/protocol';
+import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
+import { contentTitle } from './artifact-titles.ts';
 import type { Inbox } from './inbox.ts';
 import { inside, writeFileAtomic } from './paths.ts';
 import { tokenHash, type CloudPreset } from './preset.ts';
@@ -143,6 +147,23 @@ const AGENT_PATH_MS = 60_000;
 const AGENT_CALL_MS = 3000;
 /** Pulled, but never a person's edit of the content. */
 const NOT_AN_EDIT = new Set(['comments.json']);
+
+/** The comments (`comments.json`) and their pictures (`_comments/`): they reach the agent as wakes, never as edits. */
+const notAnEdit = (path: string): boolean => NOT_AN_EDIT.has(path) || path.startsWith(`${ANNOTATION_DIR}/`);
+
+/** Whether a thread (as a wake carries it) has a message with a picture of marks. */
+const threadHasPicture = (thread: unknown): boolean => {
+  const messages = thread && typeof thread === 'object' ? (thread as WakeThread).messages : undefined;
+  return Array.isArray(messages) && messages.some((m) => !!m && typeof m === 'object' && !!m.annotation && typeof m.annotation === 'object' && !!m.annotation.picture);
+};
+
+/**
+ * Whether a wake from the site names a picture of marks (`_comments/<message id>/marked.png`): the agent is told to open
+ * it in the working copy, so the working copy must have it before the agent hears of it.
+ */
+export function wakeNamesPicture(threads: readonly unknown[], requests: readonly unknown[]): boolean {
+  return threads.some(threadHasPicture) || requests.some((r) => !!r && typeof r === 'object' && threadHasPicture((r as WakeRequestItem).comment));
+}
 
 const envMs = (name: string, fallback: number): number => {
   const value = Number(process.env[name]);
@@ -1349,7 +1370,10 @@ export class LinkHub {
     const zip = await this.o.archive(record);
     let imported;
     try {
-      imported = await client.import(zip, { id: record.id, type: record.type, title: record.title });
+      imported = await client.import(zip, {
+        id: record.id, type: record.type, title: record.title,
+        ...(record.manualTitleSource !== undefined ? { manualTitle: '1' } : {}),
+      });
     } catch (error) {
       const code = (error as OpenArtifactsError).code;
       if (custom && typeError && (code === 'type_missing' || code === 'not_granted' || code === 'type_mismatch')) throw typeError;
@@ -1513,6 +1537,20 @@ export class LinkHub {
     return { ...result, remote: name, host: client.host };
   }
 
+  /** Once local again, a page's HTML may still have the name that the site's library name superseded. */
+  private localName(id: string): Pick<ArtifactRecord, 'manualTitleSource'> {
+    const record = this.o.store.require(id);
+    const from = this.o.needsPages?.(record) ? 'index.html' : this.o.siteType?.(record)?.titleFrom;
+    if (!from) return {};
+    try {
+      const name = contentTitle(new WorkspaceDirectory(this.o.store.authorizedRoot(record)), from);
+      return { manualTitleSource: name === record.title ? undefined : name ?? null };
+    } catch {
+      // The folder may have gone away. Still detach the local record when the site removes its copy.
+      return {};
+    }
+  }
+
   /** Takes an artifact off its host: a last sync brings the host's version home, then the record is local only. */
   async unpublish(record: ArtifactRecord): Promise<ArtifactRecord> {
     if (!record.remote) throw new OpenArtifactsError('invalid_argument', `${artifactUrl(record.id)} is not published.`);
@@ -1524,7 +1562,7 @@ export class LinkHub {
     this.untrack(record.id);
     this.o.log(`link: unpublished ${record.id} from ${record.remote.name}`);
     // The person took it off: automatic publishing never puts it back.
-    const next = this.o.store.update(record.id, { remote: null, autoPublish: 'off', updatedAt: record.updatedAt });
+    const next = this.o.store.update(record.id, { remote: null, autoPublish: 'off', updatedAt: record.updatedAt, ...this.localName(record.id) });
     this.o.data?.unpublished(next);
     return next;
   }
@@ -1561,6 +1599,27 @@ export class LinkHub {
     if (!failed) return { note: null, reload };
     const note = `Rendered the working copy on this computer as it is: it could not be brought up to date with ${remote.host} (${failed}), so changes made there since the last sync may be missing.`;
     return { note, reload };
+  }
+
+  /** The site is authoritative even when the rename starts on this computer. No offline, local-only success. */
+  async rename(record: ArtifactRecord, title: string): Promise<void> {
+    const { id, remote } = record;
+    if (!remote) throw new OpenArtifactsError('invalid_argument', 'This artifact is not published.');
+    if (!this.syncs.has(id)) this.track(id);
+    const client = this.client(remote.name);
+    const result = await client.rename({ id, title, expectedTitle: record.title }).catch((error: unknown) => {
+      if (error instanceof OpenArtifactsError && error.code === 'not_found') {
+        throw new OpenArtifactsError('unsupported', 'The site could not find the artifact or does not support renaming it over Link. Open the site to rename it.');
+      }
+      throw error;
+    });
+    if (!result?.title || typeof result.title !== 'string') throw new OpenArtifactsError('server_failed', 'The site did not confirm the new name.');
+    // A running pass may already have read a manifest with the old title. Request another pass to pull the
+    // acknowledged name and any changed files, even on hosts that do not echo this computer's own writes.
+    const current = this.o.store.require(id);
+    if (current.remote?.name !== remote.name) throw new OpenArtifactsError('conflict', 'The artifact changed sites while it was being renamed.');
+    if (current.title === record.title) this.o.store.update(id, { title: result.title });
+    await this.syncNow(id);
   }
 
   /**
@@ -1897,10 +1956,10 @@ export class LinkHub {
     const patch: Partial<ArtifactRecord> = { updatedAt: fresh.updatedAt };
     if (baseChanged || !fresh.remote.syncedAt) patch.remote = { ...fresh.remote, base, syncedAt: new Date().toISOString() };
     const hostTitle = pushedTitle ?? manifest.title;
-    if (hostTitle && hostTitle !== fresh.title) patch.title = hostTitle.slice(0, 200);
+    if (hostTitle && hostTitle !== fresh.title && fresh.title === record.title) patch.title = hostTitle.slice(0, 200);
     const now = Date.now();
     const agentCall = now < state.agentUntil;
-    const people = edited.filter((path) => !NOT_AN_EDIT.has(path) && (state.personPaths.has(path) || (!state.agentPaths.has(path) && !agentCall)));
+    const people = edited.filter((path) => !notAnEdit(path) && (state.personPaths.has(path) || (!state.agentPaths.has(path) && !agentCall)));
     for (const path of edited) {
       state.agentPaths.delete(path);
       state.personPaths.delete(path);
@@ -2067,6 +2126,12 @@ export class LinkHub {
         const named = requests.map((r) => by({ ...r, id: r.id ?? `req_${Date.now().toString(36)}${randomBytes(3).toString('hex')}` }) as WakeRequestItem);
         // The site sent them: it is told where they stand from here on.
         this.o.fromSite?.(record.id, { threads, requests: named }, name);
+        // A comment with marks names its picture in the working copy, where the next sync would bring it: bring it
+        // now, so the file is there when the agent opens it. A sync that fails is retried as ever; the wake goes on.
+        if (wakeNamesPicture(threads, named)) {
+          if (!this.syncs.get(record.id)) this.track(record.id);
+          await this.syncNow(record.id).catch(() => undefined);
+        }
         // Prepared for later by the person: kept for the owner's next turn, no session is woken for it.
         const stage = event.stage === true ? this.o.stage : undefined;
         const waits = [...threads.map((thread) => this.o.wake(record.id, { thread: by(thread) })), ...named.map((request) => (stage ? stage(record.id, request) : this.o.wake(record.id, { request })))];
@@ -2077,7 +2142,7 @@ export class LinkHub {
         const state = this.syncs.get(record.id);
         const byAgent = /^agent\b/.test(String(event.author ?? ''));
         if (state) for (const path of event.paths ?? []) byAgent ? state.agentPaths.set(path, Date.now() + AGENT_PATH_MS) : state.personPaths.add(path);
-        if (event.title && event.title !== record.title) this.o.store.update(record.id, { title: event.title.slice(0, 200), updatedAt: record.updatedAt });
+        // Pull the current manifest. A replayed event can name a title superseded since it was sent.
         if (!state) this.track(record.id);
         await this.syncNow(record.id);
         return;
@@ -2085,7 +2150,7 @@ export class LinkHub {
       case 'artifact': {
         if (event.removed) {
           this.untrack(record.id);
-          const local = this.o.store.update(record.id, { remote: null, autoPublish: 'off', updatedAt: record.updatedAt });
+          const local = this.o.store.update(record.id, { remote: null, autoPublish: 'off', updatedAt: record.updatedAt, ...this.localName(record.id) });
           this.o.data?.unpublished(local);
           this.o.log(`link: ${record.id} was removed from ${name}: local only now`);
           this.tell(
@@ -2094,7 +2159,10 @@ export class LinkHub {
           );
           return;
         }
-        if (event.title && event.title !== record.title) this.o.store.update(record.id, { title: event.title.slice(0, 200), updatedAt: record.updatedAt });
+        if (event.title && event.title !== record.title) {
+          if (!this.syncs.has(record.id)) this.track(record.id);
+          await this.syncNow(record.id);
+        }
         // The owner changed a page's capabilities on the host (its MCP): they come home, and are the agreed ones.
         if (isRecordValue(event.capabilities) && this.o.needsPages?.(record) === true) {
           const caps = event.capabilities;

@@ -7,6 +7,7 @@
  *   to return to. Back glides there; × forgets it and stays.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { ArrowLeft, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { boardToScreen } from '../lib/camera.ts';
@@ -59,15 +60,15 @@ export function JumpBack() {
   const count = useJump((state) => state.back.length);
   if (count === 0) return null;
   return (
-    <Card role="group" aria-label="Back to the earlier view" data-wb-jump-back="" className="wb-jump-back">
-      <Tip label="Back to where you were" side="top">
+    <Card role="group" aria-label={uiText("Back to the earlier view")} data-wb-jump-back="" className="wb-jump-back">
+      <Tip label={uiText("Back to where you were")} side="top">
         <ChromeButton size="lg" className="gap-1.5 px-2.5" onClick={() => jumpBack()}>
           <ArrowLeft aria-hidden="true" />
-          Back
+          {uiText("Back")}
         </ChromeButton>
       </Tip>
-      <Tip label="Stay here" side="top">
-        <ChromeButton size="lg" square aria-label="Stay here" onClick={() => clearJumpBack()}>
+      <Tip label={uiText("Stay here")} side="top">
+        <ChromeButton size="lg" square aria-label={uiText("Stay here")} onClick={() => clearJumpBack()}>
           <X aria-hidden="true" />
         </ChromeButton>
       </Tip>

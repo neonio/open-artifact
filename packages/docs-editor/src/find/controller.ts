@@ -4,7 +4,7 @@
  */
 import { chipText, isChipKind } from '@openartifactsai/docs-core';
 import { stepIndex } from '@openartifactsai/editor-kit';
-import { redo, undo } from 'prosemirror-history';
+import { redo, undo } from '../editor/edit-history.ts';
 import { NodeSelection, TextSelection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { usePeopleNames } from '../app/people.ts';

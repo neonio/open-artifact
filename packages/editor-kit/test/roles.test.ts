@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { readOnlyLabel, roleAbilities } from '../src/roles.ts';
+import { canSendComment, readOnlyLabel, roleAbilities } from '../src/roles.ts';
 import { artifactPath, hostAbilities, mayExportHere, projectPath, sessionSlot } from '../src/session.ts';
 
 describe('roleAbilities', () => {
@@ -12,6 +12,16 @@ describe('roleAbilities', () => {
     assert.deepEqual(roleAbilities('commenter'), { canEdit: false, canComment: true, canRemoveComments: false, canRestore: false, canAsk: false, canSaveToHost: false, canUseConnectors: false });
     assert.deepEqual(roleAbilities('viewer'), { canEdit: false, canComment: false, canRemoveComments: false, canRestore: false, canAsk: false, canSaveToHost: false, canUseConnectors: false });
     assert.equal(roleAbilities('someone-new').canComment, false);
+  });
+
+  it('requires edit access and a live grant to send a comment, without granting owner abilities', () => {
+    for (const role of ['owner', 'editor', 'commenter', 'viewer', 'unknown']) {
+      const abilities = roleAbilities(role);
+      assert.equal(canSendComment(abilities, null), false);
+      assert.equal(canSendComment(abilities, { available: true }), role === 'owner' || role === 'editor');
+      assert.equal(canSendComment(abilities, { available: false }), false);
+      assert.equal(abilities.canAsk, role === 'owner');
+    }
   });
 
   it('labels read-only roles', () => {

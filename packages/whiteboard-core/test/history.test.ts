@@ -296,6 +296,81 @@ describe('board diffs', () => {
 });
 
 describe('board step committer', () => {
+  const textOf = (content: BoardContent, id: string): string | undefined => (find(content, id) as NoteElement | undefined)?.text;
+  const xOf = (content: BoardContent, id: string): number | undefined => (find(content, id) as NoteElement | undefined)?.x;
+
+  it('leaves an item whose text was edited elsewhere since out of an undo, undoes the rest and says so', () => {
+    const doc = memoryDoc(board(note('n1', 'a'), note('n2', 'b')));
+    const history = createCommandHistory();
+    const told: string[] = [];
+    const commit = createBoardStepCommitter(doc, history, { onTextKept: (direction) => told.push(direction) });
+    commit('Edit', doc.content(), board(note('n1', 'mine'), note('n2', 'b', 300)));
+    doc.setContent(board(note('n1', 'theirs'), note('n2', 'b', 300)));
+    history.undo();
+    assert.equal(textOf(doc.content(), 'n1'), 'theirs', 'their text stays');
+    assert.equal(xOf(doc.content(), 'n2'), 0, 'the other item is undone');
+    assert.deepEqual(told, ['undo']);
+  });
+
+  it('leaves text edited elsewhere out of a redo too', () => {
+    const doc = memoryDoc(board(note('n1', 'a')));
+    const history = createCommandHistory();
+    const told: string[] = [];
+    const commit = createBoardStepCommitter(doc, history, { onTextKept: (direction) => told.push(direction) });
+    commit('Edit', doc.content(), board(note('n1', 'mine')));
+    history.undo();
+    doc.setContent(board(note('n1', 'theirs')));
+    history.redo();
+    assert.equal(textOf(doc.content(), 'n1'), 'theirs');
+    assert.deepEqual(told, ['redo']);
+  });
+
+  it('undoes text as usual when nobody else changed it, or changed it to what the undo puts back', () => {
+    const doc = memoryDoc(board(note('n1', 'a'), note('n2', 'b')));
+    const history = createCommandHistory();
+    const told: string[] = [];
+    const commit = createBoardStepCommitter(doc, history, { onTextKept: (direction) => told.push(direction) });
+    commit('Edit', doc.content(), board(note('n1', 'mine'), note('n2', 'also mine')));
+    doc.setContent(board(note('n1', 'mine'), note('n2', 'b')));
+    history.undo();
+    assert.equal(textOf(doc.content(), 'n1'), 'a');
+    assert.equal(textOf(doc.content(), 'n2'), 'b');
+    assert.deepEqual(told, []);
+  });
+
+  it('reads an arrow by its label', () => {
+    const arrow = (label: string | undefined): ArrowElement => ({ type: 'arrow', id: 'a1', from: [0, 0], to: [100, 0], head: 'end', dash: false, color: 'ink', ...(label === undefined ? {} : { label }) });
+    const doc = memoryDoc(board(arrow(undefined)));
+    const history = createCommandHistory();
+    const told: string[] = [];
+    const commit = createBoardStepCommitter(doc, history, { onTextKept: (direction) => told.push(direction) });
+    commit('Edit', doc.content(), board(arrow('yes')));
+    doc.setContent(board(arrow('no')));
+    history.undo();
+    assert.equal((find(doc.content(), 'a1') as ArrowElement).label, 'no');
+    assert.deepEqual(told, ['undo']);
+  });
+
+  it('records only geometry for a move, a turn, a resize and a crop', () => {
+    for (const label of ['Move', 'Turn', 'Resize', 'Crop']) {
+      const doc = memoryDoc(board(note('n1', 'a')));
+      const history = createCommandHistory();
+      const commit = createBoardStepCommitter(doc, history);
+      commit(label, doc.content(), board(note('n1', 'b', 200, { color: 'blue' })));
+      history.undo();
+      const after = find(doc.content(), 'n1') as NoteElement;
+      assert.equal(after.x, 0, `${label}: undone`);
+      assert.equal(after.text, 'b', `${label}: the text stays`);
+      assert.equal(after.color, 'blue', `${label}: the color stays`);
+    }
+    const doc = memoryDoc(board(note('n1', 'a')));
+    const history = createCommandHistory();
+    const commit = createBoardStepCommitter(doc, history);
+    commit('Edit', doc.content(), board(note('n1', 'b', 200)));
+    history.undo();
+    assert.equal(textOf(doc.content(), 'n1'), 'a', 'other steps undo the text too');
+  });
+
   it('commits an edit as one undoable step', () => {
     const doc = memoryDoc(board(note('n1', 'a')));
     const history = createCommandHistory();

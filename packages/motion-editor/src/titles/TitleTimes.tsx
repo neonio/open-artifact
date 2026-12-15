@@ -1,9 +1,11 @@
 import type { ReactElement } from 'react';
 import { Button, NumberInput, cn } from '@openartifactsai/ui';
-import { moveTitleTime, roundTitleTenths, titleRunBounds, titleSpan, type HandTitle, type TitleEdge, type TitlePart, type TitleTimes as Times } from '@openartifactsai/motion-core';
+import { moveTitleTime, roundTitleTenths, titleRunBounds, titleSpan, titleStackId, type HandTitle, type TitleEdge, type TitlePart, type TitleTimes as Times } from '@openartifactsai/motion-core';
 import { seekTo } from '../engine/actions.ts';
 import { setTitle, settleTitle } from './actions.ts';
 import * as words from './words.ts';
+import { RowSteps } from '../laid/RowSteps.tsx';
+import { useTimelineSeams } from '../timeline/lanes.ts';
 
 /** Moves a title's times and, when it lands on another scene, the playhead to it. */
 function moveTitleTo(title: HandTitle, moved: Times | null, parts: readonly TitlePart[], seeks: boolean): void {
@@ -44,6 +46,7 @@ function TimeField({ label, value, min, max, off, onValue }: { label: string; va
  * to the playhead or to the scene before or after.
  */
 export function TitleTimes({ title, parts, locked, at }: { title: HandTitle; parts: readonly TitlePart[]; locked: boolean; at: number }): ReactElement | null {
+  const onRows = useTimelineSeams((s) => s.rowTitles !== null);
   const span = titleSpan(title, parts);
   if (span === null) return null;
   const bounds = titleRunBounds(parts, span.part);
@@ -77,6 +80,7 @@ export function TitleTimes({ title, parts, locked, at }: { title: HandTitle; par
         {moveButton(words.MOVE_TO_PLAYHEAD, 'data-title-to-playhead', at)}
         {moveButton(words.MOVE_TO_SCENE_BEFORE, 'data-title-to-before', before?.p0)}
         {moveButton(words.MOVE_TO_SCENE_AFTER, 'data-title-to-after', after?.p0)}
+        {onRows ? <RowSteps of={titleStackId(title.id)} off={locked} variant="ghost" /> : null}
       </div>
     </div>
   );

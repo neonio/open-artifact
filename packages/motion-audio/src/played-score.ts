@@ -1,5 +1,5 @@
 import { BAND_TRACKS, bandMove, filmSeconds, isBandTrack, playSeconds } from '@openartifactsai/motion-core';
-import type { BandTrack, PlaySeconds, ScoreData, ScoreEvent, ScoreMaster } from '@openartifactsai/motion-core';
+import type { BandTrack, PlaySeconds, ScoreData, ScoreEvent, ScoreMaster, ScoreMix } from '@openartifactsai/motion-core';
 import { PUMP_DEPTH, applyStops, planSweeps, pumpHits } from './band-plan.ts';
 import type { BandMoveAt, BandPlan } from './band-plan.ts';
 import { AIR_PIECE_SECONDS } from './synth/band-air.ts';
@@ -30,6 +30,8 @@ export interface PlayedScore {
   readonly duration: PlaySeconds;
   /** What the band's tracks do over time; null for a score with no band. */
   readonly band?: BandPlan | null;
+  /** The levels the music and the effects play at, when either is set under 1 by hand. */
+  readonly mix?: ScoreMix;
 }
 
 /** What a film without a score plays: nothing, at the default master. */
@@ -135,5 +137,6 @@ export function playScore(score: ScoreData | null, timeline: FilmTimeline): Play
           pump: Math.max(0, master.pump ?? 0),
           bpm: score?.tempo?.bpm ?? 120,
         };
-  return { sounds, master, duration: timeline.playDuration, ...(plan === null ? {} : { band: plan }) };
+  const mix = score?.mix;
+  return { sounds, master, duration: timeline.playDuration, ...(plan === null ? {} : { band: plan }), ...(mix !== undefined && (mix.music < 1 || mix.effects < 1) ? { mix } : {}) };
 }

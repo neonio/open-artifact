@@ -77,6 +77,7 @@ export function barHeight(boot: Pick<ShellBoot, 'type'> | null | undefined, href
     const url = new URL(href);
     if (url.searchParams.get('toolbar') === '0') return 0;
     if (embedded && (boot?.type === 'slides' || boot?.type === 'data') && url.hash === '#view-inline') return 0;
+    if (embedded && boot?.type === 'data' && /^#(?!comment-|(?:downloads|settings|sidebar|upgrade|customize)$)[\w.~-]{1,128}$/.test(url.hash)) return 0;
   } catch {
     /* an address we cannot read: the usual bar */
   }
@@ -164,6 +165,7 @@ function isAppAsset(target: EventTarget | null): boolean {
 
 const ERROR_TEXT = {
   en: { message: 'This page could not load.', retry: 'Try again' },
+  pt: { message: 'Não foi possível carregar esta página.', retry: 'Tentar de novo' },
   zh: { message: '页面没能加载。', retry: '重试' },
 };
 
@@ -173,7 +175,8 @@ function showError(win: Window): void {
   const skeleton = doc.getElementById(PREBOOT_IDS.skeleton);
   const block = doc.getElementById(PREBOOT_IDS.error);
   if (!block) return;
-  const text = /^zh\b/i.test(String(win.navigator?.language ?? '')) ? ERROR_TEXT.zh : ERROR_TEXT.en;
+  const language = win.navigator?.language ?? '';
+  const text = /^zh\b/i.test(language) ? ERROR_TEXT.zh : /^pt\b/i.test(language) ? ERROR_TEXT.pt : ERROR_TEXT.en;
   const message = block.querySelector('p');
   const button = block.querySelector('button');
   if (message) message.textContent = text.message;

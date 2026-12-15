@@ -171,7 +171,6 @@ export const DOUBLE_TAP_GAP_MS = 300;
 export const UNHURRIED_DOUBLE_TAP_GAP_MS = 2000;
 export const TAP_SLOP_PX = 24;
 export const TAP_HOLD_LIMIT_MS = 450;
-export const TAP_TOTAL_MS = TAP_HOLD_LIMIT_MS + DOUBLE_TAP_GAP_MS;
 export const NO_TAPS: Taps = {
   last: null,
   down: null,
@@ -184,21 +183,5 @@ export const mayTapBeTold = ({
 }: Pick<GridToTap, 'isFillHandleHeld' | 'isFillHandleOnlyTouched' | 'isFingerSelecting' | 'isTapYetToBeTold'>): boolean => (!isFillHandleHeld || isFillHandleOnlyTouched) && (!isFingerSelecting || isTapYetToBeTold);
 export const isTapOnGrid = (point: GridPoint, grid: GridToTap): boolean => tapOnGrid(point, grid) !== null;
 export const SOON_AFTER_CELL_TAP_MS = 500;
-export const isWithinCellTapWindow = (ms: number): boolean => ms <= SOON_AFTER_CELL_TAP_MS;
-export const isSoonAfterCellTap = ({ last }: Pick<Taps, 'last'>, atMs: number): boolean =>
-  last?.on.startsWith('cell-') === true && atMs - last.endedAtMs <= SOON_AFTER_CELL_TAP_MS;
-export const tapsPressedOnLastTap = ({ last }: Pick<Taps, 'last'>, { pointerId, atMs, at }: Pick<PressToTap, 'pointerId' | 'atMs' | 'at'>): Taps =>
-  last === null
-    ? NO_TAPS
-    : {
-        last: null,
-        down: {
-          pointerId,
-          on: last.on,
-          at,
-          sinceMs: atMs,
-          isSecond: false,
-          isUnhurried: false,
-          liftedAtMs: null,
-        },
-      };
+/** Whether a press comes soon enough after the last tap on a cell, by the time between them. */
+export const isSoonAfterCellTap = (sinceLastTap: number): boolean => sinceLastTap <= SOON_AFTER_CELL_TAP_MS;

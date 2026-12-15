@@ -13,7 +13,8 @@
  */
 
 import { create } from 'zustand';
-import { emptyCanvas, mergeCanvas, normalizeCanvas, type Canvas } from '@openartifactsai/design-core';
+import { emptyCanvas, jsonEqual, mergeCanvas, parseCanvas, type Canvas } from '@openartifactsai/design-core';
+import { roomRefusal } from '../lib/canvas-room.ts';
 import { applyOp, replayOps, type BoardOp, type OpResult } from '../lib/ops.ts';
 import {
   boardChanges,
@@ -82,7 +83,8 @@ export interface DocumentActions {
    * Applies an edit to an artboard; returns `null` when it does not apply.
    * Consecutive edits with the same `coalesce` key share one undo step.
    */
-  editBoard(path: string, op: BoardOp, options?: { coalesce?: string }): OpResult | null;
+  /** `silent`: kept out of undo (bookkeeping the person didn't do, such as a request mark). */
+  editBoard(path: string, op: BoardOp, options?: { coalesce?: string; silent?: boolean }): OpResult | null;
   /**
    * Runs `run` as one undo step: whatever it changes in the canvas and the
    * artboard files is taken back together. Steps with the same `key` that
@@ -92,7 +94,7 @@ export interface DocumentActions {
    * call `cancel` to take back the artboard and canvas changes it made
    * (not artboards it created or deleted); no step is recorded then.
    */
-  transact<T>(run: (cancel: () => void) => T, options?: { key?: string }): T;
+  transact<T>(run: (cancel: () => void) => T, options?: { key?: string; label?: string }): T;
   /** Changes the canvas. Outside a gesture each call is one undo step. */
   /** `label` names the step for undo and redo announcements ("Crop" → "Crop undone."). */
   updateCanvas(recipe: (canvas: Canvas) => Canvas, label?: string): void;
@@ -108,7 +110,7 @@ export interface DocumentActions {
   undoLast(): HistoryEntry | null;
   redoLast(): HistoryEntry | null;
   /** Someone else changed an artboard: take theirs, replay our pending operations. Returns dropped count. */
-  remoteBoard(path: string, text: string | null, hash: string | null): number;
+  remoteBoard(path: string, text: string | null, hash: string | null, lost?: (ops: BoardOp[]) => void): number;
   /** Someone else changed the canvas: three-way merge. */
   remoteCanvas(text: string | null, hash: string | null): void;
   /** A save went through. */
@@ -124,14 +126,7 @@ export interface SentBatch {
   deleted: string[];
 }
 
-const parse = (text: string | null): { canvas: Canvas; error: string | null } => {
-  if (text === null) return { canvas: emptyCanvas(), error: null };
-  try {
-    return { canvas: normalizeCanvas(JSON.parse(text)), error: null };
-  } catch (error) {
-    return { canvas: emptyCanvas(), error: error instanceof Error ? error.message : String(error) };
-  }
-};
+const parse = (text: string | null) => text === null ? { canvas: emptyCanvas(), error: null } : parseCanvas(text);
 
 const push = (list: HistoryEntry[], entry: HistoryEntry): HistoryEntry[] => [...list.slice(-(HISTORY_LIMIT - 1)), entry];
 
@@ -194,6 +189,10 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
     const result = applyOp(board.source, op);
     if (!result || result.source === board.source) return result;
     const after = { source: result.source, pending: [...board.pending, op] };
+    if (options.silent) {
+      set({ boards: { ...state.boards, [path]: { ...board, ...after } }, edits: state.edits + 1, revision: state.revision + 1 });
+      return result;
+    }
     if (step) {
       noteBoard(step, path, { source: board.source, pending: board.pending });
       set({ boards: { ...state.boards, [path]: { ...board, ...after } }, edits: state.edits + 1, revision: state.revision + 1 });
@@ -231,8 +230,13 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
         for (const [path, before] of open.boards) if (boards[path]) boards[path] = { ...boards[path]!, ...before };
         set({ boards, ...(open.canvas ? { canvas: open.canvas } : {}), revision: state.revision + 1 });
       } else {
-        const entry = closeStep(open, { canvas: state.canvas, board: (path) => (state.boards[path]?.source != null ? { source: state.boards[path]!.source!, pending: state.boards[path]!.pending } : null) }, options.key);
-        if (entry) {
+        const change = closeStep(open, { canvas: state.canvas, board: (path) => (state.boards[path]?.source != null ? { source: state.boards[path]!.source!, pending: state.boards[path]!.pending } : null) }, options.key);
+        if (change) {
+          const entry: HistoryEntry = options.label && change.scope === 'canvas' ? { ...change, label: options.label }
+            : options.label && change.scope === 'files' ? { ...change, label: options.label }
+            : options.label && change.scope === 'board' ? { scope: 'files', label: options.label, changes: [change], canvas: null }
+            : options.label && change.scope === 'boards' ? { scope: 'files', label: options.label, changes: change.changes, canvas: null }
+            : change;
           const joined = joinSteps(state.undo[state.undo.length - 1], entry);
           set({ undo: joined ? [...state.undo.slice(0, -1), joined] : push(state.undo, entry), redo: [] });
         }
@@ -289,6 +293,7 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
     const boards = { ...state.canvas.boards };
     for (const path of paths) delete boards[path];
     const canvas: Canvas = { ...state.canvas, boards, order: state.canvas.order.filter((p) => !paths.includes(p)) };
+    if (canvas.cover && !Object.hasOwn(boards, canvas.cover)) delete canvas.cover;
     noteCanvasFor(state);
     set({
       canvas,
@@ -323,7 +328,7 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
     const entry = state.undo[state.undo.length - 1];
     if (!entry || state.readOnly) return null;
     const files = reverted(state, entry, 'before');
-    if (!files) return null;
+    if (!files || historyRefusal(state, files, 'undo')) return null;
     set({ ...files, undo: state.undo.slice(0, -1), redo: push(state.redo, entry), revision: state.revision + 1 });
     return entry;
   },
@@ -333,12 +338,12 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
     const entry = state.redo[state.redo.length - 1];
     if (!entry || state.readOnly) return null;
     const files = reverted(state, entry, 'after');
-    if (!files) return null;
+    if (!files || historyRefusal(state, files, 'redo')) return null;
     set({ ...files, redo: state.redo.slice(0, -1), undo: push(state.undo, entry), revision: state.revision + 1 });
     return entry;
   },
 
-  remoteBoard(path, text, hash) {
+  remoteBoard(path, text, hash, lost) {
     const state = get();
     const board = state.boards[path];
     // Their change rewrites the history of this artboard: our undo steps would revert it.
@@ -348,7 +353,8 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
       set({ boards: { ...state.boards, [path]: { ...board, saved: null, hash: null, ...(board.pending.length ? {} : { source: null }) } } });
       return 0;
     }
-    const replay = board?.pending.length ? replayOps(text, board.pending) : { source: text, kept: [], dropped: 0 };
+    const replay = board?.pending.length ? replayOps(text, board.pending) : { source: text, kept: [], dropped: 0, lost: [] };
+    if (replay.lost.length) lost?.(replay.lost);
     set({
       boards: { ...state.boards, [path]: { source: replay.source, saved: text, hash, pending: replay.kept } },
       // A file of a deleted artboard written again is theirs now: the next save must not delete it.
@@ -408,6 +414,19 @@ export const useDocument = create<DocumentState & DocumentActions>()((set, get) 
   },
 }));
 
+function historyRefusal(state: DocumentState, files: Partial<DocumentState>, direction: 'undo' | 'redo'): string | null {
+  if (!files.canvas) return null;
+  const count = Object.keys(files.canvas.notes).length - Object.keys(state.canvas.notes).length;
+  return roomRefusal(state.canvas, count, direction);
+}
+
+/** A collaborator may have used the space freed by a delete. Leave the step available for later. */
+export function historyRoomMessage(state: DocumentState, direction: 'undo' | 'redo'): string | null {
+  const entry = state[direction].at(-1);
+  const files = entry && reverted(state, entry, direction === 'undo' ? 'before' : 'after');
+  return files ? historyRefusal(state, files, direction) : null;
+}
+
 /**
  * The canvas and artboards with an entry taken back (`before`) or made
  * again (`after`); `null` when one of its artboards is gone. The canvas
@@ -432,6 +451,18 @@ function reverted(state: DocumentState, entry: HistoryEntry, side: 'before' | 'a
     ...(changes.length ? { boards } : {}),
     ...(next ? { canvas: next, trash } : {}),
   };
+}
+
+/**
+ * Whether taking an entry back (`before`) or making it again (`after`) would
+ * change nothing: the canvas has changed since in a way that leaves the step
+ * nothing to do (what it moved is gone, or already where the step puts it).
+ */
+export function stepChangesNothing(state: DocumentState, entry: HistoryEntry, side: 'before' | 'after'): boolean {
+  const files = reverted(state, entry, side);
+  if (!files) return false;
+  if (files.boards && boardChanges(entry).some((change) => files.boards![change.path]?.source !== state.boards[change.path]?.source)) return false;
+  return !files.canvas || jsonEqual(files.canvas, state.canvas);
 }
 
 /** True when something has not reached the server. */

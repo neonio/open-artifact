@@ -108,9 +108,59 @@ function addReplaceChildren(): void {
   });
 }
 
+/** The key a leftover child with no data of its own gets from a key function that could not read it. */
+export const NO_DATA_KEY = '\u0000no data';
+
+/** A page element a selection's children hang from: not `<html>` or `<body>` (or no element at all). */
+function pageParentOf(node: unknown): object | null {
+  if (typeof node !== 'object' || node === null || Reflect.get(node, 'nodeType') !== 1) return null;
+  const doc: unknown = Reflect.get(node, 'ownerDocument');
+  if (typeof doc === 'object' && doc !== null && (Reflect.get(doc, 'documentElement') === node || Reflect.get(doc, 'body') === node)) return null;
+  return node;
+}
+
+let dataKeysGuarded = false;
+
+/**
+ * A key function given to `data()` that throws a TypeError on an element with no data (`d => d.id` on a child the
+ * page left inside a chart's group) keys that element as having none, so the page goes on drawing. Only a direct
+ * child of a page element is let off this way; any other error still stops the page.
+ */
+export function guardDataKeys(): void {
+  if (dataKeysGuarded) return;
+  const proto = d3Selection.selection.prototype;
+  const bind: unknown = Reflect.get(proto, 'data');
+  if (typeof bind !== 'function') return;
+  dataKeysGuarded = true;
+  Object.defineProperty(proto, 'data', {
+    value: function data(this: object, ...args: unknown[]): unknown {
+      const key = args[1];
+      if (typeof key !== 'function') return Reflect.apply(bind, this, args);
+      const groups: unknown = Reflect.get(this, '_groups');
+      const parents: unknown = Reflect.get(this, '_parents');
+      const parentOf = new Map<unknown, object | null>();
+      if (Array.isArray(groups) && Array.isArray(parents)) groups.forEach((group: unknown, index) => parentOf.set(group, pageParentOf(parents[index])));
+      args[1] = function keyOf(this: unknown, datum: unknown, index: number, nodes: unknown): unknown {
+        try {
+          return Reflect.apply(key, this, [datum, index, nodes]);
+        } catch (error) {
+          const parent = parentOf.get(nodes) ?? null;
+          const leftover = datum === undefined && parent !== null && typeof this === 'object' && this !== null && Reflect.get(this, 'parentNode') === parent;
+          if (!(error instanceof TypeError) || !leftover) throw error;
+          return NO_DATA_KEY;
+        }
+      };
+      return Reflect.apply(bind, this, args);
+    },
+    writable: true,
+    configurable: true,
+  });
+}
+
 /** A fresh `d3` namespace: reads go to the modules; assigning a name replaces it in this namespace only. */
 export function createMutableD3Namespace(): DashboardD3 {
   addReplaceChildren();
+  guardDataKeys();
   const namespace: Record<string, unknown> = { version: D3_VERSION };
   const replace = (name: string, value: unknown): void =>
     void Object.defineProperty(namespace, name, { value, writable: true, enumerable: true, configurable: true });

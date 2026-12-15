@@ -16,7 +16,7 @@ const sources = (): string[] =>
 
 describe('editor kit isolation', () => {
   it('imports nothing of an editor', () => {
-    const allowed = /^(\.\.?\/[\w/-]+\.tsx?|@openartifactsai\/(runtime|ui|design-system-core)|react|react-dom|zustand|lucide-react|clsx|mediabunny|@base-ui\/react\/[\w-]+)$/;
+    const allowed = /^(\.\.?\/[\w/-]+\.tsx?|@openartifactsai\/(runtime|ui|ui\/keys|design-system-core)|@openartifactsai\/motion-core\/ink|react|react-dom|zustand|lucide-react|clsx|mediabunny|@base-ui\/react\/[\w-]+)$/;
     for (const file of sources()) {
       const text = readFileSync(new URL(file, SRC), 'utf8');
       for (const [, from] of text.matchAll(/from '([^']+)'/g)) assert.match(from!, allowed, `${file} imports ${from}`);

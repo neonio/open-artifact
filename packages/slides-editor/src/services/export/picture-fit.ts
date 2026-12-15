@@ -1,3 +1,5 @@
+import { uiFormat, uiText } from '../../i18n/locale.ts';
+
 /**
  * Fitting a web page under the download limit by making its inlined files
  * smaller. The choices are kept apart from the encoding so they can be
@@ -79,5 +81,7 @@ export function linkToFit<C extends InlinedFile>(files: readonly C[], mustSave: 
 
 /** The note for pictures made smaller to fit. */
 export function picturesShrunkNote(count: number): string {
-  return `${count} ${count === 1 ? 'picture was' : 'pictures were'} made smaller so the file fits the 200 MB download limit.`;
+  return count === 1
+    ? uiText('1 picture was made smaller so the file fits the 200 MB download limit.')
+    : uiFormat`${count} pictures were made smaller so the file fits the 200 MB download limit.`;
 }

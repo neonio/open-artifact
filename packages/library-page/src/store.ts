@@ -27,7 +27,8 @@ import { newerProgress } from './folder-sharing.ts';
 import { createFailure, deleteFailure, folderHolds, folderIndex, folderLabel, moveFailure, NAME_PROBLEMS, placeOf, refusalOf, refusalWords, renameFailure, type MoveSubject } from './folders.ts';
 import type { Translate } from './i18n.ts';
 import { importFailure, sharedLinkIn } from './import-link.ts';
-import { errorCode, errorPreview, type ImportedArtifact, type OpenAnswer, type PageArtifact, type PageFolder, type TypeTile } from './library/routes.ts';
+import { errorCode, type ImportedArtifact, type OpenAnswer, type PageArtifact, type PageFolder, type TypeTile } from './library/routes.ts';
+import { sendMove } from './move.ts';
 
 /** Where the list stands. */
 export type LoadStatus = 'loading' | 'ready' | 'error';
@@ -41,6 +42,9 @@ export interface Toast {
   kind: 'info' | 'error';
   /** The trash entry Undo puts back. */
   undo?: string;
+  /** A finished import left the library on screen. Open and Retry act on the existing copy. */
+  imported?: PageArtifact;
+  retryMove?: () => Promise<void>;
 }
 
 /** The dialog open over the page, for one artifact. */
@@ -117,6 +121,17 @@ export interface MoveConfirmState {
   busy: boolean;
   /** The move was quiet (its place is on screen): so is the confirmed one. */
   quiet: boolean;
+  /** An import that already created its copy, waiting to file it before opening it. */
+  imported?: ImportedCopy;
+}
+
+interface ImportedCopy {
+  artifact: PageArtifact;
+  notes: readonly string[];
+  source: 'link' | 'zip';
+  /** The folder at the start of the import. */
+  folder: PageFolder | null;
+  retry?: boolean;
 }
 
 /** What the store holds. */
@@ -137,7 +152,7 @@ export interface PageState {
   dialog: DialogState | null;
   /** The import-from-a-link dialog, while it is open. */
   importDialog: ImportDialogState | null;
-  /** A copy from a link is being made. It goes on when the dialog closes; one at a time. */
+  /** A copy from a link is being made, or an imported artifact is being filed. */
   importing: boolean;
   /** The library's events are coming in. */
   live: boolean;
@@ -219,14 +234,10 @@ export interface PageActions {
   setImportLink(link: string): void;
   /** Closes the dialog; a copy under way goes on, and says how it went in a notice. */
   closeImport(): void;
-  /**
-   * Makes a copy from the dialog's link. Done: the dialog closes, the list reloads, the copy opens as a card opens it,
-   * and a notice says so. Done, but the copy left something out: the list reloads and the dialog stays, saying what
-   * (its `done`), until the person opens the copy ({@link PageActions.openImported}) or closes it; when the dialog was
-   * closed meanwhile the copy opens and the notice says what. Failed: the dialog says why, or a notice does when the
-   * dialog was closed.
-   */
+  /** Makes a copy, files it, and opens it unless the dialog was closed or it has notes to show first. */
   importLink(): Promise<void>;
+  /** The site uploaded a zip. File the new artifact in the folder where the upload started, then open it. */
+  finishUpload(artifact: PageArtifact, folder: PageFolder | null): Promise<void>;
   /** Opens the copy the dialog says is made (its `done`) as a card opens it, and closes the dialog. */
   openImported(): Promise<void>;
   /** Shows a folder's page (null: the top level). A search and the menus go. */
@@ -259,7 +270,7 @@ export interface PageActions {
    */
   confirmMove(publish?: boolean): Promise<void>;
   /** Puts the waiting move away: nothing moves. */
-  cancelMove(): void;
+  cancelMove(): Promise<void>;
   /** Takes a folder's share status (a sharing route's answer): the folder as it is now, and where its sends stand. */
   takeShareStatus(status: FolderShareStatus): void;
   /** Sets a folder's description ('' clears it); answers what went wrong, or null when it is saved. */
@@ -304,8 +315,8 @@ export interface PageHost {
   away(): boolean;
   /** A window opened now, for an address that comes later. */
   pendingWindow(): PendingWindow | null;
-  /** Shows an opened artifact: in its session's Browser, else a window. `sessionGone` when its session cannot be shown. */
-  show(answer: OpenAnswer, pending: PendingWindow | null): Promise<{ sessionGone: boolean }>;
+  /** Shows the artifact. `from` names the folder being browsed, including when a search finds a work inside a subfolder. */
+  show(answer: OpenAnswer, pending: PendingWindow | null, from?: string): Promise<{ sessionGone: boolean }>;
   copy(text: string): Promise<void>;
   /** Takes a thumbnail of a page; undefined where the app cannot (no desktop Browser). */
   capture?: (url: string, type: string, signal: AbortSignal) => Promise<Uint8Array>;
@@ -329,9 +340,11 @@ const LAYOUT_KEY = 'open-artifacts.view';
 /** A URL with one search parameter set; the URL as it is when it does not parse. */
 function withParam(url: string, name: string, value: string): string {
   try {
-    const at = new URL(url);
+    // A site's own page opens a root-relative path. Keep it relative, including its query and place.
+    const path = url.startsWith('/') && !url.startsWith('//');
+    const at = path ? new URL(url, 'https://library.invalid') : new URL(url);
     at.searchParams.set(name, value);
-    return at.href;
+    return path ? at.pathname + at.search + at.hash : at.href;
   } catch {
     return url;
   }
@@ -355,6 +368,10 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
   let taking = false;
   /** The link being copied. */
   let copying = '';
+  /** Only the latest reply for each card can change its title. */
+  const renaming = new Map<string, symbol>();
+  /** Names confirmed after the current list request began, kept until it answers. */
+  const namedDuringLoad = new Map<string, string>();
   /** The folders could not be read last time (the notice says so once, not on every reload). */
   let foldersFailed = false;
   let sayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -412,17 +429,15 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
       const { limits } = get();
       const name = (id: string | null) => folderLabel(get().folders.find((f) => f.id === id), t);
       placeAt(what, to);
-      try {
-        if (confirm === undefined) await folders.move(what, to, from);
-        else await folders.move(what, to, from, { confirm, ...(publish !== undefined ? { publish } : {}) });
-      } catch (error) {
+      const result = await sendMove(folders, move, confirm, publish);
+      if (result.status !== 'moved') {
         placeAt(what, from);
-        const code = errorCode(error);
-        const preview = errorPreview(error);
-        if ((code === 'move_preview_required' || code === 'move_preview_stale') && preview !== undefined) {
-          set({ moveConfirm: { what, to, from, title, quiet, preview, stale: confirm !== undefined, busy: false } });
+        if (result.status === 'waiting') {
+          set({ moveConfirm: { what, to, from, title, quiet, preview: result.preview, stale: confirm !== undefined, busy: false } });
           return false;
         }
+        const { error } = result;
+        const code = errorCode(error);
         set({ moveConfirm: null });
         get().showToast(moveFailure(error, t, title, limits), 'error');
         if (code === 'moved_elsewhere' || code === 'not_found') void get().reload();
@@ -432,6 +447,77 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
       say(to === null ? t('folder.saidOut', { what: title, from: name(from) }) : t('folder.saidTo', { what: title, to: name(to) }));
       if (!quiet) get().showToast(to === null ? t('folder.movedOut', { from: name(from) }) : t('folder.movedTo', { to: name(to) }));
       return true;
+    };
+
+    /** Closing an import or leaving its folder should never make the result take over what is now on screen. */
+    const here = (copy: ImportedCopy) => {
+      const s = get();
+      return (copy.folder?.id ?? null) === s.folder && s.settings === null && !s.dialog && !s.folderDialog &&
+        !s.opening && (!s.moveConfirm || s.moveConfirm.imported === copy) && (copy.source === 'zip' || s.importDialog !== null);
+    };
+
+    /** The copy exists even if the move was declined or failed. Read its actual location after the last write. */
+    const finishImport = async (copy: ImportedCopy, stopped = false, problem?: string) => {
+      if (loading) await loading;
+      await get().reload();
+      const { folder, notes, source } = copy;
+      const state = get();
+      // Keep the busy confirmation over the import form until the final read, so the input never flashes back.
+      const finished = { importing: false, ...(state.moveConfirm?.imported === copy ? { moveConfirm: null } : {}) };
+      const listed = state.status === 'ready' ? state.artifacts.find((a) => a.id === copy.artifact.id) : undefined;
+      const artifact = listed ?? copy.artifact;
+      const title = artifact.title;
+      const show = !stopped && !copy.retry && here(copy);
+      if (show && notes.length && state.importDialog) {
+        set({ ...finished, importDialog: { ...state.importDialog, done: { artifact, notes } } });
+        return;
+      }
+      const words = source === 'zip' ? t('importLink.uploaded', { title })
+        : notes.length ? t('importLink.doneNotesToast', { title, notes: notes.join(' ') }) : t('importLink.done', { title });
+      if (show) {
+        set({ ...finished, importDialog: null });
+        await get().open(artifact);
+        if (!get().toast) get().showToast(words);
+        return;
+      }
+      const place = listed && state.folders.find((f) => f.id === artifact.folderId);
+      const location = place ? t('importLink.inFolder', { folder: folderLabel(place, t) })
+        : folder && listed && !artifact.folderId ? t('importLink.atTop') : '';
+      const canRetry = stopped && folder && listed && !artifact.folderId &&
+        state.folders.some((f) => f.id === folder.id && f.can.includes('add_artifact'));
+      const retryMove = async () => {
+        if (get().importing || get().moveConfirm || get().importDialog) return;
+        set({ importing: true, toast: null });
+        await fileImport({ ...copy, artifact, retry: true });
+      };
+      set({
+        ...finished,
+        importDialog: null,
+        toast: {
+          id: ++toastId,
+          kind: problem ? 'error' : 'info',
+          message: [words, location, problem].filter(Boolean).join(' '),
+          imported: artifact,
+          ...(canRetry ? { retryMove } : {}),
+        },
+      });
+    };
+
+    /** Only the move is retried. Keep `from: null` even after a preview so we cannot undo someone else's move. */
+    const fileImport = async (copy: ImportedCopy, confirm?: string, publish?: boolean): Promise<void> => {
+      const { folder, artifact } = copy;
+      if (!folder) return finishImport(copy);
+      if (!api.folders || !folder.can.includes('add_artifact')) return finishImport(copy, true, t('importLink.noAccess'));
+      const move = { what: { kind: 'artifact' as const, id: artifact.id }, to: folder.id, from: null, title: artifact.title, quiet: true };
+      const result = await sendMove(api.folders, move, confirm, publish);
+      if (result.status === 'waiting') {
+        // In the background, offer the move from the notice instead of opening a dialog over another task.
+        if (confirm === undefined && (get().moveConfirm || (!here(copy) && !copy.retry))) return finishImport(copy, true, t('importLink.needsConfirmation'));
+        set({ moveConfirm: { ...move, imported: copy, preview: result.preview, stale: confirm !== undefined, busy: false } });
+        return;
+      }
+      if (result.status === 'failed') return finishImport(copy, true, moveFailure(result.error, t, artifact.title, get().limits));
+      await finishImport(copy);
     };
 
     /** One of the folder routes of this computer's library (`FolderApi.call`). */
@@ -518,10 +604,13 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
         loading = (async () => {
           try {
             // The folders fail alone: the artifacts are listed without them, and a notice says so.
-            const [{ artifacts, types }, folders] = await Promise.all([
+            const [{ artifacts: listed, types }, folders] = await Promise.all([
               api.list(),
               api.folders ? api.folders.list().catch((error: unknown) => error as Error) : null,
             ]);
+            const artifacts = namedDuringLoad.size
+              ? listed.map((a) => namedDuringLoad.has(a.id) ? { ...a, title: namedDuringLoad.get(a.id)! } : a)
+              : listed;
             if (folders instanceof Error) {
               if (!foldersFailed) get().showToast(t('folder.loadFailed'), 'error');
               foldersFailed = true;
@@ -537,6 +626,7 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
             set({ status: 'error', error: (error as Error).message });
           }
         })().finally(() => {
+          namedDuringLoad.clear();
           loading = null;
         });
         return loading;
@@ -562,6 +652,9 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
 
       async open(artifact, panel) {
         if (get().opening !== null || !openable(artifact)) return;
+        // Keep the entrance, even when the result came from deeper in the tree. A whole-library search has none.
+        const { folder, folders } = get();
+        const from = folder && artifact.folderId && folderIndex(folders).subtree(folder).has(artifact.folderId) ? folder : undefined;
         // On another device the page opens in a window of its own: opened now, while the click counts, as starting
         // the page can take longer than a browser lets a page wait to open one.
         const away = host.away();
@@ -571,7 +664,7 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
         try {
           const opened = await api.open(artifact.id);
           const answer = panel ? { ...opened, url: withParam(opened.url, 'panel', panel) } : opened;
-          const { sessionGone } = await host.show({ ...answer, sessionId: answer.sessionId || artifact.sessionId }, pending);
+          const { sessionGone } = await host.show({ ...answer, sessionId: answer.sessionId || artifact.sessionId }, pending, from);
           set({ opening: null });
           // One of another harness (or of none) has no session of the host's to go back to: only a session gone is news.
           if (sessionGone && (answer.sessionId || artifact.sessionId)) get().showToast(t('open.noSession'));
@@ -609,14 +702,23 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
 
       async rename(artifact, title) {
         const next = title.trim();
-        if (!next || next === artifact.title || !artifactActs(artifact).rename || !openable(artifact)) return;
-        patch(artifact.id, { title: next });
+        if (!next || !artifactActs(artifact).rename || !openable(artifact)) return;
+        // An explicit Save can bring the artifact's own name in line with the one already on the card.
+        // Keep showing the saved name until the host has also checked the document's lock.
+        const { id } = artifact;
+        const attempt = Symbol();
+        renaming.set(id, attempt);
         try {
-          const saved = await api.update(artifact.id, { title: next });
-          if (saved && typeof saved.id === 'string' && saved.id) patch(artifact.id, saved);
+          const saved = await api.update(id, { title: next });
+          if (renaming.get(id) !== attempt || saved?.id !== id) return;
+          if (loading) namedDuringLoad.set(id, saved.title);
+          patch(id, { title: saved.title });
         } catch (error) {
-          patch(artifact.id, { title: artifact.title });
-          failed(error);
+          if (renaming.get(id) !== attempt) return;
+          if (artifact.type === 'docs' && (error as { status?: number } | null)?.status === 423) get().showToast(t('rename.locked'), 'error');
+          else failed(error);
+        } finally {
+          if (renaming.get(id) === attempt) renaming.delete(id);
         }
       },
 
@@ -695,6 +797,7 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
       async importLink() {
         const link = sharedLinkIn(get().importDialog?.link);
         if (get().importing || link === null || typeof api.importLink !== 'function' || get().importDialog?.done) return;
+        const folder = get().folders.find((f) => f.id === get().folder) ?? null;
         copying = link;
         set({ importing: true, importDialog: { ...get().importDialog!, error: '' } });
         let made: ImportedArtifact;
@@ -707,32 +810,13 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
           if (open === null) get().showToast(words, 'error');
           return;
         }
-        const { notes: left = [], ...artifact } = made;
-        // Copied on a folder's page: the copy goes into that folder.
-        const into = get().folder;
-        if (api.folders && into !== null && get().folders.some((f) => f.id === into && f.can.includes('add_artifact'))) {
-          try {
-            await api.folders.move({ kind: 'artifact', id: artifact.id }, into, null);
-          } catch {
-            // Left at the top level: the copy is made all the same.
-          }
-        }
-        const open = get().importDialog;
-        if (left.length && open !== null) {
-          // The dialog says what the copy left out before the copy opens: on the daemon's own page opening leaves the
-          // page, and a notice after it would never be seen.
-          set({ importing: false, importDialog: { link: open.link, error: '', done: { artifact, notes: left } } });
-          await get().reload();
-          return;
-        }
-        set({ importing: false, importDialog: null });
-        await get().reload();
-        const copy = get().artifacts.find((a) => a.id === artifact.id) ?? artifact;
-        await get().open(copy);
-        // Opening clears the notice, and says itself when it could not.
-        if (get().toast === null) {
-          get().showToast(left.length ? t('importLink.doneNotesToast', { title: copy.title, notes: left.join(' ') }) : t('importLink.done', { title: copy.title }));
-        }
+        const { notes = [], ...artifact } = made;
+        await fileImport({ source: 'link', folder, artifact, notes });
+      },
+
+      async finishUpload(artifact, folder) {
+        set({ importing: true });
+        await fileImport({ source: 'zip', folder, artifact, notes: [] });
       },
 
       async openImported() {
@@ -859,9 +943,15 @@ export function createPageStore({ api, host, t, eventDelayMs = 300 }: PageStoreO
         const waiting = get().moveConfirm;
         if (waiting === null || waiting.busy) return;
         set({ moveConfirm: { ...waiting, busy: true } });
+        if (waiting.imported) return fileImport(waiting.imported, waiting.preview.digest, publish);
         await send(waiting, waiting.preview.digest, publish);
       },
-      cancelMove: () => set({ moveConfirm: null }),
+      async cancelMove() {
+        const waiting = get().moveConfirm;
+        if (!waiting || waiting.busy) return;
+        set({ moveConfirm: null, ...(waiting.imported ? { importDialog: null } : {}) });
+        if (waiting.imported) await finishImport(waiting.imported, true);
+      },
 
       shareFolder(folder) {
         if (!folderActs(folder, { share: get().folderShare, links: false }).share) return;

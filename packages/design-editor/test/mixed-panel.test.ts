@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedBy, mixedRoles, noteRoles, positionBlocked, radiiAfter, radiusSaid, sharedGuides, sharedValue, typedChange } from '../src/lib/mixed-panel.ts';
+import { changedBy, mixedRoles, noteRoles, positionBlocked, radiiAfter, radiusSaid, readingsDiffer, sharedGuides, sharedValue, typedChange, type PanelReading } from '../src/lib/mixed-panel.ts';
 import { noteFilled } from '../src/lib/paint.ts';
 
 describe('rows for several members', () => {
@@ -80,5 +80,27 @@ describe('a shape note in a merged Fill row', () => {
     const next = noteFilled({ kind: 'oval', x: 0, y: 0, text: '', css: { 'background-color': '#000' } } as never, null);
     assert.equal(next?.css, undefined);
     assert.equal(noteFilled({ x: 0, y: 0, text: '' } as never, '#fff'), null);
+  });
+});
+
+describe('several elements of one artboard', () => {
+  const reading = (shown: Record<string, string>, computed: Record<string, string> = {}, rect: PanelReading['rect'] = null): PanelReading => ({ shown, computed, rect });
+
+  it('reads Mixed where what is written or what is drawn differs', () => {
+    assert.equal(readingsDiffer([reading({ width: '80px' }), reading({ width: '80px' })], ['width']), false);
+    assert.equal(readingsDiffer([reading({ width: '80px' }), reading({ width: '120px' })], ['width']), true);
+    // Written the same way, drawn at different sizes (hugging their content).
+    assert.equal(readingsDiffer([reading({}, {}, { width: 40, height: 10 }), reading({}, {}, { width: 64, height: 10 })], ['width']), true);
+    assert.equal(readingsDiffer([reading({}, {}, { width: 40, height: 10 }), reading({}, {}, { width: 64, height: 10 })], ['height']), false);
+    assert.equal(readingsDiffer([reading({}, { 'background-color': 'rgb(0, 0, 0)' }), reading({}, { 'background-color': 'rgb(255, 0, 0)' })], ['background-color']), true);
+    // Any of several properties.
+    assert.equal(readingsDiffer([reading({ 'border-top-width': '2px' }), reading({})], ['border-width', 'border-top-width']), true);
+  });
+
+  it('rounds drawn lengths to the pixel and never calls one element Mixed', () => {
+    assert.equal(readingsDiffer([reading({}, { 'max-width': '100.2px' }), reading({}, { 'max-width': '99.8px' })], ['max-width']), false);
+    assert.equal(readingsDiffer([reading({}, { width: '10.4px' }, { width: 10.4, height: 4 }), reading({}, { width: '9.6px' }, { width: 9.6, height: 4 })], ['width']), false);
+    assert.equal(readingsDiffer([reading({ width: '80px' })], ['width']), false);
+    assert.equal(readingsDiffer([], ['width']), false);
   });
 });

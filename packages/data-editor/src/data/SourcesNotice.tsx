@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { MessageCircle, TriangleAlert, X } from 'lucide-react';
 import { Button, IconButton, cn } from '@openartifactsai/ui';
@@ -7,12 +8,12 @@ import { connectionFixAriaLabel, connectionFixLabel } from './fixes.ts';
 import { ASK_AGENT_TO_LOOK_QUESTION, DIDNT_LOAD_SENTENCE_END, describeFailedSourcesCount, type SourcesFailureNotice } from './status.ts';
 
 /** The ask button of a source's own failure notice. */
-export const ASK_AGENT_LABEL = 'Ask your agent';
+export const ASK_AGENT_LABEL = uiText('Ask your agent');
 /** The dashboard notice's ask button. */
-export const TAKE_A_LOOK_LABEL = 'Take a look';
-export const RETRY_NOTICE_LABEL = 'Retry';
-export const SEE_SOURCES_LABEL = 'See sources';
-export const DISMISS_LABEL = 'Dismiss';
+export const TAKE_A_LOOK_LABEL = uiText('Take a look');
+export const RETRY_NOTICE_LABEL = uiText('Retry');
+export const SEE_SOURCES_LABEL = uiText('See sources');
+export const DISMISS_LABEL = uiText('Dismiss');
 
 export interface SourcesNoticeProps {
   notice: SourcesFailureNotice;

@@ -1,5 +1,6 @@
 /** The file editor's checks: reading a picked file, parsing the edited text, and the columns a replacement loses. */
 
+import { uiText } from '../i18n/locale.ts';
 import { parseDataFileTable, parseFileAnswer, type DataFileFormat, type Table } from '@openartifactsai/data-core';
 import { NO_READABLE_ROWS } from '../data/files.ts';
 import { describeLoadFailure } from '../data/status.ts';
@@ -16,7 +17,7 @@ export const DATA_FILE_FORMAT_LABELS: Readonly<Record<DataFileFormat, string>> =
   csv: 'CSV',
   tsv: 'TSV',
   json: 'JSON',
-  text: 'Text',
+  text: uiText('Text'),
 };
 
 /** What a text that has no rows parses to (a text file, or a value a loader reads): saving it says "Saved". */

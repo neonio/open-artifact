@@ -1,10 +1,10 @@
 import { AGENT_NAME } from '../agent/agent-name.ts';
 import type { LocalizedDropdownPreset } from './chip-labels.ts';
 import type { CellFormatChoiceName } from './format-labels.ts';
-import { translateMessage, localeForSheetFormatting } from './messages.ts';
+import { translateMessage, localeForSheetFormatting, usesBaseMessageLocale, withBaseMessageLocale } from './messages.ts';
 import { localizedDropdownPresets, localizeDropdownPreset } from './chip-labels.ts';
 import { dropdownPaneMessages, numberFormatChoiceLabel } from './format-labels.ts';
-import { STATUS_OPTION_SET } from '../chips/dropdown-presets.ts';
+import { STATUS_OPTION_SET, presetsInBothLocales } from '../chips/dropdown-presets.ts';
 import { sheetMessages } from './sheet-messages.ts';
 import { isoDayOfDate } from '../chips/calendar.ts';
 import { truncateGraphemes, PERSON_NAME_IN_NOTICE_MAX_CHARACTERS } from './grid-action-labels.ts';
@@ -18,14 +18,20 @@ export interface DropdownOfSetOffer {
   alsoFoundBy: string;
 }
 /** An offer of the @ menu, besides the people it lists. */
-export type AtMenuOffer =
+export type AtMenuOffer = (
   | AskAgentAtMenuOffer
   | { kind: 'calendar'; label: string }
   | { kind: 'day'; day: string; label: string }
   | { kind: 'newDropdown'; set: LocalizedDropdownPreset; label: string }
   | DropdownOfSetOffer
   | { kind: 'several'; offers: DropdownOfSetOffer[]; label: string; spokenLabel: string }
-  | { kind: 'checkbox'; label: string };
+  | { kind: 'checkbox'; label: string }
+) &
+  OfferInBothLocales;
+/** An offer's label in English, which finds it too when the page shows another language. */
+export interface OfferInBothLocales {
+  labelInEnglish?: string;
+}
 /** The offer of the @ menu to ask the agent. */
 export interface AskAgentAtMenuOffer {
   kind: 'askAgent';
@@ -57,14 +63,14 @@ export function atMenuSectionTitle(section: string): string | null | undefined {
       });
   }
 }
-export function atMenuOffers(today: Date, isAskAgentOffered: boolean = false): AtMenuOffer[] {
+export function atMenuOffers(today: Date, isAskAgentOffered?: boolean): AtMenuOffer[] {
+  // Each preset keeps its own fields (its label in English among them) and becomes an offer.
   let presetOffers = localizedDropdownPresets().map(
-    ({ label, set }): DropdownOfSetOffer => ({
-      kind: 'dropdownOfSet',
-      set,
-      label,
-      alsoFoundBy: dropdownPaneMessages.presets(),
-    }),
+    (preset): DropdownOfSetOffer =>
+      Object.assign(preset, {
+        kind: 'dropdownOfSet' as const,
+        alsoFoundBy: presetsInBothLocales(() => [dropdownPaneMessages.presets()]).join(' '),
+      }),
   );
   return [
     ...(isAskAgentOffered ? [askAgentAtMenuOffer()] : []),
@@ -80,7 +86,7 @@ export function atMenuOffers(today: Date, isAskAgentOffered: boolean = false): A
       day: dayOffsetFrom(today, 0),
       label: translateMessage({
         defaultMessage: 'Today’s date',
-        id: 'eYlK1+Lopf',
+        id: 'i2W1nAOzc5',
       }),
     },
     {
@@ -88,7 +94,7 @@ export function atMenuOffers(today: Date, isAskAgentOffered: boolean = false): A
       day: dayOffsetFrom(today, 1),
       label: translateMessage({
         defaultMessage: 'Tomorrow’s date',
-        id: 'gfuloSQ26K',
+        id: 'Kf6EttQnAV',
       }),
     },
     {
@@ -96,7 +102,7 @@ export function atMenuOffers(today: Date, isAskAgentOffered: boolean = false): A
       day: dayOffsetFrom(today, -1),
       label: translateMessage({
         defaultMessage: 'Yesterday’s date',
-        id: 'KW4hqJrARz',
+        id: 'GC3AQEud9N',
       }),
     },
     {
@@ -151,6 +157,18 @@ export function peopleOnSheetText(names: readonly string[]): string {
     },
   );
 }
+
+/** The @ menu's offers, each also found by its label in English when the page shows another language. */
+export function dropdownOffersInBothLocales(today: Date, isAskAgentOffered = !1): AtMenuOffer[] {
+  let offers = atMenuOffers(today, isAskAgentOffered);
+  if (usesBaseMessageLocale()) return offers;
+  let offersInEnglish = withBaseMessageLocale(() => atMenuOffers(today, isAskAgentOffered));
+  return offers.map((offer, at) =>
+    Object.assign(offer, {
+      labelInEnglish: offersInEnglish[at]?.label ?? offer.label,
+    }),
+  );
+}
 export const dayOffsetFrom = (date: Date, days: number): string =>
   isoDayOfDate(new Date(date.getFullYear(), date.getMonth(), date.getDate() + days));
 export const PRESET_OFFERS_SHOWN = 3;
@@ -158,7 +176,7 @@ export const askAgentAtMenuOffer = (): AskAgentAtMenuOffer => ({
   kind: 'askAgent',
   label: translateMessage({
     defaultMessage: 'Ask Agent',
-    id: 'pwtGzlHJMi',
+    id: 'MZ6CuPjjkb',
   }),
 });
 export const opensMoreRowsLabel = (label: string): string =>
@@ -258,33 +276,11 @@ export const personChipRemoveHint = (name: string): string =>
       name,
     },
   );
-export const cellsAddedToMessageText = (cells: string, isPauseToBeTold: boolean): string =>
-  isPauseToBeTold
-    ? translateMessage(
-        {
-          defaultMessage:
-            '{cells} added to your message to Agent. Typing in the Sheet is paused. The message box is outside the Sheet. Press Escape to go back to the cells.',
-          id: 'sM+EzWDy/k',
-        },
-        {
-          cells,
-        },
-      )
-    : translateMessage(
-        {
-          defaultMessage: '{cells} added to your message to Agent.',
-          id: '/uD0bjYgMc',
-        },
-        {
-          cells,
-        },
-      );
 export const cellsAddedWithChatCoveredText = (cells: string): string =>
   translateMessage(
     {
-      defaultMessage:
-        '{cells} added to your message to Agent. Typing in the Sheet is paused. The message box is hidden behind this Sheet. Press Escape to type in the Sheet again.',
-      id: 'UFqAnSFyju',
+      defaultMessage: '{cells} added to your message to Agent.',
+      id: '/uD0bjYgMc',
     },
     {
       cells,
@@ -320,20 +316,13 @@ export const foldedFlagsCountText = (count: number): string =>
       count,
     },
   );
-export const sheetTabCommentsLabel = (name: string, count: number): string | undefined =>
-  count === 0
-    ? undefined
-    : translateMessage(
-        {
-          defaultMessage: '{count, plural, one {{name}, # open comment} other {{name}, # open comments}}',
-          id: 'qs1Fjy3o4Q',
-        },
-        {
-          name,
-          count,
-        },
-      );
 export const MAX_PEOPLE_NAMED_ON_SHEET = 7;
+
+export let addOptionsLabel = () =>
+  translateMessage({
+    defaultMessage: 'Add options',
+    id: 'Kpxv8M2R3E',
+  });
 export const agentFlagName = (): string => AGENT_NAME;
 export const timesForCellLabel = (cell: string): string =>
   translateMessage(

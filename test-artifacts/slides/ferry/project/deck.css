@@ -1,0 +1,15 @@
+section { background:#faf8ee; color:#153949; font-family:Arial, sans-serif; }
+.kicker, .foot { position:absolute; left:126px; width:1400px; font-size:27px; font-weight:700; color:#23655a; letter-spacing:3px; }
+.kicker { top:94px; }
+.foot { top:942px; }
+h1 { position:absolute; left:120px; top:166px; width:1640px; font-size:90px; font-weight:600; }
+.lead { position:absolute; left:126px; top:305px; width:1668px; font-size:39px; }
+.caption { position:absolute; left:126px; width:1668px; font-size:32px; }
+.stop { position:absolute; top:492px; width:420px; height:168px; background:#153949; }
+.stop > p { color:#faf8ee; font-size:44px; text-align:center; }
+.sail { border:9px solid #1e7368; }
+.steps > li { margin-bottom:24px; }
+ol > li::marker { color:#ac491e; }
+.steps ul > li::marker { color:#23655a; }
+th { padding:20px; color:#ffffff; width:32%; }
+td { padding:20px; }

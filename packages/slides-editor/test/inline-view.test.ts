@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { inlineSlides, isInlineView, pagerStep, pagerText, slideAfterChange, takesTyping } from '../src/lib/inline-view.ts';
+import { deckSurface, inlineSlides, isInlineView, pagerStep, pagerText, slideAfterChange, takesTyping } from '../src/lib/inline-view.ts';
 
 describe('inline view', () => {
   it('needs both a framing page and the inline fragment', () => {
@@ -10,6 +10,18 @@ describe('inline view', () => {
     const top = { parent: null as unknown, location: { hash: '#view-inline' } };
     top.parent = top;
     assert.equal(isInlineView(top), false);
+  });
+
+  it('uses a reader in plain frames and read-only cards but preserves the full host editor', () => {
+    const place = '#slide-~intro';
+    assert.equal(deckSurface(false, false, place, null, false), 'editor');
+    assert.equal(deckSurface(true, true, place, null, false), 'editor');
+    assert.equal(deckSurface(true, true, place, 'edit', false), 'editor');
+    assert.equal(deckSurface(true, false, place, 'edit', false), 'inline');
+    assert.equal(deckSurface(true, true, place, 'read', false), 'inline');
+    for (const hash of ['#watch', '#view-pieces', '#view-inline']) assert.equal(deckSurface(true, true, hash, 'edit', false), 'inline');
+    assert.equal(deckSurface(false, false, '#view-inline', null, false), 'editor');
+    assert.equal(deckSurface(true, true, place, 'edit', true), 'thumbnail');
   });
 
   it('leaves skipped slides out unless every slide is skipped', () => {

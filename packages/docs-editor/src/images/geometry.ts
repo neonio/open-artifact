@@ -1,35 +1,88 @@
-/** The arithmetic of pictures: which files are taken, size names, alt text, crops and widths. */
+/** The arithmetic of pictures and videos: which files are taken, size names, alt text, crops and widths. */
 
-/** Pictures larger than this are not taken. */
+/** Pictures and videos larger than this are not taken. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
-/** The most pictures one paste, drop or pick adds. */
+/** The most files one paste, drop or pick adds. */
 export const MAX_IMAGE_FILES = 20;
 
 /** Picture types the doc can read the size of, and so keeps. */
 export const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-export type FileVerdict = 'ok' | 'notImage' | 'tooLarge' | 'empty';
+/** Video types the page plays, and so keeps. */
+export const VIDEO_TYPES: ReadonlySet<string> = new Set(['video/mp4', 'video/webm']);
 
-export function judgeImageFile(file: { type: string; size: number }): FileVerdict {
-  if (!IMAGE_TYPES.has(file.type.toLowerCase())) return 'notImage';
-  if (file.size === 0) return 'empty';
-  if (file.size > MAX_IMAGE_BYTES) return 'tooLarge';
+/** Whether a stored file's type (`mime` of a `media` atom) is a video. */
+export const isVideoType = (mime: unknown): boolean => typeof mime === 'string' && VIDEO_TYPES.has(mime.toLowerCase().split(';')[0]!.trim());
+
+/** What the file picker of each kind offers. */
+export const PICK_TYPES = { image: [...IMAGE_TYPES].join(','), video: [...VIDEO_TYPES].join(',') } as const;
+
+/**
+ * Files a reader would rather keep as a document than see in the page (a PDF, a sheet, some code): the doc says it
+ * holds only pictures and videos, rather than calling them an unsupported type.
+ */
+const DOCUMENT_FILES: ReadonlySet<string> = new Set(['doc', 'docx', 'rtf', 'odt', 'pdf', 'txt', 'md', 'tex', 'xls', 'xlsx', 'csv', 'tsv', 'ppt', 'pptx', 'json', 'xml', 'yaml', 'yml', 'log', 'js', 'ts', 'py']);
+
+const extensionOf = (name: string): string => /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase() ?? '';
+
+/** Why a file stayed out: a type the doc can't show, a document, over 20 MB, unreadable, or its upload failed. */
+export type MediaRefusal = 'type' | 'document' | 'large' | 'largeVideo' | 'damaged' | 'failed';
+
+export type FileVerdict = 'ok' | MediaRefusal;
+
+/** Whether `file` may go in, judged from its type, name and size before anything is read. */
+export function judgeImageFile(file: { type: string; size: number; name?: string }): FileVerdict {
+  const type = file.type.toLowerCase();
+  const video = VIDEO_TYPES.has(type);
+  if (!IMAGE_TYPES.has(type) && !video) return DOCUMENT_FILES.has(extensionOf(file.name ?? '')) ? 'document' : 'type';
+  if (file.size === 0) return 'damaged';
+  if (file.size > MAX_IMAGE_BYTES) return video ? 'largeVideo' : 'large';
   return 'ok';
 }
 
-/** Why some of the files given were left out, or null when every one was taken. */
-export function refusalMessage(verdicts: readonly FileVerdict[], overCount = 0): string | null {
-  const count = (kind: FileVerdict) => verdicts.filter(verdict => verdict === kind).length;
-  const tooLarge = count('tooLarge');
-  const notImage = count('notImage');
-  const empty = count('empty');
-  if (tooLarge + notImage + empty === 0) return overCount ? `Only ${MAX_IMAGE_FILES} images can be added at once. The first ${MAX_IMAGE_FILES} were added.` : null;
-  if (tooLarge && !notImage && !empty) return tooLarge === 1 ? 'That image is over 20 MB.' : `${tooLarge} images are over 20 MB.`;
-  if (notImage && !tooLarge && !empty) return notImage === 1 ? 'Only PNG, JPEG, GIF and WebP images can be added.' : `${notImage} files aren’t PNG, JPEG, GIF or WebP images.`;
-  if (empty && !tooLarge && !notImage) return 'That file is empty.';
-  return `${tooLarge + notImage + empty} files couldn’t be added. Images can be up to 20 MB.`;
+const quoted = (name: string) => `“${name}”`;
+
+/** What one file of each kind is told, by its name. */
+const ONE: Record<MediaRefusal, (name: string) => string> = {
+  type: name => `${quoted(name)} isn’t a supported file type. Use a PNG, JPEG, GIF, or WebP image, or an MP4 or WebM video.`,
+  document: name => `This document can’t hold ${name}, only images and videos.`,
+  large: name => `${quoted(name)} is too large to add (20 MB max).`,
+  largeVideo: name => `${quoted(name)} is too large to add (20 MB max). Trim or compress it first.`,
+  damaged: name => `${quoted(name)} is damaged or isn’t an image.`,
+  failed: name => `Couldn't add "${name}" — try again.`,
+};
+
+/** What several files of a kind are told, by how many. */
+const MANY: Record<Exclude<MediaRefusal, 'largeVideo'>, (n: number) => string> = {
+  type: n => `${n} files aren’t a supported type. Use PNG, JPEG, GIF, or WebP images, or MP4 or WebM videos.`,
+  document: n => `This document can’t hold these ${n} files, only images and videos.`,
+  large: n => `${n} files are too large to add (20 MB max each).`,
+  damaged: n => `${n} files are damaged or aren’t images.`,
+  failed: n => `Couldn’t add ${n} files. Try again.`,
+};
+
+/** A note for each kind of refusal among `refused`, one sentence each: by the file's name when it is the only one. */
+export function refusalMessages(refused: readonly { kind: MediaRefusal; name: string }[]): string[] {
+  const kinds = new Map<Exclude<MediaRefusal, 'largeVideo'>, { kind: MediaRefusal; name: string }[]>();
+  for (const each of refused) {
+    const kind = each.kind === 'largeVideo' ? 'large' : each.kind;
+    kinds.set(kind, [...(kinds.get(kind) ?? []), each]);
+  }
+  return [...kinds.entries()].map(([kind, files]) => (files.length === 1 ? ONE[files[0]!.kind](files[0]!.name) : MANY[kind](files.length)));
 }
+
+const many = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** Said once the added pictures and videos are in. */
+export function addedMessage(images: number, videos: number): string {
+  if (images && videos) return `${many(images, 'image')} and ${many(videos, 'video')} added`;
+  if (videos) return videos === 1 ? 'Video added' : `${many(videos, 'video')} added`;
+  return images === 1 ? 'Image added' : `${many(images, 'image')} added`;
+}
+
+/** Said when more files were given than one add takes. */
+export const firstOfMessage = (given: number, max = MAX_IMAGE_FILES): string => `Adding the first ${max} of ${given} ${given === 1 ? 'file' : 'files'}.`;
 
 /** The size names of the size menu, and what the doc stores for each. */
 export const IMAGE_SIZES = [
@@ -190,6 +243,12 @@ export function pixelDims(width: number, height: number): { w: number; h: number
   const w = Math.round(width);
   const h = Math.round(height);
   return w > 0 && h > 0 && w <= 100000 && h <= 100000 ? { w, h } : null;
+}
+
+/** A saved picture can predate the recording of its pixel size. */
+export function storedDims(value: unknown): { w: number; h: number } | null {
+  const dims = value as { w?: unknown; h?: unknown } | null;
+  return dims && typeof dims.w === 'number' && typeof dims.h === 'number' ? pixelDims(dims.w, dims.h) : null;
 }
 
 /** The box an upload's placeholder takes: the picture's own size, no wider than `room`. */

@@ -3,6 +3,7 @@
  * clipboard, duplicate, delete, skip, cover, sections, moves and links.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ClipboardPaste, Copy, CopyPlus, Eye, EyeOff, Image, Link, ListPlus, MoreHorizontal, Plus, Scissors, Sparkles, Trash2 } from 'lucide-react';
 import { cn, Menu, MenuItem, MenuSeparator } from '@openartifactsai/ui';
@@ -35,11 +36,11 @@ export function SlideMenuItems({ ids }: { ids: readonly string[] }): ReactNode {
   const allHidden = ids.every((id) => deck.slides[id]?.slide.hidden);
   const held = ids.filter((id) => deck.slides[id]?.held);
   const startsSection = single ? Object.values(deck.index.sections).some((s) => s.start === single) : false;
-  const many = ids.length > 1 ? ` ${ids.length} slides` : '';
+  const many = ids.length > 1;
   return (
     <>
       <MenuItem icon={<Copy className="size-4" />} keys={{ mod: true, key: 'C' }} onSelect={() => copySlidesToMemory(ids)}>
-        Copy{many}
+        {many ? uiFormat`Copy ${ids.length} slides` : uiText('Copy')}
       </MenuItem>
       {editing ? (
         <>
@@ -51,42 +52,42 @@ export function SlideMenuItems({ ids }: { ids: readonly string[] }): ReactNode {
               deleteSlides(ids);
             }}
           >
-            Cut{many}
+            {many ? uiFormat`Cut ${ids.length} slides` : uiText('Cut')}
           </MenuItem>
           <MenuItem icon={<ClipboardPaste className="size-4" />} keys={{ mod: true, key: 'V' }} disabled={!hasMemory()} onSelect={() => pasteFromMemory()}>
-            Paste
+            {uiText('Paste')}
           </MenuItem>
           <MenuItem icon={<CopyPlus className="size-4" />} keys={{ mod: true, key: 'D' }} onSelect={() => duplicateSlides(ids)}>
-            Duplicate{many}
+            {many ? uiFormat`Duplicate ${ids.length} slides` : uiText('Duplicate')}
           </MenuItem>
           <MenuItem icon={<Trash2 className="size-4" />} keys={{ key: 'Backspace' }} danger onSelect={() => deleteSlides(ids)}>
-            Delete{many}
+            {many ? uiFormat`Delete ${ids.length} slides` : uiText('Delete')}
           </MenuItem>
           <MenuSeparator />
           <MenuItem icon={allHidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />} onSelect={() => setSlidesHidden(ids, !allHidden)}>
-            {allHidden ? 'Don’t skip' : 'Skip when presenting'}
+            {allHidden ? uiText('Don\u2019t skip') : uiText('Skip when presenting')}
           </MenuItem>
           {single ? (
             <MenuItem icon={<Image className="size-4" />} disabled={deck.index.cover === single} onSelect={() => setCoverSlide(single)}>
-              Use as cover thumbnail
+              {uiText('Use as cover thumbnail')}
             </MenuItem>
           ) : null}
           <MenuItem icon={<ListPlus className="size-4" />} onSelect={() => slidesToNewSection(ids)}>
-            Move to new section
+            {uiText('Move to new section')}
           </MenuItem>
           {single && !startsSection ? (
             <MenuItem icon={<ListPlus className="size-4" />} onSelect={() => startSectionAt(single)}>
-              Start a section here
+              {uiText('Start a section here')}
             </MenuItem>
           ) : null}
           <MenuItem icon={<Plus className="size-4" />} onSelect={() => addSlide('blank', ids[ids.length - 1]!)}>
-            Add slide after
+            {uiText('Add slide after')}
           </MenuItem>
           <MenuItem icon={<ArrowUp className="size-4" />} onSelect={() => nudgeSlides(-1, ids)}>
-            Move up
+            {uiText('Move up')}
           </MenuItem>
           <MenuItem icon={<ArrowDown className="size-4" />} onSelect={() => nudgeSlides(1, ids)}>
-            Move down
+            {uiText('Move down')}
           </MenuItem>
         </>
       ) : null}
@@ -94,13 +95,13 @@ export function SlideMenuItems({ ids }: { ids: readonly string[] }): ReactNode {
         <>
           <MenuSeparator />
           <MenuItem icon={<Link className="size-4" />} keys={{ mod: true, alt: true, key: 'L' }} onSelect={() => void copySlideLink(single)}>
-            Copy link to slide
+            {uiText('Copy link to slide')}
           </MenuItem>
         </>
       ) : null}
       {held.length && agent && editing ? (
         <MenuItem icon={<Sparkles className="size-4" />} onSelect={() => void askAgentToFix(held)}>
-          Ask agent to fix
+          {uiText('Ask agent to fix')}
         </MenuItem>
       ) : null}
     </>
@@ -121,7 +122,7 @@ export function SlideActions({ id, n, className }: { id: string; n: number; clas
   const count = useView((s) => (s.slideSelection.length > 1 && s.slideSelection.includes(id) ? s.slideSelection.length : 1));
   const current = useView((s) => s.current === id);
   const [open, setOpen] = useState(false);
-  const label = count > 1 ? `Actions for ${count} slides` : `Slide ${n} actions`;
+  const label = count > 1 ? uiFormat`Actions for ${count} slides` : uiFormat`Slide ${n} actions`;
   return (
     <Menu
       open={open}

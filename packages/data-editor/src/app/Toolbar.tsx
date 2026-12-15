@@ -1,12 +1,15 @@
 /**
  * The bar over the page: the title and save status (when no Shell draws
  * them), Refresh and the data's words, the edit / draft bars in the middle,
- * and the tool switch, Design, History, Sources and Comments at the end.
+ * and the tool switch, Properties, History, Sources and Comments at the end.
  * Panels are off while comments are on (each button says why).
  */
 
 import { Database, History, LoaderCircle, Palette, RefreshCw } from 'lucide-react';
-import type { ReactElement, ReactNode } from 'react';
+import { useEffect, type ReactElement, type ReactNode } from 'react';
+import { isComposingKey } from '@openartifactsai/ui/keys';
+import { hasOpenOverlay } from '../edit/marks.tsx';
+import { editKeyOf } from '../drafts/keys.ts';
 import { DEFAULT_DASHBOARD_TITLE } from '@openartifactsai/data-core';
 import { CommentsButton, MOD, ToolButton } from '@openartifactsai/editor-kit/react';
 import { cn } from '@openartifactsai/ui';
@@ -14,6 +17,8 @@ import { maybeDataEngine } from '../data/engine.ts';
 import { askSnapshotRefresh, snapshotFailure, snapshotLine, snapshotWords, useLiveSnapshot } from '../data/live-snapshot.ts';
 import { joinSentences } from '../data/util.ts';
 import { AgentWorking, DraftBar, EditBar, EditStatus, PageEditBar } from '../drafts/EditBar.tsx';
+import { FollowWork } from '../collaboration/FollowWork.tsx';
+import { PeopleMenu } from '../collaboration/Participants.tsx';
 import { PublishControl, SharedUndoBar } from '../drafts/PublishControl.tsx';
 import { STYLE_BAR_WORDS } from '../drafts/words.ts';
 import { cancelStyle, saveStyle, useStyleEditor } from '../design/style.ts';
@@ -31,7 +36,7 @@ import { retrySync } from '../sync/index.ts';
 import { pageComments } from './comments.ts';
 import { noteLoadRetry } from './load-retry.ts';
 import type { DashboardData } from './data-view.ts';
-import { togglePanel, usePanel } from './panels.ts';
+import { PANEL_BUTTON_ATTRIBUTE, togglePanel, usePanel } from './panels.ts';
 import { EditModeSlot } from './slots.tsx';
 import {
   DESIGN_DISABLED_BY_COMMENTS,
@@ -186,13 +191,26 @@ function StyleBar(): ReactNode {
   const view = useDraftFlow((state) => state.view);
   const free = useShown(areDraftsFree);
   const editing = useEditFlow((state) => state.phase !== 'off' || state.status !== null);
-  if (editing || isDraftBarShown(view, free)) return null;
+  const available = !editing && !isDraftBarShown(view, free);
+  useEffect(() => {
+    if (!available) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.isTrusted || event.defaultPrevented || isComposingKey(event) || editKeyOf(event) !== 'save' || hasOpenOverlay()) return;
+      const inField = event.target instanceof Element && event.target.closest('[data-dash-style]');
+      if (!inField && (!useStyleEditor.getState().pending || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')))) return;
+      event.preventDefault();
+      if (!event.repeat) saveStyle({ keepFocus: !!inField });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [available]);
+  if (!available) return null;
   if (pending !== null)
     return (
       <EditBar
         tipSide="bottom"
         words={STYLE_BAR_WORDS}
-        edit={{ phase, count: 1, canUndo: false, canRedo: false, undo: () => undefined, redo: () => undefined, cancel: cancelStyle, save: saveStyle }}
+        edit={{ phase, keys: true, count: 1, canUndo: false, canRedo: false, undo: () => undefined, redo: () => undefined, cancel: cancelStyle, save: () => saveStyle() }}
       />
     );
   return status === null ? null : <EditStatus words={status} />;
@@ -231,6 +249,7 @@ export function Toolbar({ data, text, empty, checkWorking }: ToolbarProps): Reac
   const panel = usePanel();
   const commenting = useShown((state) => state.commenting);
   const editing = useShown((state) => state.editing);
+  const versionShown = useShown(state => state.version !== null);
   const historyAvailable = useVersionHistory((state) => state.available);
   const snapshotText = useSnapshotText();
   const mayAskSnapshot = useMayAskSnapshot();
@@ -262,8 +281,10 @@ export function Toolbar({ data, text, empty, checkWorking }: ToolbarProps): Reac
       </div>
       {empty ? null : <div className="dash-toolbar-center">{center}</div>}
       <div className="dash-toolbar-end">
-        {empty ? null : <PublishControl />}
+        {empty ? null : <PeopleMenu />}
+        {empty ? null : <PublishControl data={data} />}
         {empty ? null : <EditModeSlot />}
+        {!empty && !commenting && !editing && !versionShown && designAvailable ? <FollowWork /> : null}
         {empty || !designAvailable ? null : (
           <ToolButton
             size="lg"
@@ -274,6 +295,7 @@ export function Toolbar({ data, text, empty, checkWorking }: ToolbarProps): Reac
             disabled={commenting || editing}
             tip={editing ? DESIGN_DISABLED_BY_EDITING : commenting ? DESIGN_DISABLED_BY_COMMENTS : DESIGN_PANEL_NAME}
             onClick={() => togglePanel('design')}
+            {...{ [PANEL_BUTTON_ATTRIBUTE]: 'design' }}
           />
         )}
         {framed || !historyAvailable ? null : (
@@ -286,6 +308,7 @@ export function Toolbar({ data, text, empty, checkWorking }: ToolbarProps): Reac
             disabled={commenting}
             tip={commenting ? HISTORY_DISABLED_BY_COMMENTS : HISTORY_PANEL_NAME}
             onClick={() => togglePanel('history')}
+            {...{ [PANEL_BUTTON_ATTRIBUTE]: 'history' }}
           />
         )}
         {empty ? null : (
@@ -300,6 +323,7 @@ export function Toolbar({ data, text, empty, checkWorking }: ToolbarProps): Reac
               disabled={commenting}
               tip={commenting ? SOURCES_DISABLED_BY_COMMENTS : withNote(sourcesOpen ? HIDE_SOURCES_TIP : countedSourcesTip(sourceCount), attention)}
               onClick={() => togglePanel('sources')}
+              {...{ [PANEL_BUTTON_ATTRIBUTE]: 'sources' }}
             />
             {sourceCount > 0 ? <SourcesCountBadge count={sourceCount} off={commenting} open={sourcesOpen} /> : null}
             {attention === null ? null : <span aria-hidden className="dash-attention" />}

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import test from 'node:test';
-import { changeKind, desktopRunsChange, developmentProfile, lockProfile, pinDevelopmentRuntime, sharedRuntimeChange } from './dev-desktop.mjs';
+import { changeKind, desktopBundles, desktopRunsChange, developmentProfile, isRestartCommand, lockProfile, pinDevelopmentRuntime, sharedRuntimeChange } from './dev-desktop.mjs';
 
 test('Desktop launcher supplies isolated defaults and accepts explicit profile overrides', () => {
   const defaults = developmentProfile();
@@ -36,18 +36,29 @@ test('Desktop launcher --shared-home names the default home and no port of its o
   assert.equal(developmentProfile().sharedHome, false);
 });
 
-test('with --shared-home, runtime changes after the first build rebuild Desktop only, but the command line’s own rebuild the runtime', () => {
-  assert.equal(sharedRuntimeChange('runtime', { sharedHome: true, runtimeBuilt: true }), 'desktop');
+test('with --shared-home, runtime changes after the first build rebuild nothing, but the command line’s own rebuild the runtime', () => {
+  assert.equal(sharedRuntimeChange({ sharedHome: true, runtimeBuilt: true }), false);
   // Desktop runs the command line it carries (Agent plugins, runtime status): a change to its source rebuilds it.
-  assert.equal(sharedRuntimeChange('runtime', { sharedHome: true, runtimeBuilt: true, commandLine: true }), 'runtime');
+  assert.equal(sharedRuntimeChange({ sharedHome: true, runtimeBuilt: true, commandLine: true }), true);
   for (const path of ['packages/daemon/src/agent-apps/engine.ts', 'packages/daemon/src/bin/open-artifacts.ts', join('packages', 'daemon', 'src', 'server.ts')])
     assert.equal(desktopRunsChange(path), true, path);
   for (const path of ['packages/harness-kit/src/daemon.ts', 'packages/docs-editor/src/App.tsx', 'artifact-types/slides/artifact-type.json', 'apps/desktop/src/agent-apps.ts'])
     assert.equal(desktopRunsChange(path), false, path);
   // The first build still makes the runtime Desktop carries; a normal profile always rebuilds it.
-  assert.equal(sharedRuntimeChange('runtime', { sharedHome: true, runtimeBuilt: false }), 'runtime');
-  assert.equal(sharedRuntimeChange('runtime', { sharedHome: false, runtimeBuilt: true }), 'runtime');
-  assert.equal(sharedRuntimeChange('desktop', { sharedHome: true, runtimeBuilt: true }), 'desktop');
+  assert.equal(sharedRuntimeChange({ sharedHome: true, runtimeBuilt: false }), true);
+  assert.equal(sharedRuntimeChange({ sharedHome: false, runtimeBuilt: true }), true);
+});
+
+test('only the runtime inputs Desktop compiles into its own bundle wait for an app restart; editors never do', () => {
+  for (const path of ['packages/harness-kit/src/client.ts', 'packages/protocol/src/index.ts', 'packages/daemon/src/agent-apps/contract.ts', join('packages', 'harness-kit', 'src', 'daemon.ts')])
+    assert.equal(desktopBundles(path), true, path);
+  for (const path of ['packages/design-editor/src/App.tsx', 'packages/shell/src/main.ts', 'packages/daemon/src/server.ts', 'artifact-types/design/SKILL.md', 'packages/harness-kit/test/client.test.ts'])
+    assert.equal(desktopBundles(path), false, path);
+});
+
+test('a restart is asked for with r, rs or restart typed in the launcher’s terminal', () => {
+  for (const line of ['r', 'rs', 'restart', ' R ', 'RS']) assert.equal(isRestartCommand(line), true, line);
+  for (const line of ['', 'q', 'reload', 'rr', 'r now']) assert.equal(isRestartCommand(line), false, line);
 });
 
 test('rebuild routing covers runtime inputs and main/preload dependencies without watching generated output', () => {

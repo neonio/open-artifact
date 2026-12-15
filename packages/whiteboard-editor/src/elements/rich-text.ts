@@ -13,6 +13,7 @@
  * nodes; tests pass small fakes). `rich-dom.ts` holds the DOM side.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   DEFAULT_TEXT_PROFILE,
   ESCAPED_LIST_MARKER_PATTERN,
@@ -29,22 +30,30 @@ import {
   escapeInlineMarkdown,
   escapeListMarker,
   joinLinesWithSpaces,
+  keepLineMarksAsTyped,
+  dropLineMarkJoiners,
+  LINE_MARKS,
+  LINE_MARK_SOURCE,
   linkTargetsInText,
   nestListRows,
   parseMarkdownBlocks,
   parseTextRows,
   percentEncodeMarkdownChars,
   pushListIndent,
+  readsLineMarks,
   tokenizeNoteInline,
   unescapeMarkdownChars,
   wrapInlineCode,
   type InlineToken,
+  type LineMark,
+  type LineMarked,
   type NestedTextList,
   type NoteBlock,
   type TextProfile,
   type TextTransform,
 } from '@openartifactsai/whiteboard-core';
 import { storedLinkOf } from './links.ts';
+import { INVALID_WEB_ADDRESS_MESSAGE, isUnlikelyWebAddress } from '../lib/link-address.ts';
 
 /* ------------------------------------------------------------------------ */
 /* Nodes                                                                    */
@@ -127,23 +136,77 @@ export const INLINE_STYLE_TAGS: Readonly<Record<string, 'bold' | 'italic' | 'cod
 /** Block elements: each starts a line of its own. */
 export const BLOCK_TAG_PATTERN = /^(DIV|P|LI|UL|OL|H[1-6]|BLOCKQUOTE|PRE|SECTION|ARTICLE|TABLE|TR)$/;
 
+/** Tags whose inline style may also make their text bold or italic. */
+const STYLED_TAGS = ['span', 'u', 's', 'strike'] as const;
+
 /** Elements that make their text bold. */
-export const BOLD_ELEMENT_SELECTOR = 'b,strong,i[style*="font-weight: bold"],em[style*="font-weight: bold"],span[style*="font-weight: bold"]';
+export const BOLD_ELEMENT_SELECTOR = ['b', 'strong', ...['i', 'em', ...STYLED_TAGS].map((tag) => `${tag}[style*="font-weight: bold"]`)].join(',');
 /** Elements that make their text italic. */
-export const ITALIC_ELEMENT_SELECTOR = 'i,em,b[style*="font-style: italic"],strong[style*="font-style: italic"],span[style*="font-style: italic"]';
+export const ITALIC_ELEMENT_SELECTOR = ['i', 'em', ...['b', 'strong', ...STYLED_TAGS].map((tag) => `${tag}[style*="font-style: italic"]`)].join(',');
+
+/** Whether an element's inline style says `property: value`-ish (by substring, as the selectors do). */
+function styleSays(node: RichNode, ...parts: string[]): boolean {
+  const style = attributeOf(node, 'style') ?? '';
+  return parts.every((part) => style.includes(part));
+}
+
+/** Elements that underline their words: `<u>`, or an underline style on anything but a link. */
+export const UNDER_ELEMENT_SELECTOR = ['u', ':not(a)[style*="text-decoration"][style*="underline"]'].join(',');
+
+/** Elements that strike through their words: `<s>`, `<strike>`, `<del>`, or a line-through style. */
+export const STRUCK_ELEMENT_SELECTOR = ['s', 'strike', 'del', '[style*="text-decoration"][style*="line-through"]'].join(',');
+
+/** Whether a tag is one {@link STYLED_TAGS} names. */
+function isStyledTag(tag: string): boolean {
+  return (STYLED_TAGS as readonly string[]).includes(tag.toLowerCase());
+}
 
 /** Whether an element makes its text bold (`<b>`, `<strong>`, or a bold inline style). */
 export function isBoldElement(node: RichNode): boolean {
   const tag = tagOf(node);
   if (tag === 'B' || tag === 'STRONG') return true;
-  return (tag === 'I' || tag === 'EM' || tag === 'SPAN') && (attributeOf(node, 'style') ?? '').includes('font-weight: bold');
+  return (tag === 'I' || tag === 'EM' || isStyledTag(tag)) && styleSays(node, 'font-weight: bold');
 }
 
 /** Whether an element makes its text italic (`<i>`, `<em>`, or an italic inline style). */
 export function isItalicElement(node: RichNode): boolean {
   const tag = tagOf(node);
   if (tag === 'I' || tag === 'EM') return true;
-  return (tag === 'B' || tag === 'STRONG' || tag === 'SPAN') && (attributeOf(node, 'style') ?? '').includes('font-style: italic');
+  return (tag === 'B' || tag === 'STRONG' || isStyledTag(tag)) && styleSays(node, 'font-style: italic');
+}
+
+/**
+ * The lines an element draws along its text: struck by `<s>`, `<strike>`,
+ * `<del>` or a line-through style, underlined by `<u>` or an underline
+ * style (except on a link, whose underline is its own).
+ */
+export function lineMarksOfElement(node: RichNode): LineMark[] {
+  const tag = tagOf(node);
+  const decorated = styleSays(node, 'text-decoration');
+  return LINE_MARKS.filter((mark) =>
+    mark === 'struck'
+      ? tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || (decorated && styleSays(node, 'line-through'))
+      : tag === 'U' || (tag !== 'A' && decorated && styleSays(node, 'underline')),
+  );
+}
+
+/** The line marks drawn anywhere inside an element (not by the element itself). */
+function lineMarksInside(node: RichNode): LineMark[] {
+  const found = new Set<LineMark>();
+  const visit = (parent: RichNode): void => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType !== ELEMENT_NODE) continue;
+      for (const mark of lineMarksOfElement(child)) found.add(mark);
+      visit(child);
+    }
+  };
+  visit(node);
+  return LINE_MARKS.filter((mark) => found.has(mark));
+}
+
+/** Line marks as the flags a run or token carries. */
+function markedWith(marks: readonly LineMark[]): LineMarked {
+  return Object.fromEntries(marks.map((mark) => [mark, true]));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -153,8 +216,8 @@ export function isItalicElement(node: RichNode): boolean {
 /** A styled kind of run. */
 type StyleKind = 'bold' | 'italic' | 'bolditalic' | 'code';
 
-/** A run of one line: text, styled text or a link. */
-interface Run {
+/** A run of one line: text, styled text or a link, with the lines drawn along it. */
+interface Run extends LineMarked {
   k: 'text' | 'link' | StyleKind;
   text: string;
   href?: string;
@@ -169,6 +232,8 @@ export interface SerializeOptions {
   lists?: boolean;
   /** Nested lists are indented two spaces per level. */
   levels?: boolean;
+  /** Struck and underlined text is written with `~~` and `<u>` (see `line-marks.ts` in core). */
+  lineMarks?: boolean;
 }
 
 /** Escapes what a link's label cannot hold. */
@@ -186,33 +251,104 @@ function separateAdjacentCode(runs: readonly Run[]): Run[] {
   return out;
 }
 
-/** The Markdown of a line's runs. */
-function runsToMarkdown(runs: readonly Run[]): string {
-  return runs
-    .map((run) => {
-      switch (run.k) {
-        case 'text':
-          return escapeInlineMarkdown(run.text);
-        case 'link':
-          return `[${escapeLinkText(run.text)}](${(run.href ?? '').replace(/[\\[]/g, '\\$&')})`;
-        case 'code':
-          return wrapInlineCode(run.text) ?? escapeInlineMarkdown(run.text);
-        default:
-          return STYLE_MARKERS[run.k] + escapeInlineMarkdown(run.text) + STYLE_MARKERS[run.k];
-      }
-    })
-    .join('');
+/** Whether two runs carry the same line marks. */
+function sameLineMarks(a: LineMarked, b: LineMarked): boolean {
+  return LINE_MARKS.every((mark) => a[mark] === b[mark]);
 }
 
-/** Runs compared by what they show: adjacent text merged, empty text dropped. */
-function runsSignature(runs: readonly Run[]): string {
-  const merged: Run[] = [];
-  for (const run of runs) {
-    const last = merged[merged.length - 1];
-    if (run.k === 'text' && last?.k === 'text') last.text += run.text;
-    else if (run.text !== '' || run.k !== 'text') merged.push({ ...run });
+/** The marks between two runs: those `before` has and `after` lacks close (inner first), then those `after` adds open (outer first). */
+function lineMarksBetween(before: LineMarked | undefined, after: LineMarked | undefined): string {
+  const closing = [...LINE_MARKS].reverse().filter((mark) => before?.[mark] === true && after?.[mark] !== true);
+  const opening = LINE_MARKS.filter((mark) => after?.[mark] === true && before?.[mark] !== true);
+  return closing.map((mark) => LINE_MARK_SOURCE[mark][1]).join('') + opening.map((mark) => LINE_MARK_SOURCE[mark][0]).join('');
+}
+
+/** The Markdown of a line's runs, with the line marks opened and closed around them. */
+function runsToMarkdown(runs: readonly Run[]): string {
+  return (
+    runs
+      .map((run, index) => lineMarksBetween(runs[index - 1], run) + runMarkdown(run))
+      .join('') + lineMarksBetween(runs[runs.length - 1], undefined)
+  );
+}
+
+/** The Markdown of one run. */
+function runMarkdown(run: Run): string {
+  switch (run.k) {
+    case 'text':
+      return escapeInlineMarkdown(run.text);
+    case 'link':
+      return `[${escapeLinkText(run.text)}](${(run.href ?? '').replace(/[\\[]/g, '\\$&')})`;
+    case 'code':
+      return wrapInlineCode(run.text) ?? escapeInlineMarkdown(run.text);
+    default:
+      return STYLE_MARKERS[run.k] + escapeInlineMarkdown(run.text) + STYLE_MARKERS[run.k];
   }
-  return merged.map((run) => `${run.k}\x01${run.text}\x01${run.href ?? ''}`).join('\x02');
+}
+
+/** Runs compared by what they show: adjacent text with the same line marks merged, empty text dropped. */
+function runsSignature(runs: readonly Run[]): string {
+  const shown = runs.filter((run) => run.k !== 'text' || run.text !== '');
+  const groups: Run[][] = [];
+  shown.forEach((run, at) => {
+    const before = shown[at - 1];
+    const joins = run.k === 'text' && before?.k === 'text' && sameLineMarks(run, before);
+    if (joins) groups[groups.length - 1]?.push(run);
+    else groups.push([run]);
+  });
+  const signed = (group: readonly Run[]): string => {
+    const head = group[0];
+    if (head === undefined) return '';
+    const text = group.map((run) => run.text).join('');
+    return [head.k, text, head.href ?? '', LINE_MARKS.filter((mark) => head[mark]).join('+')].join('\x01');
+  };
+  return groups.map(signed).join('\x02');
+}
+
+/** Adjacent runs that read the same joined: text runs, and (unless `keepStyled`) styled runs of one kind, with the same line marks. */
+function joinRuns(runs: readonly Run[], keepStyled = false): Run[] {
+  const joined: Run[] = [];
+  for (const run of runs) {
+    if (run.k === 'text' && run.text === '') continue;
+    const last = joined[joined.length - 1];
+    const joins = last?.k === run.k && (run.k === 'text' || (!keepStyled && isEmphasis(run))) && sameLineMarks(run, last);
+    if (joins) last.text += run.text;
+    else joined.push({ ...run });
+  }
+  return joined;
+}
+
+/** Whether a run is bold, italic or both. */
+function isEmphasis(run: Run): boolean {
+  return run.k === 'bold' || run.k === 'italic' || run.k === 'bolditalic';
+}
+
+/**
+ * Keeps a line mark off the spaces at the ends of what it marks: a marked
+ * text run gives up its leading and trailing spaces, and a run of only
+ * spaces keeps the mark only between two runs that have it.
+ */
+function trimLineMark(runs: readonly Run[], mark: LineMark): Run[] {
+  const pieces: Run[] = [];
+  for (const run of runs) {
+    if (run.k !== 'text' || run[mark] !== true) {
+      pieces.push({ ...run });
+      continue;
+    }
+    const body = run.text.trim();
+    const start = run.text.indexOf(body);
+    const parts = body === '' ? [run.text] : [run.text.slice(0, start), body, run.text.slice(start + body.length)];
+    for (const part of parts) if (part !== '') pieces.push({ ...run, text: part });
+  }
+  const blank = (run: Run): boolean => run.k === 'text' && run.text.trim() === '';
+  for (let at = 0; at < pieces.length; at++) if (blank(pieces[at]!) && pieces[at - 1]?.[mark] !== true) delete pieces[at]![mark];
+  for (let at = pieces.length - 1; at >= 0; at--) if (blank(pieces[at]!) && pieces[at + 1]?.[mark] !== true) delete pieces[at]![mark];
+  return joinRuns(pieces);
+}
+
+/** Runs with `change` applied to the text of every run but code and links. */
+function mapRunText(runs: readonly Run[], change: (text: string) => string): Run[] {
+  return runs.map((run) => (run.k === 'code' || run.k === 'link' ? run : { ...run, text: change(run.text) }));
 }
 
 /**
@@ -225,37 +361,48 @@ function runsSignature(runs: readonly Run[]): string {
  */
 export function serializeNoteMarkdown(root: RichNode, options?: SerializeOptions): string {
   const listsEnabled = options?.lists !== false;
+  const lineMarks = options?.lineMarks === true;
   const lines: string[] = [];
   let linePrefix = '';
   let runs: Run[] = [];
   let pending: { k: StyleKind; text: string } | null = null;
   let activeStyle: StyleKind | null = null;
+  let activeMarks: LineMarked = {};
   let lineHasContent = false;
 
   const flushPendingRun = (): void => {
     const run = pending;
     if (!run) return;
     const [, leading = '', inner = '', trailing = ''] = (run.k === 'code' ? /^()(.*)()$/s : /^(\s*)(.*?)(\s*)$/s).exec(run.text) ?? [];
-    if (inner === '' || (run.k === 'code' && !canWrapInlineCode(inner))) runs.push({ k: 'text', text: run.text });
-    else runs.push({ k: 'text', text: leading }, { k: run.k, text: inner }, { k: 'text', text: trailing });
+    if (inner === '' || (run.k === 'code' && !canWrapInlineCode(inner))) runs.push({ ...activeMarks, k: 'text', text: run.text });
+    else runs.push({ ...activeMarks, k: 'text', text: leading }, { ...activeMarks, k: run.k, text: inner }, { ...activeMarks, k: 'text', text: trailing });
     pending = null;
   };
 
   const reparseRuns = (markdown: string): Run[] =>
-    tokenizeNoteInline(listsEnabled ? markdown.replace(ESCAPED_LIST_MARKER_PATTERN, '$1$2') : markdown).map((token) => ({
+    tokenizeNoteInline(listsEnabled ? markdown.replace(ESCAPED_LIST_MARKER_PATTERN, '$1$2') : markdown, undefined, false, lineMarks).map((token) => ({
+      ...(token.under === true ? { under: true } : {}),
+      ...(token.struck === true ? { struck: true } : {}),
       k: token.kind,
       text: token.text,
       ...(token.kind === 'link' ? { href: token.href } : {}),
     }));
 
+  const lineMarkdown = (line: readonly Run[]): string => (linePrefix === '' && listsEnabled ? escapeListMarker(runsToMarkdown(line)) : runsToMarkdown(line));
+  const readsBack = (line: readonly Run[]): boolean => runsSignature(reparseRuns(lineMarkdown(line))) === runsSignature(lineMarks ? mapRunText(line, dropLineMarkJoiners) : line);
+
   const flushLine = (): void => {
     flushPendingRun();
     if (lineHasContent) {
       runs = separateAdjacentCode(runs);
-      let markdown = runsToMarkdown(runs);
-      if (linePrefix === '' && listsEnabled) markdown = escapeListMarker(markdown);
-      if (runsSignature(reparseRuns(markdown)) !== runsSignature(runs))
-        markdown = runsToMarkdown(runs.map((run) => (run.k === 'bold' || run.k === 'italic' || run.k === 'bolditalic' ? { k: 'text', text: run.text } : run)));
+      if (lineMarks) {
+        const marked = runs.some((run) => run.under === true || run.struck === true);
+        runs = marked ? trimLineMark(trimLineMark(joinRuns(runs), 'under'), 'struck') : joinRuns(runs, true);
+        // Typed `~~` or `<u>` that would read as marks are kept as typed; failing that, the marks go.
+        if (!readsBack(runs)) runs = mapRunText(runs, keepLineMarksAsTyped);
+        if (marked && !readsBack(runs)) runs = joinRuns(runs.map(({ under: _under, struck: _struck, ...run }) => run));
+      }
+      const markdown = readsBack(runs) ? lineMarkdown(runs) : runsToMarkdown(runs.map((run) => (isEmphasis(run) ? { k: 'text', text: run.text } : run)));
       lines.push(linePrefix + markdown);
     }
     runs = [];
@@ -273,7 +420,7 @@ export function serializeNoteMarkdown(root: RichNode, options?: SerializeOptions
         }
         if (part === '') return;
         if (activeStyle !== null) (pending ??= { k: activeStyle, text: '' }).text += part;
-        else runs.push({ k: 'text', text: part });
+        else runs.push({ ...activeMarks, k: 'text', text: part });
         lineHasContent = true;
       });
   };
@@ -298,6 +445,20 @@ export function serializeNoteMarkdown(root: RichNode, options?: SerializeOptions
       return;
     }
     if (node.nodeType !== ELEMENT_NODE) return;
+    const added = lineMarks ? lineMarksOfElement(node).filter((mark) => activeMarks[mark] !== true) : [];
+    if (added.length === 0) {
+      visitElement(node);
+      return;
+    }
+    const outerMarks = activeMarks;
+    flushPendingRun();
+    activeMarks = { ...outerMarks, ...markedWith(added) };
+    visitElement(node);
+    flushPendingRun();
+    activeMarks = outerMarks;
+  };
+
+  const visitElement = (node: RichNode): void => {
     const tag = tagOf(node);
     if (tag === 'BR') {
       const outer = parentElementOf(node);
@@ -329,7 +490,7 @@ export function serializeNoteMarkdown(root: RichNode, options?: SerializeOptions
           : null;
     if (atomic !== null) {
       flushPendingRun();
-      runs.push(atomic);
+      runs.push({ ...activeMarks, ...(lineMarks ? markedWith(lineMarksInside(node)) : {}), ...atomic });
       lineHasContent = true;
       return;
     }
@@ -362,7 +523,7 @@ export function serializeNoteMarkdown(root: RichNode, options?: SerializeOptions
  * the plain characters (no escapes).
  */
 export function serializeEditorText(root: RichNode, profile: TextProfile = DEFAULT_TEXT_PROFILE): string {
-  const serialized = serializeNoteMarkdown(root, { lists: profile.lists, levels: true });
+  const serialized = serializeNoteMarkdown(root, { lists: profile.lists, levels: true, lineMarks: readsLineMarks(profile) });
   const stack: number[] = [];
   const text = !profile.lists
     ? serialized.replace(/\n+$/, '')
@@ -427,7 +588,7 @@ function trimTokens(tokens: InlineToken[]): InlineToken[] {
 export function editorBlocks(text: string, profile: TextProfile = DEFAULT_TEXT_PROFILE): EditorBlock[] {
   const { rows } = parseTextRows(text, profile);
   const linksTo = linkTargetsInText(text);
-  const tokensOf = (line: string): InlineToken[] => tokenizeNoteInline(line, linksTo, true);
+  const tokensOf = (line: string): InlineToken[] => tokenizeNoteInline(line, linksTo, true, readsLineMarks(profile));
   if (profile.lines === 'one') {
     const [first, ...rest] = rows.filter((row, index) => index === 0 || row.text.trim() !== '').map((row) => tokensOf(row.text));
     if (first === undefined) return [{ kind: 'p', tokens: [] }];
@@ -451,26 +612,31 @@ export function editorBlocks(text: string, profile: TextProfile = DEFAULT_TEXT_P
 /**
  * Builds the nodes of {@link editorBlocks}: a `<div>` per paragraph, lists
  * with their nested lists right after the item they belong to (as the
- * browser's indent command makes them), `<strong>`/`<em>` marks, and code
- * and links as atomic chips. An empty line holds a `<br>`.
+ * browser's indent command makes them), `<strong>`/`<em>` marks, `<s>` and
+ * `<u>` around struck and underlined words (inside a chip, around its
+ * text), and code and links as atomic chips. An empty line holds a `<br>`.
  */
 export function buildEditorNodes<N>(blocks: readonly EditorBlock[], make: RichNodeFactory<N>): N[] {
+  const lined = (token: InlineToken, node: N): N => {
+    const underlined = token.under === true ? make.element('u', {}, [node]) : node;
+    return token.struck === true ? make.element('s', {}, [underlined]) : underlined;
+  };
   const inline = (tokens: readonly InlineToken[]): N[] => {
     if (tokens.every((token) => token.text === '')) return [make.element('br', {}, [])];
     return tokens.map((token) => {
       switch (token.kind) {
         case 'text':
-          return make.text(token.text);
+          return lined(token, make.text(token.text));
         case 'bold':
-          return make.element('strong', {}, [make.text(token.text)]);
+          return lined(token, make.element('strong', {}, [make.text(token.text)]));
         case 'italic':
-          return make.element('em', {}, [make.text(token.text)]);
+          return lined(token, make.element('em', {}, [make.text(token.text)]));
         case 'bolditalic':
-          return make.element('strong', {}, [make.element('em', {}, [make.text(token.text)])]);
+          return lined(token, make.element('strong', {}, [make.element('em', {}, [make.text(token.text)])]));
         case 'code':
-          return make.element('code', { contenteditable: 'false' }, [make.text(token.text)]);
+          return make.element('code', { contenteditable: 'false' }, [lined(token, make.text(token.text))]);
         case 'link':
-          return make.element('a', { contenteditable: 'false', 'data-href': token.href, title: token.href }, [make.text(token.text)]);
+          return make.element('a', { contenteditable: 'false', 'data-href': token.href, title: token.href }, [lined(token, make.text(token.text))]);
       }
     });
   };
@@ -489,6 +655,40 @@ export function buildEditorNodes<N>(blocks: readonly EditorBlock[], make: RichNo
 
 /** The list kind a typed line start makes. */
 export type ListKind = 'ul' | 'ol';
+
+/** The list picker can also turn list items back into paragraphs. */
+export type ListChoice = ListKind | 'none';
+
+/** Blank paragraphs do not make a list mixed. Nested items of another kind do. */
+export function textListChoice(text: string): ListChoice | null {
+  const { rows } = parseTextRows(text, DEFAULT_TEXT_PROFILE);
+  let choice: ListChoice | undefined;
+  for (const row of rows) {
+    if (row.kind === 'p' && row.text.trim() === '') continue;
+    const kind = row.kind === 'p' ? 'none' : row.kind;
+    if (choice !== undefined && choice !== kind) return null;
+    choice = kind;
+  }
+  return choice ?? 'none';
+}
+
+/** Change every line together, preserving the inline markup and numbering each level independently. */
+export function setListLines(text: string, choice: ListChoice): string {
+  const { rows } = parseTextRows(text, DEFAULT_TEXT_PROFILE);
+  const numbers: number[] = [];
+  return rows
+    .map((row) => {
+      if (choice === 'none') return escapeListMarker(row.text);
+      if (row.kind === 'p' && row.text.trim() === '') return row.text;
+      const indent = '  '.repeat(row.level);
+      if (choice === 'ul') return `${indent}- ${row.text}`;
+      numbers.length = row.level + 1;
+      const number = (numbers[row.level] ?? (row.kind === 'ol' ? row.n - 1 : 0)) + 1;
+      numbers[row.level] = number;
+      return `${indent}${Math.min(number, 999)}. ${row.text}`;
+    })
+    .join('\n');
+}
 
 /** Line starts that make a list once their space is typed. */
 export const LIST_SHORTCUTS: readonly (readonly [string, ListKind])[] = [
@@ -520,7 +720,7 @@ export function listShortcutStart(lineStart: string): number {
 }
 
 /**
- * The bullets button on a whole stored text (when the surface holds
+ * The bullets shortcut on a whole stored text (when the surface holds
  * chips the browser's list command would break): every line with text
  * becomes a bullet (numbered items too, keeping their nesting), or, when
  * all of them already are bullets, plain lines again. Empty lines stay.
@@ -692,6 +892,7 @@ export function normalizeTextLinkUrl(input: string): string | null {
   const board = normalizeElementAnchor(stored) ?? normalizeArtifactAddress(stored);
   if (board !== undefined) return board;
   if (/^\s*(?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\//i.test(input)) return null;
+  if (isUnlikelyWebAddress(input)) return null;
   const trimmed = input.trim();
   const withScheme = (/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase());
   if (!/^https?:\/\/\S+$/.test(withScheme) || withScheme.length > MAX_TEXT_LINK_CHARS) return null;
@@ -707,6 +908,6 @@ export function normalizeTextLinkUrl(input: string): string | null {
 }
 
 /** Told when the link field holds no web address. */
-export const INVALID_LINK_MESSAGE = 'Enter a web address or pick a section';
+export const INVALID_LINK_MESSAGE = INVALID_WEB_ADDRESS_MESSAGE;
 /** Told when a link would take the text over its limit. */
-export const LINK_TOO_LONG_MESSAGE = 'The text is too long to hold this link';
+export const LINK_TOO_LONG_MESSAGE = uiText('The text is too long to hold this link');

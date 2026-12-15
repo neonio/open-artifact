@@ -13,6 +13,11 @@ export interface CellsBox {
   rows: number;
   columns: number;
 }
+/** A chart's source made of an area: the A1 range it draws, and the area as selected. */
+export interface ChartSourceOfArea {
+  range: string;
+  selected: CellArea;
+}
 /** Where a new chart goes: the A1 range of the cells it draws, and the A1 address of the cell at its top left. */
 export interface ChartPlace {
   range: string;
@@ -34,31 +39,19 @@ export function chartRoomOfSheet(
   rowsUnder: (row: number, pixels: number) => number,
   columnEdges: LineSizes = sheet.columnEdges,
 ): ChartRoomOfSheet {
-  let { sheetId } = sheet,
-    onShowIn = (box: CellsBox) => {
-      let [rows, columns] = [Math.min(box.rows, sheet.rowCount - box.top), Math.min(box.columns, sheet.columnCount - box.left)];
-      return rows <= 0 || columns <= 0
-        ? null
-        : workbook.areaOnShowIn(sheetId, {
-            topRowIndex: box.top,
-            leftColumnIndex: box.left,
-            rowCount: rows,
-            columnCount: columns,
-          });
-    },
-    columnsUnder = (column: number, pixels: number) => columnEdges.indexAt(columnEdges.startOf(column) + pixels - 1) - column + 1,
-    placedCharts = workbook.placementsIn(sheetId).map(
-      (placement): CellsBox => ({
-        top: placement.rowIndex,
-        left: placement.columnIndex,
-        rows: rowsUnder(placement.rowIndex, placement.heightInPixels + placement.offsetFromAnchorCell.yInPixels),
-        columns: columnsUnder(placement.columnIndex, placement.widthInPixels + placement.offsetFromAnchorCell.xInPixels),
-      }),
-    );
+  let { sheetId } = sheet;
+  let onShowIn = (box: CellsBox) => areaOfPlacementBox(workbook, sheet, box);
+  let columnsUnder = (column: number, pixels: number) => columnEdges.indexAt(columnEdges.startOf(column) + pixels - 1) - column + 1;
+  let placedCharts = workbook.placementsIn(sheetId).map((placement) => ({
+    top: placement.rowIndex,
+    left: placement.columnIndex,
+    rows: rowsUnder(placement.rowIndex, placement.heightInPixels + placement.offsetFromAnchorCell.yInPixels),
+    columns: columnsUnder(placement.columnIndex, placement.widthInPixels + placement.offsetFromAnchorCell.xInPixels),
+  }));
   return {
     onShowIn,
     columnsUnder,
-    isFree: (box) => onShowIn(box) === null && !placedCharts.some((placed) => gridBoxesOverlap(placed, box)),
+    isFree: (box: CellsBox) => onShowIn(box) === null && !placedCharts.some((placed) => gridBoxesOverlap(placed, box)),
   };
 }
 /** Where a chart can go on a sheet as it is laid out on the page: the first row and column it may start at, and whether a default-sized chart fits at a cell. */
@@ -74,7 +67,7 @@ export function roomForChartIn(
 ): RoomForChart | null {
   let sheet = workbook.listSheets().find((summary) => summary.sheetId === sheetId);
   if (sheet === undefined) return null;
-  let rowsUnder = (row: number, pixels: number) => rowEdges.indexAt(rowEdges.startOf(row) + toSheetPixels( pixels) - 1) - row + 1;
+  let rowsUnder = (row: number, pixels: number) => rowEdges.indexAt(rowEdges.startOf(row) + toSheetPixels(pixels) - 1) - row + 1;
   let { columnsUnder, isFree } = chartRoomOfSheet(workbook, sheet, rowsUnder, columnEdges);
   let { top: firstRow, left: firstColumn } = firstChartSpotOfSheet(sheet);
   return {
@@ -97,99 +90,146 @@ export function roomForChartIn(
     },
   };
 }
-export function placeChartForArea(workbook: WorkbookReads, sheetId: SheetId, area: CellArea): ChartPlace | null {
+/** The A1 address of the cell a new chart of the area goes at: beside the data where it fits, or else below it. */
+export function placeChartForArea(workbook: WorkbookReads, sheetId: SheetId, sourceArea: CellArea): string | null {
   let sheet = workbook.listSheets().find((summary) => summary.sheetId === sheetId);
-  if (sheet === undefined || isChartSourceTooTall(workbook, sheetId, area)) return null;
-  let sourceArea =
+  if (sheet === undefined) return null;
+  let {
+    onShowIn: filledIn,
+    columnsUnder: columnsForPixels,
+    isFree: isSpotFree,
+  } = chartRoomOfSheet(workbook, sheet, (_row: number, pixels: number) => rowsForChartPixels(pixels));
+  let rowBelow = sourceArea.topRowIndex + sourceArea.rowCount;
+  let chartRows = rowsForChartPixels(DEFAULT_CHART_SIZE.heightInPixels);
+  let findSpotFrom = (topRow: number, leftColumn: number): CellsBox | null => {
+    let firstSpot = firstChartSpotOfSheet(sheet);
+    let [firstTop, topBelowFrozen, left] = [
+      Math.max(topRow, firstSpot.flush),
+      Math.max(topRow, firstSpot.top),
+      Math.max(leftColumn, firstSpot.left),
+    ];
+    let columns = columnsForPixels(left, DEFAULT_CHART_SIZE.widthInPixels);
+    let tops = Array.from(
+      {
+        length: CHART_SPOT_TRIES,
+      },
+      (_slot, index: number) => topBelowFrozen + index * (chartRows + 1),
+    );
+    let spots = [...tops.slice(0, 1), firstTop, ...tops.slice(1)]
+      .filter((top) => top < sheet.rowCount)
+      .map((top) => ({
+        top,
+        left,
+        rows: chartRows,
+        columns,
+      }));
+    return spots.find(isSpotFree) ?? spots.at(-1) ?? null;
+  };
+  let filledInRows = filledIn({
+    top: sourceArea.topRowIndex,
+    left: sourceArea.leftColumnIndex,
+    rows: sourceArea.rowCount,
+    columns: sheet.columnCount,
+  });
+  let lastFilledColumn =
+    filledInRows === null
+      ? sourceArea.leftColumnIndex + sourceArea.columnCount - 1
+      : filledInRows.leftColumnIndex + filledInRows.columnCount - 1;
+  let besideColumn = lastFilledColumn + 2;
+  let spotBelowData = () => {
+    let filled = filledIn({
+      top: 0,
+      left: 0,
+      rows: sheet.rowCount,
+      columns: sheet.columnCount,
+    });
+    let rowBelowData = filled === null ? rowBelow : filled.topRowIndex + filled.rowCount;
+    return findSpotFrom(rowBelowData + CHART_GAP_ROWS_BELOW_DATA, 0);
+  };
+  let spotBeside = findSpotFrom(sourceArea.topRowIndex, Math.min(besideColumn, sheet.columnCount - 1));
+  let canGoBeside =
+    lastFilledColumn <= MAX_LAST_COLUMN_FOR_CHART_BESIDE &&
+    besideColumn < sheet.columnCount &&
+    spotBeside !== null &&
+    isSpotFree(spotBeside);
+  let fitsBeside =
+    canGoBeside &&
+    // canGoBeside holds only with a spot beside.
+    sheet.columnEdges.startOf((spotBeside as CellsBox).left) + DEFAULT_CHART_SIZE.widthInPixels <= sheet.columnEdges.totalSize;
+  let spotBelow = fitsBeside ? null : spotBelowData();
+  let isBelowOffSheet = canGoBeside && (spotBelow === null || spotBelow.top + spotBelow.rows > sheet.rowCount);
+  let spot = fitsBeside || isBelowOffSheet ? spotBeside : (spotBelow ?? spotBeside);
+  return spot === null ? null : `${columnLetters(spot.left)}${spot.top + 1}`;
+}
+
+/** What shows in a box of cells on a sheet, cut to the sheet's edges. */
+export function areaOfPlacementBox(
+  workbook: WorkbookReads,
+  sheet: Pick<SheetSummary, 'sheetId' | 'rowCount' | 'columnCount'>,
+  box: CellsBox,
+): CellArea | null {
+  let [rows, columns] = [Math.min(box.rows, sheet.rowCount - box.top), Math.min(box.columns, sheet.columnCount - box.left)];
+  return rows <= 0 || columns <= 0
+    ? null
+    : workbook.areaOnShowIn(sheet.sheetId, {
+        topRowIndex: box.top,
+        leftColumnIndex: box.left,
+        rowCount: rows,
+        columnCount: columns,
+      });
+}
+
+/** A chart's source made of an area: its A1 range, taking in the rows filled below it, and the area as selected (cut to its filled rows when too tall). */
+export function chartSourceOfArea(workbook: WorkbookReads, sheetId: SheetId, area: CellArea): ChartSourceOfArea | null {
+  let sheet = workbook.listSheets().find((summary) => summary.sheetId === sheetId);
+  if (sheet === void 0 || isChartSourceTooTall(workbook, sheetId, area)) return null;
+  let selected =
       area.rowCount > MAX_CHART_SOURCE_ROWS
         ? {
             ...area,
             rowCount: Math.max(1, filledRowSpanOfArea(workbook, sheetId, area)),
           }
         : area,
-    {
-      onShowIn: filledIn,
-      columnsUnder: columnsForPixels,
-      isFree: isSpotFree,
-    } = chartRoomOfSheet(workbook, sheet, (_row, pixels) => rowsForChartPixels(pixels)),
-    rowBelow = sourceArea.topRowIndex + sourceArea.rowCount,
-    lastRowBox = {
+    onShowIn = (box: CellsBox) => areaOfPlacementBox(workbook, sheet, box),
+    rowBelow = selected.topRowIndex + selected.rowCount,
+    lastRow = {
       top: rowBelow - 1,
-      left: sourceArea.leftColumnIndex,
+      left: selected.leftColumnIndex,
       rows: 1,
-      columns: sourceArea.columnCount,
+      columns: selected.columnCount,
     },
-    rowsToAdd = Math.min(MAX_ROWS_ADDED_TO_CHART_SOURCE, sheet.rowCount - rowBelow, MAX_CHART_SOURCE_ROWS - sourceArea.rowCount),
-    filledBelow = filledIn({
-      ...lastRowBox,
+    mostRowsAdded = Math.min(MAX_ROWS_ADDED_TO_CHART_SOURCE, sheet.rowCount - rowBelow, MAX_CHART_SOURCE_ROWS - selected.rowCount),
+    filledBelow = onShowIn({
+      ...lastRow,
       top: rowBelow,
-      rows: rowsToAdd,
+      rows: mostRowsAdded,
     }),
-    addedRows =
-      filledIn(lastRowBox) === null ? 0 : filledBelow === null ? Math.max(0, rowsToAdd) : Math.max(0, filledBelow.topRowIndex - rowBelow - 1),
+    rowsAdded =
+      onShowIn(lastRow) === null ? 0 : filledBelow === null ? Math.max(0, mostRowsAdded) : Math.max(0, filledBelow.topRowIndex - rowBelow - 1),
     range = wholeAreaToA1AsStored(
       {
-        ...sourceArea,
-        rowCount: sourceArea.rowCount + addedRows,
+        ...selected,
+        rowCount: selected.rowCount + rowsAdded,
       },
       sheet.ownRowOrder,
     );
-  if (range === null) return null;
-  let chartRows = rowsForChartPixels(DEFAULT_CHART_SIZE.heightInPixels),
-    findSpotFrom = (topRow: number, leftColumn: number): CellsBox | null => {
-      let firstSpot = firstChartSpotOfSheet(sheet),
-        [firstTop, topBelowFrozen, left] = [Math.max(topRow, firstSpot.flush), Math.max(topRow, firstSpot.top), Math.max(leftColumn, firstSpot.left)],
-        columns = columnsForPixels(left, DEFAULT_CHART_SIZE.widthInPixels),
-        tops = Array.from(
-          {
-            length: CHART_SPOT_TRIES,
-          },
-          (_slot, index) => topBelowFrozen + index * (chartRows + 1),
-        ),
-        spots = [...tops.slice(0, 1), firstTop, ...tops.slice(1)]
-          .filter((top) => top < sheet.rowCount)
-          .map(
-            (top) => ({
-              top,
-              left,
-              rows: chartRows,
-              columns,
-            }),
-          );
-      return spots.find(isSpotFree) ?? spots.at(-1) ?? null;
-    },
-    filledInRows = filledIn({
-      top: sourceArea.topRowIndex,
-      left: sourceArea.leftColumnIndex,
-      rows: sourceArea.rowCount,
-      columns: sheet.columnCount,
-    }),
-    lastFilledColumn =
-      filledInRows === null ? sourceArea.leftColumnIndex + sourceArea.columnCount - 1 : filledInRows.leftColumnIndex + filledInRows.columnCount - 1,
-    besideColumn = lastFilledColumn + 2,
-    spotBelowData = () => {
-      let filled = filledIn({
-          top: 0,
-          left: 0,
-          rows: sheet.rowCount,
-          columns: sheet.columnCount,
-        }),
-        rowBelowData = filled === null ? rowBelow : filled.topRowIndex + filled.rowCount;
-      return findSpotFrom(rowBelowData + CHART_GAP_ROWS_BELOW_DATA, 0);
-    },
-    spotBeside = findSpotFrom(sourceArea.topRowIndex, Math.min(besideColumn, sheet.columnCount - 1)),
-    canGoBeside =
-      lastFilledColumn <= MAX_LAST_COLUMN_FOR_CHART_BESIDE && besideColumn < sheet.columnCount && spotBeside !== null && isSpotFree(spotBeside),
-    fitsBeside =
-      canGoBeside && sheet.columnEdges.startOf(spotBeside!.left) + DEFAULT_CHART_SIZE.widthInPixels <= sheet.columnEdges.totalSize,
-    spotBelow = fitsBeside ? null : spotBelowData(),
-    isBelowOffSheet = canGoBeside && (spotBelow === null || spotBelow.top + spotBelow.rows > sheet.rowCount),
-    spot = fitsBeside || isBelowOffSheet ? spotBeside : (spotBelow ?? spotBeside);
-  return spot === null
+  return range === null
     ? null
     : {
         range,
-        topLeft: `${columnLetters(spot.left)}${spot.top + 1}`,
+        selected,
+      };
+}
+
+/** Where a new chart of an area goes: the range it draws and the cell at its top left. */
+export function chartSourceWithTopLeft(workbook: WorkbookReads, sheetId: SheetId, area: CellArea): ChartPlace | null {
+  let source = chartSourceOfArea(workbook, sheetId, area),
+    topLeft = source === null ? null : placeChartForArea(workbook, sheetId, source.selected);
+  return source === null || topLeft === null
+    ? null
+    : {
+        range: source.range,
+        topLeft,
       };
 }
 export const DEFAULT_CHART_SIZE = {

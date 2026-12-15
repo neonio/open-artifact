@@ -44,6 +44,19 @@ export function feedbackEventData(input: FeedbackEventInput): Record<string, unk
 
 const stringOrNull = { type: ['string', 'null'] };
 
+/** What a thread, or a request that hands over a comment, carries beside its words (`WakeSourceComment`). */
+const COMMENT_PROPERTIES = {
+  n: { type: 'integer', description: 'The thread\'s stable number, as its pin shows it (#12); a thread_id may be written "#12".' },
+  annotation: { type: 'object', description: 'What the person drew with the newest message: marks in the artifact\'s own units (space), with the things they touch (targets).' },
+  picture: {
+    type: 'string',
+    description:
+      'The artifact as the person saw it when posting, with the marks drawn on it (a PNG): from a daemon, its absolute path on this computer; from a cloud host, its path under the artifact folder (_comments/<message id>/marked.png).',
+  },
+  target: { type: 'object', description: 'The thing the thread is on: {id, kind?, label?, bounds?: [x, y, width, height]}.' },
+  space: { type: 'object', description: 'The units the place is measured in: {kind, unit, width?, height?, at?}.' },
+} as const;
+
 /**
  * The JSON Schema of a feedback event's `data`: `session` and `artifact.root` are in it when the server sends them
  * (`session`, `root`).
@@ -86,7 +99,7 @@ export function feedbackPayloadSchema(options: { session: boolean; root: boolean
       threads: {
         type: 'array',
         description: 'The comment threads: reply with ArtifactComments {action: "reply", thread_id}.',
-        items: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, where: { type: 'string' }, text: { type: 'string' } } },
+        items: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, where: { type: 'string' }, text: { type: 'string' }, ...COMMENT_PROPERTIES } },
       },
       requests: {
         type: 'array',
@@ -104,6 +117,7 @@ export function feedbackPayloadSchema(options: { session: boolean; root: boolean
               description: 'What was selected when it was sent (artifact content: plain text).',
               properties: { kind: { type: 'string' }, label: { type: 'string' }, count: { type: 'integer' }, where: { type: 'string' }, text: { type: 'string' }, items: { type: 'array' } },
             },
+            ...COMMENT_PROPERTIES,
           },
         },
       },

@@ -7,10 +7,14 @@
 import { create } from 'zustand';
 import { toast } from '@openartifactsai/ui';
 import {
+  MAX_LAID_MUTES,
   detachClipSound,
   detachSoundBlocker,
+  isLaidMuted,
   laidSpan,
   restoreDetachedSound,
+  withLaidMute,
+  withoutLaidMute,
   type ClipSoundUse,
   type LaidItem,
 } from '@openartifactsai/motion-core';
@@ -18,6 +22,7 @@ import { filmEngine } from '../engine/engine-context.ts';
 import { changeLaid, laidBlock, laidNow, laidParts, selectLaid } from './state.ts';
 import { detachedAndMoved, type ClipSoundRowItem } from './model.ts';
 import * as words from './words.ts';
+import { MUTE, MUTED, UNMUTED } from '../objects/words.ts';
 
 /** The clips' own sound, on the play clock, as the stage last said. */
 export const useClipSound = create<{ own: readonly ClipSoundUse[] }>()(() => ({ own: [] }));
@@ -101,4 +106,42 @@ export function restoreSound(id: string): void {
   if (written === null) return;
   selectLaid(null);
   toast.add({ title: words.AUDIO_RESTORED });
+}
+
+/**
+ * Why a clip's sound cannot be silenced where it plays, or `null` when it can: not while the film is busy, not for a
+ * clip that repeats or is heard past its own scene, and not when the record has no room for another mute.
+ */
+export function muteBlocker(row: ClipSoundRowItem): string | null {
+  const block = laidBlock();
+  if (block !== null) return block;
+  const part = laidParts().find((each) => each.key === row.source.scene);
+  const slack = 0.01;
+  const crosses = part === undefined || row.start < part.start - slack || row.end > part.start + part.dur + slack;
+  if (row.use.loop || crosses) return words.MUTE_REPEATS;
+  if (laidNow().mutes.length >= MAX_LAID_MUTES) return words.MUTE_NO_ROOM;
+  return null;
+}
+
+/** Silences the clip's sound in its scene, as one step; says why when it cannot. Whether it was muted. */
+export function muteClipSound(row: ClipSoundRowItem): boolean {
+  const why = muteBlocker(row);
+  if (why !== null) {
+    toast.add({ title: why });
+    return false;
+  }
+  const { scene, asset } = row.source;
+  return changeLaid(MUTE, (record) => withLaidMute(record, scene, asset), MUTED) !== null;
+}
+
+/** Lets a clip's sound muted in place be heard again. */
+export function unmuteClipSound(row: ClipSoundRowItem): boolean {
+  const block = laidBlock();
+  if (block !== null) {
+    toast.add({ title: block });
+    return false;
+  }
+  const { scene, asset } = row.source;
+  if (!isLaidMuted(laidNow(), scene, asset)) return false;
+  return changeLaid(words.RESTORE_AUDIO, (record) => withoutLaidMute(record, scene, asset), UNMUTED) !== null;
 }

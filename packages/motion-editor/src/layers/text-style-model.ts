@@ -8,32 +8,45 @@ import { useMemo } from 'react';
 import type { ColorSwatch } from '@openartifactsai/ui';
 import {
   clampLoadedFontWeight,
+  filmTextSizes,
   getLoadedFontCapabilities,
   getLoadedFontVariants,
   isEquivalentLoadedFontWeight,
+  isFontSlot,
+  LINE_FONT_WORDS,
+  lineFontChoices,
+  type BuiltinFont,
+  type LineFontOption,
+  type LineFontRefusal,
   type RetouchProperty,
   type TextAlign,
+  type TextSizeName,
+  type TextSizeStyle,
 } from '@openartifactsai/motion-core';
 import type { AskedLook, LayerRow, OwnTextStyle } from '@openartifactsai/motion-stage/protocol';
 import { useFilmSize } from '../player/StageView.tsx';
 import { useFilm } from '../stores/film.ts';
 import { countsIn, isSetByHand, useFilmSwatches, useRetouchState } from './AppearanceGroup.tsx';
 import { opaqueHexColor, pickedColor } from './entry.ts';
-import { commitLive, previewLayerProperties, setLayerProperties, shownValue, type LayerChange } from './retouch.ts';
+import { useLineFonts } from './line-fonts.ts';
+import { commitLive, previewLayerProperties, rowEntry, setLayerProperties, shownValue, type LayerChange } from './retouch.ts';
 import { useLayers, type AskedStyles } from './store.ts';
+import { sizeStyleChanges, sizeStyleRows, wornSizeStyle, type SizeFaces } from './text-size-styles.ts';
 import { TYPE_STEPS, boldToggle, isClearInk, ownsStyle, roundTo, spacingSize, trackingPx, typeRange, type BoldToggle } from './type-style.ts';
 import * as words from './words.ts';
 
-export const TEXT_KEYS = ['weight', 'italic', 'px', 'leading', 'tracking', 'align', 'ink'] as const satisfies readonly RetouchProperty[];
+export const TEXT_KEYS = ['weight', 'italic', 'px', 'leading', 'tracking', 'align', 'ink', 'face'] as const satisfies readonly RetouchProperty[];
 
-/** Whether the stage gave anything of a line's style a person could change. */
-export const hasEditableTextStyle = (look: AskedLook | null): boolean => look !== null && TEXT_KEYS.some((key) => look[key] !== null);
+/** Whether the stage gave anything of a line's style a person could change; its typeface only where lines are offered one (`faces`). */
+export const hasEditableTextStyle = (look: AskedLook | null, faces = false): boolean =>
+  look !== null && TEXT_KEYS.some((key) => look[key] !== null && (faces || key !== 'face'));
 
 /** Whether the text styles will show the line's color, or its stand-in where the words set their own (so Appearance leaves it out). */
 export const textStylesShowInk = (look: AskedLook | null): boolean => look !== null && ((look.ink !== null && !isClearInk(look.ink)) || ownsStyle(look, 'ink'));
 
 /** A number control: what it shows, its range and step, and what a drag, a typed value and Reset do. */
 export interface TypeNumberControl {
+  mixed?: boolean;
   value: number | null;
   min: number;
   max: number;
@@ -56,6 +69,7 @@ export interface TextStyleModel {
   weights: readonly number[];
   /** The weight on show (null: the stage gave none). */
   weight: number | null;
+  mixedWeight: boolean;
   setWeight(weight: number): void;
   bold: BoldToggle | null;
   /** Whether the line is italic (null: the stage gave no italics). */
@@ -65,10 +79,34 @@ export interface TextStyleModel {
   leading: TypeNumberControl | null;
   tracking: TypeNumberControl | null;
   /** The line's color as an opaque hex (null: no color control). */
-  ink: { value: string; live(picked: string): void; commit(picked: string): void; reset: (() => void) | null } | null;
+  ink: { value: string; mixed: string[]; live(picked: string): void; commit(picked: string): void; reset: (() => void) | null } | null;
   swatches: readonly ColorSwatch[];
   align: TextAlign | null;
   setAlign(align: TextAlign): void;
+  /** The film's own text sizes the line may take, two or more; null where it has none to offer. */
+  sizes: TextSizeChoices | null;
+  /** The line's typeface; null where none is offered. */
+  font: LineFontControl | null;
+  /** Why the film offers lines no typeface, where this line has one to show. */
+  fontWhy: LineFontRefusal | null;
+}
+
+/** A line's Font: the choice on show (null: none of them), the choices, what to show in place of a choice, and a pick. */
+export interface LineFontControl {
+  value: string | null;
+  options: readonly LineFontOption[];
+  says?: string;
+  set(value: string): void;
+}
+
+/** A text size offered on a line, with the built-in typeface it sets words in, if any. */
+export type TextSizeRow = TextSizeStyle & { drawn: BuiltinFont | null };
+
+/** The film's text sizes offered on a line, and the one it wears. */
+export interface TextSizeChoices {
+  rows: readonly TextSizeRow[];
+  worn: TextSizeName | null;
+  pick(name: TextSizeName): void;
 }
 
 /** The text styles asked for a row: the stage's answer as it stands, and the model once there is something to offer. */
@@ -82,12 +120,22 @@ export function useTextStyles(row: LayerRow): TextStyles {
   useRetouchState();
   const styles = useLayers((s) => (s.styles !== null && s.styles.id === row.id ? s.styles : null));
   const modules = useFilm((s) => s.film?.modules ?? null);
+  const script = useFilm((s) => s.film?.script ?? '');
+  const filmSizes = useMemo(() => (modules === null ? [] : filmTextSizes({ script, modules })), [script, modules]);
   const { height } = useFilmSize();
   const swatches = useFilmSwatches();
-  const fonts = useMemo(() => getLoadedFontCapabilities(modules === null ? null : { modules, faces: null }), [modules]);
+  const faces = useFilm((s) => s.faces);
+  const fonts = useMemo(() => getLoadedFontCapabilities(modules === null ? null : { modules, faces }), [modules, faces]);
+  const lineFonts = useLineFonts();
   const look = styles?.look ?? null;
-  const weights = useMemo(() => (look === null ? [] : [...new Set(getLoadedFontVariants(look.family, fonts).map((variant) => variant.weight))].sort((a, b) => a - b)), [look, fonts]);
-  if (look === null || (!hasEditableTextStyle(look) && (look.own?.length ?? 0) === 0) || look.kin === null) return { styles, model: null };
+  const entry = look === null ? null : rowEntry(row, look);
+  // A line in a typeface picked by hand offers that typeface's weights.
+  const picked = entry?.face?.v;
+  const family = look === null ? '' : picked === undefined ? look.family : (fonts.named.get(picked) ?? look.family);
+  const weights = useMemo(() => (look === null ? [] : [...new Set(getLoadedFontVariants(family, fonts).map((variant) => variant.weight))].sort((a, b) => a - b)), [look, family, fonts]);
+  const offersFaces = lineFonts !== null && lineFonts.ground !== null;
+  const own = look?.own?.filter((key) => key !== 'face' || offersFaces) ?? [];
+  if (look === null || (!hasEditableTextStyle(look, offersFaces) && own.length === 0) || look.kin === null) return { styles, model: null };
 
   const shown = (property: RetouchProperty) => shownValue(row, look, property, countsIn(look, property));
   const byHand = (property: RetouchProperty): boolean => isSetByHand(row, look, property);
@@ -96,12 +144,23 @@ export function useTextStyles(row: LayerRow): TextStyles {
   const reset = (...properties: RetouchProperty[]): (() => void) | null =>
     properties.some(byHand) ? () => void setLayerProperties(properties.filter(byHand).map((property) => change(property, null)), words.UNDO_RESET) : null;
 
+  // A committed edit reaches all eligible words, even when its value equals the parent style.
+  const variants = look.variants;
+  const relative = (key: OwnTextStyle): boolean => entry?.[key]?.all !== 1 && variants?.relative.includes(key) === true;
+  const otherWeights = entry?.weight?.all === 1 ? [] : (variants?.weight ?? []);
+  const otherItalic = entry?.italic?.all === 1 ? [] : (variants?.italic ?? []);
+  const italic = look.italic === null ? null : (shown('italic') as number | null) === 1 && !otherItalic.includes(0);
+  const mixedWeight =
+    relative('weight') ||
+    relative('italic') ||
+    otherWeights.some((value) => value !== shown('weight')) ||
+    otherItalic.some((value) => value !== shown('italic'));
   // Weight, bold and italic.
-  const weight = look.weight === null ? null : clampLoadedFontWeight(look.family, fonts, (shown('weight') as number | null) ?? look.weight);
-  const filmWeight = look.weight === null ? null : clampLoadedFontWeight(look.family, fonts, look.weight);
+  const weight = look.weight === null ? null : clampLoadedFontWeight(family, fonts, (shown('weight') as number | null) ?? look.weight);
+  const filmWeight = look.weight === null ? null : clampLoadedFontWeight(family, fonts, look.weight);
   const setWeight = (to: number): void => {
     if (look.weight === null) return;
-    const v = isEquivalentLoadedFontWeight(look.family, fonts, to, look.weight) ? look.weight : to;
+    const v = isEquivalentLoadedFontWeight(family, fonts, to, look.weight) ? look.weight : to;
     set([change('weight', v)], words.WEIGHT);
   };
 
@@ -118,11 +177,80 @@ export function useTextStyles(row: LayerRow): TextStyles {
   const pxValue = look.px === null ? null : roundTo((shown('px') as number | null) ?? look.px, 10);
   const leadingShown = shown('leading');
   // Letter spacing counts by the line's size, which the stage still tells where the words set their own.
+  const mixedSize =
+    relative('px') ||
+    (pxValue !== null && entry?.px?.all !== 1 && variants?.px.some((value) => Math.round(value) !== Math.round(pxValue)) === true);
   const spacingPx = spacingSize(pxValue, look.linePx, look.px === null ? (shown('px') as number | null) : null);
   const trackingValue = look.tracking === null || spacingPx === null ? null : trackingPx((shown('tracking') as number | null) ?? look.tracking, spacingPx);
 
+  // Typeface.
+  const choices =
+    lineFonts === null || lineFonts.ground === null || look.face === null
+      ? null
+      : lineFontChoices(lineFonts.ground, {
+          was: look.shows ?? look.face,
+          named: look.face,
+          face: picked,
+          others: lineFonts.layers.filter((layer) => layer.id !== (entry?.id ?? look.entry)),
+          most: lineFonts.most,
+          families: lineFonts.families,
+        });
+  const font: LineFontControl | null =
+    choices === null
+      ? null
+      : {
+          ...choices,
+          set: (value) => {
+            if (choices.options.some((option) => option.value === value && option.off === undefined)) set([change('face', value === '' ? null : value)], LINE_FONT_WORDS.label);
+          },
+        };
+  const fontWhy = font === null && lineFonts?.why != null && (look.face !== null || ownsStyle(look, 'face')) ? lineFonts.why : null;
+
+  // The film's own sizes.
+  const pxRange = look.px === null ? null : typeRange('px', look.px, height);
+  const sizeRows = sizeStyleRows(filmSizes, row.id, pxRange);
+  // Where lines may take a typeface, a size sets the line in its stack's.
+  const ground = lineFonts?.ground ?? null;
+  const fillOf = (typeface: string): BuiltinFont | string => (ground !== null && isFontSlot(typeface) ? ground.fills[typeface] : null) ?? (typeface === 'display' ? 'sans' : typeface);
+  const sizeFaces: SizeFaces | null = choices === null || look.face === null ? null : { shows: fillOf, named: look.face, was: look.shows ?? look.face, picked };
+  const drawnOf = (size: TextSizeStyle): BuiltinFont | null => {
+    const fill = size.face === undefined ? null : fillOf(size.face);
+    return fill === null || typeof fill === 'string' ? null : fill;
+  };
+  const wornName =
+    sizeRows === null || mixedSize
+      ? null
+      : wornSizeStyle(
+          sizeRows,
+          { px: pxValue, leading: look.leading === null ? null : (leadingShown as number | 'normal' | null) },
+          ownsStyle(look, 'px'),
+          sizeFaces,
+        );
+  const sizes: TextSizeChoices | null =
+    sizeRows === null
+      ? null
+      : {
+          rows: sizeRows.map((size) => ({ ...size, drawn: drawnOf(size) })),
+          worn: wornName,
+          pick: (name) => {
+            const style = sizeRows.find((size) => size.name === name);
+            if (style === undefined) return;
+            const keep = {
+              weight,
+              italic: look.italic === null ? null : (shown('italic') as number | null) === 1,
+              boldFrom: weights.length === 0 ? 600 : Math.max(600, Math.min(...weights) + 1),
+              weightOf: (to: number) => clampLoadedFontWeight(family, fonts, to),
+              worn: sizeRows.find((size) => size.name === wornName) ?? null,
+            };
+            set(sizeStyleChanges(style, look, keep, sizeFaces).map(([property, v]) => change(property, v)), words.TEXT_STYLE);
+          },
+        };
+
   // Color.
   const inkShown = opaqueHexColor(shown('ink') as string | null) ?? null;
+  const colors = [
+    ...new Set([inkShown, ...(entry?.ink?.all === 1 ? [] : (variants?.ink ?? []).map(opaqueHexColor))].filter((v): v is string => !!v)),
+  ];
   const inkValue = (picked: string): string | null => pickedColor(picked, look.ink, true);
 
   return {
@@ -130,16 +258,17 @@ export function useTextStyles(row: LayerRow): TextStyles {
     model: {
       row,
       look,
-      owns: (key) => ownsStyle(look, key),
+      owns: (key) => own.includes(key),
       anySet: TEXT_KEYS.some(byHand),
       reset,
       weights,
       weight,
       setWeight,
-      bold: boldToggle(weight, filmWeight, weights),
-      italic: look.italic === null ? null : (shown('italic') as number | null) === 1,
+      mixedWeight,
+      bold: boldToggle(weight, filmWeight, weights, otherWeights),
+      italic,
       setItalic: (on) => set([change('italic', on ? 1 : 0)], words.ITALIC),
-      px: pxValue === null ? null : number('px', words.FONT_SIZE, pxValue, typeRange('px', look.px, height), commitLive),
+      px: pxValue === null || pxRange === null ? null : { ...number('px', words.FONT_SIZE, pxValue, pxRange, commitLive), mixed: mixedSize },
       leading:
         look.leading === null
           ? null
@@ -152,6 +281,7 @@ export function useTextStyles(row: LayerRow): TextStyles {
           ? null
           : {
               value: inkShown,
+              mixed: colors.length > 1 ? colors : [],
               live: (picked) => {
                 const v = inkValue(picked);
                 if (v !== null) previewLayerProperties([change('ink', v)], words.undoLabel(words.TEXT_COLOR));
@@ -165,6 +295,9 @@ export function useTextStyles(row: LayerRow): TextStyles {
       swatches,
       align: look.align === null ? null : ((shown('align') as TextAlign | null) ?? look.align),
       setAlign: (align) => set([change('align', align)], words.ALIGNMENT),
+      sizes,
+      font,
+      fontWhy,
     },
   };
 }

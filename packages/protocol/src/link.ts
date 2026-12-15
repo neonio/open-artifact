@@ -121,19 +121,23 @@ export const LINK_ROUTES = {
   /**
    * `GET` → {@link LinkArtifactsResult}: the person's own artifacts, without their files (one catalog read however
    * many there are). `GET ?files=1` adds each one's `files` (a manifest per artifact: slow for a long list; prefer
-   * `manifest` for the one you need).
+   * `manifest` for the one you need). `?sharing=1` asks for each one's effective sharing in the same catalog
+   * read when the site supports it and the token carries the `share` scope.
    */
   artifacts: 'artifacts',
   /**
    * `POST` a zip (`application/zip`) with query `id`, `type`, `title` → 201 {@link LinkArtifact}. `id` must be a valid
    * artifact id not in use on the host (else 409 `conflict`). The type is read from the archive (`type` is not
-   * trusted over it); `title`, when given, wins over the title read from the archive.
+   * trusted over it). A title in the files normally wins. `manualTitle=1` keeps an explicit library name for a
+   * page or custom type without changing its source.
    */
   import: 'import',
   /** `GET ?id=` → the artifact's folder as a zip. */
   export: 'export',
   /** `GET ?id=` → {@link LinkManifest}. */
   manifest: 'manifest',
+  /** `POST` {@link LinkRenameRequest} → {@link LinkRenameResult}. Only the linked owner may rename. */
+  rename: 'rename',
   /**
    * `GET ?id=&path=` → the file's bytes with an `ETag` header (the {@link LinkFile} etag in double quotes, as HTTP
    * writes it); `POST` {@link LinkFilesRequest} → {@link LinkFilesResult}.
@@ -524,7 +528,11 @@ export interface LinkArtifact {
 }
 
 /** One artifact in {@link LinkArtifactsResult}: a {@link LinkArtifact} whose `files` come only with `?files=1`. */
-export type LinkArtifactSummary = Omit<LinkArtifact, 'files'> & { files?: Record<string, LinkFile> };
+export type LinkArtifactSummary = Omit<LinkArtifact, 'files'> & {
+  files?: Record<string, LinkFile>;
+  /** With `?sharing=1`: others can reach it directly or through a folder. Absent means unknown. */
+  shared?: boolean;
+};
 
 /** `GET link.artifacts` answer. */
 export interface LinkArtifactsResult {
@@ -539,6 +547,18 @@ export interface LinkManifest {
   id: string;
   title: string;
   files: Record<string, LinkFile>;
+}
+
+/** A rename on the site, where the published artifact is edited. */
+export interface LinkRenameRequest {
+  id: string;
+  title: string;
+  /** The name the person saw. A different one on the site means a conflict. */
+  expectedTitle?: string;
+}
+
+export interface LinkRenameResult {
+  title: string;
 }
 
 /** One write in {@link LinkFilesRequest}. */

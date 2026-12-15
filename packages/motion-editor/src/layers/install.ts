@@ -5,6 +5,11 @@
  */
 
 import { createElement } from 'react';
+import { findLayer } from '@openartifactsai/motion-stage/layers';
+import { pickMadeCopy } from './copies.ts';
+import { watchPicturePlay } from './PicturePlay.tsx';
+import { watchLayerThumbs } from './thumbs.ts';
+import { watchLayerKeys } from './layer-actions.ts';
 import { shortcuts } from '../keyboard/registry.ts';
 import { registerStageOverlay } from '../player/overlays.ts';
 import { deselectLayer, layersActive, startLayerReader } from './reader.ts';
@@ -12,6 +17,7 @@ import { OPEN_POPUP, pressLetsGo } from './press-away.ts';
 import { cancelLive } from './retouch.ts';
 import { SelectionOverlay, refreshHover } from './SelectionOverlay.tsx';
 import { useLayers } from './store.ts';
+import { useStoryboard } from '../storyboard/board.ts';
 import { startTextBar } from './text-bar.ts';
 import { TextStyleBarOverlay } from './TextStyleBar.tsx';
 import { DESELECT_LAYER } from './words.ts';
@@ -46,6 +52,11 @@ export function installLayers(): () => void {
   const stops: Array<() => void> = [];
   stops.push(startLayerReader());
   stops.push(startTextBar());
+  stops.push(watchPicturePlay());
+  stops.push(watchLayerThumbs());
+  stops.push(useLayers.subscribe((now, before) => void ((now.report !== before.report || now.made !== before.made) && pickMadeCopy())));
+  // Opening the storyboard ends Edit points.
+  stops.push(useStoryboard.subscribe((now, before) => void (now.open && !before.open && useLayers.getState().points !== null && useLayers.setState({ points: null }))));
   stops.push(registerStageOverlay({ id: 'text-styles', order: TEXT_BAR_OVERLAY_ORDER, render: (context) => createElement(TextStyleBarOverlay, context) }));
   stops.push(
     registerStageOverlay({
@@ -82,6 +93,7 @@ export function installLayers(): () => void {
     window.addEventListener('keyup', deep);
     window.addEventListener('blur', away);
     stops.push(watchPressesAway(window));
+    stops.push(watchLayerKeys(window, () => (layersActive() ? findLayer(useLayers.getState().report?.rows ?? null, useLayers.getState().pickedId) : null)));
     stops.push(() => {
       window.removeEventListener('keydown', deep);
       window.removeEventListener('keyup', deep);

@@ -24,3 +24,12 @@ test('the editor keeps a scene report of up to the most parts, and drops a longe
   // The rest of the meta is kept as it came.
   assert.equal(readStageMeta(meta(reports(MAX_SCENE_BUILDS + 1))).width, 640);
 });
+
+test('the editor keeps just the known effects discovered for each finished or rough scene', () => {
+  const scenes = readStageMeta(meta([
+    { id: 'title', state: 'final', effects: ['_ease', '_ease', '_mystery'] },
+    { id: 'map', state: 'rough', effects: ['_grain', '_bounce'] },
+    { id: 'notes', state: 'failed', effects: ['_warm'] },
+  ])).scenes;
+  assert.deepEqual(scenes?.map((s) => s.effects), [['_ease'], ['_grain', '_bounce'], undefined]);
+});

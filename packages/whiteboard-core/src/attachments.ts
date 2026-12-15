@@ -1,7 +1,8 @@
 /**
- * What rides along with what: stickers sit on a host element and move with
- * it, free arrow ends inside a moved area move too, sections carry the
- * elements inside them, and a tidy-up grid keeps stickers on their hosts.
+ * What rides along with what: stickers and highlighter strokes sit on a
+ * host element and move with it, free arrow ends inside a moved area move
+ * too, sections carry the elements inside them, and a tidy-up grid keeps
+ * stickers on their hosts.
  */
 
 import {
@@ -17,9 +18,10 @@ import {
   type ElementMeasures,
   type Point,
 } from './geometry.ts';
+import { boxesOverlap } from './arrows/routing.ts';
 import { shapeOutlineDepth } from './hit-test.ts';
 import { isSvgBase64DataUrl } from './image-source.ts';
-import { elementTurn, type ArrowEnd, type BoardElement, type ElementId, type StickerElement } from './schema.ts';
+import { elementTurn, isElementLocked, type ArrowEnd, type BoardElement, type ElementId, type StickerElement, type StrokeElement } from './schema.ts';
 import { isCurvedShapeKind } from './shape-paths.ts';
 
 /** Elements a sticker can sit on. */
@@ -30,6 +32,29 @@ const HOST_TYPES: ReadonlySet<BoardElement['type']> = new Set(['note', 'text', '
 /** True for elements a sticker can sit on. */
 export function canHostSticker(element: BoardElement): element is StickerHost {
   return HOST_TYPES.has(element.type);
+}
+
+/** What rides a host: a sticker, or a highlighter stroke that is not locked. */
+export type HostRider = StickerElement | (StrokeElement & { brush: 'highlighter' });
+
+/** True for a sticker or an unlocked highlighter stroke. */
+export function ridesHost(element: BoardElement): element is HostRider {
+  return element.type === 'sticker' || (element.type === 'stroke' && element.brush === 'highlighter' && !isElementLocked(element));
+}
+
+/** Points along a highlighter stroke its host is found by. */
+const HIGHLIGHTER_HOST_SAMPLES = 9;
+
+/**
+ * True when a host lets what is under it show at `point`: text, a drawing,
+ * a hollow shape, or a point outside a straight-sided shape's outline.
+ */
+function isSeeThroughHost(host: StickerHost, point: Point): boolean {
+  return (
+    host.type === 'text' ||
+    (host.type === 'image' && isSvgBase64DataUrl(host.src)) ||
+    (host.type === 'shape' && (host.hollow === true || (!isCurvedShapeKind(host.kind) && shapeOutlineDepth(host, point.x, point.y) < 0)))
+  );
 }
 
 /** The free (point) ends of arrows that move with a selection or a moved area. */
@@ -95,11 +120,7 @@ export function findStickerHost(
     const centerX = stickerBox.x + stickerBox.w / 2;
     const centerY = stickerBox.y + stickerBox.h / 2;
     if (pointInBox(box, centerX, centerY)) {
-      const isSeeThrough = (): boolean =>
-        candidate.type === 'text' ||
-        (candidate.type === 'image' && isSvgBase64DataUrl(candidate.src)) ||
-        (candidate.type === 'shape' && (candidate.hollow === true || (!isCurvedShapeKind(candidate.kind) && shapeOutlineDepth(candidate, centerX, centerY) < 0)));
-      if (smallest === undefined || box.w * box.h <= smallest.area || !isSeeThrough()) {
+      if (smallest === undefined || box.w * box.h <= smallest.area || !isSeeThroughHost(candidate, { x: centerX, y: centerY })) {
         smallest = { el: candidate, area: box.w * box.h, box };
         nested = undefined;
       }
@@ -117,18 +138,87 @@ export function findStickerHost(
   return (nested ?? smallest ?? largestOverlap)?.el;
 }
 
-/** {@link findStickerHost}'s id, cached per sticker in `cache`. */
+/**
+ * The element a highlighter stroke is drawn on, among the elements drawn
+ * before it. Up to nine points spread along the stroke are tested: at
+ * least half must fall in the host's turned bounds (grown by three
+ * quarters of the line width) and at least half in the host's own box
+ * (grown by half the line width). The preferred host wins; else the
+ * smallest (a see-through host only when it is smaller).
+ */
+export function findHighlighterHost(
+  stroke: StrokeElement,
+  elements: readonly BoardElement[],
+  measures?: ElementMeasures,
+  preferredId?: ElementId,
+): StickerHost | undefined {
+  const layout = elementLayoutBox(stroke);
+  const bounds = elementBounds(stroke);
+  if (layout === undefined || bounds === undefined) return undefined;
+  const count = stroke.points.length / 2;
+  const half = stroke.width / 2;
+  const samples = Math.min(count, HIGHLIGHTER_HOST_SAMPLES);
+  const points = Array.from({ length: samples }, (_, index): Point => {
+    const at = 2 * Math.round((index * (count - 1)) / Math.max(1, samples - 1));
+    return rotatePointAround({ x: stroke.x + (stroke.points[at] ?? 0), y: stroke.y + (stroke.points[at + 1] ?? 0) }, boxCenter(layout), elementTurn(stroke));
+  });
+  let best: { el: StickerHost; area: number } | undefined;
+  for (const candidate of elements) {
+    if (candidate.id === stroke.id) break;
+    if (!canHostSticker(candidate)) continue;
+    const box = elementLayoutBox(candidate, measures);
+    if (box === undefined) continue;
+    const turned = rotatedBoundingBox(box, elementTurn(candidate));
+    if (!boxesOverlap(turned, bounds)) continue;
+    const reach = 1.5 * half;
+    const nearBounds = points.filter(
+      (point) => point.x >= turned.x - reach && point.x <= turned.x + turned.w + reach && point.y >= turned.y - reach && point.y <= turned.y + turned.h + reach,
+    ).length;
+    if (2 * nearBounds < points.length) continue;
+    const grown = { x: box.x - half, y: box.y - half, w: box.w + 2 * half, h: box.h + 2 * half };
+    const inside = points.map((point) => rotatePointAround(point, boxCenter(box), -elementTurn(candidate))).filter((point) => pointInBox(grown, point.x, point.y));
+    const middle = inside[inside.length >> 1];
+    if (middle === undefined || 2 * inside.length < points.length) continue;
+    if (candidate.id === preferredId) return candidate;
+    if (best === undefined || box.w * box.h <= best.area || !isSeeThroughHost(candidate, middle)) best = { el: candidate, area: box.w * box.h };
+  }
+  return best?.el;
+}
+
+/**
+ * The host of anything that rides one: a sticker's ({@link findStickerHost})
+ * or an unlocked highlighter stroke's ({@link findHighlighterHost}). The
+ * preferred host is the recorded one unless given (`''` ignores it).
+ */
+export function findRiderHost(
+  element: BoardElement,
+  elements: readonly BoardElement[],
+  measures?: ElementMeasures,
+  preferredId: ElementId | undefined = ridesHost(element) ? element.on?.[0] : undefined,
+): StickerHost | undefined {
+  if (element.type !== 'stroke') return findStickerHost(element, elements, measures, preferredId);
+  return ridesHost(element) ? findHighlighterHost(element, elements, measures, preferredId) : undefined;
+}
+
+/** The item a highlighter stroke is drawn on: its recorded host, or for a locked one what it lies on. */
+export function highlightedItem(element: BoardElement, byId: ReadonlyMap<ElementId, BoardElement>, measures?: ElementMeasures): StickerHost | undefined {
+  if (element.type !== 'stroke' || element.brush !== 'highlighter') return undefined;
+  const host = isElementLocked(element) ? findHighlighterHost(element, [...byId.values()], measures) : byId.get(element.on?.[0] ?? '');
+  return host !== undefined && canHostSticker(host) ? host : undefined;
+}
+
+/** {@link findRiderHost}'s id, cached per element in `cache`. */
 export function cachedStickerHost(
-  sticker: StickerElement,
+  rider: BoardElement,
   elements: readonly BoardElement[],
   measures: ElementMeasures | undefined,
   cache: Map<ElementId, ElementId | undefined>,
 ): ElementId | undefined {
-  if (!cache.has(sticker.id)) cache.set(sticker.id, findStickerHost(sticker, elements, measures)?.id);
-  return cache.get(sticker.id);
+  if (!cache.has(rider.id)) cache.set(rider.id, findRiderHost(rider, elements, measures)?.id);
+  return cache.get(rider.id);
 }
 
-/** Ids of stickers (not already in `ids`) whose host is in `ids`. */
+/** Ids of stickers and highlighters (not already in `ids`) whose host is in `ids`. */
 export function stickersOnHosts(
   ids: ReadonlySet<ElementId>,
   elements: readonly BoardElement[],
@@ -136,7 +226,7 @@ export function stickersOnHosts(
   cache: Map<ElementId, ElementId | undefined> = new Map(),
 ): ElementId[] {
   return elements.flatMap((element) =>
-    element.type === 'sticker' && !ids.has(element.id) && ids.has(cachedStickerHost(element, elements, measures, cache) ?? '') ? [element.id] : [],
+    ridesHost(element) && !ids.has(element.id) && ids.has(cachedStickerHost(element, elements, measures, cache) ?? '') ? [element.id] : [],
   );
 }
 
@@ -169,9 +259,12 @@ export function stickersOnStraddlingHosts(
   );
   const straddlingBoxes = [...straddling.values()];
   return elements.flatMap((element) =>
-    element.type === 'sticker' &&
+    ridesHost(element) &&
     inside.has(element.id) &&
-    straddlingBoxes.some((box) => overlaps(box, element)) &&
+    straddlingBoxes.some((box) => {
+      const riderBox = element.type === 'sticker' ? element : elementBounds(element);
+      return riderBox !== undefined && overlaps(box, riderBox);
+    }) &&
     straddling.has(cachedStickerHost(element, elements, measures, cache) ?? '')
       ? [element.id]
       : [],
@@ -191,9 +284,22 @@ export interface MoveStickersOptions {
 }
 
 /**
- * Moves stickers with the hosts that moved or were resized between `before`
- * and `after`: a sticker keeps its spot relative to its host (scaled with
- * the host's size, rotated with the host).
+ * Where a highlighter on a note, text or shape keeps to when its host is
+ * resized, as fractions of the host's box: the side the text is aligned to
+ * across, the top (a shape's middle) down. `undefined` for other hosts.
+ */
+export function highlighterResizeAnchor(host: BoardElement | undefined): Point | undefined {
+  if (host?.type !== 'note' && host?.type !== 'text' && host?.type !== 'shape') return undefined;
+  const align = host.textAlign ?? (host.type === 'shape' ? 'center' : 'left');
+  return { x: align === 'left' ? 0 : align === 'center' ? 0.5 : 1, y: host.type === 'shape' ? 0.5 : 0 };
+}
+
+/**
+ * Moves stickers (and highlighters) with the hosts that moved or were
+ * resized between `before` and `after`: a sticker keeps its spot relative
+ * to its host (scaled with the host's size, rotated with the host); a
+ * highlighter on a note, text or shape keeps to where its text is aligned
+ * instead. Highlighters only move with the hosts given in `hosts`.
  */
 export function moveStickersWithHosts(
   before: readonly BoardElement[],
@@ -225,40 +331,41 @@ export function moveStickersWithHosts(
     });
   return after.map((element) => {
     const previous = previousById.get(element.id);
-    if (element.type !== 'sticker' || previous?.type !== 'sticker' || options.own?.(element.id) === true) return element;
+    if (!ridesHost(element) || previous === undefined || !ridesHost(previous) || previous.type !== element.type || options.own?.(element.id) === true) return element;
+    const box = previous.type === 'sticker' ? previous : elementLayoutBox(previous);
+    if (box === undefined) return element;
     const hostId =
       options.only === true
         ? options.hosts?.get(previous.id)
-        : nearMoved(previous)
+        : previous.type === 'sticker' && nearMoved(box)
           ? findStickerHost(previous, before, measures, options.hosts?.get(previous.id))?.id
           : undefined;
     if (hostId === undefined) return element;
-    const [hostBefore, hostAfter] = moved.get(hostId) ?? [previous, previous];
+    const [hostBefore, hostAfter] = moved.get(hostId) ?? [box, box];
     const remap = (value: number, start: number, size: number, newStart: number, newSize: number): number => {
       const within = Math.min(size, Math.max(0, value - start));
       return newStart + (size > 0 ? (within * newSize) / size : within) + (value - start - within);
     };
     const rotation = elementTurn(previousById.get(hostId));
-    const local = rotateBoxAround(previous, boxCenter(hostBefore), -rotation);
-    const { x, y } = rotateBoxAround(
-      {
-        ...local,
-        x: remap(local.x + previous.w / 2, hostBefore.x, hostBefore.w, hostAfter.x, hostAfter.w) - previous.w / 2,
-        y: remap(local.y + previous.h / 2, hostBefore.y, hostBefore.h, hostAfter.y, hostAfter.h) - previous.h / 2,
-      },
-      boxCenter(hostAfter),
-      rotation,
-    );
+    const local = rotateBoxAround(box, boxCenter(hostBefore), -rotation);
+    const anchor = previous.type === 'stroke' ? highlighterResizeAnchor(previousById.get(hostId)) : undefined;
+    // A highlight keeps its place against the anchored edge; a sticker keeps its center's share of the host.
+    const along = (axis: 'x' | 'y', size: 'w' | 'h'): number =>
+      anchor === undefined
+        ? remap(local[axis] + box[size] / 2, hostBefore[axis], hostBefore[size], hostAfter[axis], hostAfter[size]) - box[size] / 2
+        : local[axis] + (hostAfter[axis] - hostBefore[axis]) + (hostAfter[size] - hostBefore[size]) * anchor[axis];
+    const turned = rotateBoxAround({ ...local, x: along('x', 'w'), y: along('y', 'h') }, boxCenter(hostAfter), rotation);
+    const [x, y] = previous.type === 'sticker' ? [turned.x, turned.y] : [previous.x + turned.x - box.x, previous.y + turned.y - box.y];
     return x === element.x && y === element.y ? element : { ...element, x, y };
   });
 }
 
-/** Sticker → host pairs for stickers whose host is in the selection. */
+/** Rider → host pairs for stickers and highlighters whose host is in the selection. */
 export function stickerHostPairs(selection: readonly BoardElement[], elements: readonly BoardElement[], measures?: ElementMeasures): Map<BoardElement, StickerHost> {
   const ids = new Set(selection.map((element) => element.id));
   return new Map(
     elements.flatMap((sticker): Array<[BoardElement, StickerHost]> => {
-      const host = findStickerHost(sticker, elements, measures);
+      const host = findRiderHost(sticker, elements, measures);
       return host !== undefined && ids.has(host.id) ? [[sticker, host]] : [];
     }),
   );
@@ -289,7 +396,7 @@ export function gridArrangePositions(selection: readonly BoardElement[], element
   }
   for (const [sticker, host] of stickerHostPairs(selection, elements, measures)) {
     const placed = positions.get(host.id);
-    if (sticker.type === 'sticker' && placed !== undefined) positions.set(sticker.id, { x: sticker.x + placed.x - host.x, y: sticker.y + placed.y - host.y });
+    if (ridesHost(sticker) && placed !== undefined) positions.set(sticker.id, { x: sticker.x + placed.x - host.x, y: sticker.y + placed.y - host.y });
   }
   return positions;
 }

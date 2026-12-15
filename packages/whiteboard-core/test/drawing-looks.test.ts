@@ -10,13 +10,11 @@ import type { ImageElement, TextElement } from '../src/schema.ts';
 import { textBackdropColors } from '../src/backdrop.ts';
 import { svgToBase64DataUrl } from '../src/image-source.ts';
 import { findUnknownSvgParts } from '../src/drawn-svg/vetting.ts';
+import { BLUEPRINT_PALETTES, blueprintLineUnit, blueprintTone, isBlueprintInk } from '../src/drawn-svg/look-blueprint.ts';
+import { hexToLch } from '../src/drawn-svg/look-color.ts';
 import {
-  BLUEPRINT_CUT_FILL,
-  BLUEPRINT_KEPT_WASH,
   blueprintDrawnSvg,
-  blueprintGridPaths,
-  comicColor,
-  COMIC_SHADOW_TONES,
+  blueprintWordInk,
   comicDrawnSvg,
   drawingCutParts,
   DRAWING_LOOK_TONES,
@@ -24,14 +22,12 @@ import {
   drawingLookPaper,
   drawingLookRenderer,
   drawingPaintPlan,
-  hexSaturation,
   imageDrawingLook,
-  pencilHatchPath,
-  seededLookRandom,
   sketchDrawnSvg,
   solidHex,
 } from '../src/drawn-svg/looks.ts';
 import { parseSvgTree, serializeXml, XmlElement } from '../src/drawn-svg/xml.ts';
+import { BOARD_THEME_COLORS } from '../src/theme.ts';
 import { DRAWING_STYLES } from '../src/schema.ts';
 
 const SVG_OPEN = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" fill="none" stroke="currentColor" stroke-width="2">';
@@ -71,10 +67,9 @@ describe('look tones', () => {
     }
   });
 
-  it('lays paper only under draft, blueprint and watercolor', () => {
+  it('lays paper only under watercolor: the vector looks draw on the board', () => {
     const papered = DRAWING_STYLES.filter((style) => drawingLookPaper(style, 'light') !== undefined);
-    assert.deepEqual([...papered].sort(), ['blueprint', 'draft', 'watercolor']);
-    assert.notEqual(drawingLookPaper('blueprint', 'light'), drawingLookPaper('blueprint', 'dark'));
+    assert.deepEqual(papered, ['watercolor']);
   });
 });
 
@@ -84,36 +79,43 @@ describe('look colors', () => {
     assert.equal(solidHex('url(#g)'), undefined);
     assert.equal(solidHex('currentColor'), undefined);
   });
-
-  it('makes comic colors at least as saturated', () => {
-    for (const hex of ['#7f8fa6', '#3b82f6', '#c0a080']) assert.ok(hexSaturation(comicColor(hex)) >= hexSaturation(hex) - 1e-6, hex);
-  });
 });
 
-describe('pencilHatchPath', () => {
-  it('covers the box with crooked lines and gives up past its budget', () => {
-    const hatch = pencilHatchPath([0, 0, 100, 50], 6, Math.PI / 4, 500, seededLookRandom('x'));
-    assert.ok(hatch !== undefined && hatch.lines > 10);
-    assert.match(hatch.d, /^M[\d.-]+ [\d.-]+Q/);
-    assert.equal(pencilHatchPath([0, 0, 100, 50], 0.1, 0, 50, seededLookRandom('x')), undefined);
-  });
-
-  it('is the same for the same seed', () => {
-    const a = pencilHatchPath([0, 0, 40, 40], 5, 1, 100, seededLookRandom('seed'));
-    const b = pencilHatchPath([0, 0, 40, 40], 5, 1, 100, seededLookRandom('seed'));
-    assert.deepEqual(a, b);
-  });
-});
+/** Elements of a rewritten drawing with a given attribute value. */
+function withAttribute(root: XmlElement, name: string, value: string): XmlElement[] {
+  return root.descendants().filter((node) => node.getAttribute(name) === value);
+}
 
 describe('sketchDrawnSvg', () => {
-  it('lays paper behind, inks in graphite and hatches the fills', () => {
+  it('draws on the board: no paper, the pen in its ink, fills shaded in pencil over a backing of the board', () => {
     const root = tree(drawing);
     assert.equal(sketchDrawnSvg(root, 'light'), true);
-    const out = serializeXml(root);
     assert.equal(root.getAttribute('color'), DRAWING_LOOK_TONES.draft.light.ink);
-    assert.equal(root.children[0]?.getAttribute('fill'), DRAWING_LOOK_TONES.draft.light.paper);
-    assert.match(out, /<clipPath\b/);
-    assert.ok(Number(root.descendants().find((node) => node.localName === 'rect' && node.getAttribute('fill') === '#3b82f6')?.getAttribute('fill-opacity')) < 0.5);
+    assert.equal(root.getAttribute('fill'), null);
+    assert.equal(root.children[0]?.localName, 'rect', 'a filled part is first backed by the board');
+    assert.equal(root.children[0]?.getAttribute('fill'), '#ffffff');
+    const strokes = root.descendants().filter((node) => node.localName === 'path' && node.getAttribute('fill') === DRAWING_LOOK_TONES.draft.light.ink);
+    assert.ok(strokes.length >= 2, 'lines are drawn as filled pencil ribbons');
+    const shading = root.children.filter((node) => node.localName === 'g' && /^translate\(/.test(node.getAttribute('transform') ?? ''));
+    assert.ok(shading.length >= 2, 'each fill gets pencil layers');
+    const hueOf = (node: XmlElement): number => (((hexToLch(node.getAttribute('fill') ?? '#000000').hue * 180) / Math.PI) + 360) % 360;
+    const blues = shading.flatMap((group) => group.children).filter((node) => hueOf(node) > 230 && hueOf(node) < 290);
+    assert.ok(blues.length > 0, 'the blue stays blue');
+    assert.ok(blues.every((node) => Number(node.getAttribute('fill-opacity')) < 1), 'pencil strokes are washed');
+  });
+
+  it('backs fills with the dark board and inks in chalk on a dark board', () => {
+    const root = tree(drawing);
+    assert.equal(sketchDrawnSvg(root, 'dark'), true);
+    assert.equal(root.getAttribute('color'), DRAWING_LOOK_TONES.draft.dark.ink);
+    assert.equal(root.children[0]?.getAttribute('fill'), BOARD_THEME_COLORS.dark.paper);
+  });
+
+  it('is the same every time for the same drawing', () => {
+    const [a, b] = [tree(drawing), tree(drawing)];
+    sketchDrawnSvg(a, 'light');
+    sketchDrawnSvg(b, 'light');
+    assert.equal(serializeXml(a), serializeXml(b));
   });
 
   it('needs a viewBox from the origin', () => {
@@ -122,58 +124,62 @@ describe('sketchDrawnSvg', () => {
 });
 
 describe('comicDrawnSvg', () => {
-  it('outlines filled masses thickly and drops a hard shadow', () => {
+  it('fills flat, screens the shade in dots clipped to the shape, and inks heavy outlines', () => {
     const root = tree(drawing);
     assert.equal(comicDrawnSvg(root, 'light'), true);
-    const groups = root.children.filter((node) => node.localName === 'g');
-    assert.equal(groups.length, 3);
-    assert.match(groups[0]?.getAttribute('transform') ?? '', /^translate\(/);
-    const rimWidths = groups[1]!.descendants().map((node) => Number(node.getAttribute('stroke-width') ?? 0));
-    assert.ok(Math.max(...rimWidths) >= 3);
-    assert.equal(groups[0]?.getAttribute('color'), COMIC_SHADOW_TONES.light.color);
-    // The dashed line is not a filled mass: it gets no silhouette.
-    assert.equal(groups[0]!.descendants().some((node) => node.localName === 'path'), false);
+    assert.equal(root.getAttribute('color'), DRAWING_LOOK_TONES.comic.light.ink);
+    assert.equal(root.children[0]?.localName, 'defs');
+    assert.equal(root.children[0]?.children.filter((node) => node.localName === 'clipPath').length, 2, 'one clip per filled part');
+    const screened = root.children.filter((node) => /^url\(#/.test(node.getAttribute('clip-path') ?? ''));
+    assert.equal(screened.length, 2);
+    assert.ok(screened.every((group) => group.children.every((node) => node.getAttribute('stroke-linecap') === 'round')), 'dots are round');
+    assert.equal(withAttribute(root, 'fill', DRAWING_LOOK_TONES.comic.light.ink).length, 2, 'the line and the circle outline in black');
+  });
+
+  it('rims dark lines on a dark board so they read', () => {
+    const root = tree(drawing);
+    assert.equal(comicDrawnSvg(root, 'dark'), true);
+    const rim = root.children.find((node) => node.localName === 'path' && node.getAttribute('stroke') === DRAWING_LOOK_TONES.comic.dark.ink);
+    assert.ok(rim !== undefined, 'the black outline over a light fill gets a light rim');
+    assert.equal(rim.getAttribute('fill'), 'none');
   });
 });
 
 describe('blueprintDrawnSvg', () => {
-  it('lays blue paper and a grid, keeps dashes and turns fills to washes', () => {
+  it('draws in blue on the board: fills as pale tones with fine hatching, dashes kept', () => {
     const root = tree(drawing);
-    assert.equal(blueprintDrawnSvg(root, 'dark'), true);
-    const tone = DRAWING_LOOK_TONES.blueprint.dark;
-    assert.equal(root.children[0]?.getAttribute('fill'), tone.paper);
-    assert.equal(root.children[1]?.localName, 'path');
-    assert.equal(root.descendants().find((node) => node.localName === 'path' && node.hasAttribute('stroke-dasharray'))?.getAttribute('stroke-dasharray'), '4 4');
-    const rect = root.descendants().find((node) => node.localName === 'rect' && node.getAttribute('x') === '20');
-    assert.equal(rect?.getAttribute('fill'), tone.ink, 'a fill without a stroke of its color turns to a wash of ink');
-    assert.equal(rect?.getAttribute('stroke'), 'currentColor');
+    assert.equal(blueprintDrawnSvg(root, 'light'), true);
+    const palette = BLUEPRINT_PALETTES.light;
+    assert.equal(root.getAttribute('color'), palette.ink);
+    assert.equal(root.getAttribute('fill'), null, 'no paper');
+    const rect = root.children.find((node) => node.localName === 'rect');
+    assert.equal(rect?.getAttribute('fill'), blueprintTone(palette, '#3b82f6'));
+    assert.equal(root.children[1]?.getAttribute('stroke'), palette.fine, 'the fill is hatched');
+    assert.equal(withAttribute(root, 'stroke-dasharray', '4 4')[0]?.getAttribute('stroke'), palette.ink);
+    const circles = root.children.filter((node) => node.localName === 'circle');
+    assert.deepEqual(circles.map((node) => node.getAttribute('fill')), [blueprintTone(palette, '#f59e0b'), 'none']);
   });
 
-  it('keeps a standing-out color as a light, nearly opaque wash', () => {
-    const root = tree(drawing.replace('fill="#f59e0b"/>', 'fill="#f59e0b" stroke="#F59E0B"/>'));
+  it('turns dark fills solid and keeps a strongly colored part in its hue', () => {
+    const root = tree(`${SVG_OPEN}<rect x="10" y="10" width="40" height="40" fill="#111827" stroke="none"/><circle cx="120" cy="40" r="20" fill="#f59e0b" stroke="#f59e0b"/></svg>`);
     blueprintDrawnSvg(root, 'light');
-    const circle = root.descendants().find((node) => node.localName === 'circle');
-    assert.equal(Number(circle?.getAttribute('fill-opacity')), BLUEPRINT_KEPT_WASH.opacity);
-    assert.ok(hexSaturation(circle?.getAttribute('fill') ?? '#000000') > 0.6, 'the amber stays amber');
+    assert.equal(root.children.find((node) => node.localName === 'rect')?.getAttribute('fill'), BLUEPRINT_PALETTES.light.solid);
+    const amber = root.children.find((node) => node.localName === 'circle' && node.getAttribute('fill') !== 'none')?.getAttribute('fill') ?? '#000000';
+    const { lightness, hue } = hexToLch(amber);
+    assert.ok(Math.abs(lightness - BLUEPRINT_PALETTES.light.accent[0]) < 0.02, `fixed lightness: ${amber}`);
+    assert.ok((hue * 180) / Math.PI > 40 && (hue * 180) / Math.PI < 90, `the amber stays amber: ${amber}`);
   });
 
-  it('keeps a fill color only under a stroke of the same color, on itself or on its group', () => {
-    const root = tree(`${SVG_OPEN}<g stroke="#f59e0b"><circle cx="20" cy="20" r="10" fill="#f59e0b"/></g><circle cx="60" cy="20" r="10" fill="#f59e0b" stroke="#3b82f6"/></svg>`);
-    blueprintDrawnSvg(root, 'light');
-    const [inGroup, otherStroke] = root.descendants().filter((node) => node.localName === 'circle');
-    assert.ok(hexSaturation(inGroup?.getAttribute('fill') ?? '#000000') > 0.6);
-    assert.equal(otherStroke?.getAttribute('fill'), DRAWING_LOOK_TONES.blueprint.light.ink);
-  });
-
-  it('fills section cuts solid mid-grey, outlined, on parts and in groups', () => {
-    const cut = `${SVG_OPEN}<rect class="cut" x="10" y="10" width="20" height="80" fill="none"/><g class="wall cut"><rect x="40" y="10" width="20" height="80" fill="#3b82f6" stroke="none"/></g><rect x="70" y="10" width="20" height="80" fill="#ffffff"/></svg>`;
+  it('hatches section cuts in ink, a pattern per material', () => {
+    const cut = `${SVG_OPEN}<rect class="cut" x="10" y="10" width="20" height="80" fill="#999999"/><g class="wall cut"><rect x="40" y="10" width="20" height="80" fill="#3b82f6" stroke="none"/></g><rect x="70" y="10" width="20" height="80" fill="#3b82f6" stroke="none"/></svg>`;
     for (const scheme of ['light', 'dark'] as const) {
       const root = tree(cut);
       assert.equal(blueprintDrawnSvg(root, scheme), true);
-      const rects = root.descendants().filter((node) => node.localName === 'rect' && node.getAttribute('y') === '10');
-      assert.deepEqual(rects.map((rect) => rect.getAttribute('fill')), [BLUEPRINT_CUT_FILL[scheme], BLUEPRINT_CUT_FILL[scheme], DRAWING_LOOK_TONES.blueprint[scheme].ink]);
-      assert.deepEqual(rects.slice(0, 2).map((rect) => rect.getAttribute('fill-opacity')), ['1', '1']);
-      assert.equal(rects[1]?.getAttribute('stroke'), 'currentColor');
+      const palette = BLUEPRINT_PALETTES[scheme];
+      const hatches = root.children.filter((node) => node.localName === 'path' && node.getAttribute('stroke') === palette.ink && node.getAttribute('stroke-opacity') === '0.95');
+      assert.equal(hatches.length, 2, 'both cuts are hatched in ink');
+      assert.notEqual(hatches[0]?.getAttribute('d'), hatches[1]?.getAttribute('d'));
+      assert.equal(root.descendants().some((node) => node.hasAttribute('class')), false);
     }
   });
 
@@ -182,10 +188,52 @@ describe('blueprintDrawnSvg', () => {
     assert.deepEqual([...drawingCutParts(root)].map((node) => node.localName), ['g', 'rect']);
   });
 
-  it('draws every fifth grid line stronger', () => {
-    const grid = blueprintGridPaths(100, 100);
-    assert.ok(grid.pitch > 0);
-    assert.ok(grid.minor.length > grid.major.length && grid.major.length > 0);
+  it('frames a large drawing with corner marks and register crosses', () => {
+    const big = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none" stroke="currentColor" stroke-width="2"><rect x="40" y="40" width="320" height="220"/></svg>`;
+    const root = tree(big);
+    blueprintDrawnSvg(root, 'dark');
+    const palette = BLUEPRINT_PALETTES.dark;
+    assert.equal(root.children[0]?.getAttribute('stroke'), palette.crosses[0]);
+    assert.equal(root.children[1]?.getAttribute('stroke'), palette.corners[0]);
+    const small = tree(drawing);
+    blueprintDrawnSvg(small, 'dark');
+    assert.equal(small.children.some((node) => node.getAttribute('stroke') === palette.corners[0] && node.getAttribute('stroke-opacity') === String(palette.corners[1])), false, 'a small drawing gets no frame');
+  });
+
+  it('runs heavy lines past their sharp corners', () => {
+    const square = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" fill="none" stroke="currentColor" stroke-width="4"><rect x="100" y="60" width="200" height="180"/></svg>`;
+    const root = tree(square);
+    blueprintDrawnSvg(root, 'light');
+    const ticks = root.children.find((node) => node.localName === 'path' && node.getAttribute('stroke-opacity') === '0.8' && node.getAttribute('stroke') === BLUEPRINT_PALETTES.light.ink && (node.getAttribute('d') ?? '').split('M').length - 1 === 4);
+    assert.ok(ticks !== undefined, 'one tick per corner');
+  });
+
+  it('cuts a line away where it lies on a fill of its own color', () => {
+    const svg = `${SVG_OPEN}<rect x="20" y="20" width="60" height="60" fill="#3b82f6" stroke="none"/><path d="M0 50H200" stroke="#3b82f6" stroke-width="2"/></svg>`;
+    const root = tree(svg);
+    blueprintDrawnSvg(root, 'light');
+    const line = root.children.at(-1);
+    assert.equal(line?.localName, 'path');
+    assert.equal((line?.getAttribute('d') ?? '').split('M').length - 1, 2, 'the line runs either side of the box');
+  });
+
+  it('sizes its lines to the drawing', () => {
+    assert.equal(blueprintLineUnit(800), 1);
+    assert.equal(blueprintLineUnit(45), 0.5);
+    assert.equal(blueprintLineUnit(300), 0.65);
+  });
+
+  it('reads the pen and dark colors as ink', () => {
+    assert.equal(isBlueprintInk('currentColor'), true);
+    assert.equal(isBlueprintInk('#111827'), true);
+    assert.equal(isBlueprintInk('#f59e0b'), false);
+  });
+
+  it('sets words on a box in whichever ink reads on its blue', () => {
+    assert.equal(blueprintWordInk('#111827', 'light'), BOARD_THEME_COLORS.dark.ink, 'a dark box is filled solid blue');
+    assert.equal(blueprintWordInk('#F9E56F', 'light'), BOARD_THEME_COLORS.light.ink);
+    assert.equal(blueprintWordInk('#F9E56F', 'dark'), BOARD_THEME_COLORS.dark.ink);
+    assert.equal(blueprintWordInk('#F9E56F80', 'light'), undefined);
   });
 });
 
@@ -198,9 +246,10 @@ describe('the cut marker', () => {
 
   it('is ignored by the other looks', () => {
     for (const rewrite of [sketchDrawnSvg, comicDrawnSvg]) {
-      const root = tree(marked);
-      rewrite(root, 'light');
-      assert.equal(root.descendants().some((node) => Object.values(BLUEPRINT_CUT_FILL).includes(node.getAttribute('fill') ?? '')), false, rewrite.name);
+      const [a, b] = [tree(marked), tree(marked.replace(' class="cut"', ''))];
+      rewrite(a, 'light');
+      rewrite(b, 'light');
+      assert.equal(serializeXml(a), serializeXml(b), rewrite.name);
     }
   });
 });
@@ -225,12 +274,12 @@ describe('text over a drawing', () => {
   const measures = new Map([['txt', { w: 100, h: 30 }]]);
 
   it('reads against the paper of its look', () => {
-    assert.equal(textBackdropColors([image('blueprint'), text], measures, 'light').get('txt'), DRAWING_LOOK_TONES.blueprint.light.paper);
-    assert.equal(textBackdropColors([image('blueprint'), text], measures, 'dark').get('txt'), DRAWING_LOOK_TONES.blueprint.dark.paper);
+    assert.equal(textBackdropColors([image('watercolor'), text], measures, 'light').get('txt'), DRAWING_LOOK_TONES.watercolor.light.paper);
+    assert.equal(textBackdropColors([image('watercolor'), text], measures, 'dark').get('txt'), DRAWING_LOOK_TONES.watercolor.dark.paper);
   });
 
   it('reads against the board when the look has no paper', () => {
-    assert.equal(textBackdropColors([image('comic'), text], measures, 'light').has('txt'), false);
+    for (const style of ['comic', 'draft', 'blueprint']) assert.equal(textBackdropColors([image(style), text], measures, 'light').has('txt'), false, style);
     assert.equal(textBackdropColors([image(undefined), text], measures, 'light').has('txt'), false);
   });
 });

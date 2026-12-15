@@ -20,8 +20,9 @@
  *   dist/daemon/frame-host/                 frame-host and its
  *                                           browser scripts in client/
  *   plugins/dsh/lib, vendor/                the DSH plugin and its vendored daemon
+ *   plugins/opencode/dist/gui-experimental.cjs   the OpenCode plugin's part for OpenCode Desktop
  *
- * Usage: node scripts/build.mjs [--only cli|support|editors|types|shell|frame|dsh]
+ * Usage: node scripts/build.mjs [--only cli|support|editors|types|shell|frame|dsh|opencode]
  *        node scripts/build.mjs --only sea [--node <file>]   the single executable (scripts/build-sea.mjs), never by default
  */
 
@@ -204,6 +205,12 @@ async function buildDsh() {
   if (result.status !== 0) throw new Error('the DSH plugin build failed');
 }
 
+/** The OpenCode plugin's GUI part, for OpenCode Desktop (plugins/opencode/scripts/build-gui.mjs). */
+async function buildOpencode() {
+  const { buildGui } = await import('../plugins/opencode/scripts/build-gui.mjs');
+  await buildGui();
+}
+
 /** Copies the built server into each type folder. */
 async function copyIntoTypes() {
   for (const type of Object.keys(EDITORS)) {
@@ -239,6 +246,7 @@ if (only === 'shell') {
 }
 if (wants('frame')) await buildFrame();
 if (wants('dsh')) await buildDsh();
+if (wants('opencode')) await buildOpencode();
 // The single executable (scripts/build-sea.mjs): only when asked, never part of the whole build; `--node <file>` passes on.
 if (only === 'sea') {
   const { spawnSync } = await import('node:child_process');

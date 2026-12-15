@@ -3,6 +3,8 @@
  * host when the server has it open, so its pages hear of a write at once, else on the folder.
  */
 import fs from 'node:fs';
+import { VisualError, previewVisual } from './visuals.ts';
+import { visualPng } from './visual-png.ts';
 import { duplicateDoc } from './duplicate.ts';
 import path from 'node:path';
 import type { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
@@ -25,19 +27,19 @@ export const DOC_ACTIONS = [
   },
   {
     name: 'create',
-    title: 'Start the doc: {call: {name, doc: {markdown, blocks?}, batch?}} (on a new folder, or the blank doc opening one made)',
+    title: 'Start the doc with {call: {name, doc: {markdown, blocks?}, batch?}}, or create a drawing under a tab with engine: widget',
     effect: 'write',
-    schema: { type: 'object', properties: { call: { type: 'object', description: 'The birth: {name, doc: {markdown, blocks?}, batch?: [members]}.' } }, required: ['call'] },
+    schema: { type: 'object', properties: { call: { type: 'object', description: 'Start with {name, doc: {markdown, blocks?}, batch?: [members]} or add {object: node, engine: widget, payload: {parent, visual}}.' } }, required: ['call'] },
   },
   {
     name: 'read',
-    title: 'Read the doc (its tabs) or a tab: {call: {ref?: {object: "node", id: <tab>}, payload?: {kind: outline|view|search|markdown|history|suggestions}}}',
+    title: 'Read the doc, a drawing (engine: widget), or a tab: {call: {ref?: {object: "node", id: <tab>}, payload?: {kind: outline|view|search|markdown|history|suggestions}}}',
     effect: 'read',
     schema: { type: 'object', properties: { call: { type: 'object', description: '{ref?, payload?}; without ref, the doc and its tabs.' } } },
   },
   {
     name: 'update',
-    title: 'Ops on a tab body, or a change to a tab, a dropdown list or the doc: {call: {ref, payload}}',
+    title: 'Ops on a tab body, or a change to a drawing, a tab, a dropdown list or the doc: {call: {ref, payload}}',
     effect: 'write',
     schema: { type: 'object', properties: { call: { type: 'object', description: '{ref: {object, id}, payload: {ops, ifRev?} | …}.' } }, required: ['call'] },
   },
@@ -49,7 +51,7 @@ export const DOC_ACTIONS = [
   },
   {
     name: 'batch',
-    title: 'Several members in one transaction: {call: {batch: [members]}} (tabs, dropdown lists, ops)',
+    title: 'Several members in one transaction: {call: {batch: [members]}} (tabs, drawings, dropdown lists, ops)',
     effect: 'write',
     schema: { type: 'object', properties: { call: { type: 'object', description: '{batch: [{verb, object | ref, payload, $lid?}, …]}.' } }, required: ['call'] },
   },
@@ -60,7 +62,7 @@ export const DOC_ACTIONS = [
     schema: {
       type: 'object',
       properties: {
-        format: { type: 'string', enum: ['markdown', 'docx', 'pdf', 'html'] },
+        format: { type: 'string', enum: ['markdown', 'docx', 'pdf', 'html', 'text'] },
         tab: { type: 'string', description: 'One tab (its id or name); default every tab.' },
         paper: { type: 'string', enum: ['a4', 'letter'] },
         out: { type: 'string', description: 'Absolute path of the file; default <artifact>/exports/<name>. Markdown without out is answered inline.' },
@@ -93,6 +95,7 @@ export interface DocActionContext {
   /** The open doc, when the server has it open. */
   host?: DocHost;
   workspace?: WorkspaceDirectory | undefined;
+  hosted?: boolean;
 }
 
 export interface DocActionAnswer {
@@ -127,6 +130,12 @@ export async function runDocAction(name: DocActionName, args: Json, context: Doc
     }
     case 'create': {
       const call = args.call;
+      if (isRecord(call) && call.engine === 'widget' && call.object === 'node') {
+        const create = { ...call, tool: 'create' };
+        if (host) return answerOf(host.agentCall(create));
+        const store = openStore(root);
+        return store instanceof DocStore ? answerOf(store.exclusive(() => runCall(store, create, owner))) : store;
+      }
       if (host) return answerOf(host.agentBirth(call));
       const dir = docDirOf(root);
       if (!isDocFolder(dir)) return answerOf(birth(dir, call, owner));
@@ -138,6 +147,21 @@ export async function runDocAction(name: DocActionName, args: Json, context: Doc
     case 'delete':
     case 'batch': {
       const given = isRecord(args.call) ? args.call : {};
+      if (name === 'read' && given.engine === 'widget' && isRecord(given.payload) && given.payload.kind === 'screenshot') {
+        const store = host?.store ?? openStore(root);
+        if (!(store instanceof DocStore)) return store;
+        const read = { ...given, tool: 'read', payload: {} };
+        const result = store.exclusive(() => runCall(store, read, owner));
+        if (result.status !== 200) return answerOf(result);
+        try {
+          const picture = previewVisual(store.root, result.body);
+          const png = await visualPng(picture);
+          return { status: 200, body: { ok: true, png: png.toString('base64'), width: picture.width, height: picture.height, errors: [] } };
+        } catch (error) {
+          if (error instanceof VisualError) return refused(409, error.code, error.message);
+          return refused(409, 'unavailable', error instanceof Error ? error.message : 'Could not draw the preview.');
+        }
+      }
       const call = { ...given, tool: name };
       if (host) return answerOf(host.agentCall(call));
       const store = openStore(root);
@@ -150,9 +174,9 @@ export async function runDocAction(name: DocActionName, args: Json, context: Doc
   }
 }
 
-async function exportAction(args: Json, { root, owner, host, workspace }: DocActionContext): Promise<DocActionAnswer> {
+async function exportAction(args: Json, { root, owner, host, workspace, hosted }: DocActionContext): Promise<DocActionAnswer> {
   const given = typeof args.format === 'string' ? (args.format === 'md' ? 'markdown' : args.format) : 'markdown';
-  if (!isExportFormat(given)) return refused(400, 'bad_format', `No export as ${given}: markdown, docx, pdf or html.`);
+  if (!isExportFormat(given)) return refused(400, 'bad_format', `No export as ${given}: markdown, docx, pdf, html or text.`);
   const format: ExportFormat = given;
   if (args.paper !== undefined && !isPaper(args.paper)) return refused(400, 'bad_paper', `No paper called ${String(args.paper)}: a4 or letter.`);
   const tab = typeof args.tab === 'string' && args.tab ? args.tab : undefined;
@@ -175,7 +199,7 @@ async function exportAction(args: Json, { root, owner, host, workspace }: DocAct
     return { status: 200, body: { ok: true, out, format, bytes: Buffer.byteLength(markdown) } };
   }
   try {
-    const file = await exportDocFile(store, owner, { format, ...(tab ? { tab } : {}), ...(isPaper(args.paper) ? { paper: args.paper } : {}) });
+    const file = await exportDocFile(store, owner, { format, ...(tab ? { tab } : {}), ...(isPaper(args.paper) ? { paper: args.paper } : {}) }, !hosted);
     const requested = out ?? path.join(root, EXPORTS_DIR, file.name);
     const into = workspace?.resolve(requested) ?? requested;
     fs.mkdirSync(path.dirname(into), { recursive: true });

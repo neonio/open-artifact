@@ -4,6 +4,7 @@
  * the page still renders, empty and read-only, saying why.
  */
 
+import { guardFileDrops, type FileDragEvent } from '@openartifactsai/editor-kit';
 import { guardComposingKeys } from '@openartifactsai/ui/keys';
 import { startSession, type Session } from '../services/session.ts';
 import { startShell } from '../services/shell.ts';
@@ -12,6 +13,18 @@ import { LIVE_SYNC_UNAVAILABLE, startLiveDocument, stopLiveDocument } from '../s
 import { watchAgentActivity } from './agent-activity.ts';
 import { followColorScheme } from './color-scheme.ts';
 import { blockHeldKeyActivation } from './keys.ts';
+
+/** Give the next dragover to the page underneath any open dropdown. */
+function dismissDropMenu(event: FileDragEvent): void {
+  if (!document.hasFocus() && (!document.activeElement || document.activeElement.matches('body, iframe'))) return;
+  const menus = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]:not([data-ending-style])'));
+  for (const menu of menus.reverse()) {
+    if (!menu.offsetWidth) continue;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+  }
+}
 
 /** Shows the page empty and read-only, with why. */
 export function showUnavailable(reason: string): void {
@@ -24,7 +37,7 @@ export function showUnavailable(reason: string): void {
  */
 export async function startDataPage(): Promise<() => void> {
   // First on the window, so an input method's Enter, Escape or Tab reaches no shortcut.
-  const stops: (() => void)[] = [guardComposingKeys(window), followColorScheme(), blockHeldKeyActivation(window)];
+  const stops: (() => void)[] = [guardComposingKeys(window), guardFileDrops(window, dismissDropMenu), followColorScheme(), blockHeldKeyActivation(window)];
   const stopAll = (): void => {
     for (const stop of stops.reverse()) stop();
     stops.length = 0;

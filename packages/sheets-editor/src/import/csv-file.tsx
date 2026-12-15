@@ -4,8 +4,9 @@ import { translateMessage } from '../i18n/messages.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { defaultSheetName } from '../i18n/sheet-names.ts';
 import { columnLetters } from '../model/a1-references.ts';
-import type { AgentOfImport, ImportFile, ImportReadingWords } from '../state/initial-state.ts';
+import type { AgentOfImport, ImportReadingWords } from '../state/initial-state.ts';
 import type { FileToImportNotRead, FileToImportRead, ImportReading } from '../state/event-reducer.ts';
+import { decodeTextAs, legacyEncodingOfLocale } from '../editor/kept-entry.ts';
 /** The signs a text file's values may be separated by. */
 export type ImportDelimiter = ',' | ';' | '\t';
 /** A file to read for import, or why none can be read. */
@@ -18,6 +19,8 @@ export interface ImportFileChoice {
 }
 export interface ImportFilePickerOptions {
   mostBytes: number;
+  /** The workbook's locale: a text file not in UTF-8 is read in the legacy encoding of its language. */
+  locale: string;
   dispatch: (event: FileToImportRead | FileToImportNotRead) => void;
 }
 /** Names joined in a list, and how many more there are beyond them. */
@@ -30,21 +33,19 @@ export interface ImportTextOnRow {
   rowNumber: number;
   text: string;
 }
-export function decodeTextFileBytes(bytes: Uint8Array) {
+export function decodeTextFileBytes(bytes: Uint8Array, locale: string) {
   let [firstByte, secondByte] = bytes;
   if (firstByte === 255 && secondByte === 254) return new TextDecoder('utf-16le').decode(bytes);
   if (firstByte === 254 && secondByte === 255) return new TextDecoder('utf-16be').decode(bytes);
-  try {
-    return new TextDecoder('utf-8', {
-      fatal: true,
-    }).decode(bytes);
-  } catch {
-    return new TextDecoder('windows-1252').decode(bytes);
-  }
+  return (
+    decodeTextAs(bytes, 'utf-8') ??
+    decodeTextAs(bytes, legacyEncodingOfLocale(locale)) ??
+    new TextDecoder('windows-1252').decode(bytes)
+  );
 }
-export function readTextFileBytes(bytes: Uint8Array) {
-  let text = decodeTextFileBytes(bytes);
-  return text.includes('\x00') ? null : text;
+export function readTextFileBytes(bytes: Uint8Array, locale: string) {
+  let text = decodeTextFileBytes(bytes, locale);
+  return text.includes('\0') ? null : text;
 }
 export function countFirstLineDelimiters(text: string) {
   let counts: Record<ImportDelimiter, number> = {
@@ -137,51 +138,6 @@ export function parseCsvText(fileText: string, filename: string) {
     rows.push((row = []));
   }
 }
-export function describeFileLines({ lines, delimiter, columnCount }: ImportFile) {
-  let lineCount = lines.length;
-  if (columnCount <= 1)
-    return translateMessage(
-      {
-        defaultMessage: '{lineCount, plural, one {# line} other {{lineCount, number} lines}}',
-        id: 'gLDfl7D9Qh',
-      },
-      {
-        lineCount,
-      },
-    );
-  switch (delimiter) {
-    case ',':
-      return translateMessage(
-        {
-          defaultMessage: '{lineCount, plural, one {# line} other {{lineCount, number} lines}}, values separated by commas',
-          id: '7A+Wu0DyA8',
-        },
-        {
-          lineCount,
-        },
-      );
-    case ';':
-      return translateMessage(
-        {
-          defaultMessage: '{lineCount, plural, one {# line} other {{lineCount, number} lines}}, values separated by semicolons',
-          id: 'vwtc/PQ/TI',
-        },
-        {
-          lineCount,
-        },
-      );
-    case '\t':
-      return translateMessage(
-        {
-          defaultMessage: '{lineCount, plural, one {# line} other {{lineCount, number} lines}}, values separated by tabs',
-          id: 'msfBzG5e1P',
-        },
-        {
-          lineCount,
-        },
-      );
-  }
-}
 export function columnReadingKindLabel(kind: ImportReading['kind']) {
   switch (kind) {
     case 'text':
@@ -254,14 +210,14 @@ export function columnReadingLabel(reading: ImportReading, optionCount: number |
     );
   return columnReadingKindLabel(reading.kind);
 }
-export async function readFileToImport(file: File, mostBytes: number): Promise<FileToImportRead | FileToImportNotRead> {
+export async function readFileToImport(file: File, mostBytes: number, locale: string): Promise<FileToImportRead | FileToImportNotRead> {
   if (file.size > mostBytes)
     return {
       kind: 'fileToImportNotRead',
       why: 'tooLarge',
     };
   try {
-    let text = readTextFileBytes(new Uint8Array(await file.arrayBuffer()));
+    let text = readTextFileBytes(new Uint8Array(await file.arrayBuffer()), locale);
     if (text === null)
       return {
         kind: 'fileToImportNotRead',
@@ -284,7 +240,7 @@ export async function readFileToImport(file: File, mostBytes: number): Promise<F
     };
   }
 }
-export function useImportFilePicker({ mostBytes, dispatch }: ImportFilePickerOptions) {
+export function useImportFilePicker({ mostBytes, locale, dispatch }: ImportFilePickerOptions) {
   let inputRef = React.useRef<HTMLInputElement>(null);
   let choose = React.useCallback((choices: ImportFileChoice[]) => {
     let inputElement = inputRef.current;
@@ -299,14 +255,14 @@ export function useImportFilePicker({ mostBytes, dispatch }: ImportFilePickerOpt
       let readCount = readCountRef.current;
       let fileRead: FileToImportRead | FileToImportNotRead =
         fileOrWhy instanceof File
-          ? await readFileToImport(fileOrWhy, mostBytes)
+          ? await readFileToImport(fileOrWhy, mostBytes, locale)
           : {
               kind: 'fileToImportNotRead',
               why: fileOrWhy,
             };
       if (readCount === readCountRef.current && inputRef.current !== null) dispatch(fileRead);
     },
-    [mostBytes, dispatch],
+    [mostBytes, locale, dispatch],
   );
   let takeDropped = React.useCallback((fileOrWhy: FileOrWhyNotRead) => void readFile(fileOrWhy), [readFile]);
   let forget = React.useCallback(() => void (readCountRef.current += 1), []);
@@ -417,11 +373,6 @@ export const importReviewMessages = {
     translateMessage({
       defaultMessage: 'Import CSV',
       id: 'jAyS/we/5h',
-    }),
-  import: () =>
-    translateMessage({
-      defaultMessage: 'Import',
-      id: 'dsPkusPVZA',
     }),
   discardAsked: () =>
     translateMessage({
@@ -579,23 +530,6 @@ export const joinImportWordsWithMiddleDots = ([first = '', ...rest]: string[]) =
       ),
     first,
   );
-export const importProgressMessages = {
-  tableSought: () =>
-    translateMessage({
-      defaultMessage: 'Finding where the table starts and ends…',
-      id: 'NQTScCzssp',
-    }),
-  columnsBeingRead: () =>
-    translateMessage({
-      defaultMessage: 'Working out what each column holds…',
-      id: '6yD6y95nkw',
-    }),
-  placeSought: () =>
-    translateMessage({
-      defaultMessage: 'Working out where this belongs…',
-      id: '7ByC7qYwOM',
-    }),
-};
 export const agentUnavailableForImportWords = (why: Extract<AgentOfImport, { kind: 'isNotToBeHad' }>['why']) =>
   why === 'tooMuchToTell' ? importReviewMessages.tooMuchForAgent() : importReviewMessages.agentIsNotAvailable();
 export const agentReasonWords = (reason: string) =>
@@ -608,11 +542,24 @@ export const agentReasonWords = (reason: string) =>
       reason,
     },
   );
+
+export let IMPORT_STAGE_WORDS = {
+  tableSought: () =>
+    translateMessage({
+      defaultMessage: 'Finding where the table starts and ends…',
+      id: 'zoc5QLcXNq',
+    }),
+  columnsBeingRead: () =>
+    translateMessage({
+      defaultMessage: 'Working out what each column holds…',
+      id: '6yD6y95nkw',
+    }),
+};
 export const moreImportColumnsWords = (columnCount: number) =>
   translateMessage(
     {
-      defaultMessage: '{columnCount, plural, one {# more column} other {{columnCount, number} more columns}}',
-      id: '9xvlZZ7sjy',
+      defaultMessage: '{columnCount, plural, one {# more column} other {# more columns}}',
+      id: '5fx8eItnEe',
     },
     {
       columnCount,
@@ -636,8 +583,8 @@ export const joinImportWordsWithCommas = ([first = '', ...rest]: string[]) =>
 export const cellsStayTextWords = (cellCount: number) =>
   translateMessage(
     {
-      defaultMessage: '{cellCount, plural, one {# cell stays text} other {{cellCount, number} cells stay text}}',
-      id: 'MAnzUqo5rX',
+      defaultMessage: '{cellCount, plural, one {# cell stays text} other {# cells stay text}}',
+      id: 'VgCsshxXxw',
     },
     {
       cellCount,
@@ -894,6 +841,7 @@ export const importFileChoices: ImportFileChoice[] = [
     inMenu: sheetMessages.importCsv,
   },
 ];
+
 export const EXCEL_FILE_EXTENSIONS: readonly string[] = ['.xlsx', '.xlsm', '.xls'];
 export const IMPORTABLE_SHEET_EXTENSIONS: readonly string[] = [...EXCEL_FILE_EXTENSIONS, '.xlsb', '.numbers', '.ods', '.csv', '.tsv', '.txt'];
 export const hasSheetExtension = ({ name }: Pick<File, 'name'>, extensions: readonly string[]): boolean =>

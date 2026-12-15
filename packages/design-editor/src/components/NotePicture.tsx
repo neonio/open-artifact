@@ -5,16 +5,18 @@
  * play button, and the `<video>` once it has been played.
  */
 
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
-import { Play } from 'lucide-react';
+import { uiText } from '../i18n/locale.ts';
+import { useCallback, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { Pause, Play } from 'lucide-react';
 import { cropApplies, videoOptions, type CanvasNote } from '@openartifactsai/design-core';
 import { cn } from '@openartifactsai/ui';
-import { imageLook, reactStyle } from '../lib/note-look.ts';
+import { useStillPicture } from '@openartifactsai/editor-kit/react';
+import { imageLook, reactStyle, svgPicture } from '../lib/note-look.ts';
 import { cropFrameStyle, cropPictureStyle } from '../lib/note-crop.ts';
 import { pictureSize, rememberPictureSize, usePictureSize } from '../services/picture-sizes.ts';
 import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
-import { useVideo, videoElements } from '../state/video.ts';
+import { useVideo } from '../state/video.ts';
 import { toggleVideoNote, videoEnded } from '../services/video-play.ts';
 
 /** The picture's natural size: read here once when no one has recorded it, and redrawn when it is known. */
@@ -44,9 +46,9 @@ function Framed({ note, loaded, media }: { note: CanvasNote; loaded: boolean; me
 
 export function NotePicture({ id, note }: { id: string; note: CanvasNote }) {
   const size = useLoadedSize(note.src);
-  if (note.video) return <VideoPicture id={id} note={note} loaded={Boolean(size)} />;
-  if (!note.src) return <div className="size-full" style={reactStyle(imageLook(note).dom) as CSSProperties} />;
-  const src = note.src;
+  const src = useStillPicture(note.src ?? null, svgPicture(note.src, note.alt ?? note.title));
+  if (note.video) return <VideoPicture id={id} note={note} poster={src ?? undefined} loaded={Boolean(size)} />;
+  if (!src) return <div className="size-full" style={reactStyle(imageLook(note).dom) as CSSProperties} />;
   return (
     <Framed
       note={note}
@@ -59,16 +61,20 @@ export function NotePicture({ id, note }: { id: string; note: CanvasNote }) {
 /** The picture only (a video note's cover), for a still view such as an earlier version. */
 export function NoteStill({ note }: { note: CanvasNote }) {
   const size = useLoadedSize(note.src);
-  const src = note.src;
+  const src = useStillPicture(note.src ?? null, svgPicture(note.src, note.alt ?? note.title));
   if (!src) return <div className="size-full" style={reactStyle(imageLook(note).dom) as CSSProperties} />;
   return <Framed note={note} loaded={Boolean(size)} media={(style, className) => <img src={src} alt="" draggable={false} className={className} style={style} />} />;
 }
 
-function VideoPicture({ id, note, loaded }: { id: string; note: CanvasNote; loaded: boolean }) {
+function VideoPicture({ id, note, poster, loaded }: { id: string; note: CanvasNote; poster: string | undefined; loaded: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const element = useRef<HTMLVideoElement | null>(null);
   const readOnly = useDocument((s) => s.readOnly);
   const cropping = useView((s) => s.noteCrop === id);
+  const register = useCallback((node: HTMLVideoElement | null) => {
+    element.current = node;
+    useVideo.getState().register(id, node);
+  }, [id]);
   const visible = useVideo((s) => Boolean(s.visible[id]));
   const chosen = useVideo((s) => s.chosen[id]);
   const failed = useVideo((s) => Boolean(s.failed[id]));
@@ -113,14 +119,10 @@ function VideoPicture({ id, note, loaded }: { id: string; note: CanvasNote; load
       media={(style, className) =>
         mounted ? (
           <video
-            ref={(node) => {
-              element.current = node;
-              if (node) videoElements.set(id, node);
-              else videoElements.delete(id);
-            }}
+            ref={register}
             data-note-video={id}
             src={note.video}
-            poster={note.src}
+            poster={poster}
             aria-label={name || undefined}
             playsInline
             disablePictureInPicture
@@ -132,8 +134,8 @@ function VideoPicture({ id, note, loaded }: { id: string; note: CanvasNote; load
             onError={() => useVideo.getState().setFailed(id, true)}
             onEnded={() => videoEnded(id)}
           />
-        ) : note.src ? (
-          <img src={note.src} alt={name ?? ''} draggable={false} className={className} style={style} />
+        ) : poster ? (
+          <img src={poster} alt={name ?? ''} draggable={false} className={className} style={style} />
         ) : (
           <div className="size-full" style={style} />
         )
@@ -146,17 +148,17 @@ function VideoPicture({ id, note, loaded }: { id: string; note: CanvasNote; load
       {cover}
       {failed ? (
         <div role="status" className="absolute inset-x-2 bottom-2 rounded bg-black/70 px-2 py-1 text-[12px] text-white">
-          {note.src ? 'This video couldn’t be loaded, so only its still is shown.' : 'This video couldn’t be loaded.'}
+          {note.src ? uiText('This video couldn\u2019t be loaded, so only its still is shown.') : uiText('This video couldn\u2019t be loaded.')}
         </div>
       ) : readOnly ? (
         <button
           type="button"
-          aria-label={`${playing ? 'Pause' : 'Play'} video${name ? `: ${name}` : ''}`}
+          aria-label={`${playing ? uiText('Pause video') : uiText('Play video')}${name ? `: ${name}` : ''}`}
           className={cn('pointer-events-auto absolute left-1/2 top-1/2 flex size-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white', playing && 'opacity-0 hover:opacity-100 focus-visible:opacity-100')}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={() => toggleVideoNote(id)}
         >
-          <Play className="size-6 translate-x-px" fill="currentColor" strokeWidth={1.5} />
+          {playing ? <Pause className="size-6" fill="currentColor" /> : <Play className="size-6 translate-x-px" fill="currentColor" strokeWidth={1.5} />}
         </button>
       ) : playing ? null : (
         <div data-note-play="" aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 flex size-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white">

@@ -15,32 +15,6 @@ import type { GridHit } from '../grid/geometry.ts';
 import type { RowsToSort } from '../tables/sort.ts';
 import type { SortPaneColumn } from '../tables/sort-pane.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
-export function filledColumnIndexesOf({ sheetId }: Pick<PageState, 'sheetId'>, workbook: WorkbookReads): number[] {
-  let sheet = workbook.sheetAsItStands(sheetId);
-  let cached = sheet === null ? undefined : filledColumnIndexesCache.get(sheet);
-  if (sheet === null || cached !== undefined) return cached ?? [];
-  let columnIds = new Set<ColumnId>();
-  let columnIndexes = new Set<number>();
-  for (let [rowId, cellsOfRow] of workbook.cellsHeldByRow(sheetId)) {
-    if (workbook.rowIndexOf(sheetId, rowId) === null) continue;
-    for (let columnId of cellsOfRow.keys()) columnIds.add(columnId);
-    for (let { c: columnId, spill } of cellsOfRow.cellsWithUsersARichTextOrASpill()) {
-      if (spill?.kind !== 'fills') continue;
-      let fromIndex = workbook.columnIndexOf(sheetId, columnId);
-      let toIndex = workbook.columnIndexOf(sheetId, spill.to.c);
-      if (fromIndex === null || toIndex === null) continue;
-      for (let index = fromIndex; index <= toIndex; index += 1) columnIndexes.add(index);
-    }
-  }
-  for (let columnId of columnIds) {
-    let columnIndex = workbook.columnIndexOf(sheetId, columnId);
-    if (columnIndex !== null) columnIndexes.add(columnIndex);
-  }
-  let sortedIndexes = [...columnIndexes];
-  sortedIndexes.sort((left, right) => left - right);
-  filledColumnIndexesCache.set(sheet, sortedIndexes);
-  return sortedIndexes;
-}
 export function columnHasCellsInRows(
   workbook: WorkbookReads,
   { sheetId, columnId }: Pick<CellId, 'sheetId' | 'columnId'>,
@@ -81,48 +55,6 @@ export function sortColumnsPointedAtOf(state: PageState, workbook: ReadsWithText
     range: columnIfFilledIn(rangeSortArea(state, workbook)),
     sheet: columnIfFilledIn(sheetSortArea(state, workbook)),
   };
-}
-export function columnsOfferedToSortBy(state: PageState, workbook: ReadsWithTextMeasurer): SortPaneColumn[] {
-  let { sheetId } = state;
-  let { columnEdges } = layoutOfView(state, workbook);
-  let columnIndexes = new Set(
-    filledColumnIndexesOf(state, workbook)
-      .filter((columnIndex) => isLineShown(columnEdges, columnIndex))
-      .slice(0, MAX_COLUMNS_OFFERED_TO_SORT_BY),
-  );
-  for (let columnId of [null, state.menu?.sortColumnsPointedAt?.sheet ?? null]) {
-    let columnIndex = sortColumnIndex(state, workbook, columnId);
-    if (columnIndex !== null) columnIndexes.add(columnIndex);
-  }
-  let sortedIndexes = [...columnIndexes];
-  sortedIndexes.sort((left, right) => left - right);
-  let headingRowIndex = headingRowCountByFreeze(state, workbook) - 1;
-  return sortedIndexes.flatMap((columnIndex): SortPaneColumn[] => {
-    let cellId = workbook.cellIdAt(sheetId, headingRowIndex, columnIndex);
-    if (cellId === null) return [];
-    let cell = workbook.cellOnShowIn(anchorCellOf(workbook, cellId));
-    let heading = peopleNamesOfCell(cell, state.profilesById) ?? cellShownText(cell, workbook.decimalSign);
-    return [
-      {
-        columnId: cellId.columnId,
-        letters: columnLetters(columnIndex),
-        heading: flattenEnteredText(heading).trim(),
-      },
-    ];
-  });
-}
-export function pickColumnToSortBy(state: PageState, workbook: ReadsWithTextMeasurer, columnId: ColumnId): PageState {
-  let { menu } = state;
-  if (menu?.holds !== 'all') return state;
-  return columnsOfferedToSortBy(state, workbook).some((column) => column.columnId === columnId)
-    ? {
-        ...state,
-        menu: {
-          ...menu,
-          sortColumnPicked: columnId,
-        },
-      }
-    : state;
 }
 export function headingTextAt(
   state: PageState,
@@ -193,12 +125,10 @@ export function headingToSortBy(state: PageState, workbook: ReadsWithTextMeasure
   });
   return lacksHeadingRow(state, workbook, topRowCells) ? '' : sortHeadingOfColumn(state, workbook, columnIndex);
 }
-export const filledColumnIndexesCache = new WeakMap<SheetRead, number[]>();
 export const NO_SORT_COLUMNS_POINTED_AT: SortColumnsPointedAt = {
   range: null,
   sheet: null,
 };
-export const MAX_COLUMNS_OFFERED_TO_SORT_BY = 100;
 export const sortHeadingOfColumn = (state: PageState, workbook: WorkbookReads, columnIndex: number): string =>
   headingTextAt(
     state,

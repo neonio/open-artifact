@@ -14,6 +14,7 @@
  * a small output, and caches that outlive one capture.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { createElement, createRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
@@ -115,30 +116,38 @@ function fileData(url: string): Promise<string | null> {
   });
 }
 
+async function picturePreview(source: CanvasImageSource, width: number, height: number): Promise<string | null> {
+  const canvas = drawScaled(source, width, height, edgeScale(width, height, MAX_PICTURE_SIDE));
+  if (!canvas) return null;
+  // Preserve transparency even where the browser cannot write WebP.
+  const type = snapshotType() === 'image/webp' ? 'image/webp' : 'image/png';
+  const preview = await canvasBlob(canvas, type, 0.85);
+  return preview ? blobToDataUrl(preview) : null;
+}
+
 /** A picture as a `data:` URL, redrawn smaller when it is larger than a thumbnail can show. */
-function pictureData(url: string): Promise<string | null> {
+function pictureData(url: string, image?: HTMLImageElement): Promise<string | null> {
   if (url.startsWith('data:')) return Promise.resolve(url);
   const href = absolute(url);
   return pictures.get(href, async () => {
+    // picturesReady has already decoded the slide's images. A fetch here can download the whole file again.
+    if (image?.complete && image.naturalWidth && image.naturalHeight) {
+      const preview = await picturePreview(image, image.naturalWidth, image.naturalHeight).catch(() => null);
+      if (preview) return preview;
+    }
+    // CSS and SVG references, or an image the canvas could not read.
     const blob = await fetchBlob(href);
     if (!blob) return null;
     if (/svg|gif/.test(blob.type) || typeof createImageBitmap !== 'function') return blobToDataUrl(blob).catch(() => null);
+    const bitmap = await createImageBitmap(blob).catch(() => null);
     try {
-      const bitmap = await createImageBitmap(blob);
-      const scale = edgeScale(bitmap.width, bitmap.height, MAX_PICTURE_SIDE);
-      if (scale === 1 && blob.size < 400_000) {
-        bitmap.close();
-        return await blobToDataUrl(blob);
+      if (bitmap && (Math.max(bitmap.width, bitmap.height) > MAX_PICTURE_SIDE || blob.size >= 400_000)) {
+        const preview = await picturePreview(bitmap, bitmap.width, bitmap.height).catch(() => null);
+        if (preview) return preview;
       }
-      const canvas = drawScaled(bitmap, bitmap.width, bitmap.height, scale);
-      if (!canvas) throw new Error('No canvas.');
-      bitmap.close();
-      // WebP keeps transparency; JPEG where the browser cannot write WebP would lose it, so PNG then.
-      const type = snapshotType() === 'image/webp' ? 'image/webp' : 'image/png';
-      const small = await canvasBlob(canvas, type, 0.85);
-      return await blobToDataUrl(small ?? blob);
-    } catch {
       return blobToDataUrl(blob).catch(() => null);
+    } finally {
+      bitmap?.close();
     }
   });
 }
@@ -263,8 +272,20 @@ const thumbOptions = (resolveSrc: (src: string) => string): RenderOptions => {
   return options;
 };
 
-/** Draws one slide as a small image. Rejects when the browser will not draw it. */
-export async function snapshotSlide(slide: Slide, context: SnapshotContext): Promise<Blob> {
+/** A part of a slide (slide px) drawn as an image this many pixels per slide px, for {@link slideImage}. */
+interface Drawn {
+  /** The part of the slide the image shows (default: all of it). */
+  area?: { x: number; y: number; w: number; h: number };
+  /** Image pixels. */
+  width: number;
+  height: number;
+}
+
+/**
+ * Renders one slide in a hidden host, waits for it, and draws it (or a part of it) through an SVG `<foreignObject>` as
+ * an image of `drawn.width` × `drawn.height`. Rejects when the browser will not draw it.
+ */
+async function slideImage(slide: Slide, context: Omit<SnapshotContext, 'scale'>, drawn: Drawn): Promise<HTMLImageElement> {
   installSlideStyles();
   syncDeckFonts(context.faces, context.resolveSrc);
   const host = takeHost();
@@ -279,7 +300,7 @@ export async function snapshotSlide(slide: Slide, context: SnapshotContext): Pro
     const ref = createRef<HTMLDivElement>();
     flushSync(() => host.root.render(createElement(SlideView, { slide, options: thumbOptions(context.resolveSrc), rootRef: ref })));
     const root = ref.current;
-    if (!root) throw new Error('The slide could not be drawn.');
+    if (!root) throw new Error(uiText('The slide could not be drawn.'));
     await embedStillsReady(root);
     await picturesReady(root, IMAGE_TIMEOUT);
     await fontsReady(document, FONT_TIMEOUT);
@@ -289,23 +310,52 @@ export async function snapshotSlide(slide: Slide, context: SnapshotContext): Pro
     const markup = new XMLSerializer().serializeToString(copy);
     // The live tree is no longer needed: free the host for the next slide before the slow part.
     release();
-    const { w, h } = snapshotSize(SLIDE_WIDTH, SLIDE_HEIGHT, context.scale);
     const css = `${fonts}\n${PAGE_RESET}\n${slideStylesheet()}`;
-    const svg = foreignObjectSvg(markup, css, { width: SLIDE_WIDTH, height: SLIDE_HEIGHT, outerWidth: w, outerHeight: h });
-    const image = await loadSvgImage(svg, { error: 'The slide could not be drawn.' });
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const g = canvas.getContext('2d');
-    if (!g) throw new Error('No canvas.');
-    // JPEG has no transparency: white under the slide, as thumbnails show it.
-    g.fillStyle = '#fff';
-    g.fillRect(0, 0, w, h);
-    g.drawImage(image, 0, 0, w, h);
-    const blob = await canvasBlob(canvas, snapshotType(), 0.82);
-    if (!blob) throw new Error('The browser would not draw this slide.');
-    return blob;
+    let svg = foreignObjectSvg(markup, css, { width: SLIDE_WIDTH, height: SLIDE_HEIGHT, outerWidth: drawn.width, outerHeight: drawn.height });
+    // A part of the slide: the view box shows only it, so the browser draws just that part at the size asked for.
+    const area = drawn.area;
+    if (area) svg = svg.replace(`viewBox="0 0 ${SLIDE_WIDTH} ${SLIDE_HEIGHT}"`, `viewBox="${area.x} ${area.y} ${area.w} ${area.h}" preserveAspectRatio="none"`);
+    return await loadSvgImage(svg, { error: uiText('The slide could not be drawn.') });
   } finally {
     release();
   }
+}
+
+/** Fills what the slide left transparent with white (JPEG has no transparency; a slide shows on white). */
+function onWhite(canvas: HTMLCanvasElement): void {
+  const brush = canvas.getContext('2d');
+  if (!brush) throw new Error(uiText('No canvas.'));
+  brush.globalCompositeOperation = 'destination-over';
+  brush.fillStyle = '#fff';
+  brush.fillRect(0, 0, canvas.width, canvas.height);
+  brush.globalCompositeOperation = 'source-over';
+}
+
+/** Draws one slide as a small image. Rejects when the browser will not draw it. */
+export async function snapshotSlide(slide: Slide, context: SnapshotContext): Promise<Blob> {
+  const { w, h } = snapshotSize(SLIDE_WIDTH, SLIDE_HEIGHT, context.scale);
+  const image = await slideImage(slide, context, { width: w, height: h });
+  const canvas = drawScaled(image, w, h, 1);
+  if (!canvas) throw new Error(uiText('No canvas.'));
+  // Fill transparent pixels behind the rendered image, including on JPEG-only browsers.
+  onWhite(canvas);
+  const blob = await canvasBlob(canvas, snapshotType(), 0.82);
+  if (!blob) throw new Error(uiText('The browser would not draw this slide.'));
+  return blob;
+}
+
+/**
+ * A part of a slide (`area`, slide px) as a PNG at `scale` pixels per slide px: what a comment's marks are drawn on.
+ * The slide only, as the deck shows it (no selection, guides or comment pins). Rejects when the browser will not draw it.
+ */
+export async function slideAreaPicture(slide: Slide, context: Omit<SnapshotContext, 'scale'>, area: { x: number; y: number; w: number; h: number }, scale: number): Promise<Blob> {
+  const width = Math.max(1, Math.round(area.w * scale));
+  const height = Math.max(1, Math.round(area.h * scale));
+  const image = await slideImage(slide, context, { area, width, height });
+  const canvas = drawScaled(image, width, height, 1);
+  if (!canvas) throw new Error(uiText('No canvas.'));
+  onWhite(canvas);
+  const blob = await canvasBlob(canvas, 'image/png');
+  if (!blob) throw new Error(uiText('The browser would not draw this slide.'));
+  return blob;
 }

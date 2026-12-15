@@ -10,6 +10,7 @@ import {
   formatIndexForInput,
 } from '../i18n/grid-action-labels.ts';
 import { LiveAnnouncer } from './live-announcer.tsx';
+import { useLayerFocusContext, Layers } from './repeated-key-guards.tsx';
 import { isTrustedEscapeClose } from '../app/page-guards.ts';
 import { popupPropsUnderHeader } from '../shell/bottom-insets.ts';
 import { wrapTabFocusInBar } from './dom-events.ts';
@@ -30,7 +31,7 @@ export function AddColumnsList({ columnCount, onCountChosen }: AddColumnsListPro
       ? presets
       : [typedCount, ...presets.filter((preset) => preset !== typedCount)].slice(0, Math.max(1, presets.length));
   let shownCounts = isPresetHighlighted ? [] : counts;
-  return <div className={'flex w-[232px] flex-col p-[var(--ui-menu-gutter,0.25rem)] [[data-presentation=sheet]_&]:w-full'}><Combobox.Root<number> inline open filter={null} items={shownCounts} autoHighlight={typedCount !== null} inputValue={typed} onInputValueChange={(text) => {
+  return <div className={'flex w-[232px] flex-col p-1.5 [[data-presentation=sheet]_&]:w-full'}><Combobox.Root<number> inline open filter={null} items={shownCounts} autoHighlight={typedCount !== null} inputValue={typed} onInputValueChange={(text) => {
           setTyped((parseLineCount(text) ?? 0) > maxColumns ? formatIndexForInput( maxColumns) : text);
         }} onItemHighlighted={(count, { reason }) =>
           setIsPresetHighlighted(count !== undefined && typedCount === null && reason === 'none')} onValueChange={(count, details) => {
@@ -48,7 +49,6 @@ export interface AddColumnsPopoverProps {
   onShut: () => void;
   onKeyPressed: (key: string) => void;
   onCountChosen: (count: number) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
   columnCount: number;
 }
 export function AddColumnsPopover({
@@ -57,14 +57,14 @@ export function AddColumnsPopover({
   onShut,
   onKeyPressed,
   onCountChosen,
-  whatHasCaretAfter,
   columnCount,
 }: AddColumnsPopoverProps) {
+  let { afterClose: whatHasCaretAfter } = useLayerFocusContext();
   let wasShutByPointerRef = React.useRef(false);
   return <Popover.Root open={isOpen} onOpenChange={(open, { reason, event }) => {
       wasShutByPointerRef.current = isTrustedEscapeClose(reason, event);
       if (!open) onShut();
-    }}><Popover.Popup {...popupPropsUnderHeader()} anchor={() => anchorInsideGrid(opener)} side="bottom" align="start" padding="none" collisionAvoidance={{
+    }}><Layers.Card mode="takes" {...popupPropsUnderHeader()} anchor={() => anchorInsideGrid(opener)} side="bottom" align="start" padding="none" collisionAvoidance={{
         fallbackAxisSide: 'none',
       }} aria-label={sheetMessages.addMoreColumns()} finalFocus={() => (wasShutByPointerRef.current ? opener() : whatHasCaretAfter())} onKeyDownCapture={(event) => onKeyPressed(event.key)} onKeyDown={(event) => {
         wrapTabFocusInBar(event);
@@ -73,7 +73,7 @@ export function AddColumnsPopover({
           wasShutByPointerRef.current = false;
           onShut();
           onCountChosen(count);
-        }} /></Popover.Popup></Popover.Root>;
+        }} /></Layers.Card></Popover.Root>;
 }
 export const COLUMN_COUNT_PRESETS: readonly number[] = [5, 10, 50];
 /** An anchor at the opener, kept inside the grid's right edge; it stays where it was once the opener is gone. */

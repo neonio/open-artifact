@@ -7,6 +7,7 @@ import { isDismissalRelatedFocus, isFocusVisible } from './focus-origin.ts';
 import { LayerBaseContext, useOverlayLayer } from './layers.tsx';
 import { DarkScope, PopupScope } from './popup.tsx';
 import { Shortcut } from './shortcut.tsx';
+import { TOOLTIP_TEXT_BREAK_CLASSES } from './tooltip-text.ts';
 
 type PositionerProps = React.ComponentProps<typeof BaseTooltip.Positioner>;
 type OpenChangeDetails = BaseTooltip.Root.ChangeEventDetails;
@@ -28,7 +29,6 @@ export const TOOLTIP_PADDING_CLASSES = 'px-2 py-1.5';
 export const TOOLTIP_DOTTED_UNDERLINE_CLASSES =
   'underline decoration-dotted decoration-1 underline-offset-4 [text-decoration-color:color-mix(in_srgb,currentColor,transparent_55%)]';
 
-const TEXT_BREAK_CLASSES = 'min-w-0 break-words';
 const ROW_CLASSES =
   'inline-flex items-center gap-2 min-h-[calc(1.5rem*var(--ui-rem-scale,1))] max-w-[240px] py-[calc(0.1875rem*var(--ui-rem-scale,1))]';
 const STACKED_CLASSES = `flex flex-col gap-0.5 ${TOOLTIP_WRAP_CLASSES} py-1.5`;
@@ -344,7 +344,7 @@ export function Tooltip({
                 {stacked ? (
                   <>
                     <span className="inline-flex min-w-0 items-center gap-2">
-                      <span key={bodyKey(body)} className={TEXT_BREAK_CLASSES}>
+                      <span key={bodyKey(body)} className={TOOLTIP_TEXT_BREAK_CLASSES}>
                         {body}
                       </span>
                       {shortcut !== undefined && <ShortcutHint keys={shortcut} />}
@@ -360,7 +360,7 @@ export function Tooltip({
                   </>
                 ) : (
                   <>
-                    <span key={bodyKey(body)} className={TEXT_BREAK_CLASSES}>
+                    <span key={bodyKey(body)} className={TOOLTIP_TEXT_BREAK_CLASSES}>
                       {body}
                     </span>
                     {shortcut !== undefined && <ShortcutHint keys={shortcut} className="self-start" />}

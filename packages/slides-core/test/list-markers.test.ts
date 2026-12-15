@@ -37,11 +37,26 @@ describe('list markers in the inline format', () => {
     assert.equal(result.diagnostics.filter((d) => d.level === 'unsupported' && /list-style/.test(d.message)).length, 4);
   });
 
-  it('lets each nested level choose its own marker and nothing else', () => {
+  it('keeps each level\u2019s marker, color and list kind', () => {
     const result = compile('<ol><li>a<ol style="list-style-type:lower-roman;color:#ff0000"><li>b<ul style="list-style-position:inside"><li>c</li></ul></li></ol></li></ol>');
     const list = result.slide.children[0] as ListNode;
-    assert.deepEqual(list.levels, { 1: { 'list-style-type': 'lower-roman' }, 2: { 'list-style-position': 'inside' } });
-    assert.ok(result.diagnostics.some((d) => d.level === 'unsupported' && /color/.test(d.message)));
+    assert.deepEqual(list.levels, { 1: { 'list-style-type': 'lower-roman', color: '#ff0000' }, 2: { 'list-style-position': 'inside' } });
+    assert.deepEqual(list.levelTags, { 2: 'ul' });
+    assert.ok(!result.diagnostics.some((d) => d.level === 'unsupported' && /color/.test(d.message)));
+  });
+
+  it('round-trips mixed numbered and bulleted levels with distinct type and spacing', () => {
+    const result = compile('<ol start="4"><li style="margin-top:12px">A<ul style="font-size:32px;line-height:1.3;color:#554499;opacity:0.8;margin-top:6px;list-style-type:square"><li>B</li></ul></li><li style="margin-top:12px">C</li></ol>');
+    const list = result.slide.children[0] as ListNode;
+    assert.equal(list.levels?.[1]?.['font-size'], '32px');
+    assert.equal(list.levels?.[1]?.color, '#554499');
+    assert.equal(list.levels?.[1]?.opacity, '0.8');
+    assert.equal(list.levelTags?.[1], 'ul');
+    assert.equal(list.itemMargin?.top, 12);
+    const saved = serializeSlide(result.slide);
+    assert.match(saved, /<ul style="[^"]*margin:6px/);
+    assert.match(saved, /line-height:1.3/);
+    assert.deepEqual(compileSlide(saved, { id: result.slide.id }).slide.children[0], list);
   });
 
   it('warns when two lists at one level disagree, and draws the default there', () => {
@@ -136,6 +151,26 @@ describe('list markers in a source deck', () => {
   const deck = createSourceDeck('.steps{list-style-type:upper-alpha;list-style-position:inside;color:#333333}.steps ol{list-style-type:lower-roman}');
   const source = '<section id="a">\n  <ol class="steps" start="2" reversed>\n    <li>one\n      <ol><li>two</li></ol>\n    </li>\n    <li>three</li>\n  </ol>\n  <p>b</p>\n</section>\n';
   const read = () => readSourceSlide(source, deck, { id: 'a', index: 0, lints: false });
+
+  it('matches marker color independently from item color and honors each level of the cascade', () => {
+    const deck = createSourceDeck('ol>li::marker{color:#005577} ol>li{color:#242434} ul{font-size:26px;color:#686898} ul>li::marker{color:#cc9955}');
+    const input = '<section id="a"><ol><li>Sun<ul><li>Moon</li></ul></li><li>Stars</li></ol></section>';
+    const result = readSourceSlide(input, deck, { id: 'a', index: 0 });
+    const list = result.slide.children[0] as ListNode;
+    assert.equal(list.style.color, '#242434');
+    assert.equal(list.levels?.[1]?.color, '#686898');
+    assert.equal(list.levels?.[1]?.['font-size'], '26px');
+    assert.deepEqual(list.markerColors, { 0: '#005577', 1: '#cc9955' });
+    const flat = serializeSlide(result.slide);
+    assert.deepEqual((compileSlide(flat, { id: 'a' }).slide.children[0] as ListNode).markerColors, list.markerColors);
+    const changed = { ...list, items: list.items.map((item, i) => i === 1 ? { ...item, runs: [{ text: 'Earth' }] } : item) };
+    const patched = patchSourceSlide(input, result.slide, { ...result.slide, children: [changed] }, deck, { id: 'a', index: 0 });
+    assert.ok(patched);
+    assert.match(patched, /Earth/);
+    const fresh = readSourceSlide(patched, deck, { id: 'a', index: 0 }).slide.children[0] as ListNode;
+    assert.deepEqual(fresh.markerColors, list.markerColors);
+    assert.deepEqual(fresh.levels, list.levels);
+  });
 
   it('reads markers from the sheet and numbering from the tag', () => {
     const result = read();

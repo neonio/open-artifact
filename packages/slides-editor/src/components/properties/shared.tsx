@@ -8,6 +8,7 @@
  * a value the slide compiler accepts, spelled the canonical way.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { useMemo, type CSSProperties, type ReactNode } from 'react';
 import {
   composite,
@@ -27,6 +28,7 @@ import {
   walkNodes,
   TEXT_STYLE_IDS,
   TEXT_STYLE_NAMES,
+  editTextSubject,
   TEXT_STYLES,
   type CssProperty,
   type NodePath,
@@ -43,7 +45,7 @@ import { readableShade } from '../../lib/colorspace.ts';
 import type { ContrastInfo } from './ColorField.tsx';
 import { CommitInput, NumberInput } from './kit.tsx';
 import { deckFaces, useDeck } from '../../state/deck.ts';
-import { changeCurrent, editableEntry, updateSelection } from '../../services/commands.ts';
+import { changeCurrent, changeSlides, editableEntry, updateSelection } from '../../services/commands.ts';
 import { useView } from '../../state/view.ts';
 import { matchSystemStyle, systemStyleById, systemStyleDeclarations, useDesignSystems } from '../../services/design-systems.ts';
 import { checkDeclaration } from '../../lib/style.ts';
@@ -52,6 +54,8 @@ import { allLocked } from '../../lib/locks.ts';
 /** What the panel edits: the selected elements, or the slide itself (`[]`). */
 export interface Target {
   slide: Slide;
+  /** Several slides selected: the slide sections change all of them (`slide` is the one on stage). */
+  slides?: readonly { id: string; slide: Slide }[];
   /** Selected paths; `[[]]` when the slide itself is the target. */
   paths: NodePath[];
   /** The nodes at `paths` (empty for the slide). */
@@ -73,7 +77,11 @@ export interface Shared {
 
 /** Reads `property` across the target. */
 export function sharedStyle(target: Target, property: CssProperty): Shared {
-  const values = target.nodes.length ? target.nodes.map((n) => n.style[property]) : [target.slide.style[property]];
+  const values = target.nodes.length
+    ? target.nodes.map((n) => n.style[property])
+    : target.slides
+      ? target.slides.map((s) => s.slide.style[property])
+      : [target.slide.style[property]];
   const first = values[0];
   return { value: first, mixed: values.some((v) => v !== first) };
 }
@@ -106,26 +114,28 @@ export function commitCss(target: Target, property: CssProperty, raw: string, la
   for (const path of target.paths) {
     const checked = checkDeclaration(target.slide, path, property, raw, faces);
     if (!checked.ok) {
-      toast.add({ title: `Can't set ${property}`, description: checked.reason });
+      toast.add({ title: uiFormat`Can't set ${property}`, description: checked.reason });
       return false;
     }
     if (checked.note) toast.add({ title: checked.note });
     patches.push([path, checked.patch]);
   }
-  return applyPatches(label, patches, coalesce);
+  return applyPatches(target, label, patches, coalesce);
 }
 
 /** Applies a patch to every target path as one undo step (no checking). */
 export function patchTarget(target: Target, label: string, patch: StylePatch | ((node: SlideNode | null) => StylePatch), coalesce?: string): boolean {
   return applyPatches(
+    target,
     label,
     target.paths.map((path) => [path, typeof patch === 'function' ? patch(path.length ? (nodeAt(target.slide, path) ?? null) : null) : patch]),
     coalesce,
   );
 }
 
-function applyPatches(label: string, patches: ReadonlyArray<readonly [NodePath, StylePatch]>, coalesce?: string): boolean {
-  return changeCurrent(
+function applyPatches(target: Target, label: string, patches: ReadonlyArray<readonly [NodePath, StylePatch]>, coalesce?: string): boolean {
+  return changeTarget(
+    target,
     label,
     (slide) => {
       let next = slide;
@@ -135,8 +145,14 @@ function applyPatches(label: string, patches: ReadonlyArray<readonly [NodePath, 
       }
       return next;
     },
-    coalesce ? { coalesce } : {},
+    coalesce,
   );
+}
+
+/** Changes the target's slide, or every selected slide when several are (one undo step). */
+export function changeTarget(target: Target, label: string, fn: (slide: Slide) => Slide | null, coalesce?: string): boolean {
+  const options = coalesce ? { coalesce } : {};
+  return target.slides ? changeSlides(target.slides.map((s) => s.id), label, fn, options) : changeCurrent(label, fn, options);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -144,7 +160,7 @@ function applyPatches(label: string, patches: ReadonlyArray<readonly [NodePath, 
 /* -------------------------------------------------------------------------- */
 
 /** Why a web font cannot be added: the deck carries as many as it may. */
-export const FACE_LIMIT_REASON = `A presentation carries up to ${LIMITS.faces} typefaces, and every one is in use`;
+export const FACE_LIMIT_REASON = uiFormat`A presentation carries up to ${LIMITS.faces} typefaces, and every one is in use`;
 
 /** Families any slide of the deck names, lower-cased. */
 function usedFamilies(): Set<string> {
@@ -188,10 +204,10 @@ export function commitFontFamily(target: Target, css: string, face: DeckFace | n
   const state = useDeck.getState();
   const faces = face ? carryFace(state.index.faces, face) : state.index.faces;
   if (!faces) {
-    toast.add({ title: `Can't add ${face!.family}`, description: FACE_LIMIT_REASON });
+    toast.add({ title: uiFormat`Can't add ${face!.family}`, description: FACE_LIMIT_REASON });
     return false;
   }
-  if (faces === state.index.faces) return commitCss(target, 'font-family', css, 'Font');
+  if (faces === state.index.faces) return commitCss(target, 'font-family', css, uiText('Font'));
   const id = useView.getState().current;
   const entry = editableEntry(id);
   if (!id || !entry) return false;
@@ -200,13 +216,13 @@ export function commitFontFamily(target: Target, css: string, face: DeckFace | n
   for (const path of target.paths) {
     const checked = checkDeclaration(slide, path, 'font-family', css, declared);
     if (!checked.ok) {
-      toast.add({ title: "Can't set font-family", description: checked.reason });
+      toast.add({ title: uiText("Can't set font-family"), description: checked.reason });
       return false;
     }
     if (path.length && !nodeAt(slide, path)) continue;
     slide = patchNodeStyle(slide, path, checked.patch);
   }
-  state.apply('Font', { slides: { [id]: slide }, index: { ...state.index, faces } }, { focus: id });
+  state.apply(uiText('Font'), { slides: { [id]: slide }, index: { ...state.index, faces } }, { focus: id });
   return true;
 }
 
@@ -218,7 +234,7 @@ export function CssField({ target, property, label, placeholder, className }: { 
       aria-label={label ?? property}
       className={cn('min-w-0 flex-1 font-mono text-xs', className)}
       value={shared.mixed ? '' : (shared.value ?? '')}
-      placeholder={shared.mixed ? 'Mixed' : (placeholder ?? '—')}
+      placeholder={shared.mixed ? uiText('Mixed') : (placeholder ?? '\u2014')}
       onCommit={(value) => commitCss(target, property, value, label ?? property)}
     />
   );
@@ -254,7 +270,7 @@ export function PxField({
       {...(min !== undefined ? { min } : {})}
       {...(max !== undefined ? { max } : {})}
       {...(step !== undefined ? { step } : {})}
-      placeholder={shared.mixed ? 'Mixed' : (placeholder ?? (shared.value && pxOf(shared.value) === null ? shared.value : 'Auto'))}
+      placeholder={shared.mixed ? uiText('Mixed') : (placeholder ?? (shared.value && pxOf(shared.value) === null ? shared.value : uiText('Auto')))}
       onCommit={(value) => commitCss(target, property, value === null ? '' : `${value}px`, label)}
     />
   );
@@ -304,10 +320,10 @@ export function useTextStyleMenu(nodes: TextNode | readonly TextNode[] | null): 
       const preset = TEXT_STYLES[id];
       return {
         value: id as string,
-        label: TEXT_STYLE_NAMES[id],
+        label: uiText(TEXT_STYLE_NAMES[id]),
         hint: String(preset.fontSize),
         style: { fontWeight: preset.fontWeight, textTransform: preset.uppercase ? 'uppercase' : undefined },
-        ...(systems.length ? { group: 'Built-in' } : {}),
+        ...(systems.length ? { group: uiText('Built-in') } : {}),
       };
     });
     const installed: TextStyleOption[] = systems.flatMap((system) =>
@@ -329,12 +345,12 @@ export function useTextStyleMenu(nodes: TextNode | readonly TextNode[] | null): 
     const system = systemStyleById(id);
     if (system) {
       const declarations = systemStyleDeclarations(system, faces);
-      updateSelection('Text style', (n) => (n.kind === 'text' ? setTextTag(n, system.tag, declarations) : n));
+      updateSelection(uiText('Text style'), (node) => editTextSubject(node, (n) => n.kind === 'text' ? setTextTag(n, system.tag, declarations) : n));
       return;
     }
     if (!(TEXT_STYLE_IDS as readonly string[]).includes(id)) return;
     const builtIn = id as TextStyleId;
-    updateSelection('Text style', (n) => (n.kind === 'text' ? setTextTag(n, TEXT_STYLES[builtIn].tag, textStyleDeclarations(builtIn)) : n));
+    updateSelection(uiText('Text style'), (node) => editTextSubject(node, (n) => n.kind === 'text' ? setTextTag(n, TEXT_STYLES[builtIn].tag, textStyleDeclarations(builtIn)) : n));
   };
   return { options, value, mixed, apply };
 }
@@ -358,11 +374,11 @@ function paintOf(background: string | undefined): Rgba | 'unknown' | null {
 
 /** What is behind the element at `path`, and what it is called; null when it is not one flat color. */
 function groundAt(slide: Slide, path: NodePath, self: boolean): { color: Rgba; where: string } | null {
-  const chain: Array<{ style: { background?: string }; where: string }> = [{ style: slide.style, where: 'the slide background' }];
+  const chain: Array<{ style: { background?: string }; where: string }> = [{ style: slide.style, where: uiText('the slide background') }];
   const last = self ? path.length : path.length - 1;
   for (let i = 1; i <= last; i++) {
     const node = nodeAt(slide, path.slice(0, i));
-    if (node) chain.push({ style: node.style, where: i === path.length ? 'its fill' : 'the group fill' });
+    if (node) chain.push({ style: node.style, where: i === path.length ? uiText('its fill') : uiText('the group fill') });
   }
   let color = WHITE;
   let where = 'white';

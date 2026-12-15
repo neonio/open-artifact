@@ -1,0 +1,116 @@
+{
+  "v": 3,
+  "title": "Trail atlas",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-12T00:00:00Z"
+  },
+  "pages": [
+    {
+      "id": "routes",
+      "name": "Routes"
+    },
+    {
+      "id": "print",
+      "name": "Pocket edition"
+    }
+  ],
+  "launch": {
+    "view": "canvas",
+    "page": "routes"
+  },
+  "cover": "Lake.dc.html",
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 376,
+      "h": 540,
+      "title": "Cedar Ridge",
+      "is_interactive": true
+    },
+    "Lake.dc.html": {
+      "x": 600,
+      "y": 0,
+      "w": 376,
+      "h": 540,
+      "title": "Opal Lake",
+      "is_interactive": true
+    },
+    "Pocket.dc.html": {
+      "x": 160,
+      "y": 92,
+      "w": 376,
+      "h": 408,
+      "title": "Cedar Ridge",
+      "page": "print"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Lake.dc.html",
+    "Pocket.dc.html"
+  ],
+  "notes": {
+    "pair": {
+      "kind": "section",
+      "name": "Weekend loops",
+      "x": -80,
+      "y": -80,
+      "w": 1136,
+      "h": 700,
+      "color": "teal"
+    },
+    "forward": {
+      "kind": "arrow",
+      "x": 398,
+      "y": 260,
+      "x2": 578,
+      "y2": 260,
+      "bendU": 0.6,
+      "bendV": -0.34,
+      "color": "teal",
+      "stroke": 4
+    },
+    "back": {
+      "kind": "arrow",
+      "x": 578,
+      "y": 292,
+      "x2": 398,
+      "y2": 292,
+      "bendU": 0.5,
+      "bendV": -0.22,
+      "color": "teal",
+      "dash": "dashed"
+    },
+    "print": {
+      "kind": "section",
+      "page": "print",
+      "name": "Trail maps",
+      "x": 0,
+      "y": -108,
+      "w": 1000,
+      "h": 768,
+      "color": "green"
+    },
+    "pocket": {
+      "kind": "section",
+      "page": "print",
+      "name": "Pocket card",
+      "x": 80,
+      "y": 12,
+      "w": 536,
+      "h": 568,
+      "color": "orange"
+    },
+    "pin": {
+      "page": "print",
+      "x": 665,
+      "y": 92,
+      "w": 245,
+      "text": "Cedar Ridge is ready for a proof print.",
+      "locked": true
+    }
+  },
+  "designSystems": []
+}

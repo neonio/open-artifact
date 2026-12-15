@@ -11,8 +11,16 @@ import type { CloudInfo, ConnectStart, RemoteInfo } from '../lib/publish.ts';
 import type { FailureAction } from '../lib/share-targets.ts';
 import { withAsk, withoutAsks } from './grant.ts';
 import { hasExportTab, normalizeReport, type HostInfo, type SentMessage } from './model.ts';
+import { mayExport, roleOf } from '../lib/cloud.ts';
 import { noticeOnEvent, type UsageNotice } from './usage.ts';
 import { bootAsKept } from './snapshot.ts';
+
+/** The latest decision for the current page. A download still checks afresh before saving. */
+export function exportAllowed({ boot, artifact, share }: Pick<ShellState, 'boot' | 'artifact' | 'share'>): boolean {
+  if (!boot?.cloud) return true;
+  if (artifact?.id === boot.id && artifact.permissions) return artifact.permissions.export;
+  return mayExport(roleOf(boot), share.view?.cloud?.settings ?? boot.cloud.settings);
+}
 
 /** Which tab of the Share panel shows. */
 export type ShareTab = 'share' | 'export';
@@ -320,7 +328,10 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
   }),
   setFrameLoading: () => set({ report: {}, pageReady: false }),
   setPageReady: (pageReady) => set({ pageReady }),
-  setArtifact: (artifact) => set({ artifact }),
+  setArtifact: (artifact) => set({
+    artifact,
+    ...(artifact?.permissions?.export === false && { shareTab: 'share' as const, exportWanted: false }),
+  }),
   mergeArtifact: (patch) => {
     const current = get().artifact;
     if (current) set({ artifact: { ...current, ...patch } });
@@ -336,7 +347,7 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
     }
     return {
       report, rememberedChrome,
-      ...(state.exportWanted && state.shareOpen && hasExportTab(report) && { shareTab: 'export', exportWanted: false }),
+      ...(state.exportWanted && state.shareOpen && exportAllowed(state) && hasExportTab(report) && { shareTab: 'export', exportWanted: false }),
     };
   }),
   setHost: (host) => set({ host }),
@@ -345,13 +356,13 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
   setMenuOpen: (menuOpen) => set(menuOpen ? { menuOpen, shareOpen: false } : { menuOpen }),
   openShare: (tab, options) =>
     set((state) => {
-      const exportNow = tab === 'export' && hasExportTab(state.report);
+      const exportNow = tab === 'export' && exportAllowed(state) && hasExportTab(state.report);
       return {
         shareOpen: true,
         menuOpen: false,
         shareTab: exportNow ? 'export' : 'share',
         shareDetails: null,
-        exportWanted: tab === 'export' && !exportNow && !!options?.wait,
+        exportWanted: tab === 'export' && exportAllowed(state) && !exportNow && !!options?.wait,
         share: state.shareOpen ? state.share : { ...EMPTY_SHARE, view: state.share.view, unsupported: state.share.unsupported },
       };
     }),
@@ -366,7 +377,7 @@ export const useShell = create<ShellState & ShellActions>()((set, get) => ({
       share: state.shareOpen ? state.share : { ...EMPTY_SHARE, view: state.share.view, unsupported: state.share.unsupported },
     })),
   closeDetails: () => set({ shareDetails: null }),
-  setShareTab: (tab) => set((state) => ({ shareTab: tab === 'export' && !hasExportTab(state.report) ? 'share' : tab, exportWanted: false })),
+  setShareTab: (tab) => set((state) => ({ shareTab: tab === 'export' && (!exportAllowed(state) || !hasExportTab(state.report)) ? 'share' : tab, exportWanted: false })),
   patchShare: (patch) => set((state) => ({ share: { ...state.share, ...patch } })),
   patchPublish: (patch) => set((state) => ({ publish: { ...state.publish, ...patch } })),
   patchWebShare: (patch) => set((state) => ({ webShare: { ...state.webShare, ...patch } })),

@@ -16,11 +16,11 @@ English rendering of it).
 | Command | What it does |
 |---|---|
 | `open-artifacts open <root> --type sheets [--title T] --json` | Starts the local page and prints `{"url": …}`; a folder with no Sheet becomes one with one blank sheet, `Sheet1`. |
-| `open-artifacts read <root> ['<payload>']` | A read: `readSheets` (the default), `readCells`, `readCellFormats`, `readConditionalFormats`, `readCharts`, `readInteractive`, `readNamedRanges`, `readCellsChangedFromTheirDefaults`, `readConnectedTable`; or `showGuide`, a walkthrough for the person. |
+| `open-artifacts read <root> ['<payload>']` | A read: `readSheets` (the default), `readCells`, `readCellFormats`, `readConditionalFormats`, `readCharts`, `readTrace`, `readInteractive`, `readConnectedTable`; or `showGuide`, a walkthrough for the person. |
 | `open-artifacts update <root> '<payload>'` | `{"kind": "applyEdits", "base": <revision>, "edits": [...]}`, as one revision. On a folder with no Sheet it makes one first. |
 | `open-artifacts refresh <root> '<payload>'` | A connected table's records, or why there are none (`reference/connected-tables.md`). |
 | `open-artifacts batch <root> <file>` | A new chart or interactive panel: its widget and its `addChart` or `addInteractive` in one go (`reference/charts.md`). |
-| `open-artifacts widget <root> list \| read <id> \| draft <id> <basePub> <file>` | The code that draws a chart or a panel. |
+| `open-artifacts widget <root> list \| read <id> \| draft <id> <basePub> <file> \| create <file>` | The code that draws a chart or a panel; `create` makes a widget alone, to redraw a chart (`reference/charts.md`). |
 | `open-artifacts info <root> [--json]` | The Sheet's id, title and revision. |
 | `open-artifacts export <root> [file.xlsx\|dir]` | The Sheet as an Excel file, as the page makes it; into `<root>/exports/` unless given. |
 | `open-artifacts export <root> --csv --sheet <name>` | The displayed values of one worksheet as CSV. |
@@ -37,7 +37,10 @@ English rendering of it).
   not, the link is enough: it works in any browser on this computer. `open` on a Sheet that is already
   served reuses that server.
 - `read`, `update`, `batch` and `widget` go through the server while it runs, so a page that is open shows
-  your update at once. With no server they work on the folder directly.
+  your update at once. When no server is running, or the command runs somewhere the server is out of reach
+  (a sandbox cut off from the local network), they read and write the folder itself, and an open page picks
+  the change up a moment later. Writers take turns either way, so of two updates sent together on one
+  `base`, the second is refused with `baseIsNotTheRevision`.
 - `open` starts a server on this machine, so in a sandbox without local network it fails to connect: run it
   with local network allowed, asking for that permission if your commands need approval.
 - A new Sheet is in `en-US` until the page first opens it: if it is still blank then, the page sets the

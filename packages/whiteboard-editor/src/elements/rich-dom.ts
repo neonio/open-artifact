@@ -20,6 +20,8 @@ import {
   BLOCK_TAG_PATTERN,
   BOLD_ELEMENT_SELECTOR,
   ITALIC_ELEMENT_SELECTOR,
+  STRUCK_ELEMENT_SELECTOR,
+  UNDER_ELEMENT_SELECTOR,
   buildEditorNodes,
   editorBlocks,
   listShortcutOf,
@@ -30,6 +32,7 @@ import {
   serializeEditorText,
   type ArrowCaretContext,
   type DrawnArrow,
+  type ListChoice,
   type ListKind,
   type RichNodeFactory,
 } from './rich-text.ts';
@@ -42,8 +45,16 @@ import { RICH_TEXT_CLIPBOARD_TYPE, hasInlineFormat, richClipboardHtml } from '..
 /** Dispatched (bubbling) on the editing surface for ⌘K: the format bar opens its link field. */
 export const LINK_CHORD_EVENT = 'wb-link-chord';
 
-/** Dispatched on the editing surface by the format bar's bullets button: the editor toggles a bulleted list. */
-export const BULLETS_PRESS_EVENT = 'wb-bullets-press';
+/** The list keys toggle a kind. The picker sets a specific style. */
+export const LIST_PRESS_EVENT = 'wb-list-press';
+export type ListPress = ListKind | { set: ListChoice; whole: boolean };
+
+/**
+ * Dispatched on the editing surface with stored text as its `detail` (a link
+ * picked from the page suggestions): the editor puts it in place of the
+ * selection, formatted, when it fits.
+ */
+export const STORED_WORDS_EVENT = 'wb-stored-words';
 
 /**
  * Chrome that may take focus without ending the edit: the format bar, the
@@ -164,6 +175,8 @@ export function runEditCommand(doc: Document, command: string, value?: string): 
 export interface MarkLocks {
   bold: boolean;
   italic: boolean;
+  /** Underline and strikethrough. */
+  lines: boolean;
 }
 
 /** Focuses the editing surface the selection is in (a chrome button may hold focus). */
@@ -172,19 +185,190 @@ export function focusSelectionEditable(doc: Document = document): void {
   if (root && doc.activeElement !== root) root.focus({ preventScroll: true });
 }
 
-/** Toggles bold or italic on the selection (nothing when that mark is locked). */
+/** A stretch of one text node inside a selection, counted in characters from the start of its editing surface. */
+interface SelectedStretch {
+  start: number;
+  end: number;
+  /** Inside a chip (a mention, a link card) that is not typed in. */
+  chip: boolean;
+  /** Already has the mark being toggled. */
+  marked: boolean;
+}
+
+/** A text node a range covers by one character or more, and where in the editing surface that part lies. */
+interface CoveredText {
+  text: Node;
+  start: number;
+  end: number;
+}
+
+/** The text nodes a range covers by one character or more, in order. */
+function coveredTexts(root: HTMLElement, range: Range): CoveredText[] {
+  const texts: Node[] = [];
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  let offset = 0;
+  return texts.flatMap((text) => {
+    const size = text.nodeValue?.length ?? 0;
+    const at = offset;
+    offset += size;
+    if (!range.intersectsNode(text)) return [];
+    const head = text === range.startContainer ? range.startOffset : 0;
+    const tail = text === range.endContainer ? range.endOffset : size;
+    return tail > head ? [{ text, start: at + head, end: at + tail }] : [];
+  });
+}
+
+/** Whether a node sits in a chip (a mention, a link card) that is not typed in. */
+function inChip(node: Node): boolean {
+  return node.parentElement?.closest('[contenteditable="false"]') != null;
+}
+
+/** The text a range covers in an editing surface, one stretch per text node, in order. */
+function selectedStretches(root: HTMLElement, range: Range, markSelector: string): SelectedStretch[] {
+  return coveredTexts(root, range).map(({ text, start, end }) => ({ start, end, chip: inChip(text), marked: text.parentElement?.closest(markSelector) != null }));
+}
+
+/** The DOM point `chars` characters into an editing surface (at a seam, in the later text when `later`). */
+function pointAtChars(root: HTMLElement, chars: number, later: boolean): [Node, number] {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let left = chars;
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const length = (node.nodeValue ?? '').length;
+    if (later ? left < length : left <= length) return [node, left];
+    left -= length;
+  }
+  return [root, root.childNodes.length];
+}
+
+/**
+ * Toggles bold or italic on the selection (nothing when that mark is
+ * locked). When the selection starts on text that already has the mark,
+ * or on a chip, the browser would take the mark off; it starts instead
+ * from the first selected words without it, so a half-marked selection
+ * gets the mark all over. The selection is then put back as it was.
+ */
 export function toggleInlineStyle(style: 'bold' | 'italic', locks: MarkLocks, doc: Document = document): void {
   if (locks[style]) return;
   focusSelectionEditable(doc);
-  runEditCommand(doc, style);
+  const selection = doc.getSelection();
+  const root = editableRootOf(selection?.anchorNode);
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed || root === null) {
+    runEditCommand(doc, style);
+    return;
+  }
+  commandFromFirstUnmarked(doc, root, selection, style === 'bold' ? BOLD_ELEMENT_SELECTOR : ITALIC_ELEMENT_SELECTOR, style);
 }
 
-/** What the selection shows: bold or italic all over, in a bulleted or numbered list. */
+/**
+ * Runs a mark's command over the selection from its first words without
+ * the mark (or that are not a chip), then puts the selection back.
+ */
+function commandFromFirstUnmarked(doc: Document, root: HTMLElement, selection: Selection, markSelector: string, command: string): void {
+  const range = selection.getRangeAt(0);
+  const stretches = selectedStretches(root, range, markSelector);
+  const first = stretches[0];
+  const last = stretches[stretches.length - 1];
+  const from = stretches.find((stretch) => !stretch.chip && !stretch.marked) ?? stretches.find((stretch) => !stretch.chip);
+  if (first === undefined || last === undefined || from === undefined || from === first) {
+    runEditCommand(doc, command);
+    return;
+  }
+  const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+  const select = (start: number, back: boolean): void => {
+    const span = doc.createRange();
+    span.setStart(...pointAtChars(root, start, true));
+    span.setEnd(...pointAtChars(root, last.end, false));
+    const chipAtStart = elementOf(span.startContainer)?.closest('[contenteditable="false"]');
+    const chipAtEnd = elementOf(span.endContainer)?.closest('[contenteditable="false"]');
+    if (chipAtStart) span.setStartBefore(chipAtStart);
+    if (chipAtEnd) span.setEndAfter(chipAtEnd);
+    if (back) selection.setBaseAndExtent(span.endContainer, span.endOffset, span.startContainer, span.startOffset);
+    else selection.setBaseAndExtent(span.startContainer, span.startOffset, span.endContainer, span.endOffset);
+  };
+  select(from.start, false);
+  runEditCommand(doc, command);
+  select(first.start, backward);
+}
+
+/** Each line: the command that draws it and the elements that show it. */
+const LINES = {
+  underline: { command: 'underline', shownBy: UNDER_ELEMENT_SELECTOR },
+  strike: { command: 'strikeThrough', shownBy: STRUCK_ELEMENT_SELECTOR },
+} as const;
+
+/** Whether a text node is drawn with a line (its element or one around it shows it). */
+function drawnWith(text: Node, shownBy: string): boolean {
+  return text.parentElement?.closest(shownBy) != null;
+}
+
+/**
+ * Underlines or strikes through the selection, or takes the line off when
+ * every selected word has it. Taking it off also takes it off the chips
+ * (code, links) in the selection. Words with the other line keep it.
+ * At a caret, the next words typed get (or lose) the line.
+ */
+export function toggleLineMark(mark: 'underline' | 'strike', doc: Document = document): void {
+  focusSelectionEditable(doc);
+  const line = LINES[mark];
+  const otherLine = LINES[mark === 'underline' ? 'strike' : 'underline'];
+  const selection = doc.getSelection();
+  const root = editableRootOf(selection?.anchorNode);
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed || root === null) {
+    runEditCommand(doc, line.command);
+    return;
+  }
+  const covered = coveredTexts(root, selection.getRangeAt(0));
+  const words = covered.filter(({ text }) => !inChip(text));
+  const adding = words.some(({ text }) => !drawnWith(text, line.shownBy));
+  let chipsChanged = false;
+  if (!adding) {
+    const chips = new Set(covered.flatMap(({ text }) => elementOf(text)?.closest('[contenteditable="false"]') ?? []));
+    for (const chip of chips)
+      for (const drawn of chip.querySelectorAll(line.shownBy)) {
+        drawn.replaceWith(...drawn.childNodes);
+        chipsChanged = true;
+      }
+  }
+  const [head] = words;
+  const tail = words.at(-1);
+  if (head === undefined || tail === undefined) {
+    if (chipsChanged) root.dispatchEvent(new Event('input', { bubbles: true }));
+    else runEditCommand(doc, line.command);
+    return;
+  }
+  if (!words.some(({ text }) => drawnWith(text, otherLine.shownBy))) {
+    commandFromFirstUnmarked(doc, root, selection, line.shownBy, line.command);
+    return;
+  }
+  // Some words have the other line, which the browser can drop along the way: each
+  // word run is set on its own, and the other line put back where it went missing.
+  const pick = (start: number, end: number): Range => {
+    const span = doc.createRange();
+    span.setStart(...pointAtChars(root, start, true));
+    span.setEnd(...pointAtChars(root, end, false));
+    selection.removeAllRanges();
+    selection.addRange(span);
+    return span;
+  };
+  const ensure = (start: number, end: number, which: typeof line, wanted: boolean): void => {
+    const shown = coveredTexts(root, pick(start, end)).some(({ text }) => drawnWith(text, which.shownBy));
+    if (shown !== wanted) runEditCommand(doc, which.command);
+  };
+  const runs = words.map(({ text, start, end }) => ({ start, end, other: drawnWith(text, otherLine.shownBy) }));
+  for (const run of runs) {
+    ensure(run.start, run.end, line, adding);
+    if (run.other) ensure(run.start, run.end, otherLine, true);
+  }
+  pick(head.start, tail.end);
+}
+
+/** What the selection shows: bold, italic, underlined or struck all over. */
 export interface SelectionFormat {
   allBold: boolean;
   allItalic: boolean;
-  ul: boolean;
-  ol: boolean;
+  allUnder: boolean;
+  allStruck: boolean;
 }
 
 /**
@@ -192,12 +376,14 @@ export interface SelectionFormat {
  * character has it (at a caret, when typing would get it).
  */
 export function readSelectionFormat(doc: Document = document, locks?: MarkLocks): SelectionFormat {
-  const state: SelectionFormat = { allBold: false, allItalic: false, ul: false, ol: false };
+  const state: SelectionFormat = { allBold: false, allItalic: false, allUnder: false, allStruck: false };
   const selection = doc.getSelection();
   const range = selection && selection.rangeCount > 0 && !selection.isCollapsed ? selection.getRangeAt(0) : null;
   if (!range && locks && selection?.rangeCount) {
     if (!locks.bold && doc.queryCommandState('bold')) state.allBold = true;
     if (!locks.italic && doc.queryCommandState('italic')) state.allItalic = true;
+    if (!locks.lines && doc.queryCommandState('underline')) state.allUnder = true;
+    if (!locks.lines && doc.queryCommandState('strikeThrough')) state.allStruck = true;
   }
   let editable: HTMLElement | null = null;
   for (let node: Node | null = range ? range.commonAncestorContainer : (selection?.anchorNode ?? null); node && node.nodeType !== Node.DOCUMENT_NODE; node = node.parentNode) {
@@ -209,31 +395,32 @@ export function readSelectionFormat(doc: Document = document, locks?: MarkLocks)
     }
     if (element.matches(BOLD_ELEMENT_SELECTOR)) state.allBold = true;
     if (element.matches(ITALIC_ELEMENT_SELECTOR)) state.allItalic = true;
-    if (!state.ul && !state.ol && element.tagName === 'UL') state.ul = true;
-    else if (!state.ul && !state.ol && element.tagName === 'OL') state.ol = true;
+    if (element.matches(UNDER_ELEMENT_SELECTOR)) state.allUnder = true;
+    if (element.matches(STRUCK_ELEMENT_SELECTOR)) state.allStruck = true;
   }
   if (editable && range) {
     let bold = true;
     let italic = true;
-    let ul = true;
-    let ol = true;
+    let under = true;
+    let struck = true;
     let sawText = false;
+    // Chips are not marked by typing: with other words selected, the marks go by those words.
+    const typed = new Set(coveredTexts(editable, range).flatMap(({ text }) => (inChip(text) ? [] : [text])));
     const walker = doc.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       if (!range.intersectsNode(text)) continue;
       sawText = true;
       const parent = text.parentElement;
+      if (typed.size > 0 && !typed.has(text)) continue;
       bold &&= !!parent?.closest(BOLD_ELEMENT_SELECTOR);
       italic &&= !!parent?.closest(ITALIC_ELEMENT_SELECTOR);
-      ul &&= !!parent?.closest('ul');
-      ol &&= !!parent?.closest('ol');
+      under &&= !!parent?.closest(UNDER_ELEMENT_SELECTOR);
+      struck &&= !!parent?.closest(STRUCK_ELEMENT_SELECTOR);
     }
     state.allBold ||= sawText && bold;
     state.allItalic ||= sawText && italic;
-    if (!state.ul && !state.ol) {
-      state.ul = sawText && ul;
-      state.ol = sawText && !ul && ol;
-    }
+    state.allUnder ||= sawText && under;
+    state.allStruck ||= sawText && struck;
   }
   return state;
 }
@@ -282,11 +469,36 @@ export function selectedListItem(root: HTMLElement): HTMLLIElement | undefined {
   );
 }
 
-/** Whether the bullets button must work on the whole text (chips, or a selection reaching out of a list). */
+/** The innermost list at the caret, or shared by all selected words. */
+export function selectionListChoice(root: HTMLElement, whole = false): ListChoice | null {
+  const kindOf = (node: Node): ListChoice => {
+    const list = elementOf(node)?.closest('li')?.parentElement?.tagName;
+    return list === 'UL' ? 'ul' : list === 'OL' ? 'ol' : 'none';
+  };
+  const doc = root.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection?.rangeCount) return 'none';
+  const range = whole ? doc.createRange() : selection.getRangeAt(0);
+  if (whole) range.selectNodeContents(root);
+  if (range.collapsed) return kindOf(range.startContainer);
+  let choice: ListChoice | undefined;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    const words = node.nodeValue?.slice(node === range.startContainer ? range.startOffset : 0, node === range.endContainer ? range.endOffset : undefined);
+    if (!words?.trim()) continue;
+    const kind = kindOf(node);
+    if (choice !== undefined && choice !== kind) return null;
+    choice = kind;
+  }
+  return choice ?? kindOf(range.startContainer);
+}
+
+/** Whether the list controls must work on the whole text (chips, or a selection reaching out of a list). */
 export function needsWholeBulletToggle(root: HTMLElement): boolean {
   const selection = root.ownerDocument.getSelection();
   const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
-  const closestList = (node: Node): Element | null => elementOf(node)?.closest('ul') ?? null;
+  const closestList = (node: Node): Element | null => elementOf(node)?.closest('ul,ol') ?? null;
   return (
     root.querySelector('[contenteditable="false"]') !== null ||
     (range?.collapsed === false && closestList(range.startContainer) !== null && closestList(range.commonAncestorContainer) === null)
@@ -394,7 +606,7 @@ export function toggleListPreservingCaret(kind: ListKind, doc: Document = docume
 }
 
 /**
- * ⌘⇧8 / ⌘⇧7 and the bullets button: in a list item, switches the whole
+ * ⌘⇧8 / ⌘⇧7 and the list picker: in a list item, switches the whole
  * list it is in (keeping the caret in its item); elsewhere, makes the
  * selected lines a list.
  */
@@ -669,19 +881,29 @@ export function copyEditorSelection(event: ClipboardEvent, root: HTMLElement, pr
 }
 
 /**
- * Inserts stored text (copied from a formatted field) at the selection,
- * formatted. Returns `false` when it does not fit the field (it holds one
- * line, or has no marks), for the caller to paste it as plain text.
+ * Inserts stored text (copied from a formatted field, or formatting read
+ * from another app's paste) at the selection, formatted. Returns `false`
+ * when it does not fit the field (it holds one line) or carries no bold,
+ * italic, underline, strike-through or link, for the caller to paste it
+ * as plain text (lists are read from that).
  */
 export function pasteStoredText(root: HTMLElement, stored: string, profile: TextProfile): boolean {
   if (profile.marks !== 'on' || stored === '' || (profile.lines === 'one' && stored.includes('\n'))) return false;
   const doc = root.ownerDocument;
   const holder = doc.createElement('div');
   renderIntoEditor(holder, stored, profile);
+  // Pasted code goes in as its words.
+  for (const code of [...holder.querySelectorAll('code')]) {
+    code.before(...code.childNodes);
+    code.remove();
+  }
+  if (holder.querySelector('a, strong, em, u, s') === null) return false;
   // The browser moves atomic chips out of the line it inserts into; they are locked again once in.
   for (const chip of holder.querySelectorAll('[contenteditable]')) chip.removeAttribute('contenteditable');
-  // One paragraph goes in as inline content, so it joins the line at the caret.
-  const only = holder.childElementCount === 1 && holder.firstElementChild?.tagName === 'DIV' ? holder.firstElementChild : holder;
+  // One paragraph (or one list item after words on the caret's line) goes in as inline content, so it joins that line.
+  const blocks = holder.querySelectorAll(':scope > div, li');
+  const [block] = blocks;
+  const only = blocks.length === 1 && block !== undefined && (block.tagName === 'DIV' || textBeforeCaret(doc) !== '') ? block : holder;
   doc.execCommand('insertHTML', false, only.innerHTML);
   lockEditorLinks(root);
   return true;

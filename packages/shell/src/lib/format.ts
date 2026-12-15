@@ -65,19 +65,43 @@ export function formatKind(label: string): FormatKind {
   return 'file';
 }
 
-/** Copies text, falling back to a hidden textarea where the async clipboard is refused. */
-export async function copyText(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
+/** The two ways {@link copyText} has of reaching the clipboard. */
+export interface TextCopier {
+  /** The async clipboard; rejects when the browser refuses it. */
+  writeText(text: string): Promise<void>;
+  /** The copy command on a hidden textarea holding `text`; whether the browser ran it. */
+  copyCommand(text: string): boolean;
+}
+
+const pageCopier: TextCopier = {
+  writeText: (text) => navigator.clipboard.writeText(text),
+  copyCommand(text) {
     const area = document.createElement('textarea');
     area.value = text;
     area.style.position = 'fixed';
     area.style.opacity = '0';
     document.body.append(area);
     area.select();
-    document.execCommand('copy');
-    area.remove();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+    }
+  },
+};
+
+/**
+ * Copies text, falling back to a hidden textarea where the async clipboard is refused. Resolves whether it reached
+ * the clipboard, so a caller says it copied only when it did.
+ */
+export async function copyText(text: string, copier: TextCopier = pageCopier): Promise<boolean> {
+  try {
+    await copier.writeText(text);
+    return true;
+  } catch {
+    return copier.copyCommand(text);
   }
 }
 

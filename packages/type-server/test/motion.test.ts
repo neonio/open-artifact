@@ -80,9 +80,16 @@ describe('motion type', () => {
     }
   });
 
+  it('opening the Context panel cannot create another saved film', () => {
+    assert.equal(motionHistoryIgnores('sources/on'), true);
+    assert.equal(motionHistoryIgnores('sources/list'), false);
+  });
+
   it('leaves people’s own documents out of the history', () => {
     assert.equal(motionHistoryIgnores('data/users/owner/x'), true);
     assert.equal(motionHistoryIgnores('modules/recut.json'), false);
+    assert.equal(motionHistoryIgnores('look/seen'), true);
+    assert.equal(motionHistoryIgnores('look/ask'), true);
   });
 });
 

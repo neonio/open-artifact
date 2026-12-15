@@ -4,9 +4,12 @@ import { ChromeButton, Tip } from '@openartifactsai/editor-kit/react';
 import { MessageSquare } from 'lucide-react';
 import { type ReactNode } from 'react';
 import { useDocs } from '../app/store.ts';
+import { useVersionHistory } from '../history/store.ts';
 import { toggleCommentList } from './list-view.ts';
 import { useTabNews } from './reads.ts';
 import { docComments, useThreads } from './store.ts';
+
+export const CANT_COMMENT_EARLIER = 'You can’t comment on an earlier version';
 
 export function CommentsButton(): ReactNode {
   const available = docComments.store(state => state.available);
@@ -15,16 +18,19 @@ export function CommentsButton(): ReactNode {
   const tab = useDocs(state => state.activeTab);
   // News on the open tab since its list was last open: a dot, until the list is opened on it.
   const news = useTabNews(tab) && !listing;
+  // Nothing is commented on in an earlier version.
+  const earlier = useVersionHistory(state => !!state.preview);
   if (!available) return null;
   const label = count ? `Comments, ${count} open` : 'Comments';
   return (
-    <Tip label={news ? `${label}, new activity` : 'Comments'} side="bottom">
+    <Tip label={earlier ? CANT_COMMENT_EARLIER : news ? `${label}, new activity` : 'Comments'} side="bottom">
       <ChromeButton
         size="lg"
+        disabled={earlier}
         pressed={listing}
         aria-label={label}
         aria-pressed={listing}
-        aria-description={news ? 'Has unread comments' : undefined}
+        aria-description={earlier ? CANT_COMMENT_EARLIER : news ? 'Has unread comments' : undefined}
         data-testid="comments-toggle"
         onClick={toggleCommentList}
         className="gap-1.5 [&_svg]:size-[18px] [&_svg]:shrink-0"

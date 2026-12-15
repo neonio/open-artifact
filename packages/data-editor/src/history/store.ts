@@ -39,6 +39,8 @@ interface VersionHistoryState {
   restoringN: number | null;
   /** Why the last restore from the version's own page did not happen. */
   problem: string | null;
+  /** Note text typed and not saved yet, by version: kept while the list redraws or the panel closes and opens again. */
+  typedNotes: ReadonlyMap<number, string>;
 }
 
 const INITIAL: VersionHistoryState = {
@@ -53,6 +55,7 @@ const INITIAL: VersionHistoryState = {
   restoring: false,
   restoringN: null,
   problem: null,
+  typedNotes: new Map(),
 };
 
 export const useVersionHistory = create<VersionHistoryState>()(() => ({ ...INITIAL }));
@@ -207,6 +210,14 @@ export async function restoreVersion(n: number): Promise<void> {
  * Sets the note on version `n` (`""` removes it). Once saved, the listing shows it at once; false when it was not
  * saved.
  */
+/** Keeps what was typed in version `n`'s note field, or forgets it (`null`) when the field closes. */
+export function keepTypedNote(n: number, text: string | null): void {
+  const typed = new Map(useVersionHistory.getState().typedNotes);
+  if (text === null) typed.delete(n);
+  else typed.set(n, text);
+  useVersionHistory.setState({ typedNotes: typed });
+}
+
 export async function setVersionNote(n: number, note: string): Promise<boolean> {
   const history = historyCapability();
   if (history === null) return false;

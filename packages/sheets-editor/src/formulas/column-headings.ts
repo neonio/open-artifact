@@ -3,6 +3,7 @@ import type { CellArea } from '../selection/model.ts';
 import type { CellId, SheetRead, SheetSummary } from '../model/workbook.ts';
 import type { HeadedColumn } from './from-words/plain-table.ts';
 import { areaOfReference } from '../model/reference-areas.ts';
+import { lowerBoundIndex } from '../model/line-ids.ts';
 import { cellValueOf, cellPlainText } from '../model/cell-values.ts';
 import { headingsInFirstRow } from '../chips/dropdown-editor.ts';
 import { readsAsStored } from '../model/workbook.ts';
@@ -23,8 +24,10 @@ export interface ColumnWithHeading {
  * heading rows read.
  */
 /** A column of a connected table (or a part of one, as `#Data`) offered as a formula is typed, with the table's name. */
+export type PartOfTableOffered = 'byName' | 'byWord';
 export interface TableColumnOffered extends HeadedColumn {
   table: string;
+  partOfTable?: PartOfTableOffered;
 }
 export interface HeadedColumnsOfSheet {
   inRow1: number[];
@@ -61,71 +64,75 @@ export function lastRowReadInOwnColumn(reads: WorkbookReads, cellId: CellId): nu
     : Number.POSITIVE_INFINITY;
 }
 export function findHeadedColumns(reads: WorkbookReads, sheetId: SheetId): HeadedColumnsOfSheet {
-  let columnsInRow1 = reads.columnIndexesOnShowIn(sheetId, 0);
-  let filledCellsInRow = (rowIndex: number) =>
-    columnsInRow1
-      .flatMap((columnIndex) => reads.cellIdAt(sheetId, rowIndex, columnIndex) ?? [])
-      .filter((cellId) => reads.cellOnShowIn(cellId) !== null);
-  let rowsReadByFormulas = (rowIndex: number) => {
-    let cellIds = filledCellsInRow(rowIndex);
-    if (cellIds.length === 0) return null;
-    return cellIds.flatMap((cellId) => lastRowReadInOwnColumn(reads, cellId) ?? []);
-  };
-  let holdsNonText = (rowIndex: number) =>
-    filledCellsInRow(rowIndex).some((cellId) => {
-      let kind = reads.cellOf(cellId)?.input.kind;
-      return kind !== 'text' && kind !== 'richText' && kind !== 'formula';
-    });
-  let mergedRowCounts = columnsInRow1.map(
-    (columnIndex) =>
-      reads.mergedAreaAt(sheetId, {
-        rowIndex: 0,
-        columnIndex,
-      })?.rowCount ?? 1,
-  );
-  let headingRowCount = Math.max(1, ...mergedRowCounts);
-  let [firstColumn = 0, lastColumn = firstColumn] = [columnsInRow1[0], columnsInRow1.at(-1)];
-  let isBesideRow1 = (columnIndex: number) =>
-    columnIndex >= firstColumn - 1 && columnIndex <= lastColumn + 1 && !columnsInRow1.includes(columnIndex);
-  let holdsNumberFormula = (columnIndex: number) => {
-    let cellId = reads.cellIdAt(sheetId, headingRowCount, columnIndex);
-    return cellId !== null && reads.cellOf(cellId)?.input.kind === 'formula' && cellValueOf(reads.cellOnShowIn(cellId))?.kind !== 'text';
-  };
-  if (
-    reads
-      .columnIndexesOnShowIn(sheetId, headingRowCount)
-      .some((columnIndex) => isBesideRow1(columnIndex) && !holdsNumberFormula(columnIndex))
-  )
+  let columnsInRow1 = reads.columnIndexesOnShowIn(sheetId, 0),
+    filledCellsInRow = (rowIndex: number) => {
+      let columnsInRow = reads.columnIndexesOnShowIn(sheetId, rowIndex);
+      return columnsInRow1
+        .filter((columnIndex) => columnsInRow[lowerBoundIndex(columnsInRow, columnIndex)] === columnIndex)
+        .flatMap((columnIndex) => reads.cellIdAt(sheetId, rowIndex, columnIndex) ?? []);
+    },
+    cellsByRow = reads.cellsHeldByRow(sheetId),
+    rowsReadByFormulas = (rowIndex: number) => {
+      let cellIds = filledCellsInRow(rowIndex);
+      if (cellIds.length === 0) return null;
+      let formulaColumns = new Set(cellsByRow.get(cellIds[0]?.rowId ?? '')?.columnsWithAFormula());
+      return cellIds.filter(({ columnId }) => formulaColumns.has(columnId)).flatMap((cellId) => lastRowReadInOwnColumn(reads, cellId) ?? []);
+    },
+    holdsNonText = (rowIndex: number) =>
+      filledCellsInRow(rowIndex).some((cellId) => {
+        let kind = reads.cellOf(cellId)?.input.kind;
+        return kind !== 'text' && kind !== 'richText' && kind !== 'formula';
+      }),
+    mergedRowCounts = columnsInRow1.map(
+      (columnIndex) =>
+        reads.mergedAreaAt(sheetId, {
+          rowIndex: 0,
+          columnIndex: columnIndex,
+        })?.rowCount ?? 1,
+    ),
+    headingRowCount = Math.max(1, ...mergedRowCounts),
+    [firstColumn = 0, lastColumn = firstColumn] = [columnsInRow1[0], columnsInRow1.at(-1)],
+    isBesideRow1 = (columnIndex: number) =>
+      columnIndex >= firstColumn - 1 && columnIndex <= lastColumn + 1 && !columnsInRow1.includes(columnIndex),
+    holdsNumberFormula = (columnIndex: number) => {
+      let cellId = reads.cellIdAt(sheetId, headingRowCount, columnIndex);
+      return (
+        cellId !== null &&
+        reads.cellOf(cellId)?.input.kind === 'formula' &&
+        cellValueOf(reads.cellOnShowIn(cellId))?.kind !== 'text'
+      );
+    };
+  if (reads.columnIndexesOnShowIn(sheetId, headingRowCount).some((columnIndex) => isBesideRow1(columnIndex) && !holdsNumberFormula(columnIndex)))
     return NO_HEADED_COLUMNS;
   let end = headingRowCount;
   while (rowsReadByFormulas(end)?.length === 0) end += 1;
   for (let row = end, rowsRead = rowsReadByFormulas(end); rowsRead !== null; rowsRead = rowsReadByFormulas(++row))
     if (rowsRead.length === 0 || rowsRead.some((lastRowRead) => lastRowRead >= end) || holdsNonText(row)) return NO_HEADED_COLUMNS;
-  let { rowCount = 0, columnCount = 0 } = reads.listSheets().find((sheet) => sheet.sheetId === sheetId) ?? {};
-  let headed = Array.from(
-    headingsInFirstRow(reads, sheetId, {
-      topRowIndex: 0,
-      leftColumnIndex: 0,
-      rowCount,
-      columnCount,
-    }),
-    ([columnIndex, { text }]): ColumnWithHeading[] => {
-      let columnId = reads.cellIdAt(sheetId, 0, columnIndex)?.columnId;
-      let mergedColumns =
-        reads.mergedAreaAt(sheetId, {
-          rowIndex: 0,
-          columnIndex,
-        })?.columnCount ?? 1;
-      if (columnId === undefined || mergedColumns > 1) return [];
-      return [
-        {
-          columnId,
-          heading: text.trim(),
-          columnIndex,
-        },
-      ];
-    },
-  ).flat();
+  let { rowCount = 0, columnCount = 0 } = reads.listSheets().find((sheet) => sheet.sheetId === sheetId) ?? {},
+    headed = Array.from(
+      headingsInFirstRow(reads, sheetId, {
+        topRowIndex: 0,
+        leftColumnIndex: 0,
+        rowCount,
+        columnCount,
+      }),
+      ([columnIndex, { text }]): ColumnWithHeading[] => {
+        let columnId = reads.cellIdAt(sheetId, 0, columnIndex)?.columnId,
+          mergedColumns =
+            reads.mergedAreaAt(sheetId, {
+              rowIndex: 0,
+              columnIndex: columnIndex,
+            })?.columnCount ?? 1;
+        if (columnId === void 0 || mergedColumns > 1) return [];
+        return [
+          {
+            columnId,
+            heading: text.trim(),
+            columnIndex: columnIndex,
+          },
+        ];
+      },
+    ).flat();
   return {
     inRow1: columnsInRow1,
     headed,
@@ -226,7 +233,7 @@ export function tableColumnsMatchingWord(typed: string, cellId: CellId, reads: W
     : [
         ...sheetsWithConnectedTable(reads, (name) => hasWordStartingWith(name, typedLower))
           .filter(({ sheetId }) => sheetId !== cellId.sheetId)
-          .map((sheet) => tableColumnOffer(sheet, '#Data', sheet.name)),
+          .map((sheet) => tableColumnOffer(sheet, '#Data', 'byName')),
         ...listConnectedColumnHeadings(
           reads,
           cellId,
@@ -240,7 +247,7 @@ export function columnsOfTableTyped(
   cellId: CellId,
   reads: WorkbookReads,
 ): HeadedColumn[] {
-  let ownTableLower = lowerNameOfSheet(reads, cellId);
+  let ownTableLower = lowerCaseSheetNameOf(reads, cellId);
   let [tableLower, typedLower] = [table === '' ? ownTableLower : table.toLowerCase(), typed.toLowerCase()];
   if (isOfThisRecord && tableLower !== ownTableLower) return [];
   let columnsWhere = (isHeadingMatching: (heading: string) => boolean): HeadedColumn[] =>
@@ -252,7 +259,7 @@ export function columnsOfTableTyped(
   );
   return [
     ...sheetsWithConnectedTable(reads, (name) => name === tableLower).flatMap((sheet) =>
-      specialItems.map((item) => tableColumnOffer(sheet, item, item)),
+      specialItems.map((item) => tableColumnOffer(sheet, item, 'byWord')),
     ),
     ...columnsWhere((heading) => heading.startsWith(typedLower)),
     ...columnsWhere((heading) => !heading.startsWith(typedLower) && hasWordStartingWith(heading, typedLower)),
@@ -264,7 +271,7 @@ export function tableColumnOffersForSheet(
   cellId: CellId,
   isHeadingMatching: (heading: string) => boolean,
 ): HeadedColumn[] {
-  let ownTableLower = lowerNameOfSheet(reads, cellId);
+  let ownTableLower = lowerCaseSheetNameOf(reads, cellId);
   return listConnectedColumnHeadings(reads, cellId, (name, heading) => name === ownTableLower && isHeadingMatching(heading)).map(
     ({ table, columnId, heading, cells }) => ({
       columnId: `${columnId}@`,
@@ -312,15 +319,20 @@ export const listConnectedColumnHeadings = (
     });
   });
 /** The lower-cased name of the sheet the cell is in. */
-export const lowerNameOfSheet = (reads: WorkbookReads, { sheetId }: Pick<CellId, 'sheetId'>): string | undefined =>
+export const lowerCaseSheetNameOf = (reads: WorkbookReads, { sheetId }: Pick<CellId, 'sheetId'>): string | undefined =>
   reads.listSheets().find((sheet) => sheet.sheetId === sheetId)?.name.toLowerCase();
 export const hasWordStartingWith = (text: string, start: string): boolean =>
   text.split(NON_WORD_CHARACTERS_PATTERN).some((word) => word.startsWith(start));
-export const tableColumnOffer = ({ sheetId, name }: Pick<SheetSummary, 'sheetId' | 'name'>, item: string, heading: string): TableColumnOffered => ({
+export const tableColumnOffer = (
+  { sheetId, name }: Pick<SheetSummary, 'sheetId' | 'name'>,
+  item: string,
+  heading: PartOfTableOffered,
+): TableColumnOffered => ({
   columnId: `${sheetId}${item}`,
-  heading,
+  heading: heading === 'byName' ? name : item,
   cells: `${sheetNameForFormula(name)}[${item}]`,
   table: name,
+  partOfTable: heading,
 });
 export const sheetsWithConnectedTable = (reads: WorkbookReads, isMatching: (name: string) => boolean): SheetSummary[] =>
   reads.listSheets().filter(({ sheetId, name, isHidden }) => !isHidden && reads.connectedTableIn(sheetId) !== null && isMatching(name.toLowerCase()));

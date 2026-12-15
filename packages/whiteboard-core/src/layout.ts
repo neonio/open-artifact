@@ -15,7 +15,7 @@
  */
 
 import { wbGeom } from '@openartifactsai/wasm-wb-geom';
-import { containmentAnchor } from './attachments.ts';
+import { containmentAnchor, ridesHost } from './attachments.ts';
 import {
   containerTitleBandHeight,
   containerTitleScaleForBand,
@@ -118,8 +118,9 @@ export function collectOccupiedRects(elements: readonly BoardElement[], measures
         plans.push({ cut: false, boxes: [] });
         continue;
       }
-      records.push(0, line.x1, line.y1, line.x2, line.y2, line.elbow ? line.elbow.length : -1);
-      if (line.elbow) for (const [x, y] of line.elbow) records.push(x, y);
+      const route = line.elbow ?? line.curve?.points;
+      records.push(0, line.x1, line.y1, line.x2, line.y2, route ? route.length : -1);
+      if (route) for (const [x, y] of route) records.push(x, y);
       const ends: Box[] = [];
       for (const end of [element.from, element.to])
         if (typeof end !== 'string') ends.push({ x: end[0] - ITEM_GAP, y: end[1] - ITEM_GAP, w: 2 * ITEM_GAP, h: 2 * ITEM_GAP });
@@ -333,7 +334,7 @@ export function sectionsSmallestFirst(elements: readonly BoardElement[]): Contai
   return elements.filter((element): element is ContainerElement => element.type === 'container').sort((a, b) => a.w * a.h - b.w * b.h);
 }
 
-/** True when `element` is a sticker on a note that sits in `section`. */
+/** True when `element` is a sticker (or highlighter) on a note that sits in `section`. */
 export function isStickerOnNote(
   elements: readonly BoardElement[],
   section: Box,
@@ -342,7 +343,7 @@ export function isStickerOnNote(
   measures?: ElementMeasures,
 ): boolean {
   return (
-    element.type === 'sticker' &&
+    ridesHost(element) &&
     elements.some((candidate) => {
       if (candidate.type !== 'note') return false;
       const noteBox = elementLayoutBox(candidate, measures)!;
@@ -420,7 +421,7 @@ export function sectionGrowthForContents(
       )
         continue;
       if (
-        element.type === 'sticker' &&
+        ridesHost(element) &&
         inside.some(([candidate, candidateBox]) => candidate.type === 'note' && pointInBox(candidateBox, box.x + box.w / 2, box.y + box.h / 2))
       )
         continue;

@@ -20,18 +20,15 @@ export function listenForCopySheetLinkShortcut(
 export function goToPlace(store: Pick<SheetController, 'getView' | 'dispatch'>, place: PlaceOfLink): boolean {
   let { sheetId } = place;
   if (!store.getView().listedSheets.some((sheet) => sheet.sheetId === sheetId)) return false;
-  store.dispatch({
-    kind: 'sheetNameLeft',
-  });
-  store.dispatch({
-    kind: 'entryLeft',
-  });
-  store.dispatch({
-    kind: 'sheetChosen',
-    sheetId,
-    canPoint: false,
-  });
-  if (place.ranges.length > 0)
+  if (
+    (store.dispatch({
+      kind: 'sheetChosen',
+      sheetId,
+      canPoint: false,
+      isByLink: true,
+    }),
+    place.ranges.length > 0)
+  )
     store.dispatch({
       kind: 'cellsLinkedTo',
       place,

@@ -13,7 +13,7 @@ import {
   type SharedDraftHead,
   type UnknownRecord,
 } from '@openartifactsai/data-core';
-import type { DbDocument, DbWrite, JsonRecord } from '@openartifactsai/runtime';
+import type { DbChangeEvent, DbDocument, DbWrite, JsonRecord } from '@openartifactsai/runtime';
 import { describeDraftChanges, listDraftChanges, DRAFT_UNCHANGED_TITLE } from '../src/history/describe.ts';
 
 // The flow's toasts come from the ui package, whose components the test runner can't load: a stub keeps them.
@@ -60,6 +60,7 @@ function memoryDb(seed: Record<string, UnknownRecord> = {}) {
     }
     return out;
   };
+  const readers = new Set<(event: DbChangeEvent) => void>();
   return {
     docs,
     async get(path: string): Promise<JsonRecord | null> {
@@ -79,7 +80,17 @@ function memoryDb(seed: Record<string, UnknownRecord> = {}) {
         else if (write.op === 'update') docs.set(write.path, merge(docs.get(write.path) ?? {}, write.patch as UnknownRecord) as JsonRecord);
       }
     },
-    onChange: () => () => {},
+    onChange(reader: (event: DbChangeEvent) => void) {
+      readers.add(reader);
+      return () => readers.delete(reader);
+    },
+    change(event: DbChangeEvent) {
+      for (const [path, data] of Object.entries(event.changes)) {
+        if (data === null) docs.delete(path);
+        else docs.set(path, data);
+      }
+      for (const reader of readers) reader(event);
+    },
   };
 }
 
@@ -129,6 +140,91 @@ afterEach(() => {
   drafts.useDrafts.setState({ heads: [], loaded: false, id: null, docs: new Map(), heard: false, shared: new Map(), sharedHeard: false });
   useAgentActivity.setState({ activity: 'unknown' });
   toasts.length = 0;
+});
+
+it('names every known editor and mentions missing names once', async () => {
+  const { editorNames } = await import('../src/drafts/people.ts');
+  const name = (id: string) => ({ a: 'Ali', b: 'Bea', c: 'Cy' })[id] ?? '';
+  assert.equal(editorNames([], name), null);
+  assert.equal(editorNames(['x', 'y'], name), '');
+  assert.equal(editorNames(['a', 'x', 'b', 'a', 'y'], name), 'Ali, Bea, and someone else');
+  assert.equal(editorNames(['a', 'b', 'c'], name), 'Ali, Bea, and Cy');
+});
+
+describe('reading drafts during changes', () => {
+  function room() {
+    const db = memoryDb({
+      [inShared('files/index.html')]: { text: 'Before' },
+      [draftDocumentPath('report', 'files/index.html')]: { text: 'Earlier' },
+    });
+    useStore(db, [sharedHead(), { id: 'report', at: 2, kind: 'remix', form: 'dashboard', base: '', by: 'me' }]);
+    drafts.useDrafts.setState({ heads: [], loaded: false });
+    return db;
+  }
+
+  it('never flashes a removed draft or overwrites a change with the first listing', async () => {
+    const db = room();
+    const list = db.list;
+    let resume!: () => void;
+    const hold = new Promise<void>((resolve) => { resume = resolve; });
+    db.list = async (collection) => {
+      const stale = await list(collection);
+      await hold;
+      return stale;
+    };
+    const shown: string[][] = [];
+    const unsubscribe = drafts.useDrafts.subscribe((state) => shown.push(state.heads.map(({ id }) => id)));
+    const stop = drafts.startDrafts();
+    try {
+      drafts.followSharedDraft(true);
+      drafts.followDraft('report');
+      db.change({ changes: {
+        [draftHeadPath('report')]: null,
+        [draftDocumentPath('report', 'files/index.html')]: null,
+        [inShared('files/index.html')]: { text: 'After' },
+      } });
+      assert.equal(drafts.useDrafts.getState().shared.size, 0, 'only a complete read can show a draft');
+      resume();
+      await until(() => {
+        const { loaded, sharedHeard, heard } = drafts.useDrafts.getState();
+        return loaded && sharedHeard && heard;
+      }, 'the first complete read');
+      assert.ok(shown.every((ids) => !ids.includes('report')), 'a deleted draft reappeared');
+      assert.deepEqual(drafts.useDrafts.getState().heads.map(({ id }) => id), ['shared']);
+      assert.equal(drafts.useDrafts.getState().docs.size, 0);
+      assert.equal(drafts.useDrafts.getState().shared.get('files/index.html')?.text, 'After');
+    } finally {
+      resume();
+      unsubscribe();
+      drafts.followSharedDraft(false);
+      stop();
+    }
+  });
+
+  it('reconciles all open draft collections when the stream resumes after a missed deletion', async () => {
+    const db = room();
+    const stop = drafts.startDrafts();
+    try {
+      drafts.followSharedDraft(true);
+      drafts.followDraft('report');
+      await until(() => {
+        const { loaded, sharedHeard, heard } = drafts.useDrafts.getState();
+        return loaded && sharedHeard && heard;
+      }, 'drafts');
+      assert.equal(drafts.useDrafts.getState().heads.length, 2);
+      db.docs.delete(inShared('files/index.html'));
+      db.docs.delete(draftHeadPath('report'));
+      db.docs.delete(draftDocumentPath('report', 'files/index.html'));
+      db.change({ changes: {}, resync: true, epoch: 'next', seq: 1 });
+      await until(() => {
+        const { heads, shared, docs, loaded, sharedHeard, heard } = drafts.useDrafts.getState();
+        return heads.length === 1 && shared.size === 0 && docs.size === 0 && loaded && sharedHeard && heard;
+      }, 'the deletions to arrive', 1000);
+    } finally {
+      drafts.followSharedDraft(false);
+      stop();
+    }
+  });
 });
 
 describe('settling the shared draft', () => {

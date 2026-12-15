@@ -11,6 +11,7 @@
  * most every two minutes (`REGION_HINT_GAP_MS`), and not once F6 has been used.
  */
 
+import { focusAnnotateToolbar } from '@openartifactsai/editor-kit';
 import { useBoard } from '../state/board.ts';
 import {
   BOARD_REGION_ORDER,
@@ -23,6 +24,7 @@ import {
   type BoardRegion,
 } from '../lib/regions.ts';
 import { useSelection } from '../state/selection.ts';
+import { BOARD_STOP_ID } from '../state/board-entry.ts';
 import { announce, lastAnnouncedAt } from './announce.ts';
 
 /** The attribute that marks a region's root. */
@@ -51,16 +53,22 @@ function regionRoots(doc: Document): Map<BoardRegion, HTMLElement> {
   return roots;
 }
 
+/** Whether a node is in a region; the board's entry stop, beside the canvas, counts as in it. */
+function inRegion(region: BoardRegion, root: HTMLElement, node: Node): boolean {
+  return root.contains(node) || (region === 'canvas' && node instanceof Element && node.id === BOARD_STOP_ID);
+}
+
 /** The region an element is in. */
 function regionOf(node: Node | null, roots: ReadonlyMap<BoardRegion, HTMLElement>): BoardRegion | undefined {
   if (!node) return undefined;
-  for (const [region, root] of roots) if (root.contains(node)) return region;
+  for (const [region, root] of roots) if (inRegion(region, root, node)) return region;
   return undefined;
 }
 
-/** Where focus goes in a region it has not been in: the canvas itself, the first toast, a pressed control, or the first control. */
+/** Where focus goes in a region it has not been in: the board's entry stop, the first toast, a pressed control, or the first control. */
 function entryOf(region: BoardRegion, root: HTMLElement): HTMLElement | undefined {
-  if (region === 'canvas' || region === 'ask-status') return root;
+  if (region === 'canvas') return root.ownerDocument.getElementById(BOARD_STOP_ID) ?? root;
+  if (region === 'ask-status') return root;
   if (region === 'notifications') return root.querySelector<HTMLElement>('[data-toast]') ?? undefined;
   const controls = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(shown);
   return controls.find((control) => control.getAttribute('aria-pressed') === 'true' || control.getAttribute('aria-checked') === 'true') ?? controls[0];
@@ -111,8 +119,10 @@ export function installRegions(): () => void {
     knowsF6 = true;
     if (region === undefined) return;
     const root = roots.get(region)!;
+    // In comment mode the annotation toolbar stands in for the tools: the keyboard goes to its one Tab stop.
+    if (focusAnnotateToolbar(root)) return;
     const remembered = last.get(region);
-    const target = remembered !== undefined && root.contains(remembered) && shown(remembered) ? remembered : entryOf(region, root);
+    const target = remembered !== undefined && inRegion(region, root, remembered) && shown(remembered) ? remembered : entryOf(region, root);
     if (target === undefined) return;
     if (target === root && !root.hasAttribute('tabindex')) root.tabIndex = -1;
     target.focus({ preventScroll: true });

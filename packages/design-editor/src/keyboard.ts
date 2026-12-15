@@ -3,9 +3,10 @@
  * `key` events from the board runtime and go through the same table.
  */
 
+import { uiText } from './i18n/locale.ts';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 import { useDocument } from './state/document.ts';
-import { NO_SELECTION, useView, type Tool } from './state/view.ts';
+import { NO_SELECTION, toggleGuides, useView, type Tool } from './state/view.ts';
 import {
   deleteSelection,
   duplicateSelection,
@@ -28,11 +29,12 @@ import { copyToSystem, pasteFromSystem } from './services/clipboard.ts';
 import { copyProperties, pasteProperties } from './services/properties.ts';
 import { armScale, cancelScale, commitScale, useScale } from './services/scale.ts';
 import { zoomStep, zoomTo, zoomToBoards, zoomToFit } from './services/viewport.ts';
-import { screenFills } from './services/prototype.ts';
+import { backToCanvas, enterPrototype, screenFills } from './services/prototype.ts';
 import { commitNoteTyping, focusNoteTyping } from './services/note-typing.ts';
-import { frameKeyPressed } from './services/follow.ts';
-import { openFind, useFind } from './services/find.ts';
-import { leaveCommentMode, runCollabShortcut } from './services/collab.ts';
+import { frameKeyPressed, frameTouched } from './services/follow.ts';
+import { openFind, stepFind, useFind, useFindOptions } from './services/find.ts';
+import { commentModeOffered, leaveCommentMode, runCollabShortcut, toggleCommentMode } from './services/collab.ts';
+import { designComments } from './services/comments.ts';
 import { FOLD_OWNS_ESCAPE, isApplePlatform, isTextField } from '@openartifactsai/editor-kit';
 import { copyAs } from './services/capture.ts';
 import { historyShortcutOf, isCopyPngKey, isSaveKey, paintKeyOf, zoomKeyOf } from './lib/physical-keys.ts';
@@ -48,15 +50,21 @@ import { DIALOG_SELECTOR, controlTakesKey, dialogKeepsKey } from './lib/dialog-k
 import { spacePressesTarget } from '@openartifactsai/canvas-engine';
 import { pressAgainMessage } from './lib/card-exit.ts';
 import { cardExit } from './services/card-exit.ts';
+import { placeWithEnter } from './services/board-draw.ts';
 import { announce } from './services/announce.ts';
 import { COMMITTED_ATTRIBUTE, committedFieldPasses, textHandoffMessage, textHandoffOf } from './lib/input-handoff.ts';
-import { commitTextEdit } from './services/text-edit.ts';
+import { commitTextEdit } from './services/text-commit.ts';
+import { tabFromText } from './services/table.ts';
 import { outlineKeepsKey } from './lib/outline-keys.ts';
 import { escapeGoesHome, regionStepOf } from './lib/focus-regions.ts';
 import { focusHome, regionAt, rememberRegionFocus, stepRegion } from './services/focus-regions.ts';
 import { boardsReached, elementGroupsOf } from './lib/selection.ts';
 import { groupSelection, ungroupSelection } from './services/structure.ts';
 import { noteCropKey } from './services/note-crop.ts';
+import { stepArtboard } from './services/artboard-steps.ts';
+import { isCharacterPress, isCommentChord, isHelpPress } from './lib/shortcut-sheet.ts';
+import { toggleShortcutSheet, useSingleKeys } from './services/single-keys.ts';
+import { copyCurrentPlaceLink, currentArtboard, linkablePage } from './services/page-link.ts';
 
 /** A key press, from the window or from a frame. */
 export interface KeyPress {
@@ -72,7 +80,7 @@ export interface KeyPress {
   ctrl?: boolean;
 }
 
-const TOOL_KEYS: Record<string, Tool> = { v: 'select', h: 'hand', a: 'board', b: 'board', n: 'sticky', t: 'title', r: 'rect', o: 'oval', l: 'line', p: 'pen' };
+const TOOL_KEYS: Record<string, Tool> = { v: 'select', h: 'hand', a: 'board', b: 'board', s: 'sticky', t: 'title', r: 'rect', o: 'oval', l: 'line', p: 'pen' };
 
 /**
  * Runs the shortcut for a key; returns whether it was handled. Copy, cut
@@ -90,6 +98,20 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
     // What is left while cropping goes on: the canvas zoom keys (⌘ − = 0 1).
     if (useView.getState().noteCrop && !meta) return false;
   }
+
+  // ⌘/ opens and closes the keyboard shortcuts sheet.
+  if (isHelpPress({ key, meta, alt })) {
+    toggleShortcutSheet();
+    return true;
+  }
+  // ⌥⌘M turns comment mode on or off, whether single keys are on or off (C does while they are on).
+  if (isCommentChord({ key, code, meta, shift, alt })) {
+    if (!commentModeOffered() || document.querySelector(BLOCKING_POPUP)) return false;
+    if (!repeat) toggleCommentMode();
+    return true;
+  }
+  // Single-key shortcuts turned off: a character alone does nothing on the canvas.
+  if (!useSingleKeys.getState().on && isCharacterPress({ key, meta, ctrl, alt })) return false;
 
   const scaling = useScale.getState().session !== null;
   if (scaling && key === 'Escape') {
@@ -109,18 +131,28 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
     if (view.composer) view.setComposer(false);
     else if (view.findOpen) useFind.getState().close();
     else if (view.noteEdit) commitNoteTyping();
-    // A playing Prototype view screen keeps playing.
     else if (view.playing && !view.screen) view.play(null);
     else if (view.mode === 'focused') view.focus(null);
     else if (view.tool !== 'select') view.setTool('select');
     else if (view.selection.kind === 'elements') selectParent();
     // With nothing selected, Escape in Prototype view closes the panel, and the screen plays again.
     else if (view.screen && view.panelOpen && view.selection.kind === 'none') view.togglePanel();
+    else if (view.screen && view.selection.kind === 'none') backToCanvas();
     else view.select(NO_SELECTION);
     return true;
   }
 
+  if (meta && !alt && !shift && key === 'Enter') {
+    if (!repeat) enterPrototype();
+    return true;
+  }
+
   if (meta && alt && !shift) {
+    // ⌥⌘L: a link to where you are, the artboard you are on or else the page in view.
+    if (letter === 'l') {
+      if (currentArtboard() || linkablePage()) void copyCurrentPlaceLink();
+      return true;
+    }
     if (letter === 'c') {
       copyProperties();
       return true;
@@ -142,12 +174,16 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
   }
 
   // ⌘F: find in the design; F3 / ⇧F3 step through the matches.
+  if (meta && !alt && !doc.readOnly && letter === 'h' && shift === isApplePlatform()) {
+    openFind(true);
+    return true;
+  }
   if (meta && !alt && !shift && letter === 'f') {
     openFind();
     return true;
   }
   if (key === 'F3' && view.findOpen) {
-    useFind.getState().step(shift ? -1 : 1);
+    stepFind(shift ? -1 : 1);
     return true;
   }
 
@@ -166,6 +202,7 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
   if (runHistoryOrStacking({ key, code, meta, shift, alt, ctrl }, view.mode === 'focused')) return true;
 
   if (meta) {
+    if (handleZoomKey(key)) return true;
     switch (lower) {
       case 'c':
       case 'x':
@@ -192,21 +229,11 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
         view.select({ kind: 'objects', boards: free.boards, notes: free.notes });
         return true;
       }
-      case '=':
-      case '+':
-        // A screen filling the canvas (Prototype view) has no zoom.
-        if (!screenFills(view)) zoomStep(1);
-        return true;
-      case '-':
-        if (!screenFills(view)) zoomStep(-1);
-        return true;
-      case '0':
-        if (!screenFills(view)) zoomTo(1);
-        return true;
       case '\\':
         view.togglePanel();
         return true;
       case 'enter':
+        if (!shift || alt || doc.readOnly) return false;
         view.setComposer(true);
         return true;
       case 'k':
@@ -240,7 +267,9 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
       selectSibling(shift ? -1 : 1);
       return true;
     case 'Enter':
-      selectChild();
+      if (shift && view.selection.kind === 'elements') selectParent();
+      else if (!repeat && !doc.readOnly && placeWithEnter(view.tool)) return true;
+      else selectChild();
       return true;
     case 'ArrowLeft':
     case 'ArrowRight':
@@ -249,17 +278,17 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
       const step = shift ? 10 : 1;
       const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
       const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
-      // With elements selected, ⌥ and an arrow does not nudge.
-      if (alt && anyElements) return false;
       if (view.selection.kind === 'elements') {
         // Positioned elements move; elements in the flow stay put.
-        if (!doc.readOnly) moveSelectedElements(dx, dy, { coalesce: 'nudge' });
+        if (!doc.readOnly && moveSelectedElements(dx, dy, { coalesce: 'nudge' }) && !repeat) {
+          announce(dx < 0 ? uiText('Moved left') : dx > 0 ? uiText('Moved right') : dy < 0 ? uiText('Moved up') : uiText('Moved down'));
+        }
         return true;
       }
       if (view.selection.kind === 'mixed') {
         if (!doc.readOnly) {
           nudgeSelection(dx, dy);
-          if (!repeat) announce(`Moved ${dx < 0 ? 'left' : dx > 0 ? 'right' : dy < 0 ? 'up' : 'down'}`);
+          if (!repeat) announce(dx < 0 ? uiText('Moved left') : dx > 0 ? uiText('Moved right') : dy < 0 ? uiText('Moved up') : uiText('Moved down'));
         }
         return true;
       }
@@ -299,8 +328,21 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
       return true;
     }
   }
+  if (!alt && shift && letter === 'g') {
+    if (!repeat && !view.playing) toggleGuides();
+    return true;
+  }
   if (!alt && shift && lower === 'l' && !doc.readOnly) {
     view.setTool('arrow');
+    return true;
+  }
+  if (!alt && shift && letter === 's' && !doc.readOnly) {
+    view.setTool('section');
+    return true;
+  }
+  // ⇧T: the Table tool (inside an artboard).
+  if (!alt && shift && letter === 't' && !doc.readOnly) {
+    view.setTool('table');
     return true;
   }
   // ⇧P: the Pen (bezier paths; P stays the Pencil). ⇧I: place an image.
@@ -310,6 +352,12 @@ export function runShortcut({ key, code, meta, shift, alt, repeat, ctrl }: KeyPr
   }
   if (!alt && shift && letter === 'i' && !doc.readOnly) {
     view.setTool('image');
+    return true;
+  }
+  // N / ⇧N: the next or previous artboard of the page; an open menu or dialog keeps the key.
+  if (!alt && !meta && !ctrl && letter === 'n') {
+    if (document.querySelector(BLOCKING_POPUP)) return false;
+    stepArtboard(shift ? -1 : 1);
     return true;
   }
   if (!alt && !shift && TOOL_KEYS[lower] && (!doc.readOnly || TOOL_KEYS[lower] === 'select' || TOOL_KEYS[lower] === 'hand')) {
@@ -381,6 +429,17 @@ export function installKeyboard(): () => void {
       saveNow();
       return;
     }
+    // ⌘/ works from a text field too.
+    if (isHelpPress(press) && isTextField(event.target)) {
+      event.preventDefault();
+      toggleShortcutSheet();
+      return;
+    }
+    // So does ⌥⌘M (comment mode).
+    if (isCommentChord(press) && isTextField(event.target)) {
+      if (!event.defaultPrevented && runShortcut(press)) event.preventDefault();
+      return;
+    }
     // F6 / ⇧F6 step between the page's regions (Escape in the selection bar: `escapeHome`).
     const region = regionStepOf(press);
     if (region || (event.key === 'F6' && event.repeat)) {
@@ -391,6 +450,16 @@ export function installKeyboard(): () => void {
     // The address card just closed keeps the focus while it animates out: a Delete there goes where the focus is going.
     const fromCard = cardExit.leftIn(event, event.target);
     if (isTextField(event.target) && !fromCard) {
+      if ((event.target as Element).closest('[data-focus-region="find"]') && !event.defaultPrevented && !isComposingKey(event)) {
+        const dir = historyShortcutOf(press);
+        const step = useFindOptions.getState().lastEdit;
+        const history = dir && step && useDocument.getState()[dir].at(-1) === step;
+        const open = press.meta && !press.alt && (press.code === 'KeyF' || press.code === 'KeyH');
+        if (history || open || press.key === 'F3') {
+          if (runShortcut(press)) event.preventDefault();
+          return;
+        }
+      }
       // A field committed with Enter hands shortcuts with a modifier to the canvas.
       const committed = (event.target as Element).hasAttribute(COMMITTED_ATTRIBUTE);
       if (!committed || event.defaultPrevented || isComposingKey(event) || !committedFieldPasses(press)) return;
@@ -410,7 +479,10 @@ export function installKeyboard(): () => void {
     // An artboard's text box still open: write its words first.
     const handoff = useView.getState().textEdit ? textHandoffOf(press, isApplePlatform()) : null;
     if (handoff) {
-      commitTextEdit();
+      if (!commitTextEdit()) {
+        event.preventDefault();
+        return;
+      }
       if (handoff === 'hold') {
         event.preventDefault();
         announce(textHandoffMessage(press, isApplePlatform(), useView.getState().selection.kind !== 'none'));
@@ -426,6 +498,15 @@ export function installKeyboard(): () => void {
     const press = { key: event.key, meta: event.metaKey || event.ctrlKey, shift: event.shiftKey, alt: event.altKey };
     // An open "More tools" card of the strip takes the Escape first.
     if (event.defaultPrevented || target?.closest(FOLD_OWNS_ESCAPE)) return;
+    // A tooltip on the picker or Back button must not swallow the first Escape.
+    if (event.key === 'Escape' && !event.repeat && !press.meta && !press.shift && !press.alt &&
+        useView.getState().screen && target?.closest('[data-play-control]') &&
+        !document.querySelector(BLOCKING_POPUP) && !isComposingKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      runShortcut({ ...press, repeat: false });
+      return;
+    }
     // On the strip of a sticky being typed, Escape goes back to the typing.
     if (event.key === 'Escape' && target?.closest('[data-note-typing-strip]') && useView.getState().noteEdit) {
       event.preventDefault();
@@ -455,11 +536,27 @@ export function installKeyboard(): () => void {
     const target = event.target instanceof Element ? event.target : null;
     if (isTextField(target) || (target instanceof HTMLElement && target.isContentEditable)) return;
     if ((event.key === 'Enter' || event.key === ' ') && target?.closest('button, [role="button"]')) return;
-    if (!noteCropKey({ key: event.key, code: event.code, meta: event.metaKey || event.ctrlKey, shift: event.shiftKey, alt: event.altKey })) return;
+    if (!noteCropKey({ key: event.key, code: event.code, meta: event.metaKey || event.ctrlKey, shift: event.shiftKey, alt: event.altKey }, target)) return;
     event.preventDefault();
     event.stopPropagation();
   };
-  // First of the capture listeners, so cropping sees its keys before Escape goes home.
+  // In comment mode the annotation tools take their keys before the canvas's, single-key shortcuts on or off: V, P, R,
+  // O, A, L, T pick a tool, Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z undo and redo marks, arrows, Delete and Enter work on the
+  // selected mark, and Esc drops a press or the selection first. Typing (the comment, a text label) keeps its keys.
+  const annotateKeys = (event: KeyboardEvent): void => {
+    const tools = designComments.annotate;
+    if (!tools || event.defaultPrevented || !designComments.store.getState().on || isComposingKey(event)) return;
+    const target = event.composedPath()[0] ?? event.target;
+    if (isTextField(target) || (target instanceof Element && target.closest('[role="dialog"],[role="menu"],[role="alertdialog"]'))) return;
+    const apple = isApplePlatform();
+    const meta = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    const taken = event.key === 'Escape' ? tools.escape() : tools.key({ key: event.key, code: event.code, meta, shift: event.shiftKey, alt: event.altKey, repeat: event.repeat });
+    if (!taken) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener('keydown', annotateKeys, true);
+  // First of the canvas's capture listeners, so cropping sees its keys before Escape goes home.
   const offCrop = (() => {
     window.addEventListener('keydown', cropKeys, true);
     return () => window.removeEventListener('keydown', cropKeys, true);
@@ -471,6 +568,7 @@ export function installKeyboard(): () => void {
   window.addEventListener('blur', blur);
   window.addEventListener('pointerdown', cancelCard, true);
   return () => {
+    window.removeEventListener('keydown', annotateKeys, true);
     offCrop();
     window.removeEventListener('pointerdown', cancelCard, true);
     window.removeEventListener('keydown', escapeHome, true);
@@ -484,16 +582,33 @@ export function installKeyboard(): () => void {
 /** ⌘S: writes an open text box and saves at once (nothing to save when read-only). */
 function saveNow(): void {
   if (useDocument.getState().readOnly) return;
-  commitTextEdit();
-  void flush();
+  if (commitTextEdit()) void flush();
 }
 
 /** Open dialogs and menus keep F6 to themselves. */
 const BLOCKING_POPUP = '[role="dialog"]:not([data-toast]), [role="alertdialog"]:not([data-toast]), [role="menu"]';
 let lastFrameRegionStep = 0;
 
+/** Ctrl/⌘ zoom commands from the editor or a playing frame. Fill has no camera. */
+export function handleZoomKey(key: string, fromFrame = false): boolean {
+  const step = key === '=' || key === '+' ? 1 : key === '-' ? -1 : key === '0' ? 0 : null;
+  if (step === null) return false;
+  const view = useView.getState();
+  if (view.mode === 'focused') view.focusedZoom?.(step);
+  else if (!screenFills(view)) {
+    if (fromFrame) frameTouched();
+    if (step === 0) zoomTo(1);
+    else zoomStep(step);
+  }
+  return true;
+}
+
 /** Keys forwarded by an artboard frame. */
 export function handleFrameKey(press: KeyPress): void {
+  if (press.key === 'Tab' && !press.meta && !press.alt && useView.getState().textEdit) {
+    tabFromText(press.shift);
+    return;
+  }
   if (press.key === ' ') return;
   if (isSaveKey(press)) {
     saveNow();

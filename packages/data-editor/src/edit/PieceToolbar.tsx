@@ -5,7 +5,8 @@
  * the piece's box that fits and covers neither the pointer nor other words.
  */
 
-import { ArrowUpRight, Bold, Ellipsis, Italic, Link, MessagesSquare, Trash2, X } from 'lucide-react';
+import { uiText } from '../i18n/locale.ts';
+import { ArrowUpRight, Bold, Check, Ellipsis, Italic, Link, MessageSquarePlus, MessagesSquare, Trash2, X } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { announce, isApplePlatform, MOD } from '@openartifactsai/editor-kit';
 import { Card, ChromeButton, ChromeDivider, ChromeMenu, ChromeMenuItem, Tip } from '@openartifactsai/editor-kit/react';
@@ -56,6 +57,7 @@ export interface PieceToolbarProps {
   /** The words session on the piece, or null when it is not being typed in. */
   visit: WordsVisit | null;
   onAsk: (() => void) | null;
+  onComment: (() => void) | null;
   /** Where the click that picked the piece landed. */
   pressed: WordsPoint | null;
   rows: readonly PieceToolbarRow[];
@@ -71,7 +73,8 @@ interface LinkDraft {
   of: WordsVisit;
   url: string;
   bad: boolean;
-  had: boolean;
+  /** The selection's link when the field opened, or null. */
+  from: string | null;
   back(): void;
 }
 
@@ -104,6 +107,7 @@ export function LinkInput({
   onKeyDown,
   onBlur,
   onCancel,
+  onSave,
   onRemove,
   onOpen,
 }: {
@@ -111,14 +115,16 @@ export function LinkInput({
   invalid: boolean;
   onChange(value: string): void;
   onKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void;
-  onBlur?(event: ReactFocusEvent<HTMLInputElement>): void;
+  onBlur?(event: ReactFocusEvent<HTMLSpanElement>): void;
   onCancel(): void;
+  onSave(): void;
   onRemove?(): void;
   onOpen?(): void;
 }): ReactNode {
   return (
     <span
-      className="flex items-center gap-1"
+      className="group/link relative flex max-w-[calc(100vw-1.75rem)] items-center gap-1"
+      onBlur={onBlur}
       {...{ [LINK_MODE_ATTRIBUTE]: '' }}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.defaultPrevented || isComposingKey(event.nativeEvent)) return;
@@ -127,28 +133,41 @@ export function LinkInput({
         onCancel();
       }}
     >
-      <span aria-hidden="true" className="inline-flex size-7 items-center justify-center text-chrome-muted">
+      <span aria-hidden="true" className="inline-flex size-7 items-center justify-center text-chrome-muted group-focus-within/link:text-chrome-fg">
         <Link className="size-4" />
       </span>
       <input
         autoFocus
         aria-label={LINK_URL_LABEL}
-        placeholder="https://…"
+        placeholder={uiText('Paste a link')}
+        autoComplete="off"
+        spellCheck={false}
+        inputMode="url"
+        dir="ltr"
         value={value}
         aria-invalid={invalid || undefined}
         title={invalid ? LINK_URL_HINT : undefined}
         onChange={(event) => onChange(event.target.value)}
         onPointerDown={(event) => event.stopPropagation()}
-        onBlur={onBlur}
         onKeyDown={(event) => {
           event.stopPropagation();
           onKeyDown(event);
         }}
         className={cn(
-          'h-7 w-72 rounded-[8px] bg-chrome-hover px-2 text-[13px] text-chrome-fg outline-none placeholder:text-chrome-muted focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-chrome-focus',
+          'h-7 min-w-0 w-72 rounded-[8px] bg-chrome-hover px-2 text-[13px] text-chrome-fg outline-none placeholder:text-chrome-muted focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-chrome-focus',
           invalid && 'outline-2 outline-offset-[-2px] outline-danger',
         )}
       />
+      {invalid ? (
+        <span role="alert" className="absolute start-0 top-full mt-2 max-w-full rounded-control bg-surface p-2 text-xs text-danger shadow-popup">
+          {LINK_URL_HINT}
+        </span>
+      ) : null}
+      <Tip label={uiText('Save link')}>
+        <ChromeButton square aria-label={uiText('Save link')} disabled={!value.trim()} onClick={onSave}>
+          <Check className="size-4" />
+        </ChromeButton>
+      </Tip>
       {onOpen !== undefined ? (
         <Tip label={OPEN_LINK_LABEL}>
           <ChromeButton square aria-label={OPEN_LINK_LABEL} onClick={onOpen}>
@@ -176,7 +195,7 @@ export function LinkInput({
 export const isModK = (event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>): boolean =>
   (event.metaKey || (event.ctrlKey && !isApplePlatform())) && !event.shiftKey && !event.altKey && shortcutLetter(event) === 'k';
 
-export function PieceToolbar({ piece, box, room, visit, onAsk, pressed, rows }: PieceToolbarProps): ReactNode {
+export function PieceToolbar({ piece, box, room, visit, onAsk, onComment, pressed, rows }: PieceToolbarProps): ReactNode {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -189,11 +208,26 @@ export function PieceToolbar({ piece, box, room, visit, onAsk, pressed, rows }: 
       announce(cell.why);
       return;
     }
-    setLinkDraft({ of: visit, url: cell.href ?? '', bad: false, had: cell.href !== null, back: visit.park() });
+    setLinkDraft({ of: visit, url: cell.href ?? '', bad: false, from: cell.href, back: visit.park() });
   };
-  const closeLink = (): void => {
-    link?.back();
+  const closeLink = (cancelled = true): void => {
+    if (cancelled && link && link.url.trim() !== (link.from ?? '').trim())
+      announce(uiText('Address field closed. The address was not saved'));
     setLinkDraft(null);
+    link?.back();
+  };
+  const saveLink = (): void => {
+    if (!link || !visit) return;
+    if (link.url && link.url === link.from) return closeLink(false);
+    const href = normalizeLinkHref(link.url);
+    if (!href) {
+      if (link.bad) announce(LINK_URL_HINT);
+      setLinkDraft({ ...link, bad: true });
+      toolbarRef.current?.querySelector('input')?.focus({ preventScroll: true });
+      return;
+    }
+    closeLink(false);
+    visit.link(href);
   };
   const openLinkRef = useRef(openLink);
   openLinkRef.current = openLink;
@@ -275,12 +309,21 @@ export function PieceToolbar({ piece, box, room, visit, onAsk, pressed, rows }: 
         {ASK_AGENT_LABEL}
       </ChromeButton>,
     ]);
+  if (onComment) groups.push([
+    'comment',
+    <Tip label={uiText('Comment on this element')}>
+      <ChromeButton square data-dash-comment-selection="" aria-label={uiText('Comment on this element')} onMouseDown={(event) => event.preventDefault()} onClick={onComment}>
+        <MessageSquarePlus className="size-4" />
+      </ChromeButton>
+    </Tip>,
+  ]);
   if (rows.length > 0)
     groups.push([
       'more',
       <ChromeMenu
         open={menuOpen}
         onOpenChange={setMenuOpen}
+        tabCloses
         mark="data-mc-chrome"
         tip={{ label: MORE_ACTIONS }}
         trigger={
@@ -310,29 +353,26 @@ export function PieceToolbar({ piece, box, room, visit, onAsk, pressed, rows }: 
               if ((event.relatedTarget instanceof Element && event.relatedTarget.closest(`[${LINK_MODE_ATTRIBUTE}]`) !== null) || !document.hasFocus()) return;
               closeLink();
             }}
-            onCancel={closeLink}
+            onCancel={() => closeLink()}
+            onSave={saveLink}
             onRemove={
-              link.had
+              link.from !== null
                 ? () => {
-                    closeLink();
+                    closeLink(false);
                     visit.link(null);
                   }
                 : undefined
             }
             onKeyDown={(event) => {
-              if ((event.key !== 'Enter' && event.key !== 'Escape') || isComposingKey(event.nativeEvent)) return;
-              event.preventDefault();
-              if (event.key === 'Escape') {
+              if (isComposingKey(event.nativeEvent)) return;
+              if (isModK(event.nativeEvent)) event.preventDefault();
+              if (event.key === 'Escape' || (event.key === 'Tab' && event.shiftKey)) {
+                event.preventDefault();
                 closeLink();
-                return;
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                if (!event.repeat) saveLink();
               }
-              if (normalizeLinkHref(link.url) === null) {
-                announce(LINK_URL_HINT);
-                setLinkDraft({ ...link, bad: true });
-                return;
-              }
-              closeLink();
-              visit.link(link.url);
             }}
           />
         ) : (

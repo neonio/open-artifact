@@ -1,5 +1,5 @@
 /**
- * The template fragment (`<x-dc>` … last `</x-dc>`) as a tree, and the two
+ * The template fragment (the markup inside `<x-dc>`) as a tree, and the two
  * ways to address one of its elements:
  *
  * - **tid**: every element numbered depth-first in source order from 0. All
@@ -36,7 +36,7 @@ export interface TemplateModel {
   tidOf: Map<HtmlElement, number>;
 }
 
-/** Parses template text (the part between `<x-dc>` and the last `</x-dc>`). */
+/** Parses template text (the markup `parseDcDocument` finds inside `<x-dc>`). */
 export function parseTemplate(text: string): TemplateModel {
   const nodes = parseHtml(text);
   const elements: HtmlElement[] = [];

@@ -76,7 +76,6 @@ export function settleAskOwedToAgent(
 }
 export const isAskOwedToAgentStale = (state: PageState): boolean =>
   state.askOwedToAgent === null ||
-  state.mode.kind !== 'navigating' ||
   state.menu !== null ||
   hasOtherRanges(state) ||
   !isSameCell(state.activeCell, state.askOwedToAgent.activeCell) ||

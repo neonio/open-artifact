@@ -1,6 +1,6 @@
 /**
- * What the strip does with versions and aspect ratios: show one, duplicate, rename and delete a version (with an
- * Undo), and ask the agent for more versions or ratios.
+ * What the strip does with versions and aspect ratios: show one, duplicate, rename, move and delete a version (with an
+ * Undo), start a blank one, and ask the agent for more versions, variations of one, to finish one, or more ratios.
  */
 
 import { announce, agentResultMessage, sendFailure } from '@openartifactsai/editor-kit';
@@ -9,6 +9,23 @@ import { toast } from '@openartifactsai/ui';
 import {
   DIFFERENT_VERSION_START,
   MAIN_FILM_VIEW,
+  VERSION_SETTINGS,
+  blankVersionWrites,
+  finishVersionRequest,
+  finishVersionSay,
+  moveVersionWrites,
+  promoteVersionWrites,
+  variationCount,
+  variationWrites,
+  varyVersionRequest,
+  varyVersionSay,
+  pageForVersion,
+  pageOf,
+  versionAfterRemoval,
+  versionPlace,
+  versionToPromote,
+  type FilmVersions,
+  type JsonObject,
   MORE_VERSIONS_SAY,
   REQUEST_TOASTS,
   addRatiosRequest,
@@ -23,10 +40,11 @@ import {
   versionSource,
   versionWriteRefusal,
   moreVersionsRequest,
-  type FilmShape,
-  type FilmShapeId,
+  sameShape,
+  type RatioShape,
 } from '@openartifactsai/motion-core';
 import { sendAgentRequest, type RequestOutcome } from '../agent/send.ts';
+import { pushUndo } from '../engine/undo.ts';
 import { REQUEST_SUBJECT } from '../agent/words.ts';
 import { storedFilmDocuments, writeStoredFilmDocuments } from '../host/live-film.ts';
 import { maybeSession } from '../host/session.ts';
@@ -70,7 +88,7 @@ export function duplicateVersion(id: string | null): boolean {
     return false;
   }
   const created = newVersionId(versions);
-  const writes = addVersionWrites(versions, created, words.copyOf(labelOf(id)), source);
+  const writes = addVersionWrites(versions, created, words.copyOf(labelOf(id)), source, pageOf(versions, id));
   if (versionWriteRefusal(stored, writes) !== null) {
     toast.add({ title: words.TOO_LARGE });
     return false;
@@ -83,7 +101,8 @@ export function duplicateVersion(id: string | null): boolean {
   return true;
 }
 
-export function renameVersion(id: string, name: string): boolean {
+/** Renames version `id`; `null` renames the first. */
+export function renameVersion(id: string | null, name: string): boolean {
   const write = renameVersionWrite(storedFilmDocuments(), id, name);
   if (write === null) return false;
   if (writeStoredFilmDocuments(new Map([write]))) return true;
@@ -98,7 +117,7 @@ export function deleteVersion(id: string): boolean {
   const label = labelOf(id);
   const taken = versionDocuments(stored, id);
   const writes = deleteVersionWrites(stored, versions, id);
-  if (useVersions.getState().view.version === id) showView({ ...useVersions.getState().view, version: null });
+  if (useVersions.getState().view.version === id) showView({ ...useVersions.getState().view, version: versionAfterRemoval(versions, [id]) });
   if (!writeStoredFilmDocuments(writes)) {
     toast.add({ title: words.NOT_SAVED });
     return false;
@@ -152,7 +171,7 @@ export async function askDifferentVersion(): Promise<void> {
 }
 
 /** Asks the agent to lay the film out in more aspect ratios; the tiles wait for them. */
-export async function askRatios(shapes: ReadonlyArray<FilmShape & { id: FilmShapeId }>): Promise<RequestOutcome> {
+export async function askRatios(shapes: readonly RatioShape[]): Promise<RequestOutcome> {
   if (shapes.length === 0) return 'failed';
   const outcome = await sendAgentRequest(addRatiosRequest(shapes), {
     say: addRatiosSay(shapes),
@@ -160,10 +179,183 @@ export async function askRatios(shapes: ReadonlyArray<FilmShape & { id: FilmShap
   if (outcome === 'sent') {
     const waiting = useVersions.getState().waiting;
     useVersions.setState({
-      waiting: [...waiting, ...shapes.map((shape) => shape.id).filter((id) => !waiting.includes(id))],
+      waiting: [...waiting, ...shapes.filter((shape) => !waiting.some((one) => sameShape(one, shape)))],
     });
   }
   return outcome;
 }
 
 export const showFirst = (): void => showView(MAIN_FILM_VIEW);
+
+/** How many versions the strip shows, the first counted. */
+const versionTotal = (versions: FilmVersions): number => versions.records.length + 1;
+
+/** Starts an empty version after the others, and shows it. */
+export function blankVersion(): boolean {
+  const blocked = addBlocked();
+  if (blocked !== null) {
+    toast.add({ title: blocked });
+    return false;
+  }
+  const versions = readFilmVersions(storedFilmDocuments());
+  const created = newVersionId(versions);
+  if (!writeStoredFilmDocuments(blankVersionWrites(versions, created, pageOf(versions, useVersions.getState().view.version)))) {
+    toast.add({ title: words.NOT_SAVED });
+    return false;
+  }
+  showView({ version: created, ratio: null });
+  return true;
+}
+
+/** Why variations of version `id` can't be asked for now, or `null`. */
+export function varyBlocked(id: string | null): string | null {
+  const blocked = askBlocked();
+  if (blocked !== null) return blocked;
+  return variationCount(useVersions.getState().versions, id) > 0 ? null : addBlocked();
+}
+
+/**
+ * Copies version `id` (`null`: the first) as many times as the settings say, right after it, then asks the agent to
+ * vary the copies. Copies already waiting are asked for again, not made twice.
+ */
+export async function askVariations(id: string | null): Promise<RequestOutcome | null> {
+  const blocked = varyBlocked(id);
+  if (blocked !== null) {
+    toast.add({ title: blocked });
+    return null;
+  }
+  const stored = storedFilmDocuments();
+  const versions = readFilmVersions(stored);
+  const place = versionPlace(versions, id);
+  let made = 0;
+  if (variationCount(versions, id) === 0) {
+    const source = versionSource(stored, versions, id);
+    if (typeof source === 'string') {
+      toast.add({ title: source === 'making' ? words.STILL_MAKING : source === 'older' ? words.FIRST_OLDER : TOO_MANY_FILES(agentName()) });
+      return null;
+    }
+    const { most } = useVersions.getState();
+    const copies: Array<{ id: string; name: string }> = [];
+    const used = new Set(versions.used);
+    let writes = new Map<string, JsonObject>();
+    for (let n = 1; n <= VERSION_SETTINGS.variations; n++) {
+      const now = new Map([...stored, ...writes]);
+      if (versionCreateBlock(now, readFilmVersions(now), most) !== null) break;
+      const copy = { id: newVersionId({ used, records: versions.records }), name: words.variationName(n) };
+      used.add(copy.id);
+      const next = variationWrites(stored, versions, id, source, [...copies, copy]);
+      if (versionWriteRefusal(stored, next) !== null) break;
+      copies.push(copy);
+      writes = next;
+    }
+    made = copies.length;
+    if (made === 0) {
+      toast.add({ title: addBlocked() ?? words.TOO_LARGE });
+      return null;
+    }
+    if (!writeStoredFilmDocuments(writes)) {
+      toast.add({ title: words.NOT_SAVED });
+      return null;
+    }
+  }
+  const outcome = await sendAgentRequest(varyVersionRequest(place, versionTotal(versions) + made), { say: varyVersionSay(place) });
+  if (made > 0) announce(words.variationsOnWay(made));
+  return outcome;
+}
+
+/** Asks the agent to finish version `id`, which it left unfinished. */
+export function finishVersion(id: string): Promise<RequestOutcome> {
+  const versions = useVersions.getState().versions;
+  const place = versionPlace(versions, id);
+  return sendAgentRequest(finishVersionRequest(place, versionTotal(versions)), { say: finishVersionSay(place) });
+}
+
+/** Why versions can't be moved now, or `null`. */
+export function moveBlocked(): string | null {
+  const { activity, asked } = useWorking.getState();
+  if (activity === 'working') return words.MOVES_OFF;
+  if (asked !== null) return words.ASK_WAITING;
+  return null;
+}
+
+const focusVersion = (id: string | null): void =>
+  void requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-version-tile="${id ?? 'first'}"], [data-version-making="${id ?? 'first'}"]`)?.focus());
+
+/** Moves version `id` (`null`: the first) one place left (`-1`) or right (`1`) in the strip; Undo puts it back. */
+export function moveVersion(id: string | null, by: -1 | 1): boolean {
+  const blocked = moveBlocked();
+  if (blocked !== null) {
+    toast.add({ title: blocked });
+    return false;
+  }
+  const stored = storedFilmDocuments();
+  const versions = readFilmVersions(stored);
+  const order = pageForVersion(versions, id).versions;
+  const at = order.indexOf(id);
+  const to = at + by;
+  if (at < 0 || to < 0 || to >= order.length) return false;
+  const rest = order.filter((one) => one !== id);
+  const writes = moveVersionWrites(stored, versions, id, to < rest.length ? rest[to] : undefined);
+  if (writes.size === 0) return false;
+  const before = new Map([...writes.keys()].map((path) => [path, stored.get(path) ?? null]));
+  const label = labelOf(id);
+  const apply = (changes: ReadonlyMap<string, JsonObject | null>, place: number): boolean => {
+    if (!writeStoredFilmDocuments(changes)) {
+      toast.add({ title: words.NOT_SAVED });
+      return false;
+    }
+    announce(words.moved(label, place + 1, order.length));
+    focusVersion(id);
+    return true;
+  };
+  if (!apply(writes, to)) return false;
+  pushUndo({ label: words.MOVE_VERSION, undo: () => void apply(before, at), redo: () => void apply(writes, to) });
+  return true;
+}
+
+/** Why the first version can't be deleted now, or `null`. */
+export function deleteFirstBlocked(): string | null {
+  const { activity, asked } = useWorking.getState();
+  if (activity === 'working') return words.DELETE_WHEN_DONE;
+  if (asked !== null) return words.ASK_WAITING;
+  return null;
+}
+
+/** The first version can be deleted: another whole version can take its place. */
+export const firstDeletable = (versions: FilmVersions): boolean => versionToPromote(versions) !== null;
+
+/** Deletes the first version: the next whole version takes its place. The toast's Undo puts both back as they were. */
+export function deleteFirstVersion(): boolean {
+  const blocked = deleteFirstBlocked();
+  if (blocked !== null) {
+    toast.add({ title: blocked });
+    return false;
+  }
+  const stored = storedFilmDocuments();
+  const versions = readFilmVersions(stored);
+  const heir = versionToPromote(versions);
+  const writes = heir === null ? null : promoteVersionWrites(stored, versions, heir);
+  if (heir === null || writes === null) return false;
+  const label = labelOf(null);
+  const before = new Map([...writes.keys()].map((path) => [path, stored.get(path) ?? null]));
+  if (useVersions.getState().view.version === heir) showView({ ...useVersions.getState().view, version: null });
+  if (!writeStoredFilmDocuments(writes)) {
+    toast.add({ title: words.NOT_SAVED });
+    return false;
+  }
+  const toastId = toast.add({
+    title: words.deleted(label),
+    actionProps: {
+      children: words.UNDO,
+      onClick: () => {
+        toast.close(toastId);
+        const now = storedFilmDocuments();
+        const same = [...writes].every(([path, data]) => JSON.stringify(now.get(path) ?? null) === JSON.stringify(data));
+        if (!same) return void toast.add({ title: words.FIRST_CHANGED });
+        if (!writeStoredFilmDocuments(before)) return void toast.add({ title: words.NOT_SAVED });
+        announce(words.isBack(label));
+      },
+    },
+  });
+  return true;
+}

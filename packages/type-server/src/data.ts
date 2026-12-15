@@ -29,6 +29,7 @@ import {
   liveSnapshotAnswerPath,
   parseLiveSnapshotAnswer,
   parseLiveSnapshotStatus,
+  readDashboardPosition,
   planLiveQueries,
   scaffoldDataProject,
   validateDataViewContext,
@@ -41,6 +42,12 @@ import {
 import type { DataRefreshResult } from '@openartifactsai/protocol';
 import { DOC_MAX_BYTES, mergePatch, splitPath } from '@openartifactsai/server-sdk/db';
 import type { CheckFinding, WriteRefusal } from './types.ts';
+
+/** Only the agent reads the selection and filter context. Peers get a position and the session's viewer id. */
+export function dataPeerState(viewer: string, mayLead: boolean, previous: UnknownRecord, patch: UnknownRecord): UnknownRecord {
+  const position = readDashboardPosition('data' in patch ? patch.data : previous.data, mayLead);
+  return position ? { viewer, data: position } : { viewer };
+}
 
 /** The marker file, relative to the content folder (`db/`). */
 export const DATA_MARKER = `${DASH_META_PATH}.json`;

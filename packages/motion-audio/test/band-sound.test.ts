@@ -61,6 +61,22 @@ describe('the band’s sounds', () => {
     }
   });
 
+  it('keeps one set of interface sounds for a film and varies it with the music', () => {
+    const signatures = new Set<string>();
+    for (const name of ['typing', 'page', 'toggle', 'swipe', 'notify', 'success', 'error']) {
+      const play = (deal: number) => synthesize(renderOf('fx', name, { midi: 0, settings: { deal } }))[0]!;
+      const first = play(1201);
+      assert.deepEqual(first, play(1201), name);
+      assert.notDeepEqual(first, play(1202), name);
+      signatures.add(first.subarray(0, 1200).join());
+    }
+    assert.equal(signatures.size, 7);
+    const strikes = synthesize(renderOf('fx', 'typing', { dur: 2 }))[0]!;
+    for (let i = 0; i < 2; i += 0.25)
+      assert.ok(strikes.subarray(i * RATE, (i + 0.25) * RATE).some((s) => Math.abs(s) > 0.08));
+    assert.ok(renderSeconds(renderOf('fx', 'typing', { dur: 30 })) < 9);
+  });
+
   it('gives every air bed a loop', () => {
     for (const name of BAND_AIR) check(name, renderOf('air', name, { midi: 0, dur: 20 }));
   });

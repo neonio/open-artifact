@@ -74,3 +74,36 @@ export function stringifySortedKeys(value: unknown): string {
     isPlainObject(item) ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item,
   );
 }
+
+const readsAsJson = (text: string): boolean => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * JSON written with numbers like `.5` or `-.25` (nothing before the point), each given its 0, outside strings. The text
+ * comes back as it was when it already reads, when it still doesn't, or when the 0s would take it past `max` characters.
+ */
+export function withLeadingZeros(text: string, max: number): string {
+  if (readsAsJson(text)) return text;
+  const digit = (char: string | undefined): boolean => char !== undefined && char >= '0' && char <= '9';
+  let fixed = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (quoted && char === '\\') {
+      fixed += text.slice(index, index + 2);
+      index += 1;
+      continue;
+    }
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && char === '.' && digit(text[index + 1]) && !digit(text[index - 1])) fixed += '0';
+    fixed += char;
+  }
+  if (fixed === text || Array.from(fixed).length > max) return text;
+  return readsAsJson(fixed) ? fixed : text;
+}

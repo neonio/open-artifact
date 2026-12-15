@@ -23,6 +23,13 @@ export interface ToolbarWidths {
   actions: number | null;
 }
 
+/** Center a single page and its add button between the bars only if the open volume slider leaves them room. */
+export function viewStripInset({ room, playback, actions }: ToolbarWidths): number | undefined {
+  if (room === null || playback === null || actions === null) return undefined;
+  const inset = TOP_BAR_INSET + Math.max(playback, actions) + TOP_BAR_GAP;
+  return room - 2 * inset >= 240 ? inset : undefined;
+}
+
 /** Both bars fit side by side in the page. Unmeasured counts as fitting, so the bars are measured on top first. */
 export function topBarsFit({ room, playback, actions }: ToolbarWidths): boolean {
   if (room === null || playback === null || actions === null) return true;

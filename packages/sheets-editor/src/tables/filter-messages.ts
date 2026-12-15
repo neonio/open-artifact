@@ -1,8 +1,9 @@
 import type { Comparison } from '@openartifactsai/sheets-core';
 import { ruleTestSummary, ruleColumnWords, ruleColumnName } from '../messages/conditional-format.ts';
-import { translateMessage } from '../i18n/messages.ts';
+import { translateMessage, usesBaseMessageLocale } from '../i18n/messages.ts';
 import { QUICK_FILTER_COUNT } from './own-filter-list.ts';
 import { namedViewSortLeftOutLabel } from './named-view-messages.ts';
+import { formatIndexForInput } from '../i18n/grid-action-labels.ts';
 import type { MessagePart } from '../i18n/messages.ts';
 import type { ConditionChoice, RuleColumn, RuleOperand, RuleTest } from '../messages/conditional-format.ts';
 import type { NoticeWithoutDetail, OwnFilterNotWorkedOutNotice, OwnSortIsOverNotice, ReadyFilterWhat } from '../state/initial-state.ts';
@@ -478,12 +479,12 @@ export function filterNoticeText(notice: NoticeWithoutDetail | OwnFilterNotWorke
     case 'noTableToFilter':
       return translateMessage({
         defaultMessage: 'Nothing was filtered, because there’s no table here. Select the cells to filter, with their header row, then try again.',
-        id: 'VTkV4ySuNK',
+        id: 'cr8AbXxMh3',
       });
     case 'filteredTableIsGone':
       return translateMessage({
         defaultMessage: 'The table you were filtering was deleted, so its filter was cleared.',
-        id: 'LDYrsNERWf',
+        id: 'mhtSz100Rm',
       });
     case 'ownFilterNotWorkedOut':
       return notice.why === 'dayIsNotKnown'
@@ -554,7 +555,7 @@ export function ownSortNoticeText(notice: OwnSortNotice): string {
     case 'tableIsGone':
       return translateMessage({
         defaultMessage: 'The table you were sorting was deleted, so its sort was cleared.',
-        id: 'kljrchsl8N',
+        id: 'xrK8Op1mhC',
       });
     case 'columnIsGone':
       return translateMessage({
@@ -564,7 +565,7 @@ export function ownSortNoticeText(notice: OwnSortNotice): string {
     case 'tableChanged':
       return translateMessage({
         defaultMessage: 'This table was changed, so your sort was cleared.',
-        id: '8vZY+7c7zY',
+        id: '3L7HPFCS/u',
       });
   }
 }
@@ -588,17 +589,17 @@ export const filterMessages = {
   filter: () =>
     translateMessage({
       defaultMessage: 'Filter',
-      id: 'N9/407riFn',
+      id: 'Thzc8ackU1',
     }),
   filteredForYouOnly: () =>
     translateMessage({
       defaultMessage: 'Filtered for you only',
-      id: '0tJfXIGRaf',
+      id: 'k54x6NgLuo',
     }),
   allRows: () =>
     translateMessage({
       defaultMessage: 'All rows',
-      id: 'JtODpScDFo',
+      id: 'WV+EVuqL5j',
     }),
   refresh: () =>
     translateMessage({
@@ -616,14 +617,19 @@ export const filterMessages = {
       id: 'wdUIsWdsR5',
     }),
   searchOrFilter: () =>
-    translateMessage({
-      defaultMessage: 'Search or filter',
-      id: 'fZxJw+SQlN',
-    }),
+    usesBaseMessageLocale()
+      ? translateMessage({
+          defaultMessage: 'Search or filter',
+          id: 'fZxJw+SQlN',
+        })
+      : translateMessage({
+          defaultMessage: 'Search',
+          id: '3afClBdIMl',
+        }),
   clearFilter: () =>
     translateMessage({
       defaultMessage: 'Clear filter',
-      id: 'wLOio5vhje',
+      id: 'bAzdyyuJfg',
     }),
   clearSort: () =>
     translateMessage({
@@ -633,22 +639,12 @@ export const filterMessages = {
   filterCutsCellsForAgent: () =>
     translateMessage({
       defaultMessage: 'Clear the filter to ask Agent about these cells.',
-      id: 'SuheYcI+ak',
+      id: 'JNqmCimiE8',
     }),
-  addFilter: () =>
+  addFilterOrSort: () =>
     translateMessage({
-      defaultMessage: 'Add filter',
-      id: 'ZKbzG8kt/6',
-    }),
-  clearAll: () =>
-    translateMessage({
-      defaultMessage: 'Clear all',
-      id: 'Oe7fcVL70t',
-    }),
-  clearAllFilters: () =>
-    translateMessage({
-      defaultMessage: 'Clear all filters',
-      id: 'vH5g/F7NTe',
+      defaultMessage: 'Filter or sort',
+      id: 'X/wXrT6PIt',
     }),
   filterOnWithAllRows: () =>
     translateMessage({
@@ -693,7 +689,7 @@ export const filterMessages = {
   forYouOnly: () =>
     translateMessage({
       defaultMessage: 'for you only',
-      id: '3uqtkJpVb5',
+      id: 'Z0KKt2v3OL',
     }),
   values: () =>
     translateMessage({
@@ -819,17 +815,28 @@ export const removeFilterLineLabel = (line: string): string =>
   translateMessage(
     {
       defaultMessage: 'Remove “{line}”',
-      id: 'GOaQ5GA4+U',
+      id: 'kFmoC96k+w',
     },
     {
       line,
     },
   );
 export const searchOrFilterColumnLabel = (column: RuleColumn): string =>
+  usesBaseMessageLocale()
+    ?
   translateMessage(
     {
       defaultMessage: 'Search or filter {column}',
       id: 'aALemaAx/7',
+        },
+        {
+          column: ruleColumnName(column),
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage: 'Search {column}',
+          id: 'SbVLg/DsAT',
     },
     {
       column: ruleColumnName(column),
@@ -849,11 +856,11 @@ export const changeConditionLabel = (condition: string): string =>
 export const wholeNumberRangeHint = (most: number): string =>
   translateMessage(
     {
-      defaultMessage: 'Enter a whole number from 1 to {most, number}.',
-      id: 'VgncZvmgCb',
+      defaultMessage: 'Enter a whole number from 1 to {most}.',
+      id: 'geYyEqRxvC',
     },
     {
-      most,
+      most: formatIndexForInput(most),
     },
   );
 export const conditionJoinHint = (join: ConditionJoin): string =>
@@ -926,18 +933,18 @@ export const smallestCountLabel = (count: number): string =>
       count,
     },
   );
-export const sortMessages = {
+export let sortMessages = {
   sortCutsCellsForAgent: () =>
     translateMessage({
       defaultMessage: 'Clear your sort to ask Agent about these cells.',
-      id: 'zhqFx5lyPS',
+      id: '1nLu4OaV5M',
     }),
   sortAndFilterCutCellsForAgent: () =>
     translateMessage({
       defaultMessage: 'Clear your sort and filter to ask Agent about these cells.',
-      id: 'cpMeldoshO',
+      id: 'OjB/g61PmM',
     }),
-  bar: (isFiltered: boolean) =>
+  bar: (isFiltered: boolean): string =>
     isFiltered
       ? translateMessage({
           defaultMessage: 'Sort and filter',
@@ -947,27 +954,22 @@ export const sortMessages = {
           defaultMessage: 'Sort',
           id: 'Nip0Cb6jqY',
         }),
-  forYouOnly: (isFiltered: boolean) =>
+  forYouOnly: (isFiltered: boolean): string =>
     isFiltered
       ? translateMessage({
           defaultMessage: 'Sorted and filtered for you only',
-          id: 'EmgrsFErM7',
+          id: 'TrXnCS8AWv',
         })
       : translateMessage({
           defaultMessage: 'Sorted for you only',
-          id: 'mfNYFWlNAV',
+          id: '0uLlIRJmFy',
         }),
   sortForEveryone: () =>
     translateMessage({
       defaultMessage: 'Sort for everyone',
-      id: 'vHvMZbYIBB',
+      id: 'tah3olvmlW',
     }),
-  whatSortForEveryoneDoes: () =>
-    translateMessage({
-      defaultMessage: 'Puts the table’s rows in this order for everyone.',
-      id: 'cAo+r/WFfW',
-    }),
-  refresh: (isFiltered: boolean) =>
+  refresh: (isFiltered: boolean): string =>
     isFiltered
       ? translateMessage({
           defaultMessage: 'The rows shown may not match your sort or filter. Reapply to update them.',
@@ -976,16 +978,6 @@ export const sortMessages = {
       : translateMessage({
           defaultMessage: 'The rows shown may not be in sorted order. Reapply your sort to update them.',
           id: 'fXGdUEDvlF',
-        }),
-  clearAll: (isFiltered: boolean) =>
-    isFiltered
-      ? translateMessage({
-          defaultMessage: 'Clear all sorts and filters',
-          id: 'UCx2Ik6E6D',
-        })
-      : translateMessage({
-          defaultMessage: 'Clear all sorts',
-          id: 'cN6Yy9umRl',
         }),
   cleared: () =>
     translateMessage({
@@ -1001,6 +993,18 @@ export const editSortLabel = (sort: string): string =>
     },
     {
       sort,
+    },
+  );
+
+export const sortWithCountLabel = (sort: string, count: string): string =>
+  translateMessage(
+    {
+      defaultMessage: '{sort}. {count}',
+      id: 'dwu4rxkI0t',
+    },
+    {
+      sort,
+      count,
     },
   );
 export const filterForWhomLabel = (forWhom: SortsFor | null): string | null =>

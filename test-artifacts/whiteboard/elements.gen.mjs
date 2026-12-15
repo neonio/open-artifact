@@ -92,9 +92,9 @@ add({ type: 'html', x: 540, y: 572, w: 300, h: 200, html: embedHtml, state: '{"v
 add({ type: 'link', x: 880, y: 572, href: 'https://example.com', title: 'A web page link card', kind: 'web' });
 add({ type: 'link', x: 880, y: 652, href: 'https://example.com/board', title: 'A whiteboard link card', kind: 'whiteboard' });
 add({ type: 'timer', x: 880, y: 740, durationMs: 300000, endsAt: null, remainingMs: 300000 });
-add({ type: 'image', x: 1240, y: 572, w: 320, h: 200, src: pngDataUri(160, 100), href: 'https://example.com' });
+add({ type: 'image', x: 1240, y: 572, w: 320, h: 200, src: pngDataUri(160, 100), href: 'https://example.com', alt: 'A test pattern in soft colours' });
 add({ type: 'image', x: 1600, y: 572, w: 280, h: 200, src: pngDataUri(160, 100), crop: { zoom: 2, x: 0.2, y: 0.3 } });
-add({ type: 'text', x: 1240, y: 790, text: 'PNG picture with a link', size: 'small', by: BY });
+add({ type: 'text', x: 1240, y: 790, text: 'PNG picture with a link and alt text', size: 'small', by: BY });
 add({ type: 'text', x: 1600, y: 790, text: 'Same picture, cropped 2×', size: 'small', by: BY });
 
 // ---------- drawings ----------
@@ -106,10 +106,48 @@ styles.forEach((style, i) => {
   add({ type: 'text', x: x + 316, y: y + 100, text: style, size: 'large', by: BY });
 });
 // A drawing in layers (named groups right under the root): double-click one to pick it.
-add({ type: 'image', x: 1442, y: 1342, w: 300, h: 240, by: BY, style: 'watercolor', src: 'data:image/svg+xml,' + landscape() });
+add({ type: 'image', x: 1442, y: 1342, w: 300, h: 240, by: BY, style: 'watercolor', alt: 'Green hills under a yellow sun, with a tree', src: 'data:image/svg+xml,' + landscape() });
 add({ type: 'text', x: 1442, y: 1590, text: 'watercolor, in layers', size: 'small', by: BY });
 // A text size given in pixels, in the text and notes frame (added last so earlier ids stay put).
 add({ type: 'text', x: 1720, y: 10, text: 'pixel 40', size: 40, color: 'purple', by: BY });
+// A bowed, heavier arrow, and an embed that reads the board (also added last).
+add({ type: 'arrow', from: shapeIds[7], to: shapeIds[9], bow: 0.6, weight: 4, label: 'bowed', color: 'purple', by: BY });
+const sectionsHtml = `<title>Sections</title><style>body{font:13px system-ui;margin:10px}ul{margin:4px 0;padding-left:18px}</style>
+<div id='head'>Waiting for the board…</div><ul id='list'></ul>
+<script>
+boardEmbed.onRead(function (board) {
+  var list = document.getElementById('list');
+  document.getElementById('head').textContent = board.items.length + ' items on “' + board.title + '”';
+  list.textContent = '';
+  board.items.filter(function (i) { return i.type === 'container'; }).forEach(function (s) {
+    var li = document.createElement('li');
+    li.textContent = s.text + ': ' + board.items.filter(function (i) { return i.in === s.id; }).length;
+    list.appendChild(li);
+  });
+});
+</script>`;
+add({ type: 'html', x: 540, y: 790, w: 300, h: 140, html: sectionsHtml, board: 'read', by: BY });
+// Screen sketches: HTML the page draws as a wireframe, in plain pen and in marker (also added last).
+add({ type: 'container', x: 0, y: 1720, w: 1180, h: 416, color: 'gray', text: 'Screen sketches' });
+const signIn = '<main title="Sign in" class="p-6"><h2>Welcome back</h2><p>Sign in to pick up where you left off.</p>' +
+  '<input placeholder="Email"><input type="password" placeholder="Password"><label><input type="checkbox" checked> Remember me</label>' +
+  '<button class="bg-blue-500">Sign in</button></main>';
+const plans = '<main title="Plans" class="p-6"><nav class="flex gap-2"><a aria-current="page">Monthly</a><a>Yearly</a></nav>' +
+  '<div class="grid grid-cols-2 gap-4"><div class="border p-4"><h3>Free</h3><h4>$0</h4><button>Start</button></div>' +
+  '<div class="border bg-yellow-300 p-4"><h3>Pro</h3><h4>$12 a month</h4><button class="bg-blue-500">Upgrade</button></div></div>' +
+  '<img alt="Team photo"></main>';
+const signInScreen = add({ type: 'image', x: 32, y: 1752, w: 420, by: BY, alt: 'Sign-in screen', sketch: signIn });
+const plansScreen = add({ type: 'image', x: 520, y: 1752, w: 560, by: BY, style: 'marker', alt: 'Plans screen', sketch: plans });
+// An arrow from one part of a screen to a part of another: its sides name the parts.
+add({ type: 'arrow', from: signInScreen, to: plansScreen, fromSide: 'Sign in', toSide: 'Upgrade', label: 'upgrade', by: BY });
+
+// Stickers with a picture of their own: a flat icon, a coloured doodle, and pixels (12 with a pose, 16).
+add({ type: 'sticker', x: 996, y: 284, w: 44, h: 44, title: 'leaf', strokes: ['M20 80 C20 40 50 15 85 15 C85 50 60 80 20 80 Z', 'M20 80 L60 40'], hue: 'green', fills: 'f-' });
+add({ type: 'sticker', x: 1044, y: 284, w: 44, h: 44, title: 'rain cloud', strokes: ['M20 60 C10 60 10 40 25 40 C25 25 45 22 52 32 C60 20 82 25 80 42 C92 44 92 62 78 62 Z', 'M35 72 L32 80', 'M52 72 L49 80', 'M69 72 L66 80'], hue: 'blue', move: 'bob' });
+const heart = ['............', '..##....##..', '.#rr#..#rr#.', '#rrrr##rrrr#', '#rrrrrrrrrr#', '#rrrrrrrrrr#', '.#rrrrrrrr#.', '..#rrrrrr#..', '...#rrrr#...', '....#rr#....', '.....##.....', '............'];
+add({ type: 'sticker', x: 1092, y: 284, w: 44, h: 44, title: 'heart', grid: heart.join(''), pose: heart.map((row, i) => (i === 3 || i === 4 ? `#rw${row.slice(3)}` : row)).join(''), move: 'hop' });
+const sprout = ['................', '................', '.........kkk....', '.......kkgggk...', '......kgggggk...', '.....kggg5ggk...', '....kggg5gggk...', '....kgg5gggk....', '...kgg5gggk.....', '...kg5gggk......', '...k5ggkk.......', '..k5kkk.........', '..kk............', '.k..............', '................', '................'];
+add({ type: 'sticker', x: 1140, y: 284, w: 36, h: 36, title: 'sprout', grid: sprout.join('') });
 
 // ---------- write ----------
 // sticker sits on the first note

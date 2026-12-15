@@ -1,7 +1,8 @@
 /**
- * The settings view's words, in Chinese and English: the shared sections', their logic's (logic/*.ts), and the view's
- * own. The page's dictionaries (`zh`, `en`) take them in, and so does the Shell's: one source for both.
+ * The settings view's words, shared by the library page and the Shell. Hosts can also use each dictionary on its own.
  */
+
+import ptBR from './locales/pt-BR.json' with { type: 'json' };
 
 /** Chinese. Its keys are every settings word's. */
 export const SETTINGS_ZH = {
@@ -303,9 +304,12 @@ export const SETTINGS_ZH = {
   sharingSignInLiveHint: '实时要单独登录一次，在 {host} 上批准。',
   sharingSignInSnapshotHint: '我更新的版本要单独登录一次，在 {host} 上批准。',
   sharingSignedOut: '未登录',
-  sharingSharedNone: '还没有作品分享在这里',
-  sharingSharedOne: '1 个作品分享在这里',
-  sharingSharedMany: '{count} 个作品分享在这里',
+  sharingSharedNone: '没有通过局域网共享的作品',
+  sharingSharedOne: '已通过局域网共享 1 个作品',
+  sharingSharedMany: '已通过局域网共享 {count} 个作品',
+  sharingPublishedNone: '尚未发布作品',
+  sharingPublishedOne: '已发布 1 个作品',
+  sharingPublishedMany: '已发布 {count} 个作品',
   sharingOffline: '连不上：{problem}',
   sharingUnsupported: '用不了：{problem}',
   sharingPresetOff: '这台电脑安装时的设置关掉了它，这里不能打开。',
@@ -333,17 +337,17 @@ export const SETTINGS_ZH = {
   sharingOffNextDefault: '它是默认站点。先选另一个默认站点：',
   sharingOffNoDefault: '没有别的站点可以作默认站点，停用后就没有默认站点了。',
   sharingOffNoDefaultAuto: '没有别的站点可以作默认站点，停用后就没有默认站点了，新作品也不再自动分享。',
-  sharingOffSharedOne: '这个站点上还有 1 个作品在分享。',
-  sharingOffSharedMany: '这个站点上还有 {count} 个作品在分享。',
-  sharingOffHide: '只是不再显示',
-  sharingOffStopOne: '同时停止这 1 份分享',
-  sharingOffStopMany: '同时停止这 {count} 份分享',
+  sharingOffSharedOne: '这台电脑已向该站点发布 1 个作品。仅停用站点不会改变访问权限。',
+  sharingOffSharedMany: '这台电脑已向该站点发布 {count} 个作品。仅停用站点不会改变访问权限。',
+  sharingOffHide: '仅停用站点',
+  sharingOffStopOne: '同时撤下这个作品',
+  sharingOffStopMany: '同时撤下这 {count} 个作品',
   sharingOffConfirm: '停用',
   sharingRemoveTitle: '移除 {name}？',
-  sharingRemoveNone: '这台电脑上没有作品分享在这个站点上。移除后要用它就得重新添加。',
-  sharingRemoveOne: '这个站点上还有 1 个作品在分享。移除站点不会把它撤下来。',
-  sharingRemoveMany: '这个站点上还有 {count} 个作品在分享。移除站点不会把它们撤下来。',
-  sharingRemoveForce: '仍然移除，它们只留在这台电脑上',
+  sharingRemoveNone: '这台电脑没有向该站点发布作品。移除后如需使用，请重新添加。',
+  sharingRemoveOne: '这台电脑已向该站点发布 1 个作品。移除站点不会撤下作品。',
+  sharingRemoveMany: '这台电脑已向该站点发布 {count} 个作品。移除站点不会撤下作品。',
+  sharingRemoveForce: '移除站点并断开同步',
   sharingRemoved: '{name} 已移除。',
   sharingRemoveAuto: '它是默认站点，新作品会自动分享到这里：移除后自动分享会关闭。',
   sharingRemovedAutoOff: '{name} 已移除。自动分享已关闭：新作品不会再自己分享出去。',
@@ -704,9 +708,12 @@ export const SETTINGS_EN: Record<SettingsKey, string> = {
   sharingSignInLiveHint: 'Live is signed in on its own: you approve it at {host}.',
   sharingSignInSnapshotHint: 'The version I update is signed in on its own: you approve it at {host}.',
   sharingSignedOut: 'Not signed in',
-  sharingSharedNone: 'Nothing shared here',
-  sharingSharedOne: '1 artifact shared here',
-  sharingSharedMany: '{count} artifacts shared here',
+  sharingSharedNone: 'Nothing shared on this network',
+  sharingSharedOne: '1 artifact shared on this network',
+  sharingSharedMany: '{count} artifacts shared on this network',
+  sharingPublishedNone: 'Nothing published here',
+  sharingPublishedOne: '1 artifact published here',
+  sharingPublishedMany: '{count} artifacts published here',
   sharingOffline: 'Could not be reached: {problem}',
   sharingUnsupported: 'Cannot be used: {problem}',
   sharingPresetOff: "Turned off by this computer's setup: it cannot be turned on here.",
@@ -734,17 +741,17 @@ export const SETTINGS_EN: Record<SettingsKey, string> = {
   sharingOffNextDefault: 'It is the default site. Choose another default first:',
   sharingOffNoDefault: 'No other site can be the default: there will be no default site.',
   sharingOffNoDefaultAuto: 'No other site can be the default: there will be no default site, and new artifacts are no longer shared automatically.',
-  sharingOffSharedOne: '1 artifact is still shared there.',
-  sharingOffSharedMany: '{count} artifacts are still shared there.',
-  sharingOffHide: 'Only hide it',
-  sharingOffStopOne: 'Also stop this share',
-  sharingOffStopMany: 'Also stop these {count} shares',
+  sharingOffSharedOne: '1 artifact was published here from this computer. Turning off the site alone leaves access unchanged.',
+  sharingOffSharedMany: '{count} artifacts were published here from this computer. Turning off the site alone leaves access unchanged.',
+  sharingOffHide: 'Only turn off the site',
+  sharingOffStopOne: 'Also take down this artifact',
+  sharingOffStopMany: 'Also take down these {count} artifacts',
   sharingOffConfirm: 'Turn off',
   sharingRemoveTitle: 'Remove {name}?',
-  sharingRemoveNone: 'No artifact of this computer is shared there. To use it again, add it again.',
-  sharingRemoveOne: '1 artifact is still shared there. Removing the site does not take it down.',
-  sharingRemoveMany: '{count} artifacts are still shared there. Removing the site does not take them down.',
-  sharingRemoveForce: 'Remove anyway, keeping them on this computer only',
+  sharingRemoveNone: 'Nothing was published here from this computer. You can add the site again later.',
+  sharingRemoveOne: '1 artifact was published here from this computer. Removing the site leaves the artifact online.',
+  sharingRemoveMany: '{count} artifacts were published here from this computer. Removing the site leaves the artifacts online.',
+  sharingRemoveForce: 'Remove site and stop syncing',
   sharingRemoved: '{name} was removed.',
   sharingRemoveAuto: 'It is the default site, where new artifacts are shared automatically: removing it turns automatic sharing off.',
   sharingRemovedAutoOff: '{name} was removed. Automatic sharing is off: new artifacts are no longer shared by themselves.',
@@ -800,3 +807,6 @@ export const SETTINGS_EN: Record<SettingsKey, string> = {
   browserForgetConfirm: 'Forget {source} in this browser?',
   browserForgetBody: 'Its key is removed from this browser. Pages allowed with it ask again before they use a model.',
 };
+
+/** Brazilian Portuguese. */
+export const SETTINGS_PT_BR: Record<SettingsKey, string> = ptBR;

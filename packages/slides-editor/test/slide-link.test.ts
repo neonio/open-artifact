@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isCopySlideLinkKey, linkedSlide, onlySuffix, readSlideLink } from '../src/lib/slide-link.ts';
+import { deckLink, isCopySlideLinkKey, linkedSlide, onlySuffix, readSlideLink } from '../src/lib/slide-link.ts';
 
 describe('slide links', () => {
   const order = ['intro', '7', 'end'];
@@ -23,6 +23,20 @@ describe('slide links', () => {
     assert.equal(linkedSlide(readSlideLink('#slide-1')!, order), 'intro');
     assert.equal(linkedSlide(readSlideLink('#slide-~gone.only')!, order), null);
     assert.equal(linkedSlide(readSlideLink('#slide-9')!, order), null);
+  });
+
+  it('only treats an unversioned address of the editor or its own shell as a jump', () => {
+    const shell = 'https://example.com/a/demo';
+    const page = `https://page.example.com/decks/demo/index.html?slide_link_base=${encodeURIComponent(shell)}&oa_id=demo#slide-~intro`;
+    for (const href of ['#slide-~end', 'https://page.example.com/decks/demo/index.html#slide-3', shell + '#slide-~end.only', shell + '?lang=es#slide-~end']) {
+      assert.equal(deckLink(href, page, order), 'end', href);
+    }
+    for (const other of ['https://user:pass@example.com/a/demo', 'http://example.com/a/demo', 'https://example.com/a/old', 'https://example.com:99/a/demo', 'https://other.example.com/a/demo', 'https://page.example.com/decks/demo/index.html?oa_id=another', shell + '?ver=5', shell + '?past', shell + '?%64raft=1']) {
+      assert.equal(deckLink(other + '#slide-~end', page, order), null, other);
+    }
+    for (const bad of ['#slide-0', '#slide-~none', '#slide-~', 'mailto:user@example.com#slide-1']) {
+      assert.equal(deckLink(bad, page, order), null);
+    }
   });
 
   it('writes the place of a slide shown on its own', () => {

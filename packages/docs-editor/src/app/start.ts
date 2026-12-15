@@ -34,7 +34,7 @@ export async function bootDocsApp(): Promise<void> {
       setDocs({ activeTab: first.id });
       const hash = location.hash;
       const linked = parseDocHref(hash);
-      const hashInTab = linked?.tab ? (linked.tab === first.id && (linked.block || linked.slug) ? hash : '#' + first.id)
+      const hashInTab = linked?.tab ? (linked.tab === first.id && (linked.block || linked.slug || linked.suggestion) ? hash : '#' + first.id)
         : '#' + first.id + (hash ? '.' + hash.slice(1) : '');
       session.shell?.currentDocPlace(hashInTab);
     }

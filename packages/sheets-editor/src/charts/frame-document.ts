@@ -26,8 +26,9 @@ export function createChartFrameDocumentSource(fetcher?: AssetFetcher, filename:
     isFetching = true;
     setDocument(null);
     try {
+      let fetchedText = new TextDecoder().decode(await fetchAssetWithRetry(filename, fetcher));
       setDocument({
-        text: new TextDecoder().decode(await fetchAssetWithRetry(filename, fetcher)),
+        text: fetchedText,
       });
     } catch (error) {
       reportErrorSoftly(error, 'charts');
@@ -47,5 +48,6 @@ export function createChartFrameDocumentSource(fetcher?: AssetFetcher, filename:
     },
   };
 }
+
 export const CHART_FRAME_FILE = 'chart-frame.txt';
 export const INTERACTIVE_FRAME_FILE = 'interactive-frame.txt';

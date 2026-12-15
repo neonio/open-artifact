@@ -1,9 +1,14 @@
+import { chord, lineDrawing } from '@openartifactsai/motion-core';
 import {
   LAID_VIDEO_LEAD,
+  faceSpotOf,
   isStrokeShape,
   laidAssetKind,
   laidSceneKey,
   planLaid,
+  planWithTakes,
+  type LaidBox,
+  type LaidFace,
   type LaidPart,
   type LaidPlan,
   type LaidPoint,
@@ -12,7 +17,7 @@ import {
   type ResolvedLaidItem,
 } from '@openartifactsai/motion-core';
 import type { FilmPart } from '../../protocol.ts';
-import { assetStore } from '../assets.ts';
+import { assetStore, mediaOffset } from '../assets.ts';
 import { nudgedRate, RESEEK_SECONDS, warnOnce, watchVideo, type VideoMode } from '../video-sync.ts';
 
 /**
@@ -23,6 +28,8 @@ import { nudgedRate, RESEEK_SECONDS, warnOnce, watchVideo, type VideoMode } from
 
 export const PLACED_ATTRIBUTE = 'data-film-placed';
 export const PLACED_ITEM_ATTRIBUTE = 'data-film-placed-item';
+/** On the circle of a take's face: the id of the take's piece it starts with. */
+export const TAKE_FACE_ATTRIBUTE = 'data-film-take-face';
 export const isPlaced = (node: Node): boolean => node instanceof Element && node.hasAttribute(PLACED_ATTRIBUTE);
 
 /** Played time and the stage's size, for drawing. */
@@ -31,7 +38,7 @@ export interface LaidLayer {
   /** A record tried without a reload; `null` takes back to the one the film loaded with. */
   set(record: LaidRecord | null): void;
   /** Laid videos follow played time at their own speed: play, hold or settle on a frame. */
-  sync(t: number, mode: VideoMode, quick: boolean): Promise<unknown> | null;
+  sync(t: number, mode: VideoMode, quick: boolean, pace?: number): Promise<unknown> | null;
   readonly plan: LaidPlan;
 }
 
@@ -113,7 +120,11 @@ export function pointIn(point: LaidPoint, w: number, h: number): [number, number
   return [x, y];
 }
 
-const SVG = 'http://www.w3.org/2000/svg';
+function svgPart<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, number | string>): SVGElementTagNameMap[K] {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  return node;
+}
 
 /** The colour an ink stands for: a palette role read off the stage, else white; a hex colour as it is. */
 function inkColour(ink: string | undefined, stage: HTMLElement): string {
@@ -130,7 +141,8 @@ function drawShape(box: HTMLElement, item: ResolvedLaidItem, stage: HTMLElement,
   IMPORTANT(box.style, 'opacity', String(item.alpha ?? 1));
   if (!isStrokeShape(item.shape)) {
     IMPORTANT(box.style, 'box-sizing', 'border-box');
-    const radius = item.shape === 'oval' ? '50%' : `${(item.round ?? 0) * Math.min(item.box.w * width, item.box.h * height)}px`;
+    // Corners, like the stroke, are a share of the picture's short side.
+    const radius = item.shape === 'oval' ? '50%' : `${(item.round ?? 0) * short}px`;
     IMPORTANT(box.style, 'border-radius', radius);
     if (item.outline) {
       IMPORTANT(box.style, 'border', `${stroke}px solid ${colour}`);
@@ -146,44 +158,26 @@ function drawShape(box: HTMLElement, item: ResolvedLaidItem, stage: HTMLElement,
   const h = item.box.h * height;
   const [a, b] = item.points ?? ['w', 'e'];
   const [x0, y0] = pointIn(a, w, h);
-  let [x1, y1] = pointIn(b, w, h);
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('width', String(w));
-  svg.setAttribute('height', String(h));
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.setAttribute('style', 'position:absolute;left:0;top:0;overflow:visible');
-  const parts: SVGElement[] = [];
-  if (item.shape === 'arrow') {
-    const length = Math.hypot(x1 - x0, y1 - y0) || 1;
-    const ux = (x1 - x0) / length;
-    const uy = (y1 - y0) / length;
-    const head = Math.min(length * 0.6, stroke * 4);
-    const tip: [number, number] = [x1, y1];
-    // The line stops where the head starts, so its round cap does not show past the tip.
-    x1 -= ux * head * 0.9;
-    y1 -= uy * head * 0.9;
-    const back: [number, number] = [tip[0] - ux * head, tip[1] - uy * head];
-    const side = head * 0.6;
-    const polygon = document.createElementNS(SVG, 'polygon');
-    polygon.setAttribute(
-      'points',
-      [tip, [back[0] - uy * side, back[1] + ux * side], [back[0] + uy * side, back[1] - ux * side]].map(([x, y]) => `${x},${y}`).join(' '),
+  const [x1, y1] = pointIn(b, w, h);
+  const drawing = lineDrawing(chord({ x: x0, y: y0 }, { x: x1, y: y1 }, item.bend), item.shape === 'arrow', stroke);
+  const svg = svgPart('svg', {
+    viewBox: [0, 0, w, h].join(' '),
+    width: w,
+    height: h,
+    style: 'position:absolute;left:0;top:0;overflow:visible',
+  });
+  svg.append(svgPart('path', { d: drawing.d, fill: 'none', stroke: colour, 'stroke-width': stroke, 'stroke-linecap': 'round' }));
+  if (drawing.head) {
+    svg.append(
+      svgPart('polygon', {
+        points: drawing.head,
+        stroke: colour,
+        fill: colour,
+        'stroke-width': stroke / 4,
+        'stroke-linejoin': 'round',
+      }),
     );
-    polygon.setAttribute('fill', colour);
-    polygon.setAttribute('stroke', colour);
-    polygon.setAttribute('stroke-linejoin', 'round');
-    polygon.setAttribute('stroke-width', String(stroke * 0.5));
-    parts.push(polygon);
   }
-  const line = document.createElementNS(SVG, 'line');
-  line.setAttribute('x1', String(x0));
-  line.setAttribute('y1', String(y0));
-  line.setAttribute('x2', String(x1));
-  line.setAttribute('y2', String(y1));
-  line.setAttribute('stroke', colour);
-  line.setAttribute('stroke-width', String(stroke));
-  line.setAttribute('stroke-linecap', 'round');
-  svg.append(line, ...parts);
   IMPORTANT(box.style, 'background', 'transparent');
   IMPORTANT(box.style, 'border', '0');
   box.replaceChildren(svg);
@@ -196,8 +190,15 @@ interface Drawn {
   look: string;
 }
 
-function placeBox(box: HTMLElement, item: ResolvedLaidItem): void {
-  const { x, y, w, h } = item.box;
+/** Where a take's face circle sits on the picture, as fractions of its width and height. */
+function faceBox(face: LaidFace, width: number, height: number): LaidBox {
+  const spot = faceSpotOf(face, { width, height });
+  const h = (spot.w * width) / height;
+  return { x: spot.x - spot.w / 2, y: spot.y - h / 2, w: spot.w, h };
+}
+
+function placeBox(box: HTMLElement, item: ResolvedLaidItem, width: number, height: number): void {
+  const { x, y, w, h } = item.face === undefined ? item.box : faceBox(item.face, width, height);
   IMPORTANT(box.style, 'position', 'absolute');
   IMPORTANT(box.style, 'left', `${x * 100}%`);
   IMPORTANT(box.style, 'top', `${y * 100}%`);
@@ -267,7 +268,8 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
   const back = holder('back');
   const front = holder('front');
   const drawn = new Map<string, Drawn>();
-  let plan: LaidPlan = { shown: [], sounds: [], leftOut: [] };
+  const none = (): LaidPlan => ({ shown: [], sounds: [], leftOut: [], end: 0 });
+  let plan: LaidPlan = none();
   let told = '';
 
   const tell = (next: LaidPlan, record: LaidRecord): void => {
@@ -287,12 +289,12 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
 
   const take = (record: LaidRecord | null): void => {
     try {
-      const next = record === null ? { shown: [], sounds: [], leftOut: [] } : planLaid(record, laidPartsNow, kindOf);
+      const next = record === null ? none() : planWithTakes(planLaid(record, laidPartsNow, kindOf), record, laidPartsNow);
       if (record !== null) tell(next, record);
       plan = next;
     } catch (error) {
       // A record that cannot be laid drops what was laid, never the film.
-      plan = { shown: [], sounds: [], leftOut: [] };
+      plan = none();
       console.warn('laid.json could not be laid over the film: ' + String(error instanceof Error ? error.message : error));
     }
   };
@@ -330,7 +332,8 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
         }
         if (each === undefined) {
           const box = document.createElement('div');
-          box.setAttribute(PLACED_ITEM_ATTRIBUTE, item.id);
+          if (item.face === undefined) box.setAttribute(PLACED_ITEM_ATTRIBUTE, item.id);
+          else box.setAttribute(TAKE_FACE_ATTRIBUTE, item.id);
           let video: HTMLVideoElement | null = null;
           if (item.kind !== 'shape') {
             const made = media(item);
@@ -344,14 +347,19 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
         const look = lookOf(item, width, height);
         if (each.look !== look) {
           each.look = look;
-          placeBox(each.box, item);
+          placeBox(each.box, item, width, height);
           if (item.kind === 'shape') drawShape(each.box, item, stage, width, height);
           else {
             const node = each.box.firstElementChild;
             if (node instanceof HTMLElement) IMPORTANT(node.style, 'object-fit', item.fit);
+            if (item.face !== undefined) {
+              IMPORTANT(each.box.style, 'border-radius', '50%');
+              IMPORTANT(each.box.style, 'box-sizing', 'border-box');
+              IMPORTANT(each.box.style, 'border', `${Math.max(1, 0.004 * Math.min(width, height))}px solid #ffffff`);
+            }
           }
         }
-        IMPORTANT(each.box.style, 'visibility', visible(entry, t) ? 'visible' : 'hidden');
+        IMPORTANT(each.box.style, 'visibility', item.hidden !== true && visible(entry, t) ? 'visible' : 'hidden');
         order[item.layer].push(each.box);
       }
       for (const [layer, list] of [
@@ -367,7 +375,7 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
         front.remove();
       } else seatHolders<Element>(stage, back, front);
     },
-    sync(t, mode, quick) {
+    sync(t, mode, quick, pace = 1) {
       const waits: Promise<void>[] = [];
       for (const each of drawn.values()) {
         const video = each.video;
@@ -377,13 +385,13 @@ export function makeLaidLayer(loaded: LaidRecord | null, parts: readonly FilmPar
         if (video.error) continue;
         const on = t >= entry.start - LAID_VIDEO_LEAD && t < entry.end;
         const length = video.duration;
-        let second = entry.item.from + Math.max(0, t - entry.start);
+        let second = Math.max(0, entry.item.from + Math.max(0, t - entry.start) - mediaOffset(entry.item.asset ?? ''));
         if (length > 0 && Number.isFinite(length)) second = Math.min(second, length - 0.001);
         second += 0.0005;
         if (mode === 'play' && on && t >= entry.start) {
           const steady = !video.paused && !video.seeking && video.readyState >= 3;
           const drift = second - video.currentTime;
-          const rate = nudgedRate(steady ? drift : 0, 1);
+          const rate = nudgedRate(steady ? drift : 0, pace);
           if (Math.abs(video.playbackRate - rate) > 1e-4) video.playbackRate = rate;
           if ((video.paused || steady) && Math.abs(drift) > RESEEK_SECONDS) video.currentTime = second;
           if (video.paused)

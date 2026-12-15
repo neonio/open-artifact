@@ -2,7 +2,7 @@ import { Fragment, type ReactElement } from 'react';
 import { Ellipsis } from 'lucide-react';
 import { ToolButton } from '@openartifactsai/editor-kit/react';
 import { Menu, MenuSeparator } from '@openartifactsai/ui';
-import { moreGroups, useMoreItems, type MoreItem } from './more.ts';
+import { foldRows, moreGroups, useMoreItems, type MoreItem } from './more.ts';
 import { usePopupSide } from './placement.ts';
 import * as words from './words.ts';
 
@@ -20,14 +20,15 @@ export function MoreMenu(): ReactElement | null {
 
 /** Drawn as the menu opens, so rows that depend on the page (what fits on the bars) are asked then. */
 function MoreRows({ items }: { items: readonly MoreItem[] }): ReactElement {
-  const groups = moreGroups(items.filter((item) => item.shown?.() ?? true));
+  const { rows: shown, folded } = foldRows(items.filter((item) => item.shown?.() ?? true));
+  const groups = moreGroups(shown);
   return (
     <>
       {groups.map((rows, index) => (
         <Fragment key={rows[0]!.id}>
           {index > 0 ? <MenuSeparator /> : null}
           {rows.map((row) => (
-            <Fragment key={row.id}>{row.render()}</Fragment>
+            <Fragment key={row.id}>{row.renderFolded === undefined ? row.render() : row.renderFolded(folded)}</Fragment>
           ))}
         </Fragment>
       ))}

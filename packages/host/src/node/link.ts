@@ -17,7 +17,6 @@
 import { lstat, rm, unlink } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { siteTypePagePath } from '@openartifactsai/protocol';
-import { isTypeName, readArtifactTitle } from '@openartifactsai/type-server';
 
 import type { Catalog } from '../core/catalog/catalog.ts';
 import type { HostEvents } from '../core/events.ts';
@@ -27,8 +26,8 @@ import type { LinkServices } from '../core/link/services.ts';
 import { createArtifactFiles } from './files.ts';
 import { scaffoldArtifact } from './mcp.ts';
 import { importInto } from './host.ts';
-import type { HostRooms } from './rooms.ts';
-import { PAGE_TYPE, pageServices, pageTitleOf, type FrameEngine } from './frames.ts';
+import { nodeTitles, type HostRooms } from './rooms.ts';
+import { pageServices, type FrameEngine } from './frames.ts';
 
 /** A presence registry for the Link streams; pass it to `createRooms` as `linkPresence` and to {@link nodeLinkServices}. */
 export function createLinkPresence(options: { onChange?: (userId: string, online: boolean) => void } = {}): LinkPresenceCounter {
@@ -71,6 +70,7 @@ export function nodeLinkServices(input: {
   siteOrigin?: string;
 }): LinkServices & { stop(): void } {
   const { rooms, catalog, events } = input;
+  const titles = nodeTitles(rooms);
   const stopFeed = startLinkFeed({ catalog, events, ...(input.log ? { log: input.log } : {}) });
   return {
     files: createArtifactFiles((id) => rooms.rootOf(id), { afterWrite: (id, paths) => rooms.frames?.noteChanges(id, paths) }),
@@ -78,12 +78,8 @@ export function nodeLinkServices(input: {
     removeArtifact: (id) => removeArtifactFolder(rooms, id),
     archive: input.archive,
     action: (id, name, args) => rooms.action(id, name, args),
-    contentTitle: async (id, type) =>
-      isTypeName(type)
-        ? (await readArtifactTitle(rooms.rootOf(id), type))?.trim().slice(0, 200) || undefined
-        : type === PAGE_TYPE
-          ? await pageTitleOf(rooms.rootOf(id))
-          : await rooms.siteTypes?.contentTitle(type, rooms.rootOf(id)),
+    titles,
+    contentTitle: titles.read,
     ...(rooms.frames ? { pages: pageServices(rooms as Pick<HostRooms, 'rootOf'> & { frames: FrameEngine }, events, catalog) } : {}),
     ...(rooms.frames && rooms.siteTypes
       ? {

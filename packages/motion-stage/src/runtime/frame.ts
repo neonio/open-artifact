@@ -1,17 +1,20 @@
 import type { FilmSeconds } from '@openartifactsai/motion-core';
-import type { HostToStage, StageToHost } from '../protocol.ts';
+import type { HostToStage, LayerSolo, StageToHost } from '../protocol.ts';
 import { filmTime, realNow } from './determinism.ts';
-import { fxPaintAt } from './fx/index.ts';
+import { fxPaintAt, paintedAlone } from './fx/index.ts';
 import { film, filmAt } from './film.ts';
 import { heldForPull, heldPulled } from './held.ts';
 import { say } from './port.ts';
 import { RenderStuck, afterSample, holdStage, nextTask, releaseStage, renderAt, renderState, rendersSettle, syncClips, takeTurn, unsettledNow } from './render.ts';
 import { scanStage } from './scan.ts';
+import { lookAtDrawnFrame, lookAtSpace } from './look/index.ts';
 import { liftableBackdrop, liftedPicture } from './snapshot/lift.ts';
-import { PLAIN_INK, forcedColorsActive, inOwnColors, serializeForRaster, svgForRaster } from './snapshot/serialize.ts';
+import { PLAIN_INK, forcedColorsActive, inOwnColors, serializeForRaster, svgForRaster, type SerializeOptions } from './snapshot/serialize.ts';
+import { standsAt } from './retouch/seat.ts';
 import { builtStage } from './stage.ts';
 import { stageSize } from './stage-size.ts';
 import { clipsBehind, warnOnce } from './video-sync.ts';
+import { canvasLossWatch, makeLossProbe } from './canvas-loss.ts';
 
 type FrameAsk = Extract<HostToStage, { type: 'frame' }>;
 type FrameReply = Extract<StageToHost, { type: 'frame' }>;
@@ -30,7 +33,8 @@ function snapshot(ask: FrameAsk, scale: number, t: FilmSeconds): Omit<FrameReply
   // The snapshot lacks the stage root, so under forced colors it is given the root's text color.
   const { ink, xml, under } = inOwnColors(() => {
     // An export may take the backdrop out and draw it under the snapshot (see snapshot/lift.ts).
-    const backdrop = ask.lift === true ? liftableBackdrop(parts.stage, width, height) : null;
+    const backdrop = ask.lift === true && ask.solo === undefined ? liftableBackdrop(parts.stage, width, height) : null;
+    const alone = ask.solo === undefined ? undefined : soloLayer(parts.stage, ask.solo);
     const lifted = backdrop === null ? null : liftedPicture(backdrop, parts.stage, width, Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
     return {
       under: lifted,
@@ -44,6 +48,7 @@ function snapshot(ask: FrameAsk, scale: number, t: FilmSeconds): Omit<FrameReply
         smoothAt: ask.smooth ? scale : 0,
         warn: warnOnce,
         lift: lifted === null ? null : backdrop,
+        ...(alone === undefined ? {} : { alone }),
       }),
     };
   });
@@ -55,7 +60,24 @@ function snapshot(ask: FrameAsk, scale: number, t: FilmSeconds): Omit<FrameReply
   return { type: 'frame', seq: ask.seq, t, svg: made.svg, pw: made.pw, ph: made.ph, ...(under === null ? {} : { under }) };
 }
 
+/** The layer a solo pull draws, if something of its tag stands at its place now, and its backdrop when it is painted. */
+function soloLayer(stage: HTMLElement, solo: LayerSolo): NonNullable<SerializeOptions['alone']> {
+  const found = standsAt(stage, solo.path);
+  const layer = found !== null && found !== stage && found.tagName.toLowerCase() === solo.tag ? found : null;
+  return { layer, bare: solo.bare === true, painted: layer === null ? null : paintedAlone(layer) };
+}
+
 const failure = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)));
+
+/** Whether the stage's canvases were lost, where the film draws on a canvas (one of its own, or the effects layer). */
+let canvasesLost: ReturnType<typeof canvasLossWatch> | null = null;
+const lostCanvases = (how: FrameAsk['lost']): boolean => {
+  canvasesLost ??= canvasLossWatch(makeLossProbe(), () => {
+    const parts = builtStage();
+    return !parts.fxWatch.blank() || [...parts.stage.getElementsByTagName('canvas')].some((canvas) => canvas !== parts.fxCanvas);
+  });
+  return canvasesLost(how);
+};
 
 /** Draws the asked moment and answers with its snapshot, after any live render still painting has settled. */
 export function pullFrame(ask: FrameAsk): void {
@@ -72,7 +94,7 @@ export function pullFrame(ask: FrameAsk): void {
       const wait = rendersSettle();
       if (wait) await wait;
       // A scene coming on here comes on over a picture of the scene before, drawn at this frame's own scale.
-      await heldForPull(filmAt(ask.t).T, scale, ask);
+      if (ask.solo === undefined) await heldForPull(filmAt(ask.t).T, scale, ask);
       /*
        * A render a wait gave up on may settle while this pull draws and paint its own moment over this one: then
        * this moment is drawn again, twice at most. Only the renders pending as the pull begins count.
@@ -88,14 +110,14 @@ export function pullFrame(ask: FrameAsk): void {
         try {
           rendered = false;
           const sampled = renderState.gavePromise;
-          let drawn = renderAt(ask.t);
+          let drawn = renderAt(ask.t, ask.captions);
           if (!renderState.ok) throw failure(renderState.error);
           if (drawn) {
             awaited = true;
             await drawn;
           }
           // A sample this draw began goes first, and this moment is drawn again: nothing else draws meanwhile, since this pull holds the stage.
-          const again = afterSample(sampled, ask.t);
+          const again = afterSample(sampled, ask.t, undefined, ask.captions);
           if (again) {
             awaited = true;
             drawn = (await again).q;
@@ -120,12 +142,22 @@ export function pullFrame(ask: FrameAsk): void {
         late = awaited && still.some((entry) => entry.done) && 2 * realNow() - began - passBegan < REDRAW_BUDGET_MS;
         kept = late ? snapshot(ask, scale, drawnAt) : null;
       }
+      if (ask.check) lookAtDrawnFrame(drawnAt, ask.toDraw ?? []);
+      if (ask.space) lookAtSpace(drawnAt, ask.space === 'end');
       const out = kept ?? snapshot(ask, scale, drawnAt);
+      if (lostCanvases(ask.lost)) {
+        out.under?.close();
+        throw new Error('the canvases were lost');
+      }
       const clipLate = ask.smallMedia && clipsBehind();
       say({ ...out, ms: Math.round(realNow() - began), ...(clipLate ? { clipLate } : {}) });
     } catch (error) {
       const fatal = error instanceof RenderStuck;
       const message = String(error instanceof Error ? error.message : error).slice(0, 300);
+      if (lostCanvases(ask.lost)) {
+        say({ type: 'frame-error', seq: ask.seq, hold: false, env: true, lost: true, message: 'the browser took the film’s canvases away' });
+        return;
+      }
       say({
         type: 'frame-error',
         seq: ask.seq,

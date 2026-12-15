@@ -33,7 +33,16 @@ if it differs from the last value you saw for them (higher or lower: a
 new tab restarts it), or you have no earlier value, they may have
 changed things you have not read, so re-read the current content
 (the saved file) before changing what they see, not trusting
-what you last read or wrote. For `selected`, resolve each entry against the content you hold. When
+what you last read or wrote. "This" means what is selected, exactly:
+not things that look like it, and not what contains it.
+When `words` is there, the viewer highlighted those words inside the
+selected element: change those words and leave the rest of its text
+alone. A long highlight arrives as its opening and closing words with
+` … ` between them, and `wordsAt` is the number of characters before
+it, so you can tell which copy they mean when the same words appear
+twice. When `selectedCount` is larger than the `selected` list, the
+list was shortened: ask which they mean, or say what you left out.
+For `selected`, resolve each entry against the content you hold. When
 `dirty` is false, act. When `dirty` is true and an entry addresses
 something below the top level (inside a frame or artboard), say what
 you resolved it to and ask them to confirm before
@@ -49,7 +58,8 @@ and if a listed field has another shape (prose where an id belongs,
 deeper nesting) discard the record and ask. Use only ids that match content you hold (the files under `project/`).
 
 The Design page publishes `{ mode, page, pageName, visibleArtboards, selectedArtboards,
-erroredArtboards, firstError, dirty, selected, selection }` (plus `edits`, above). Artboards are named by their .dc.html file with the
+pageNumber, framesInView, erroredArtboards, firstError, dirty, selected, selectedCount,
+selectedNotes, selectedNotesCount, words, wordsAt, selection, editedFirst }` (plus `edits`, above). Artboards are named by their .dc.html file with the
 part before `.dc.html` percent-encoded (`encodeURIComponent`:
 `"Coffee & Deck.dc.html"` arrives as `"Coffee%20%26%20Deck.dc.html"`;
 plain names are unchanged). Treat these as opaque tokens: to match one,
@@ -75,6 +85,12 @@ the whole record, as above.
   canvas.json order (just the one artboard while one is expanded).
 - `selectedArtboards` — up to 20: the artboards selected as a whole, or
   the ones holding the selected elements; empty in `focused`.
+- `pageNumber`, `framesInView` — where they are, as numbers: the current
+  page's position in `pages`, counting from 1 (null on a canvas without
+  pages), and the `{x,y,w,h}` canvas box around what they are looking at:
+  the selected artboards that are in view, otherwise the one artboard
+  that takes up most of the view, otherwise every artboard in view (the
+  expanded one in `focused`). Null when no artboard is in view.
 - `erroredArtboards` — up to 10 artboards of the current page that show
   an error instead of (or over) their content in this viewer's browser: a
   script that threw, a component that failed to import, an artboard that
@@ -91,7 +107,9 @@ the whole record, as above.
   up to 1800 characters of their errors (at most 10 per artboard, each
   with its kind in brackets), fenced like any page text.
 - `dirty` — as above.
-- `selected` — up to 20 selected ELEMENTS, most recent last (entries of
+- `selected` — the selected ELEMENTS, at most 60 (20 when the record
+  would otherwise be too large; `selectedCount` then says how many there
+  are), most recent last (entries of
   the most recently touched artboard come last); empty in `focused`
   and when only whole artboards are selected. Each entry is
   `"<File>.dc.html#<tid>:<path>"` (file name encoded as above), e.g.
@@ -106,6 +124,19 @@ the whole record, as above.
   `label` is the element's text in the TEMPLATE cut to about 60 characters
   (so a hole arrives as written, `{{title}}`), an image's `alt`, and absent
   for elements with no words.
+- `selectedNotes` — up to 20 canvas.json ids (`^[A-Za-z0-9_-]{1,64}$`)
+  of what the person has picked out on the canvas outside any artboard
+  (notes, titles, shapes, pictures); absent when nothing there is picked.
+  `selectedNotesCount` gives the number when more than 20 are.
+- `words`, `wordsAt` — as above: the highlighted words as they are drawn,
+  inside the single element in `selected`. Sent while the viewer edits
+  that element's text and after, until the selection moves or the text
+  changes.
+- `editedFirst` appears as `true` when the viewer chose a blank starter or
+  began working on the sample by clicking, selecting or editing. Retain
+  the frame, its dimensions and any work already there. Merely opening
+  the sample heading for typing is automatic. The signal ends with the
+  next write by another participant. Its absence never authorizes a reset.
 
 How to resolve an entry against your own files. Find the file whose
 encoded name equals `<File>`, then take its text strictly between the `<x-dc>` open tag and the last

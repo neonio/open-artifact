@@ -1,3 +1,5 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
+
 /**
  * Starting a show: the ways to present, the Present button's tips, the
  * remembered speaker-notes choice, what a pop-up that cannot open turns
@@ -12,14 +14,14 @@
 export type PresentMode = 'screen' | 'page' | 'window';
 
 /** The Present button's tip. */
-export const PRESENT_TIP = 'Present from the current slide';
+export const PRESENT_TIP = uiText('Present from the current slide');
 /** Why the Present button is off when the deck has slides but none plays. */
-export const ALL_SKIPPED = 'Every slide is skipped — unskip one to present';
+export const ALL_SKIPPED = uiText('Every slide is skipped \u2014 unskip one to present');
 
 /** A speaker-notes pop-up blocked in a show that is not full screen. */
-export const NOTES_BLOCKED = 'Couldn’t open speaker notes. Pop-ups are blocked or not supported here.';
+export const NOTES_BLOCKED = uiText('Couldn\u2019t open speaker notes. Pop-ups are blocked or not supported here.');
 /** A speaker-notes pop-up blocked as a full-screen show starts: the notes dock under the slide. */
-export const NOTES_DOCKED = 'Couldn’t open a notes window here (no pop-ups, or one was blocked), so the notes are below the slide.';
+export const NOTES_DOCKED = uiText('Couldn\u2019t open a notes window here (no pop-ups, or one was blocked), so the notes are below the slide.');
 
 /** The mode a choice plays in: "This window" is full screen where the browser has no full screen to leave. */
 export function playMode(mode: PresentMode, fullscreenAvailable: boolean): PresentMode {
@@ -28,22 +30,22 @@ export function playMode(mode: PresentMode, fullscreenAvailable: boolean): Prese
 
 /** The single Play button's tip on a touch screen (it presents full screen where it can, with notes when there are some). */
 export function touchPresentTip(fullscreen: boolean, notes: boolean): string {
-  const how = fullscreen ? 'Present full screen from the current slide' : 'Present from the current slide';
-  return notes ? `${how}, speaker notes below it` : how;
+  const how = fullscreen ? uiText('Present full screen from the current slide') : uiText('Present from the current slide');
+  return notes ? uiFormat`${how}, speaker notes below it` : how;
 }
 
 /** Why the "Speaker notes" box is off: no slide has notes. */
 export function notesUnavailable(readOnly: boolean): string {
   return readOnly
-    ? 'No speaker notes in this presentation'
-    : 'No speaker notes in this presentation yet—to add them, open the View menu and choose Speaker notes';
+    ? uiText('No speaker notes in this presentation')
+    : uiText('No speaker notes in this presentation yet\u2014to add them, open the View menu and choose Speaker notes');
 }
 
 /** The toast when the show window could not open and the show plays in this one. */
 export function windowBlockedToast(notes: boolean): string {
   return notes
-    ? 'Couldn’t open a new window, so the presentation is playing in this one without speaker notes. Pop-ups are blocked or not supported here.'
-    : 'Couldn’t open a new window, so the presentation is playing in this one. Pop-ups are blocked or not supported here.';
+    ? uiText('Couldn\u2019t open a new window, so the presentation is playing in this one without speaker notes. Pop-ups are blocked or not supported here.')
+    : uiText('Couldn\u2019t open a new window, so the presentation is playing in this one. Pop-ups are blocked or not supported here.');
 }
 
 /** Width of a show window, px. */

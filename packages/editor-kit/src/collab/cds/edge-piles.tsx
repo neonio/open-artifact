@@ -7,9 +7,10 @@
  * Left out: right-to-left layout (the reserve and the tab order flip), the lift for the comment sidebar's tab
  * and comment regions (`commentRegionsEnabled`: the layer has no regions).
  *
- * Pin stack: pins that would overlap in a row (two comments on the same spot) are laid out side by side, 6px over each
- * other, leftwards when the row would run past the window's right edge.
+ * Pin stack: pins that would overlap in a row (two comments on the same spot) are laid out side by side (avatar pins 6px
+ * over each other, numbered pins 8px apart), leftwards when the row would run past the window's right edge.
  */
+import { uiFormat, uiText } from '../language.ts';
 import type { CSSProperties } from 'react';
 import { cn, Icon } from './cds.tsx';
 
@@ -91,6 +92,8 @@ export interface PileInput {
   foot: number;
   /** Room the top tab keeps clear at the right (the open "All comments" panel). */
   reserveRight: number;
+  /** Threads whose pins the editor's own bars would cover, and the edge whose tab they join instead. */
+  covered?: ReadonlyMap<string, 'above' | 'below'>;
 }
 
 export interface Piles {
@@ -102,12 +105,12 @@ export interface Piles {
   piled: ReadonlySet<string>;
 }
 
-export function edgePiles({ points, openId, box, top, floor, foot, reserveRight }: PileInput): Piles {
+export function edgePiles({ points, openId, box, top, floor, foot, reserveRight, covered }: PileInput): Piles {
   const past: Record<PileSide, { id: string; x: number; y: number }[]> = { above: [], below: [], left: [], right: [] };
   const sideById = new Map<string, PileSide>();
   for (const point of points) {
     if (point.id === openId) continue;
-    const side = sideOf(box, point, top);
+    const side = covered?.get(point.id) ?? sideOf(box, point, top);
     if (side === 'in') continue;
     past[side].push(point);
     sideById.set(point.id, side);
@@ -160,7 +163,7 @@ const SHAPE_STYLE: Record<PileSide | 'floating', CSSProperties> = {
 };
 /** The caret points at the edge. */
 const CARET_TURN: Record<PileSide, string | undefined> = { above: 'rotate(180deg)', below: undefined, left: 'rotate(90deg)', right: 'rotate(-90deg)' };
-const WHERE: Record<PileSide, string> = { above: 'above', below: 'below', left: 'to the left', right: 'to the right' };
+const WHERE: Record<PileSide, string> = { above: uiText('above'), below: uiText('below'), left: uiText('to the left'), right: uiText('to the right') };
 
 function Pile({ side, ids, style, floating, onOpen }: { side: PileSide; ids: readonly string[]; style: CSSProperties; floating: boolean; onOpen: (id: string) => void }) {
   const count = ids.length;
@@ -178,8 +181,7 @@ function Pile({ side, ids, style, floating, onOpen }: { side: PileSide; ids: rea
       className="flex min-h-0 min-w-0 items-baseline gap-1 overflow-hidden whitespace-nowrap text-caption leading-none"
       style={vertical ? { writingMode: 'vertical-rl', transform: side === 'left' ? 'rotate(180deg)' : undefined } : undefined}
     >
-      More comments
-      <span dir="ltr" className="text-muted tabular-nums">
+      {uiText('More comments')}<span dir="ltr" className="text-muted tabular-nums">
         {count > 99 ? '99+' : count}
       </span>
     </span>
@@ -190,7 +192,7 @@ function Pile({ side, ids, style, floating, onOpen }: { side: PileSide; ids: rea
         type="button"
         data-comment-edge-pile={side}
         data-comment-edge-pile-threads={ids.join(' ')}
-        aria-label={`More comments: jump to ${count === 1 ? '1 comment' : `${count} comments`} ${WHERE[side]}`}
+        aria-label={uiFormat`More comments: jump to ${count === 1 ? uiText('1 comment') : uiFormat`${count} comments`} ${WHERE[side]}`}
         className={cn(PILE_CLASS, SHAPE_CLASS[shape])}
         style={SHAPE_STYLE[shape]}
         onClick={() => ids[0] && onOpen(ids[0])}
@@ -208,58 +210,6 @@ export function EdgePiles({ piles, onOpen }: { piles: Piles; onOpen: (id: string
   });
 }
 
-// ---------- the pin stack ----------
+// ---------- the pin stack (pure, in pin-stack.ts) ----------
 
-export function stackPins(pins: readonly { id: string; x: number; y: number; w: number }[], right: number, size: number): Map<string, number> {
-  const near = size * 0.75;
-  const overlaps = (a: { w: number; y: number }, ax: number, b: { w: number; y: number }, bx: number) =>
-    ax - bx < b.w - size + near && bx - ax < a.w - size + near && Math.abs(b.y - a.y) < near;
-  const sorted = [...pins].sort((a, b) => a.x - b.x || a.y - b.y);
-  const groups: (typeof sorted)[] = [];
-  for (const pin of sorted) {
-    const group = groups.find(g => g.some(other => overlaps(pin, pin.x, other, other.x)));
-    if (group) group.push(pin);
-    else groups.push([pin]);
-  }
-  const layout = (group: typeof sorted): number[] => {
-    if (group.length < 2) return group.map(p => p.x);
-    const start = group[0]!.x;
-    if (start + group.reduce((sum, p) => sum + p.w - 6, 6) > right) {
-      const xs: number[] = [];
-      let edge = start + group[0]!.w;
-      for (const p of group) {
-        xs.push(edge - p.w);
-        edge -= p.w - 6;
-      }
-      return xs;
-    }
-    let x = start;
-    return group.map(p => {
-      const at = x;
-      x += p.w - 6;
-      return at;
-    });
-  };
-  let merged = true;
-  while (merged && groups.length > 1) {
-    merged = false;
-    const xs = groups.map(layout);
-    outer: for (let i = 0; i < groups.length; i++) {
-      for (let j = i + 1; j < groups.length; j++) {
-        if (groups[i]!.some((a, ai) => groups[j]!.some((b, bi) => overlaps(a, xs[i]![ai]!, b, xs[j]![bi]!)))) {
-          groups[i] = [...groups[i]!, ...groups[j]!].sort((a, b) => a.x - b.x || a.y - b.y);
-          groups.splice(j, 1);
-          merged = true;
-          break outer;
-        }
-      }
-    }
-  }
-  const shift = new Map<string, number>();
-  for (const group of groups) {
-    if (group.length < 2) continue;
-    const xs = layout(group);
-    group.forEach((p, i) => shift.set(p.id, xs[i]! - p.x));
-  }
-  return shift;
-}
+export { stackPins } from '../pin-stack.ts';

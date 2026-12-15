@@ -3,10 +3,11 @@
  * and the properties panel.
  */
 
+import { uiFormat, uiText } from './i18n/locale.ts';
 import { Loader2, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useBoardPaste, finishBoardPaste } from './services/clipboard.ts';
-import { Button, Dialog, EmptyState } from '@openartifactsai/ui';
+import { Button, Dialog, EmptyState, cn } from '@openartifactsai/ui';
 import { useDocument } from './state/document.ts';
 import { useView } from './state/view.ts';
 import { session, startSession } from './services/session.ts';
@@ -15,34 +16,46 @@ import { askAgentToFixIndex, startPresence } from './services/agent.ts';
 import { startFollow } from './services/follow.ts';
 import { startShowing } from './services/show.ts';
 import { startShellBridge } from './services/shell.ts';
+import { startLinkedArtifacts, usePastedLinkOffer } from './services/linked-artifacts.ts';
 import { installKeyboard } from './keyboard.ts';
 import { placeImages } from './services/images.ts';
+import { fillSlot, selectedSlot } from './services/picture-slots.ts';
 import { placeVideos } from './services/videos.ts';
 import { Canvas } from './components/Canvas.tsx';
 import { FocusedView } from './components/FocusedView.tsx';
+import { Thumbnail, useThumbnail } from './components/Thumbnail.tsx';
 import { ScreenFill } from './components/ScreenFill.tsx';
 import { screenFills, startPrototype } from './services/prototype.ts';
 import { EndCard, FootToolbar, StartCard } from './components/Toolbar.tsx';
-import { TipGroup } from '@openartifactsai/editor-kit/react';
+import { AnnotateToolbar, TipGroup } from '@openartifactsai/editor-kit/react';
 import { Composer } from './components/Composer.tsx';
-import { PropertiesPanel } from './components/PropertiesPanel.tsx';
+import { PropertiesPanel, useSheetLayout } from './components/PropertiesPanel.tsx';
 import { CrashBoundary } from './components/CrashBoundary.tsx';
-import { FollowChip } from './components/FollowChip.tsx';
+import { FollowChip, PeerFollowChip } from './components/FollowChip.tsx';
 import { CollabAside, CollabCard, useCollabAside } from './components/Collab.tsx';
 import { CommentList } from './components/comments/CommentList.tsx';
 import { HistoryPreview } from './components/HistoryPreview.tsx';
 import { VideoShrinkNotice } from '@openartifactsai/editor-kit/video-shrink/notice';
 import { startCollab } from './services/collab.ts';
+import { canComment, designComments } from './services/comments.ts';
 import { viewportCenter } from './services/commands.ts';
 import { installClipboard } from './services/clipboard.ts';
 import { startDesignSystems } from './services/design-systems.ts';
 import { announce, startAnnouncer } from './services/announce.ts';
+import { startArtboardSteps } from './services/artboard-steps.ts';
 import { openPlaceInAddress, pageInAddress, startPageHistory } from './services/page-link.ts';
 import { startRecovery } from './services/recovery.ts';
 import { guardFileDrops } from '@openartifactsai/editor-kit';
 import { Announcer } from '@openartifactsai/editor-kit/react';
 import { FindBar } from './components/FindBar.tsx';
 import { RecoveryBanner } from './components/RecoveryBanner.tsx';
+import { ExportProgress } from './components/ExportProgress.tsx';
+import { ExportNotesDialog } from './components/ExportNotes.tsx';
+import { ShortcutSheet } from './components/ShortcutSheet.tsx';
+import { startFirstArtboard } from './services/first-artboard.ts';
+import { startPictureCutouts } from './services/picture-edit.ts';
+import { startTweakAnswers } from './services/tweaks.ts';
+import { startPeerFollow } from './services/peer-follow.ts';
 
 /**
  * Turns to the page (or artboard) the design opens on. Runs as soon as the
@@ -76,13 +89,19 @@ async function boot(): Promise<void> {
   startPageHistory();
   startDesignSystems();
   startAnnouncer();
+  startArtboardSteps();
+  startFirstArtboard();
   startRecovery();
   startPresence();
+  startPeerFollow();
+  startPictureCutouts();
+  startTweakAnswers();
   startFollow();
   startShowing();
   startCollab();
   startShellBridge();
-  document.title = useDocument.getState().title || 'Design';
+  startLinkedArtifacts();
+  document.title = useDocument.getState().title || uiText('Design');
 }
 
 let booted = false;
@@ -98,9 +117,9 @@ function Loading() {
   }, []);
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 bg-canvas">
-      <Loader2 className="size-5 animate-spin text-fg-subtle" aria-label="Loading" />
-      <div role="status" className="text-[13px] text-fg-muted">
-        {slow ? 'Still loading this design…' : ''}
+      <Loader2 className="size-5 animate-spin text-fg-subtle" aria-label={uiText("Loading")} />
+      <div role="status" aria-live="polite" className="sr-only">
+        {slow ? uiText('Still loading.') : ''}
       </div>
     </div>
   );
@@ -108,10 +127,10 @@ function Loading() {
 
 /** What is said when the saved layout stops (or starts again) being readable: the design is read-only meanwhile. */
 export const LAYOUT_WORDS = {
-  damaged: 'This design is read-only for now. Its saved layout has a problem. Ask the agent to fix the layout.',
-  damagedForViewer: 'This design’s saved layout has a problem. Someone who can edit it can ask the agent to fix the layout.',
-  fixed: 'Layout fixed. You can edit this design again.',
-  fixedReadOnly: 'Layout fixed',
+  damaged: uiText('This design is read-only for now. Its saved layout has a problem. Ask the agent to fix the layout.'),
+  damagedForViewer: uiText('This design\u2019s saved layout has a problem. Someone who can edit it can ask the agent to fix the layout.'),
+  fixed: uiText('Layout fixed. You can edit this design again.'),
+  fixedReadOnly: uiText('Layout fixed'),
 } as const;
 
 /** Announces a damaged canvas index once it is seen, and that it is fixed once it reads again. */
@@ -132,7 +151,9 @@ function useLayoutProblemAnnouncement(ready: boolean, canvasError: string | null
 }
 
 export function App() {
+  usePastedLinkOffer();
   const status = useDocument((s) => s.status);
+  const thumbnail = useThumbnail();
   const error = useDocument((s) => s.error);
   const readOnly = useDocument(s => s.readOnly);
   const pendingPaste = useBoardPaste(s => s.pending);
@@ -142,10 +163,16 @@ export function App() {
   const focused = useView((s) => s.focused);
   const panelOpen = useView((s) => s.panelOpen);
   const toolbarTop = useView((s) => s.toolbarTop);
+  const narrow = useSheetLayout();
   // In Prototype view a playing screen in Fill takes the canvas's place.
   const fills = useView(screenFills);
   const screen = useView((s) => s.screen?.file ?? null);
   const aside = useCollabAside();
+  // In comment mode the annotation tools take the foot toolbar's seat (or the free one when the toolbar is at the top).
+  const marking = designComments.store((s) => s.on && s.available) && canComment();
+  // The canvas tools stay over the Properties sheet of a narrow window.
+  const sheetOpen = narrow && !aside && panelOpen && mode === 'canvas';
+  const floatingPanel = !narrow && !aside && panelOpen && mode === 'canvas';
   useLayoutProblemAnnouncement(status === 'ready', canvasError, readOnly);
 
   useEffect(() => {
@@ -165,12 +192,20 @@ export function App() {
     if (title) document.title = title;
   }, [title]);
 
-  // Copy, cut and paste; pasted images become image notes at the viewport center.
+  // Copy, cut and paste; pasted images become image notes at the viewport center, or fill a selected picture slot.
   useEffect(
     () =>
       installClipboard((files) => {
         const images = files.filter((file) => file.type.startsWith('image/'));
         const videos = files.filter((file) => !file.type.startsWith('image/'));
+        // One picture with a picture slot selected goes into the slot.
+        const slot = files.length === 1 && images.length === 1 ? selectedSlot() : null;
+        if (slot) {
+          void fillSlot(slot, images[0]!).then((filled) => {
+            if (!filled) void placeImages(images, viewportCenter());
+          });
+          return;
+        }
         if (images.length) void placeImages(images, viewportCenter());
         if (videos.length) void placeVideos(videos, viewportCenter(), 'pasted');
       }),
@@ -181,25 +216,28 @@ export function App() {
   if (status === 'error') {
     return (
       <div className="h-full bg-canvas">
-        <EmptyState icon={<TriangleAlert className="size-6" />} title="This design could not be opened">
+        <EmptyState icon={<TriangleAlert className="size-6" />} title={uiText("This design could not be opened")}>
           {error}
         </EmptyState>
       </div>
     );
   }
 
+  if (thumbnail.path && thumbnail.requested) return <CrashBoundary><Thumbnail path={thumbnail.path} /></CrashBoundary>;
+
   // A render error shows a reload card instead of a blank page.
   return (
     <CrashBoundary>
-      <div className="flex h-full bg-canvas text-fg">
-        <main className="relative min-w-0 flex-1">
+      <div data-design-cover={thumbnail.path ? 'available' : undefined} className="flex h-full bg-canvas text-fg">
+        {/* Paint behind the floating inspector, keeping the tools and zoom-to-fit in the unobscured area. */}
+        <main className={cn('relative min-w-0 flex-1', floatingPanel && '[&>[data-canvas-surface]]:w-screen')}>
           {mode === 'focused' && focused ? <FocusedView path={focused} /> : fills && screen ? <ScreenFill path={screen} /> : <Canvas />}
           {mode === 'canvas' ? (
             <TipGroup>
               <div data-focus-region="top" className="pointer-events-none absolute left-3 top-3 flex max-w-[calc(100%-24px)] gap-2">
                 <StartCard compact={toolbarTop} />
               </div>
-              <div data-focus-region="top" className="pointer-events-none absolute right-3 top-3 flex gap-2">
+              <div data-focus-region="top" className={cn('pointer-events-none right-3 top-3 flex gap-2', floatingPanel ? 'fixed' : 'absolute')}>
                 <CollabCard />
                 <EndCard />
               </div>
@@ -210,17 +248,25 @@ export function App() {
                 </div>
                 <RecoveryBanner />
               </div>
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 px-2 pb-3">
+              <div className={cn('pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 px-2 pb-3', sheetOpen && 'fixed z-50')}>
+                <PeerFollowChip />
                 <FollowChip />
                 <div data-focus-region="composer" className="contents">
                   <Composer />
                 </div>
-                {toolbarTop || fills ? null : <FootToolbar />}
+                {marking && !fills ? (
+                  <AnnotateToolbar comments={designComments} className="pointer-events-none flex w-full justify-center" />
+                ) : toolbarTop || fills ? null : (
+                  <FootToolbar />
+                )}
               </div>
             </TipGroup>
           ) : (
             <>
               <div className="pointer-events-none absolute inset-x-0 top-[56px] flex flex-col items-center gap-2 px-2">
+                <div data-focus-region="find" className="contents">
+                  <FindBar />
+                </div>
                 <RecoveryBanner />
               </div>
               <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
@@ -230,15 +276,33 @@ export function App() {
           )}
           {canvasError ? (
             <div className="absolute inset-x-0 top-16 mx-auto w-fit max-w-[90%] rounded-lg bg-danger px-3 py-2 text-[12px] text-white shadow">
-              canvas.json could not be read ({canvasError}). The editor will not change it until it is fixed.
-              {!readOnly && session().agent && session().viewer.role === 'owner' ? <button className="ml-2 underline" onClick={() => void askAgentToFixIndex(canvasError)}>Ask agent to fix</button> : null}
+              {uiFormat`Not saved. canvas.json could not be read (${canvasError}). The editor will not change it until it is fixed.`}
+              {!readOnly && session().agent && session().viewer.role === 'owner' ? <button className="ml-2 underline" onClick={() => void askAgentToFixIndex(canvasError)}>{uiText("Ask agent to fix")}</button> : null}
             </div>
           ) : null}
-          {pendingPaste ? <Dialog open title="Paste artboards from another canvas?" description="Their component code will run in the pasted artboards." onOpenChange={open => { if (!open) finishBoardPaste(false); }}
-            footer={<><Button onClick={() => finishBoardPaste(false)}>Cancel</Button><Button onClick={() => finishBoardPaste(true)}>Paste with code</Button></>}>
-            {pendingPaste.boards.map(board => board.entry.title).join(', ')}
-          </Dialog> : null}
+          {pendingPaste ? (
+            <Dialog
+              open
+              title={uiText('Paste artboards from another canvas?')}
+              description={uiText('Only include component code if you trust the source. Without code, the artboards keep their static content.')}
+              onOpenChange={open => { if (!open) finishBoardPaste('cancel'); }}
+              footer={
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button onClick={() => finishBoardPaste('cancel')}>{uiText('Cancel')}</Button>
+                  <Button onClick={() => finishBoardPaste('static')}>{uiText('Paste without code')}</Button>
+                  <Button onClick={() => finishBoardPaste('code')}>{uiText('Paste with code')}</Button>
+                </div>
+              }
+            >
+              <p className="max-h-36 overflow-y-auto break-words">
+                {pendingPaste.payload.boards.map(board => board.entry.title || board.path).join(', ')}
+              </p>
+            </Dialog>
+          ) : null}
           <HistoryPreview />
+          <ExportProgress />
+          <ExportNotesDialog />
+          <ShortcutSheet />
           <CommentList />
           <Announcer />
           <VideoShrinkNotice />

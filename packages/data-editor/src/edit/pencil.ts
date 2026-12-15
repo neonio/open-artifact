@@ -1,10 +1,11 @@
 /** What keeps the pencil off (pure). */
 
+import { uiText } from '../i18n/locale.ts';
 import { editUnavailableReason } from '../drafts/edit-state.ts';
 import type { EditUnavailableReason } from '../drafts/words.ts';
 
-export const USE_PAGE_LABEL = 'Use the page';
-export const CLICK_TOOL_GROUP_LABEL = 'What a click on the page does';
+export const USE_PAGE_LABEL = uiText('Use the page');
+export const CLICK_TOOL_GROUP_LABEL = uiText('What a click on the page does');
 
 export interface PencilInputs {
   editing: boolean;

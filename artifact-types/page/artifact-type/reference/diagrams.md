@@ -30,6 +30,8 @@ does not. If one sentence says it as well, write the sentence.
 
 Write the figure by hand as inline `<svg>`: `rect`, `circle`, `line`, `polyline`, `path` and `text`. No library, no
 image file, nothing fetched. A diagramming library from another site may not load here (see `design.md`, "Type").
+Nothing renders Mermaid or DOT source in a page: it reaches the reader as raw text. Draw the figure in SVG instead. When the person wants
+Mermaid or DOT itself, put the renderer's file beside the page and start it, like any library.
 
 ```html
 <figure>

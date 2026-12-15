@@ -34,6 +34,7 @@ import {
   type HarnessProfile,
   type HarnessProfileSource,
   type HookDialect,
+  type SessionInfoName,
   type SessionMay,
   type SessionWorkspaceName,
 } from '@openartifactsai/protocol';
@@ -91,7 +92,7 @@ const HOOK_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'Stop']);
 const HOOK_DIALECTS = new Set(['claude-code', 'cursor', 'copilot', 'antigravity', 'grok', 'kimi']);
 const ACTION_KINDS = new Set<ActionKind>(['read', 'write', 'ui', 'remove', 'person']);
 /** Fields an adapter may never set. */
-const NEVER_FROM_ADAPTER = new Set(['nudge', 'start', 'generate', 'mcp', 'skillsDir', 'sessionWorkspace', 'source', 'name']);
+const NEVER_FROM_ADAPTER = new Set(['nudge', 'start', 'generate', 'mcp', 'skillsDir', 'sessionWorkspace', 'sessionInfo', 'source', 'name']);
 /** At most this many entries in each list an adapter reports. */
 const LIST_MAX = 32;
 
@@ -575,6 +576,20 @@ export function sessionWorkspaceOf(name: string): ((session: string) => string |
   return typeof chosen === 'string' && Object.hasOwn(SESSION_WORKSPACES, chosen) ? SESSION_WORKSPACES[chosen as SessionWorkspaceName] : null;
 }
 
+/** The named ways to read a session's title, model and effort (`session-info.ts` reads each). */
+const SESSION_INFOS: ReadonlySet<string> = new Set<SessionInfoName>(['antigravity', 'codex', 'claude-code']);
+
+/**
+ * How a harness reads what the person knows its sessions by (`sessionInfo`): like {@link sessionWorkspaceOf}, only from
+ * the person's own profile file or the shipped one, never from what an adapter reported. `null`: it has none.
+ */
+export function sessionInfoOf(name: string): SessionInfoName | null {
+  if (!HARNESS_NAME.test(name)) return null;
+  const own = readProfile(homeProfileFile(name));
+  const chosen = own && own.source !== 'adapter' ? own.sessionInfo : readProfile(join(shippedProfilesDir(), `${name}.json`))?.sessionInfo;
+  return typeof chosen === 'string' && SESSION_INFOS.has(chosen) ? (chosen as SessionInfoName) : null;
+}
+
 /**
  * What the daemon keeps of a profile an adapter reported: the fields with the expected shape, never one that could
  * run a command or name a place to write. `dropped` names what was left out.
@@ -690,6 +705,9 @@ export function addUserProfile(raw: unknown): { name: string; file: string; repl
   }
   if (raw.sessionWorkspace !== undefined && !(typeof raw.sessionWorkspace === 'string' && Object.hasOwn(SESSION_WORKSPACES, raw.sessionWorkspace))) {
     throw new OpenArtifactsError('invalid_argument', `"sessionWorkspace" is one of: ${Object.keys(SESSION_WORKSPACES).join(', ')}.`);
+  }
+  if (raw.sessionInfo !== undefined && !(typeof raw.sessionInfo === 'string' && SESSION_INFOS.has(raw.sessionInfo))) {
+    throw new OpenArtifactsError('invalid_argument', `"sessionInfo" is one of: ${[...SESSION_INFOS].join(', ')}.`);
   }
   const file = homeProfileFile(name);
   const existing = readProfile(file);

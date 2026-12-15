@@ -10,7 +10,7 @@
  */
 
 import { create } from 'zustand';
-import type { ArrowSide, ElementId, InkColor, SnapGuide } from '@openartifactsai/whiteboard-core';
+import type { ArrowSide, ElementId, InkColor, SnapGuide, StrokeBrush, StrokeReplay } from '@openartifactsai/whiteboard-core';
 import type { Point } from '../lib/camera.ts';
 
 /** A transform the selection is going through. */
@@ -22,11 +22,14 @@ export interface ConnectTarget {
   side?: ArrowSide;
 }
 
-/** An arrow being drawn (board units). */
+/** An arrow being drawn (board units), straight unless it has a `bow`, at the default weight unless it has one. */
 export interface ArrowDraft {
   from: Point;
   to: Point;
   color: InkColor;
+  bow?: number;
+  bowAt?: number;
+  weight?: number;
 }
 
 /** A guide line to draw, board units: a vertical (`x`) or horizontal (`y`) line spanning `from`–`to`. */
@@ -35,11 +38,16 @@ export interface GuideLine extends SnapGuide {
   to: number;
 }
 
-/** How the pen stroke being drawn looks. */
+/** How the pen stroke being drawn looks. A brush's stroke is drawn from its points (board units) as they grow. */
 export interface InkLook {
   color: InkColor;
   width: number;
   filled?: boolean;
+  brush?: StrokeBrush;
+  wet?: StrokeReplay;
+  points?: readonly number[];
+  /** The id the stroke will have. */
+  id?: string;
 }
 
 /** The interaction store's state. */
@@ -133,6 +141,7 @@ export const useInteraction = create<InteractionState>()((set, get) => ({
 /* ------------------------------------------------------------------------ */
 
 let inkPath: SVGPathElement | null = null;
+let inkEdgePath: SVGPathElement | null = null;
 let pendingInk = '';
 
 /** Registers the SVG path the pen preview draws into (`null` when it unmounts). */
@@ -141,10 +150,17 @@ export function registerInkPath(path: SVGPathElement | null): void {
   if (path) path.setAttribute('d', pendingInk);
 }
 
+/** Registers the paper edge drawn under the pen preview, when it has one (`null` when it unmounts). */
+export function registerInkEdgePath(path: SVGPathElement | null): void {
+  inkEdgePath = path;
+  if (path) path.setAttribute('d', pendingInk);
+}
+
 /** Sets the pen preview's path data (board units). */
 export function drawInkPreview(d: string): void {
   pendingInk = d;
   inkPath?.setAttribute('d', d);
+  inkEdgePath?.setAttribute('d', d);
 }
 
 /** Receives the pen stroke being drawn (flat x, y board points, and its widths with pressure), or `null` once it ends. */

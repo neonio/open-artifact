@@ -5,9 +5,10 @@
  *                       published (`pub`), the code the chart draws with (`published`, null before the first), and
  *                       what keeps `code` from being published (`errors`, [] when it was)
  *
- * Code the rules find fault with (chartCodeErrors) is staged with errors: it is kept, and the chart goes on drawing
- * with the code published before. Code with no fault is published: `pub` counts up, and the page asks for the
- * widget's projection again and draws with it.
+ * Code the rules find fault with (chartCodeErrors) is staged with errors: it is kept, the page says in the chart's
+ * place that it can't be shown, and the errors name the line and the fix. Code with no fault is published: `pub` counts
+ * up, and the page asks for the widget's projection again and draws with it. Published code stays as it is (the store
+ * refuses a draft of it, widgetIsPublished): a chart is drawn another way by a new widget.
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -98,7 +99,11 @@ export class WidgetStore {
     return widget;
   }
 
-  /** New code for a widget: published (pub counts up), or staged with errors (what is published stays). */
+  /**
+   * New code for a widget that has none published: published (pub counts up), or staged with errors again. Published
+   * code stays as it is (an earlier version of the Sheet shows the chart with its earlier widget); a chart is drawn
+   * another way by a new widget.
+   */
   draft(widget: Widget, code: string): Widget {
     const errors = chartCodeErrors(code);
     const at = new Date().toISOString();

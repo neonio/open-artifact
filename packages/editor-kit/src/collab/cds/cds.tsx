@@ -13,6 +13,7 @@ import {
   Info,
   MessageCircle,
   Pencil,
+  PenLine,
   Trash2,
   X,
   type LucideIcon,
@@ -95,6 +96,8 @@ const ICONS = {
   DotsHorizontal: { icon: Ellipsis },
   ArrowUp: { icon: ArrowUp },
   Edit: { icon: Pencil },
+  /** The pen of the annotation tools (their Pen tool, a draft's pin). */
+  Pen: { icon: PenLine },
   Trash: { icon: Trash2 },
   Comment: { icon: MessageCircle },
   Info: { icon: Info },
@@ -165,12 +168,34 @@ const TOOLTIP_MULTI = 'flex flex-col gap-0.5 max-w-[240px] whitespace-normal py-
 const SHORTCUT_TEXT = 'text-[calc(0.75rem*var(--cds-rem-scale,1))] [--cds-shortcut-cap-ink:var(--cds-text-muted)] self-start';
 const SHORTCUT_GLYPHS: Record<string, string> = { enter: '↵', 'cmd+enter': '⌘↵', escape: 'Esc' };
 
+/** Escape presses a tooltip closed on (see {@link passEscapeOn}). */
+const tipEscapes = new WeakSet<Event>();
+
+/**
+ * Whether this Escape only closed a tooltip on its way: the tooltip of a focused control (shown again as focus came
+ * back to it from its menu) takes the key at the control. The layer still does with it what Escape there does
+ * (`CommentsLayer`'s `onEscape`): an open tooltip is not what the person pressed Escape for.
+ */
+export function escapedTooltip(event: Event): boolean {
+  return tipEscapes.has(event);
+}
+
+/** A tooltip closed by Escape lets the key go on to the layer, marked as only having closed the tooltip. */
+function passEscapeOn(open: boolean, details: BaseTooltip.Root.ChangeEventDetails): void {
+  if (open || details.reason !== 'escape-key') return;
+  details.allowPropagation();
+  tipEscapes.add(details.event);
+}
+
 export function Tooltip({
   content,
   shortcut,
   side = 'top',
   multiline = false,
   disabled = false,
+  delay = 300,
+  sideOffset = 4,
+  maxWidth,
   children,
 }: {
   content?: ReactNode;
@@ -178,16 +203,22 @@ export function Tooltip({
   side?: 'top' | 'bottom' | 'left' | 'right';
   multiline?: boolean;
   disabled?: boolean;
+  /** How long the pointer rests before it opens (ms). */
+  delay?: number;
+  /** Its distance from the trigger (px). */
+  sideOffset?: number;
+  /** Its widest (px; default 240). */
+  maxWidth?: number;
   children: ReactElement;
 }) {
   const { container } = useCdsRoot();
   if (content === undefined || content === null || content === '' || content === false) return children;
   return (
-    <BaseTooltip.Root disabled={disabled}>
-      <BaseTooltip.Trigger delay={300} render={children} />
+    <BaseTooltip.Root disabled={disabled} onOpenChange={passEscapeOn}>
+      <BaseTooltip.Trigger delay={delay} render={children} />
       <BaseTooltip.Portal container={container}>
-        <BaseTooltip.Positioner side={side} sideOffset={4} positionMethod="fixed" data-cds="Tooltip" className="data-[anchor-hidden]:invisible">
-          <BaseTooltip.Popup className={cn(TOOLTIP_POPUP, multiline ? TOOLTIP_MULTI : TOOLTIP_SINGLE, !shortcut && 'text-balance')}>
+        <BaseTooltip.Positioner side={side} sideOffset={sideOffset} collisionPadding={6} positionMethod="fixed" data-cds="Tooltip" className="data-[anchor-hidden]:invisible">
+          <BaseTooltip.Popup className={cn(TOOLTIP_POPUP, multiline ? TOOLTIP_MULTI : TOOLTIP_SINGLE, !shortcut && 'text-balance')} style={maxWidth === undefined ? undefined : { maxWidth }}>
             <span className="min-w-0 break-words">{content}</span>
             {shortcut && <span className={SHORTCUT_TEXT}>{SHORTCUT_GLYPHS[shortcut] ?? shortcut}</span>}
           </BaseTooltip.Popup>
@@ -320,6 +351,8 @@ const MENU_ITEM_VARIANT = {
 
 export interface MenuItemSpec {
   label: string;
+  /** Read instead of the label and the trailing text, when they say less. */
+  name?: string;
   icon?: IconName;
   variant?: 'default' | 'danger';
   separatorBefore?: boolean;
@@ -341,6 +374,7 @@ export function MenuItems({ items }: { items: readonly MenuItemSpec[] }) {
             className={cn(MENU_ITEM, MENU_ITEM_VARIANT[item.variant ?? 'default'])}
             data-cds-icon-row={item.icon ? '' : undefined}
             disabled={item.disabled}
+            aria-label={item.name}
             title={item.disabled ? item.disabledReason : undefined}
             aria-description={item.disabled ? item.disabledReason : undefined}
             onClick={item.onSelect}
@@ -359,7 +393,7 @@ export function MenuItems({ items }: { items: readonly MenuItemSpec[] }) {
   );
 }
 
-export function MenuPopup({ align = 'center', children }: { align?: 'start' | 'center' | 'end'; children: ReactNode }) {
+export function MenuPopup({ align = 'center', side = 'bottom', children }: { align?: 'start' | 'center' | 'end'; /** Where it opens from its trigger (a toolbar at the foot of a surface opens its menus on top). */ side?: 'top' | 'bottom' | 'right'; children: ReactNode }) {
   const { container } = useCdsRoot();
   const popup = useRef<HTMLDivElement>(null);
   // On close, focus goes back to the trigger unless it already moved on (an edit box took it).
@@ -370,7 +404,7 @@ export function MenuPopup({ align = 'center', children }: { align?: 'start' | 'c
   };
   return (
     <BaseMenu.Portal container={container}>
-      <BaseMenu.Positioner side="bottom" align={align} sideOffset={6} positionMethod="fixed">
+      <BaseMenu.Positioner side={side} align={align} sideOffset={side === 'right' ? 3 : 6} collisionPadding={6} positionMethod="fixed">
         <BaseMenu.Popup ref={popup} finalFocus={finalFocus} data-cds="Menu" className={MENU_POPUP}>
           <div className={MENU_SCROLL}>{children}</div>
         </BaseMenu.Popup>
@@ -414,19 +448,25 @@ export function Avatar({
   name,
   variant = 'default',
   size = 'sm',
+  colors,
   className,
 }: {
   name: string;
   variant?: 'default' | 'agent';
   size?: 'sm' | 'md';
+  /** The author's colours (`authorColors`): a person's fill and ink; without them, the plain grey. */
+  colors?: { fill: string; ink: string } | null;
   className?: string;
 }) {
+  const painted = variant !== 'agent' && colors ? colors : null;
   return (
     <span
       data-cds="Avatar"
+      data-author-fill={painted ? painted.fill : undefined}
       role="img"
       aria-label={name}
-      className={cn(AVATAR_BASE, AVATAR_SIZE[size], variant === 'agent' ? 'bg-fill-brand text-on-brand' : 'bg-fill-control text-primary', className)}
+      className={cn(AVATAR_BASE, AVATAR_SIZE[size], variant === 'agent' ? 'bg-fill-brand text-on-brand' : painted ? null : 'bg-fill-control text-primary', className)}
+      style={painted ? { background: painted.fill, color: painted.ink } : undefined}
     >
       {variant === 'agent' ? <RobotGlyph /> : initials(name)}
     </span>

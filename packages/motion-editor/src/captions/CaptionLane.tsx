@@ -27,7 +27,7 @@ export function CaptionLane({ context }: { context: LaneContext }): ReactElement
   if (lines.length === 0 || !(context.total > 0)) return null;
   const active = focused !== null && focused < lines.length ? focused : nearestCaption(lines, time);
   return (
-    <div role="group" aria-label={words.CAPTIONS} data-caption-lane="" className="relative h-full min-w-0">
+    <div role="group" aria-label={words.CAPTIONS} data-caption-lane="" className="pointer-events-none relative h-full min-w-0">
       {lines.map((line, index) => {
         const left = timeToX(line.at, context.total, context.width);
         const right = timeToX(Math.min(line.at + line.dur, context.total), context.total, context.width);
@@ -47,7 +47,7 @@ export function CaptionLane({ context }: { context: LaneContext }): ReactElement
             data-narrow={narrow ? '' : undefined}
             data-now={playing ? '' : undefined}
             className={cn(
-              'absolute inset-y-0.5 overflow-hidden rounded-[4px] border bg-chrome px-1 text-left text-[11px] leading-none outline-none',
+              'pointer-events-auto absolute inset-y-0.5 overflow-hidden rounded-[4px] border bg-chrome px-1 text-left text-[11px] leading-none outline-none',
               'focus-visible:ring-2 focus-visible:ring-chrome-ring',
               playing ? 'border-[var(--vid-played)]' : 'border-chrome-line',
             )}

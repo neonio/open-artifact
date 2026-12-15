@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { playSeconds } from '@openartifactsai/motion-core';
 import { FrameRenderError } from '../src/errors.ts';
-import { FRAMES_AHEAD, afterFrames, renderExportFrames } from '../src/frames.ts';
+import { FRAMES_AHEAD, PLAIN_FRAMES_AFTER_SLOW, SLOW_FRAME_MS, afterFrames, createHeadway, frameSizes, renderExportFrames } from '../src/frames.ts';
 import { failedProblem, heldProblem } from '../src/problems.ts';
 import type { ExportFrame } from '../src/types.ts';
 
@@ -216,6 +216,33 @@ test('the sound made alongside is waited for after the frames, said only while i
   await assert.rejects(never, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
 });
 
+test('the sound waited for after the frames says how far its render has come, until it is made', async () => {
+  const said: string[] = [];
+  const headway = createHeadway();
+  let give: (value: string) => void = () => undefined;
+  const made = new Promise<string>((resolve) => {
+    give = resolve;
+  });
+  headway.tell(0.25);
+  const waited = afterFrames(made, 200, (progress) => said.push(`${progress.phase} ${progress.done}/${progress.total}`), undefined, headway)();
+  headway.tell(0.25);
+  headway.tell(0.5);
+  headway.tell(0.501);
+  headway.tell(0.75);
+  give('sound');
+  assert.equal(await waited, 'sound');
+  headway.tell(1);
+  assert.deepEqual(said, ['audio 50/200', 'audio 100/200', 'audio 150/200'], 'each new step once, and nothing once the sound is made');
+
+  const controller = new AbortController();
+  const later: string[] = [];
+  const stopped = afterFrames(new Promise<string>(() => undefined), 10, (progress) => later.push(String(progress.done)), controller.signal, headway)();
+  controller.abort();
+  await assert.rejects(stopped, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+  headway.tell(0.2);
+  assert.deepEqual(later, ['10'], 'a cancelled wait says nothing more');
+});
+
 test('the export stops when it is cancelled', async () => {
   const controller = new AbortController();
   const frame: ExportFrame = () => Promise.resolve(fakeBitmap());
@@ -234,4 +261,22 @@ test('the export stops when it is cancelled', async () => {
     }),
     (error: unknown) => error instanceof DOMException && error.name === 'AbortError',
   );
+});
+
+test('a slow supersampled frame drawn in view sends the frames after it to 1x until they are quick again', () => {
+  const sizes = frameSizes(2, true);
+  assert.equal(sizes.scale(), 2);
+  assert.equal(sizes.took(SLOW_FRAME_MS, true), false);
+  assert.equal(sizes.scale(), 2);
+  assert.equal(sizes.took(SLOW_FRAME_MS, false), true);
+  assert.equal(sizes.scale(), 1);
+  for (let count = 1; count < PLAIN_FRAMES_AFTER_SLOW; count++) sizes.took(10, false);
+  assert.equal(sizes.scale(), 1);
+  sizes.took(10, false);
+  assert.equal(sizes.scale(), 2);
+  assert.equal(sizes.took(SLOW_FRAME_MS, false), true);
+  for (let count = 0; count < PLAIN_FRAMES_AFTER_SLOW; count++) sizes.took(10, false);
+  assert.equal(sizes.scale(), 1, 'the second run is twice as long');
+  assert.equal(frameSizes(1, true).took(SLOW_FRAME_MS, false), false);
+  assert.equal(frameSizes(2, false).took(SLOW_FRAME_MS, false), false);
 });

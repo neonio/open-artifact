@@ -1,166 +1,293 @@
-# Shaders for moving matter
+# Shaders: light and matter beyond what paint draws
 
-Shaders are extra steps added to a scene's backdrop (paint.md), and they have no row in Layers. Use them for moving matter that brushes handle badly: sea and sky, clouds, fog, haze, smoke and flame, a splash or a pour, light coming through glass or water, an aurora, or a moving background someone requests. Reach for one in those cases, or whenever someone asks for a shader, and let it supply the scene's light. Paint everything else: the set, its things, and the light that falls on them.
+A shader is an extra step in a scene's backdrop (paint.md); Layers shows no row for it. Reach for one where paint
+would come out flat: skies whose clouds catch the light, water holding a reflection of the set, fog, haze, flames and
+smoke, air shimmering with heat, glass that warps whatever sits behind it, a gleam travelling across painted glass, metal
+or panels, beams of light, and, for an opener, a title, a sizzle reel's beat or the end card, a strong ground (one or two scenes at
+most). When the film has any of these, let a shader draw it (the strong ground only if the look allows it), and make the
+scenes differ: clouds here, a gleam there. One treatment on every scene looks like a filter laid over the film. A
+background the person asks for is built the way they describe it, inside the limits at the end of this page.
 
-- **It is a step, never the set.** It sits among the paints, usually right after the far set (a sea, a bank of cloud), followed by the things, then the front paint and the finish; smoke or a flame can come after the things. It never draws a thing of the plan, a person, an animal or a word, and never replaces a painted set (unless the person asked for a moving background).
-- **No shader** on a flat look; none on brand unless their own look already uses that sort of gradient (motion.md §2); none in an overlay, behind the diagrams and charts of an explainer, or on a plain ground.
+**Check yourself by imagining any paused frame: if a canvas gradient could have drawn the shader's share of it, the
+shader isn't finished.** (Fog, haze, flat looks, a background they asked for and quiet ground under words are the
+exceptions.) Clouds have lit rims and darker undersides, never a two-color fade. Water carries an upside-down copy of
+the set and its lights, torn up by ripples, never a few blue patches. A gleam has a hard bright middle; a ground is made
+of shapes with real edges.
 
-## A scene
+- **It adds to the set and never replaces it.** Objects, people, animals and words remain painted or HTML, so they keep
+  their Layers rows. The shader draws the matter between them, lays light across them, or takes a painted layer and
+  distorts it. The person's screens, logo and pictures sit as HTML over the canvas, where no shader reaches: don't repaint
+  one only to make it shine.
+- **Never** behind a chart, a diagram, a table or the person's screens, whatever look the film has; never in an
+  overlay; never on a brand look unless that brand's own look uses such effects (motion.md §2).
+- **Flat, paper and graphic looks** take hard-edged shaders only. For clouds, water or a ground: two or three palette
+  colors in long bands that run with the motion (noise stretched at least four times longer than it is wide, never in
+  patches). For a gleam: one band cut with `step()`. A flat set never gets soft, photographic clouds.
+
+**Study how each example works, then write the film's own: never reuse an example's place, colors, numbers or seed.**
+
+A shader that sits on a thing of the plan needs the point the runner draws that thing at. The runner has no call for it,
+so the film adds a helper: inside its kit, or, when the kit is already written, in another numbered shared module that
+starts with `window.W ||= {};`:
 
 ```js
-// modules/shared-4-sky.js: high sky over a sea of cloud, for every scene set up there
+W.spot = (id, thing, t) => {   // where the runner draws a thing at t, camera and depth applied
+  const th = W.plan.scenes.find((s) => s.id === id).things.find((x) => x.id === thing), cam = W.cam(id, t);
+  const follow = 1 / (1 + (th.depth ?? 0)), zoom = 1 + (cam.zoom - 1) * follow;
+  const x = kit.W / 2 + (W.key(th.x ?? th.at[0], t) - kit.W / 2 - cam.x * follow) * zoom;
+  const y = kit.H / 2 + (W.key(th.y ?? th.at[1], t) - kit.H / 2 - cam.y * follow) * zoom;
+  return { x, y, zoom: zoom * W.key(th.size ?? 1, t) };
+};
+```
+
+## Lit clouds
+
+```js
+// modules/shared-2-sky.js: evening clouds over the painted sky, lit from the sun
 window.W ||= {};
-W.cloudGL = FX.tnoise(52718) + `
-uniform float t, hz, ox, sx; uniform vec3 lit, dim, sky, sun;
-float puffs(vec2 p){                                  // four octaves, each turned a little so no grid shows
-  float sum = 0., amp = .55; mat2 turn = mat2(.8, -.6, .6, .8);
-  for (int k = 0; k < 4; k++) { sum += amp * tnoise(p); p = turn * p * 2.1; amp *= .45; }
-  return sum;
+W.cloudGL = FX.tnoise(31847) + `
+uniform float t, cover, horizon, drift; uniform vec2 sun; uniform vec3 lit, shade, rim;
+float fbm(vec2 p){ float v = 0., a = .5; for (int i = 0; i < 5; i++) { v += a * tnoise(p); p = p * 2.1 + vec2(3.1, 1.7); a *= .5; } return v; }
+float cloud(vec2 p){                                                    // p: film pixels / 320; above 0 is inside a cloud
+  vec2 bend = vec2(tnoise(p * .4 + vec2(t * .015, 0.)), tnoise(p * .4 + vec2(5.2, t * .01)));
+  return fbm(p * vec2(1., 2.4) + bend + vec2(t * .04, 0.)) - cover;     // squashed: clouds wider than tall
 }
 void main(){
-  float aspect = R.x / R.y, below = hz - uv.y;         // below: how far under the line of the cloud tops
-  float depth = .3 / max(below + .04, .04);           // big near the line, small at the bottom of the frame
-  vec2 p = vec2((uv.x - .5 + ox) * aspect * depth * .8, depth * 1.4 + t * .04);
-  float n = puffs(p);
-  float cover = smoothstep(-.02, .03, below + (n - .5) * .07);              // tops broken by the noise
-  vec3 c = mix(dim, lit, smoothstep(.3, .75, n));                          // shaded hollows, lit crowns
-  c += sun * .35 * exp(-abs(uv.x - sx) * aspect * 3.) * (1. - clamp(below / hz, 0., 1.));   // warm where the sun skims them
-  c = mix(c, sky, exp(-max(below, 0.) * 14.) * .5);   // far off they fade into the sky
-  o = vec4(c * cover, cover);                         // premultiplied
+  vec2 p = (px + vec2(drift, 0.)) / 320.;
+  float here = cloud(p);
+  float a = smoothstep(0., .07, here) * (1. - smoothstep(horizon - 180., horizon, px.y));   // a crisp edge, none near the horizon
+  if (a <= 0.) { o = vec4(0.); return; }                                // open sky costs little
+  vec2 toSun = normalize(sun - px) * 24. / 320.;
+  float thick = 0.;
+  for (int i = 1; i <= 6; i++) thick += max(cloud(p + toSun * float(i)), 0.);
+  float light = exp(-thick * 2.6);                                      // little cloud toward the sun: lit
+  float belly = clamp((here - cloud(p + vec2(0., .1))) * 7., 0., 1.);   // more cloud here than just below: an underside
+  vec3 c = mix(shade, lit, light) * (1. - .3 * belly * (1. - light));
+  c += rim * light * (1. - a) * .55;                                    // thin lit edges
+  o = vec4(min(c, vec3(1.)) * a, a);
 }`;
-W.cloudFlat = (c, d, f) => {                          // the cloud sea painted, only where shaders can't run
-  const C = W.tones(), top = f.H * 0.54;
-  c.fillStyle = FX.lin(c, 0, top, 0, f.H, FX.mixHex(C.cloud, C.sky, 0.4), FX.mixHex(C.cloud, C.haze, 0.3));
-  c.fillRect(0, top, f.W, f.H - top);
-};
-W.highSky = (c, d, f) => {                            // behind the cloud sea: a deep sky paling to the line, and the sun
-  const C = W.tones(), wide = f.W * 1.3;
-  c.fillStyle = FX.lin(c, 0, 0, 0, f.H * 0.6, FX.shade(C.haze, -0.2), FX.mixHex(C.haze, C.sky, 0.6), C.sky);
-  c.fillRect(0, 0, f.W, f.H);
-  FX.glow(c, f.W * 0.78 - d.cam.x * 0.1, f.H * 0.5, f.H * 0.6, C.sun, 0.8);
-  const streaks = W.layer('sky-streaks', f, wide, f.H * 0.4, (g) => {
-    W.scatter(10, 41, (r) => {
-      g.fillStyle = FX.rgba(C.cloud, 0.12 + r() * 0.15);
-      g.beginPath(); g.ellipse(r() * wide, f.H * (0.05 + r() * 0.3), 140 + r() * 260, 4 + r() * 6, 0, 0, FX.TAU); g.fill();
-    });
-  });
-  c.drawImage(streaks, (f.W - wide) / 2 - d.cam.x * 0.2, 0, wide, f.H * 0.4);
-};
-W.highFront = (c, d, f) => {                          // in front: one wisp passing the lens, then the finish
-  const C = W.tones(), x = f.W * 0.15 + d.t * 60 - d.cam.x * 1.4;
-  c.fillStyle = FX.rad(c, x, f.H * 0.95, 0, 380, FX.rgba(C.cloud, 0.5), FX.rgba(C.cloud, 0));
-  c.fillRect(x - 380, f.H * 0.95 - 380, 760, 760);
-  FX.bloom(c, f, 0.25);
-  FX.vignette(c, f, 0.25);
-  FX.grain(c, f, 0.05);
-};
-
-// scene-clouds.js (W.highSky, W.cloudFlat, W.highFront: paints of shared-4-sky.js)
-kit.scene('clouds', {
-  init(kit) {
-    const ground = kit.h('<div class="ground"><div class="copy" style="left:120px;top:110px"><h2 class="caption">Above the weather</h2></div></div>');
-    kit.stage.append(ground);
-    this.bg = FX.backdrop(kit, { into: ground, flat: 'var(--ground)', label: 'Cloud sea' });
-    this.behind = this.bg.paint((c, d, f) => { W.highSky(c, d, f); if (FX.flat) W.cloudFlat(c, d, f); });
-    this.sea = this.bg.shader(W.cloudGL);
-    this.things = W.run(kit, 'clouds', this.bg, { balloon: W.balloon });
-    this.before = this.bg.paint((c, d, f) => W.highFront(c, d, f));   // a wisp past the lens, the finish
-    this.copy = ground.querySelector('.copy');
-  },
-  render(t) {
-    const cam = W.cam('clouds', t), C = W.tones();
-    this.behind({ cam });
-    this.sea({ t, hz: 0.46, ox: (cam.x / kit.W) * 0.4, sx: 0.78, lit: 'var(--cloud)', dim: FX.mixHex(C.haze, C.cloud, 0.45), sky: 'var(--ground)', sun: C.sun });
-    this.things(t);
-    this.before({ t, cam });
-    this.copy.style.opacity = kit.eo(kit.seg(t, 0.3, 1.1));
-  },
-});
+// scene-dusk.js, in init: this.back = this.bg.paint(W.duskSky) (sky plus the sun's halo), this.clouds = this.bg.shader(W.cloudGL),
+// after it the set, its things and the front paint. Each render:
+//   const sun = [1480, 690], cam = W.cam('dusk', t);   // where W.duskSky draws the sun, in film pixels
+//   this.back({ t, cam, sun });
+//   this.clouds({ t, cover: .48, horizon: 760, drift: cam.x * .3, sun, lit: W.tones().sun, shade: FX.mixHex(W.tones().sky, W.tones().ink, .45), rim: W.tones().sun });
 ```
 
-Take the way it is built, never its place, its colors, its numbers or its seed.
+On a flat look, cut the light and the edge hard (`step(.5, light)`, `a = step(.5, a)`) and drop the rim. Leave open sky
+where the words go.
 
-## A flame on its thing
+## Water that mirrors the set
 
-The balloon's burner: a flame that rides on a thing. The plan gives the close shot its own scene, `lift`, on the valley set, with the balloon held still (`at: [1100, 560, 360, 540]`, `depth: 0`, a camera barely moving).
+To let a shader see what is painted, hand it a canvas as a uniform declared `uniform sampler2D`. In this example the
+shore and anything afloat are painted a second time into a layer of their own, which the water samples flipped.
 
 ```js
-// modules/shared-5-burner.js: the burner's flame, a step after the things (the balloon itself stays a painted thing)
+// modules/shared-3-lake.js: the lake, mirroring the painted far shore, its lamps and the boat
 window.W ||= {};
-W.burnGL = FX.tnoise(70913) + `
-uniform float t, bx, by, s; uniform vec3 core, tip, white;
+W.lakeGL = FX.tnoise(66130) + `
+uniform float t, shoreline; uniform vec3 deep, glint; uniform sampler2D shore;   // shoreline: uv.y of the shore line
+float fbm(vec2 p){ float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * tnoise(p); p = p * 2.03 + 7.; a *= .5; } return v; }
 void main(){
-  vec2 q = (px - vec2(bx, by)) / s;                   // 0, 0 at the nozzle, in flame lengths
-  q.y = -q.y;                                         // up is +
-  float up = clamp(q.y, 0., 1.5);
-  float shimmer = tnoise(vec2(q.x * 3. + 1.7, q.y * 2.5 - t * 3.)) - .5;            // ripples climbing the flame
-  float width = .22 * (1. - up / 1.1) + .03;                                          // a cone that narrows as it rises
-  float body = 1. - smoothstep(width * .6, width, abs(q.x + shimmer * .12 * up));
-  body *= smoothstep(-.05, .04, q.y) * (1. - smoothstep(.7, 1.05, up + shimmer * .2));
-  vec3 c = mix(core, tip, smoothstep(.2, .9, up));                                    // yellow low, orange at the tip
-  c = mix(c, white, 1. - smoothstep(0., .35, up));                                    // white-hot at the nozzle
-  float halo = exp(-length(q - vec2(0., .4)) * 3.2) * .4 * (1. - body);              // light thrown into the envelope's mouth
-  o = vec4(c * body + core * halo, body + halo);
+  float below = shoreline - uv.y;                                       // how far under the shore line
+  float a = smoothstep(0., 1.5 * fwidth(uv.y), below);
+  if (a <= 0.) { o = vec4(0.); return; }
+  float scale = 1. / (below + .06);                                     // nearer water: bigger waves
+  vec2 q = vec2((uv.x - .5) * R.x / R.y * .6, 1.2) * scale + vec2(0., t * .5);
+  float wave = fbm(q);
+  float crest = pow(1. - abs(tnoise(q * vec2(1.3, 3.)) * 2. - 1.), 10.);
+  vec2 wobble = (vec2(wave, crest) - .5) * vec2(.02, .01) * (1. + below * 6.);
+  vec2 mirror = vec2(uv.x, max(min(shoreline + below, 1.) + wobble.y, shoreline + .002)) + vec2(wobble.x, 0.);
+  // A narrow cone of samples stretches the bright reflections along the ripples.
+  vec3 sumLight = vec3(0.), strongest = vec3(0.);
+  float widthY = (1. + 5. * below) / R.y;
+  for (int tap = -2; tap <= 2; ++tap) {
+    vec2 p = vec2(mirror.x, clamp(mirror.y + float(tap) * widthY, shoreline + .002, 1.));
+    vec3 incoming = texture(shore, p).rgb;
+    sumLight += incoming;
+    strongest = max(strongest, incoming);
+  }
+  float gleam = smoothstep(.62, .97, dot(strongest, vec3(.299, .587, .114)));
+  vec3 set = mix(sumLight * .2, strongest, gleam * .76);
+  vec3 c = mix(deep, set, .35 + .45 * exp(-below * 5.));               // more mirror toward the far shore
+  c *= .8 + .4 * smoothstep(.3, .8, wave);                              // dark troughs
+  c += glint * set * crest;                                             // crests catch what they mirror
+  o = vec4(c * a, a);
 }`;
-W.burnFlat = (c, p) => FX.glow(c, p.x, p.y - 50 * p.zoom, 140 * p.zoom, W.tones().flame, 0.7);   // only where shaders can't run
-
-// scene-lift.js
-kit.scene('lift', {
-  init(kit) {
-    const ground = kit.h('<div class="ground"><div class="copy" style="left:120px;top:110px"><h2 class="caption">Burner on</h2></div></div>');
-    kit.stage.append(ground);
-    this.bg = FX.backdrop(kit, { into: ground, flat: 'var(--ground)', label: 'Burner close up' });
-    this.behind = this.bg.paint((c, d, f) => W.valley(c, d, f));
-    this.things = W.run(kit, 'lift', this.bg, { balloon: W.balloon });
-    this.flame = this.bg.shader(W.burnGL);
-    this.before = this.bg.paint((c, d, f) => { if (FX.flat) W.burnFlat(c, d.p); W.valleyFront(c, d, f); });
-    this.copy = ground.querySelector('.copy');
-  },
-  render(t) {
-    const cam = W.cam('lift', t), C = W.tones();
-    const p = W.place('lift', 'balloon', t, cam), nozzle = { x: p.x, y: p.y + 126 * p.zoom, zoom: p.zoom };   // 70 of the box's 300, times 540 / 300
-    this.behind({ t, cam });
-    this.things(t);
-    this.flame({ t, bx: nozzle.x, by: nozzle.y, s: 90 * p.zoom, core: 'var(--flame)', tip: 'var(--accent)', white: FX.mixHex(C.flame, '#ffffff', 0.7) });
-    this.before({ cam, p: nozzle });
-    this.copy.style.opacity = kit.eo(kit.seg(t, 0.3, 1.1));
-  },
-});
+// scene-lake.js, in init (W.lakeShore paints the sky and the shore down to the shore line, y 700; W.lakeFlat the water,
+// only where shaders can't run):
+//   const f = { W: kit.W, H: kit.H, pw: kit.W, ph: kit.H, px: 1, T: 0 }, still = this.still = { x: 0, y: 0, zoom: 1 };
+//   const boat = W.spot('lake', 'boat', 0), waterline = 830;   // the boat's waterline, in film pixels
+//   this.shore = W.layer('lake-mirror', f, kit.W, kit.H, (g) => {
+//     W.lakeShore(g, { t: 0, cam: still }, f);
+//     g.save(); g.translate(boat.x, boat.y - 2 * (waterline - 700)); g.scale(boat.zoom, boat.zoom);   // lifted twice its depth below the line
+//     W.boat(g, { w: 400, h: 150, color: W.col('main'), t: 0, show: 1, turn: 0 }, f); g.restore();     // every floating thing, by its own draw
+//   });
+//   this.shore.still = true;   // sent to the GPU a single time
+//   this.back = this.bg.paint((c, d, f) => { W.lakeShore(c, d, f); if (FX.flat) W.lakeFlat(c, f, 700); });
+//   this.water = this.bg.shader(W.lakeGL);
+//   this.things = W.run(kit, 'lake', this.bg, { boat: W.boat }); this.front = this.bg.paint(W.lakeFront);
+// In render:
+//   this.back({ t, cam: this.still });
+//   this.water({ t, shoreline: 1 - 700 / kit.H, shore: this.shore, deep: 'var(--lake)', glint: FX.shade(W.tones().far, .7) });
+//   this.things(t); this.front({ t, cam: this.still });
 ```
 
-Take the way it is built, never its place, its colors, its numbers or its seed.
+Since the reflection is painted only once, that scene (a set of its own) keeps the camera and anything afloat still and
+stays brief; something that crosses the water gets a dark wake painted beneath it in place of a reflection. Put the
+shoreline no higher than the middle of the frame: the water can only reflect what lies above it.
+
+## A gleam crossing a painted thing
+
+```js
+// modules/shared-4-studio.js: a sheen crossing the painted tablet, a step after the things (the tablet stays a painted thing)
+window.W ||= {};
+W.sheenGL = `
+uniform vec2 at, size; uniform float corner, sweep; uniform vec3 sky, hot;
+float roundBox(vec2 p, vec2 hs, float r){ vec2 q = abs(p) - hs + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }
+void main(){
+  vec2 p = px - at;                                                     // film pixels from the tablet's center
+  float edge = roundBox(p, size * .5, corner);
+  float inside = 1. - smoothstep(-1., 1., edge);                       // its shape, and nothing outside
+  if (inside <= 0.) { o = vec4(0.); return; }
+  float across = (p.x + .6 * p.y) / (size.x + .6 * size.y) - sweep;   // a slanted line; sweep -1 to 1 carries it over
+  float band = .45 * exp(-across * across * 50.) + .8 * exp(-across * across * 1500.);   // a wide soft sheen, a sharp core
+  float skyLight = .3 * (1. - smoothstep(-.6, .6, p.y / size.y - .4 * p.x / size.x));     // brighter toward the top left
+  float rimLight = .3 * exp(min(edge, 0.) * .5);                        // a lit rim just inside the edge
+  vec3 c = sky * skyLight + hot * (band + rimLight);
+  float peak = max(c.r, max(c.g, c.b));
+  o = vec4(c / max(peak, 1.) * .8 * inside, min(peak, 1.) * .8 * inside);   // added light; the paint's hue survives
+}`;
+// scene-studio.js: init creates this.sheen = this.bg.shader(W.sheenGL) once W.run is done (it covers all the things,
+// so nothing may pass in front of the tablet). Each render, after this.things(t):
+//   const th = W.plan.scenes.find((s) => s.id === 'studio').things.find((x) => x.id === 'tablet'), p = W.spot('studio', 'tablet', t);
+//   this.sheen({ at: [p.x, p.y], size: [th.at[2] * p.zoom, th.at[3] * p.zoom], corner: 10 * p.zoom,
+//     sweep: -1 + 2 * kit.eio(kit.seg(t, .5, 2.2)), sky: W.tones().sky, hot: FX.shade(W.tones().sun, .6) });
+```
+
+## Heat or glass that bends the set
+
+```js
+// modules/shared-5-desert.js: hot air above the road, bending a painted layer of the set behind
+window.W ||= {};
+W.heatGL = FX.tnoise(21409) + `
+uniform float t, amount; uniform vec4 area; uniform sampler2D set;   // area: the hot air (x, y, w, h); amount: the bend; both in film pixels
+void main(){
+  vec2 b = (px - area.xy) / area.zw;
+  float k = smoothstep(0., .1, b.x) * smoothstep(0., .1, 1. - b.x) * smoothstep(0., .1, b.y) * smoothstep(0., .1, 1. - b.y);
+  if (k <= 0.) { o = vec4(0.); return; }
+  vec2 rise = vec2(tnoise(vec3(px / 36. + vec2(0., t * 1.4), t * .8)), tnoise(vec3(px / 36. + vec2(7., t * 1.4), t * .8))) - .5;
+  vec2 shift = rise * 2. * amount * k * b.y / vec2(textureSize(set, 0));   // more low down, where the air is hottest
+  vec4 p = texture(set, uv + shift);
+  o = vec4(p.rgb * p.a, p.a) * k;
+}`;
+// scene-desert.js: this.heat = this.bg.shader(W.heatGL) comes straight after the back paint and ahead of the things; the
+// camera stays put, and anything moving through the area is a thing of the plan. Each render:
+//   this.heat({ t, amount: 12, area: [180, 620, 960, 150], set: this.road });   // this.road: back paint kept as a W.layer, .still
+```
+
+## A bold ground
+
+```js
+// modules/shared-2-bold.js: flowing palette bands, a stripe each two beats, quiet behind the title
+window.W ||= {};
+W.boldGL = FX.tnoise(58302) + `
+uniform float t, beat; uniform vec3 c1, c2, c3; uniform vec4 calm;   // calm: the title's box (x, y, w, h) in film pixels
+float fbm(vec2 p){ float v = 0., a = .5; for (int i = 0; i < 4; i++) { v += a * tnoise(p); p = p * 2.03 + 7.; a *= .5; } return v; }
+void main(){
+  vec2 q = mat2(.95, .31, -.31, .95) * px / vec2(1500., 320.);         // long bands that flow, never patches
+  float away = smoothstep(0., 200., length(px - clamp(px, calm.xy, calm.xy + calm.zw)));   // 0 on the title, growing to 1 farther off
+  vec2 warp = vec2(fbm(q + vec2(t * .12, 0.)), fbm(q + vec2(3.7, -t * .1)));
+  float v = mix(.3, fbm(q + warp), away);                               // the first color, calm, under the words
+  float pass = fract((px.x + .4 * px.y) / 2400. - t / (2. * beat));    // a diagonal band, once every two beats
+  v += .1 * away * smoothstep(0., .04, pass) * (1. - smoothstep(.12, .16, pass));
+  vec3 c = mix(c1, c2, smoothstep(.47, .48, v));                        // hard edges between three colors
+  c = mix(c, c3, smoothstep(.6, .61, v));
+  o = vec4(c, 1.);
+}`;
+// scene-opener.js: this.ground = this.bg.shader(W.boldGL) draws the ground beneath the title and every painted thing
+// (the backdrop's flat color matches c1). Each render:
+//   this.ground({ t, beat: W.beat ?? .5, c1: 'var(--ground)', c2: 'var(--accent)', c3: 'var(--main)', calm: [90, 70, 820, 240] });
+```
+
+Take a ground's shapes from the subject: wavy or broken stripes, waves or layers of cut paper do as well as liquid. With a
+red or brown accent, give the ground another color.
+
+## How each kind of matter looks
+
+- **Beams of light:** at least three, soft-edged, uneven, almost parallel, coming through a window, a doorway or a break
+  in leaves or cloud (no sun in the frame, and never aimed at one lone figure), broken up by slow noise. Light landing on
+  a floor or a wall is one soft pool.
+- **Fog and haze:** translucent (alpha no higher than .6), placed between the far and middle paints, denser near the
+  ground. **Flames:** noise drifting upward inside the flame's outline, a soft flicker, a pale hot center; smoke
+  translucent and spreading as it rises. **Something poured, a splash, an aurora:** a band that follows a curve, its edge
+  frayed by noise. **Light under water:** a soft mesh of ridged noise drifting over the bottom.
 
 ## Light and depth
 
-- **The shader is the light.** At the heart of the matter put a bright core, inside a slowly fading glow (`exp(-d * k)`) that spills beyond it as translucent light across the painted set: a warm ring around a fire, a sunlit road of light over water or cloud. That glow lands on top of the paint, so wherever it crosses things keep its alpha low (.45 at most), and paint the matching light onto those things too (`W.light`).
-- **Depth.** Toward the horizon or the back wall the matter turns paler and softer and drifts toward the sky's color; close by it has all its color and contrast. A step of see-through haze laid between the far paint and the middle one makes the distance believable.
-- **Size.** When the matter itself is the subject of a scene (sea, fire, sky), make it fill at least a third of the frame, and let its uniforms carry it along slowly while the camera pushes in.
-- **Finish** sits on top of everything, in the front paint as paint.md describes (`FX.grain`, `FX.vignette`), which gives shader and paint a single shared grain.
+- **Let the shader carry the light.** The matter gets a bright center inside a slowly fading glow (`exp(-d * k)`) that
+  spills beyond it as translucent light across the set. Where the glow covers objects, its alpha stays at .45 or less,
+  and the same light is painted onto them as well (`W.light`).
+- **Distance and scale.** Colors grow paler toward the horizon and stay full up close; when a scene is about the matter,
+  give it a third of the frame or more.
+- **Finishing** (`FX.grain`, `FX.vignette`; skip it on a flat or brand look) goes on last, in the front paint, as
+  paint.md describes, so the shader and the paint end up under the same grain.
 
 ## The step
 
-- **`this.x = this.bg.shader(glsl)`**, called in `init`, hands back a function. Each `render` calls it in its slot among the steps and passes all of its uniforms on every call. A uniform that has never been passed reads 0, and one omitted on a later call holds its previous value, so the frame would then depend on earlier frames. An `undefined` or `NaN` turns the backdrop into its flat color permanently.
-- **The GLSL** is the body of an ES 3.0 fragment shader. It is handed `vec2 uv` (0 to 1, origin bottom left), `vec2 px` (film pixels, origin top left, as in the HTML) and `vec2 R` (device pixels; these vary with the player, so use `R` only for the aspect ratio), and it must write `vec4 o` on every path, since nothing clears it. Transparency is premultiplied: `vec4(c * a, a)`.
-- **Uniforms.** A single number arrives as a `float`; two, three or four numbers arrive as `vec2`, `vec3` or `vec4`; a string is parsed as a CSS color into a `vec3`, without alpha. Every color comes in from the palette as a uniform (`'var(--cloud)'`, or a hex out of `W.tones()`), never hard-coded in the GLSL, so colors a person changes reach the shader as well. Time and the camera arrive as numbers.
-- **Noise.** Begin the text with a single `FX.tnoise(seed)`, using an integer you choose of up to nine digits. That gives you `tnoise(vec2 or vec3)`, which is smooth, and `thash`, a value per cell; both run from 0 to 1 and match on every machine. Build noise from them, not from `fract(sin(…))`.
-- **A GLSL error** reduces the scene to its name card, and stills from a machine without WebGL can't reveal that (look.md), so read the GLSL through before you send it. Don't write `#version`, `gl_FragColor` or `texture2D`, and don't declare your own `uv`, `px`, `R` or `o`. Give every float a point (`2.`). In `smoothstep` the first edge is always the smaller one; for a falling edge, write `1. - smoothstep(a, b, x)`. Pass JavaScript numbers as uniforms, never pasted in with `${…}`. Avoid identifiers that are reserved in GLSL or C++, such as `active`, `cast`, `filter`, `fixed`, `flat`, `half`, `input`, `long`, `output`, `patch`, `sample`, `short`, `smooth` and `union`.
-- **On a thing** (a burner's flame, a pour into a glass), pass the shader the thing's point in film pixels, moved by camera x, y and zoom the same way the runner moves things, and draw around that point using `px`. Still paint the thing in full, since the thing is what has a row in Layers. On a slow machine the shader may freeze where it started, so hold the camera and that thing almost still through the scene, and leave the step out while the thing is hidden.
-- **Without WebGL** (switched off, or a machine that can't run it), the step paints nothing and `FX.flat` is true; in that case alone, the paint next to it draws a simple stand-in for the matter, like the `…Flat` drawings above.
-- **Share** one shader text per place on `W`, in the place's shared module (paint.md), and derive each scene's step from it with different uniforms. Each different text is compiled as the film loads, so a film should have only a few.
-
-## How each matter moves
-
-- **Water:** waves of noise stretched sideways and shrinking toward the horizon, drifting with `t`; glints only where the light lands.
-- **Sky and cloud:** noise bent by more noise, drifting slowly, lit on the side that faces the sun.
-- **Fog and haze:** translucent (alpha .6 at most), slotted in after the far paint and before the middle one, densest near the ground, always drifting.
-- **Fire and smoke:** noise climbing through a flame-shaped mask, with a soft flicker and a hot core; smoke is translucent and widens as it climbs.
-- **Light through glass or water:** caustics, a gentle web of ridged noise creeping across a painted floor or wall.
-- **Pours, splashes, auroras:** a curved band whose edge noise breaks up, colored from the palette.
-- **A moving background someone asks for:** two or three colors from their palette, slowly warped, and quiet behind the words and the product.
+- **`this.x = this.bg.shader(glsl)`** is called in `init` and gives back a function. Call that function from every
+  `render`, at its place among the steps, with all of its uniforms each time: one never passed reads as 0, and one you
+  skip keeps whatever it last held, which would make a frame depend on the frames before it. Passing `undefined` or
+  `NaN` leaves the backdrop on its flat color from then on.
+- **The GLSL** is the body of an ES 3.0 fragment shader. Inputs: `vec2 uv` (0 to 1, origin bottom left), `vec2 px`
+  (film pixels, origin top left, like the HTML) and `vec2 R` (device pixels, which change from player to player: use it
+  for the aspect only). Output: `vec4 o`, written on every path, because nothing clears it. Translucency is
+  premultiplied, `vec4(c * a, a)`, and the color never exceeds the alpha.
+- **Uniforms:** a single number turns into a `float`, two to four numbers into `vec2`…`vec4`, and a string is read as a CSS
+  color and arrives as a `vec3` with no alpha. Colors come from the palette (`'var(--lake)'` or a `W.tones()` value), not
+  typed into the GLSL, so recoloring by hand reaches the shader; every name used must exist in `base.css` or `W.tones`.
+  Time and camera values go in as numbers.
+- **A painted layer** (a canvas, for example from `W.layer`, or an image from `kit.assets.image`) is bound to a `uniform
+  sampler2D` and sampled with `texture(name, uv)`, upright and stretched over the whole frame. Paint it once in `init`,
+  at film size, under its own name, with `f` set to `{ W: kit.W, H: kit.H, pw: kit.W, ph: kit.H, px: 1, T: 0 }`, and mark
+  it `.still = true` so that it isn't sent to the GPU again on each frame; it is one of paint.md's eight layers. Its
+  colors come in un-premultiplied: use `vec4(p.rgb * p.a, p.a)` except where the layer is opaque at that spot. Eight pictures
+  per shader at most.
+- **Noise.** Open the GLSL with a single `FX.tnoise(seed)`, the seed a whole number of your choosing, nine digits at
+  most. That gives you `tnoise(vec2 or vec3)`, which is smooth, and `thash`, one value per cell, both between 0 and 1 and
+  identical on every machine. Build all noise from these, not from `fract(sin(…))`.
+- **When the GLSL fails to compile,** the scene shows only its name card, and stills taken on a machine without WebGL
+  won't reveal it (look.md), so proofread it before sending. Leave out `#version`, `gl_FragColor` and `texture2D`, and
+  don't declare your own `uv`, `px`, `R` or `o`. Every float literal needs its point (`2.`). `smoothstep`'s first edge
+  must be lower than its second (for a falling edge, `1. - smoothstep(a, b, x)`). JavaScript values go in as uniforms,
+  never spliced in with `${…}`. Don't name anything `in`, `out`, `input`, `output`, `dot`, `step`, `smooth`, `flat`,
+  `sample`, `filter`, `patch`, `half`, `short`, `long`, `active`, `fixed`, `union`, `cast`, or any other GLSL built-in
+  or C++ keyword.
+- **Around a thing:** read where it is and how big from `W.spot` and draw relative to that with `px`, leaving the thing
+  itself fully painted. On a slow machine the shader stays where it was first drawn, so in that scene keep the camera
+  and the thing close to still, the thing standing upright, the light soft and close to its own colors, and skip the step while the
+  thing is off screen.
+- **No WebGL** (disabled or unsupported): the step paints nothing and `FX.flat` is set. Just then, paint a
+  simple substitute for the matter next to it (the `…Flat` functions above). For a ground the substitute is the
+  backdrop's flat color, so make that the ground's first color.
+- **Sharing:** put a place's shader text on `W`, inside that place's shared module (finalize.md §2), and vary it between
+  scenes through its uniforms alone: each distinct text is compiled while the film loads.
 
 ## Limits
 
-- **Slow and safe.** Nothing in a shader flashes, or swings between dark and light, more than three times a second; a bolt of lightning flashes once. Words on top hold 4.5 to 1 against it as drawn, on ground it keeps calm for them.
-- **Cost.** The shader runs for each pixel in each frame, transparent ones too, and an expensive one forces the player to render the whole scene at reduced resolution. Hence: no more than four octaves, loops of eight steps or fewer, no ray marching, and a single shader per scene (two if one is fog or haze).
-- **Its first frame stands alone.** A slow machine may freeze the shader, often on the scene's opening frame, while the rest plays on. So that frame must already be right (no fog that a uniform fades up from zero), and nothing the story depends on may move only inside the shader.
-- **Export** goes by paint.md's Cost: any movement of the picture happens within the shader via its uniforms; the canvas itself is never faded, rotated or clipped.
+- **Calm and safe.** Nothing flashes, or jumps between dark and light, over three times in a second. Lightning
+  strikes once; a band or stripe passes a given point no more often than every two beats. Words on top of a shader keep
+  4.5:1 contrast as drawn: the words, their logo and a painted product rest on calm ground, inside one box a line taller
+  and wider than the words (`calm` above).
+- **Nothing that reads as a target or a symbol, unless they ask for that pattern.** No concentric rings, spirals,
+  crosshairs, bullseyes or bursts of rays, above all around a person, a badge or the product. No camouflage (little
+  patches in three shades of any hue), no loud ground made of blobs in red or brown (lava or a pour counts as matter, not ground),
+  and no straight bands someone could take for a flag. Everything on motion.md's never-draw list applies to shaders as
+  well, whatever the request.
+- **Cost.** The shader runs for every pixel on every frame, and an expensive one makes the player render the whole
+  scene at a lower resolution. Begin with four octaves, loops of around eight, and at most two shader steps per scene;
+  go beyond that only when the result is clearly better (clouds, water), and never ray-march a volume.
+- **The first frame has to hold up on its own.** A slow machine may freeze the shader, often on the scene's opening
+  frame, while the rest keeps playing: that frame must already look right, and nothing the story depends on may move
+  only inside the shader.
+- **Export** obeys paint.md's Cost: animate inside the shader through its uniforms, never by fading, rotating or
+  clipping the canvas.

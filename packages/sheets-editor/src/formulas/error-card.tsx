@@ -1,18 +1,17 @@
 import { Popover } from '../kit/popover.tsx';
-import { AgentMark } from '../kit/agent-mark.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Tooltip } from '../kit/tooltip.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
 import { CELL_POPUP_SIDE_OFFSETS } from '../ui/popup-placement.ts';
 import { MOUSE_STILL_SLOP } from '../comments/mouse-around.ts';
-import { askAgentToFixSelection, askFixInPlace } from '../agent/ask-agent-menu.tsx';
-import { useLastNonNull, withListTabStops, isWithinPressGuard, isWithinClickAfterUp } from '../ui/list-under-cell.tsx';
+import { askAgentToFixSelection, askFixInPlace, SpinnerOverChildren } from '../agent/ask-agent-menu.tsx';
+import { useLastNonNull } from '../ui/list-under-cell.tsx';
 import { useBottomInset, popupCollisionPadding } from '../shell/bottom-insets.ts';
 import { useTouchBelowSm } from '../app/media-queries.ts';
-import { errorExplanationWords } from '../messages/formula-errors.ts';
+import { errorExplanationWords, isImportFunctionError } from '../messages/formula-errors.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { preventMouseDownDefault } from '../ui/dom-events.ts';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
 import type { SheetController } from '../state/controller.ts';
 import type { PagePoint } from '../comments/page-comments.ts';
 import type { SheetId } from '@openartifactsai/sheets-core';
@@ -66,10 +65,9 @@ interface RestOnCell {
   cell: Element;
   from: PagePoint;
 }
-/** A press of the card's fix button that is still settling. */
-interface FixPressSettling {
-  of: string;
-  timer: ReturnType<typeof setTimeout>;
+interface DataOffer {
+  label: string;
+  take: () => void;
 }
 interface CardPlacement {
   anchor: AnchorOnPage;
@@ -91,11 +89,13 @@ interface ErrorCardProps {
   isFixOffered: boolean;
   isFixedHere: boolean;
   canAttach: boolean;
+  isBusy: boolean;
   mouse: ErrorCardHover;
   /** Returns whether the fix was asked. */
   onFixAsked: (cardOf: string, isFixedHere: boolean) => boolean;
   /** Loads the table an error waits on; `null` while it cannot be loaded now. */
   onLoadAsked: ((sheetId: SheetId) => void) | null;
+  onConnectAsked: (() => void) | null;
   onPutAway: (cardOf: string) => void;
   /** Returns whether the cells took the wheel. */
   onWheelTurned: (event: WheelEvent) => boolean;
@@ -265,7 +265,7 @@ export function askAgentToFixErrorOfCard(
 }
 export function fixErrorOfCardHere(store: SheetController, cardOf: string): boolean {
   let errorExplained = store.getView().errorExplained;
-  if (errorExplained?.cellKey !== cardOf || !errorExplained.canBeFixedHere || store.isEventUnfinished()) return false;
+  if (errorExplained?.cellKey !== cardOf || !errorExplained.canBeFixedHere) return false;
   return askFixInPlace(store, cardOf);
 }
 export function nextErrorCardSide(state: ErrorCardSide, of: string | null, side: SideOfExplainedCard | null): ErrorCardSide {
@@ -277,13 +277,7 @@ export function nextErrorCardSide(state: ErrorCardSide, of: string | null, side:
   return next.of === state.of && next.side === state.side ? state : next;
 }
 export function nextErrorCardState(state: ErrorCardState, of: string | null, isByPointer: boolean, isFixInCard: boolean): ErrorCardState {
-  if (of === null)
-    return state.of === null
-      ? state
-      : {
-          ...ERROR_CARD_START_STATE,
-          isCard: state.isCard,
-        };
+  if (of === null) return ERROR_CARD_START_STATE;
   if (of !== state.of)
     return {
       ...ERROR_CARD_START_STATE,
@@ -295,12 +289,12 @@ export function nextErrorCardState(state: ErrorCardState, of: string | null, isB
       ? state
       : {
           ...state,
-          hasMouseLeft: false,
+          hasMouseLeft: !1,
         };
   return !state.isCard && isByPointer && isFixInCard
     ? {
         ...state,
-        isCard: true,
+        isCard: !0,
       }
     : state;
 }
@@ -320,6 +314,7 @@ export function askToFixConnectedColumn(
   });
   return true;
 }
+
 export const ERROR_CARD_REST_MS = 100;
 export const ERROR_CARD_REST_AFTER_CARD_MS = 300;
 export const ERROR_CARD_KEYBOARD_DELAY_MS = 300;
@@ -365,9 +360,11 @@ export const ErrorCard = React.memo(function ({
   isFixOffered,
   isFixedHere,
   canAttach,
+  isBusy,
   mouse,
   onFixAsked,
   onLoadAsked,
+  onConnectAsked,
   onPutAway,
   onWheelTurned,
 }: ErrorCardProps) {
@@ -377,75 +374,72 @@ export const ErrorCard = React.memo(function ({
   let isOpen = error !== null && isShownNow && !isHeldBack;
   let isTouchSmall = useTouchBelowSm();
   let isFixShown = (isFixOffered || isFixedHere) && error?.code !== '#TIMEOUT!';
-  let tableToLoad = onLoadAsked !== null && shownError?.tell?.cause === 'tableIsYetToBeLoaded' ? shownError.tell.sheetId : null;
-  let isFixInCard = !isTouchSmall && (isFixShown || tableToLoad !== null);
+  let sheetToLoad = onLoadAsked !== null && shownError?.tell?.cause === 'tableIsYetToBeLoaded' ? shownError.tell.sheetId : null;
+  let isConnectOffered = onConnectAsked !== null && shownError !== null && isImportFunctionError(shownError.tell);
+  let dataOffer: DataOffer | null =
+    sheetToLoad !== null
+      ? {
+          label: connectedTableMessages.loadData(),
+          take: () => onLoadAsked?.(sheetToLoad),
+        }
+      : isConnectOffered
+        ? {
+            label: connectedTableMessages.connectData(),
+            take: onConnectAsked!,
+          }
+        : null;
+  let isFixInCard = !isTouchSmall && (isFixShown || dataOffer !== null);
   let [cardState, setCardState] = React.useState(ERROR_CARD_START_STATE);
   let nextCardState = nextErrorCardState(cardState, isOpen ? cellKey : null, by === 'pointer', isFixInCard);
   if (nextCardState !== cardState) setCardState(nextCardState);
-  let { isCard } = nextCardState;
-  let isCardShown: boolean = useLastNonNull(isOpen ? isCard : null) ?? false;
-  let cardOf = isOpen && isCard ? cellKey : null;
+  let cardOf = isOpen && nextCardState.isCard ? cellKey : null;
   let [sideState, setSideState] = React.useState(ERROR_CARD_SIDE_START);
-  let nextSideState = nextErrorCardSide(sideState, cardOf === null ? null : `${cardOf} ${placeOfCell} ${bottomInset}`, isOpen ? side : null);
+  let nextSideState = nextErrorCardSide(
+    sideState,
+    cardOf === null ? null : `${cardOf} ${placeOfCell} ${bottomInset}`,
+    isOpen ? side : null,
+  );
   if (nextSideState !== sideState) setSideState(nextSideState);
-  let sideShown = nextSideState.side;
+  let side2 = nextSideState.side;
   let cardRef = React.useRef<HTMLDivElement | null>(null);
-  let hasCard = cardOf !== null;
+  let isCardShown = cardOf !== null;
   React.useEffect(() => {
-    if (!hasCard) return mouse.cardIs(null);
+    if (!isCardShown) return mouse.cardIs(null);
     return mouse.cardIs(
       () => cardRef.current,
       () => setCardState(errorCardAfterMouseLeft),
       () => anchor.getBoundingClientRect(),
     );
-  }, [mouse, hasCard, anchor]);
-  let fixTimerRef = React.useRef<FixPressSettling | null>(null);
-  let finishFixPress = React.useCallback(() => {
-    if (fixTimerRef.current === null) return;
-    clearTimeout(fixTimerRef.current.timer);
-    onPutAway(fixTimerRef.current.of);
-    fixTimerRef.current = null;
-  }, [onPutAway]);
-  React.useEffect(
-    () => () => {
-      if (fixTimerRef.current !== null) clearTimeout(fixTimerRef.current.timer);
-    },
-    [],
-  );
-  let shownAtRef = React.useRef(0);
-  React.useLayoutEffect(() => {
-    if (cardOf !== null) shownAtRef.current = performance.now();
-  }, [cardOf]);
-  let pressAtRef = React.useRef<number | null>(null);
-  let cardRefCallback = React.useCallback(
+  }, [mouse, isCardShown, anchor]);
+  let attachCard = React.useCallback(
     (element: HTMLDivElement | null) => {
       if (element === null) return;
       cardRef.current = element;
       element.parentElement?.style.setProperty('pointer-events', 'none');
-      let turnWheel = (event: WheelEvent) => {
+      let onWheel = (event: WheelEvent) => {
         if (onWheelTurned(event)) event.preventDefault();
       };
-      element.addEventListener('wheel', turnWheel, {
+      element.addEventListener('wheel', onWheel, {
         passive: false,
       });
-      let followMouse = ({ pointerType, clientX, clientY }: PointerEvent) => {
+      let onPointerMove = ({ pointerType, clientX, clientY }: PointerEvent) => {
         if (pointerType === 'mouse')
           mouse.isAt({
             x: clientX,
             y: clientY,
           });
       };
-      let noteMouseLeft = ({ pointerType }: PointerEvent) => {
+      let onPointerLeave = ({ pointerType }: PointerEvent) => {
         if (pointerType === 'mouse') mouse.isAt(null);
       };
       let ownerDocument = element.ownerDocument;
-      ownerDocument.addEventListener('pointermove', followMouse, true);
-      ownerDocument.documentElement.addEventListener('pointerleave', noteMouseLeft);
+      ownerDocument.addEventListener('pointermove', onPointerMove, true);
+      ownerDocument.documentElement.addEventListener('pointerleave', onPointerLeave);
       return () => {
         cardRef.current = null;
-        element.removeEventListener('wheel', turnWheel);
-        ownerDocument.removeEventListener('pointermove', followMouse, true);
-        ownerDocument.documentElement.removeEventListener('pointerleave', noteMouseLeft);
+        element.removeEventListener('wheel', onWheel);
+        ownerDocument.removeEventListener('pointermove', onPointerMove, true);
+        ownerDocument.documentElement.removeEventListener('pointerleave', onPointerLeave);
       };
     },
     [onWheelTurned, mouse],
@@ -453,51 +447,29 @@ export const ErrorCard = React.memo(function ({
   let errorWords =
     shownError === null
       ? ''
-      : <span aria-hidden>{errorExplanationWords(shownError, canPersonEdit, isCardShown && tableToLoad !== null)}</span>;
+      : <span aria-hidden>{errorExplanationWords(shownError, canPersonEdit, isCardShown && dataOffer !== null)}</span>;
   let placement: CardPlacement = {
     anchor,
-    side: sideShown === 'right' ? 'right' : 'bottom',
+    side: side2 === 'right' ? 'right' : 'bottom',
     align: 'start',
-    sideOffset: CELL_POPUP_SIDE_OFFSETS[sideShown],
+    sideOffset: CELL_POPUP_SIDE_OFFSETS[side2],
     collisionPadding: popupCollisionPadding(bottomInset),
   };
   let canFix = (canAttach || isFixedHere) && isFixShown;
-  let isFixedHereShown: boolean = useLastNonNull(isOpen ? isFixedHere : null) ?? false;
-  return <><Tooltip {...placement} content={errorWords} open={isOpen && isTouchSmall} multiline className="max-w-[320px]" />{withListTabStops(
-        (<Popover.Root open={isOpen && !isTouchSmall}><Popover.Popup {...placement} ref={cardRefCallback} data-error-card collisionAvoidance={{
-              fallbackAxisSide: 'none',
-            }} padding="md" initialFocus={false} finalFocus={false} keepFocus aria-label={sheetMessages.errorInThisCell()} aria-hidden={!isCardShown} className="pointer-events-none flex max-w-[320px] min-w-[240px] flex-col items-start gap-2" onPointerDownCapture={() => {
-              let pressedAt = performance.now();
-              pressAtRef.current = isWithinPressGuard(shownAtRef.current, pressedAt) ? pressedAt : null;
-            }} onClickCapture={(event) => {
-              let pressedAt = pressAtRef.current;
-              pressAtRef.current = null;
-              if (pressedAt === null || !isWithinClickAfterUp(pressedAt, performance.now())) return;
-              event.stopPropagation();
-              mouse.cardIsPutAway();
-              if (cardOf !== null) onPutAway(cardOf);
-            }}>{errorWords}{isCardShown &&
-                tableToLoad !== null &&
-                (<Button variant="secondary" size="sm" className="pointer-events-auto" tabIndex={-1} onMouseDown={preventMouseDownDefault} onClick={(input) => {
-                    if (cardOf === null) return;
-                    swallowRestOfPress(input);
-                    mouse.cardIsPutAway();
-                    onPutAway(cardOf);
-                    onLoadAsked?.(tableToLoad);
-                  }}>{connectedTableMessages.loadData()}</Button>)}{isCardShown &&
-                tableToLoad === null &&
-                (<Button variant="secondary" size="sm" icon={<AgentMark size={14} {...(!canFix && {
-                      color: 'currentColor',
-                    })} />} aria-disabled={!canFix} className={`pointer-events-auto ${canFix ? '' : 'opacity-disabled'}`} tabIndex={-1} onMouseDown={preventMouseDownDefault} onClick={(event) => {
-                    if (!canFix || cardOf === null || fixTimerRef.current?.of === cardOf) return;
-                    finishFixPress();
-                    if (!onFixAsked(cardOf, isFixedHereShown)) return;
-                    swallowRestOfPress(event);
-                    mouse.cardIsPutAway();
-                    fixTimerRef.current = {
-                      of: cardOf,
-                      timer: setTimeout(finishFixPress, FIX_PRESS_SETTLE_MS),
-                    };
-                  }}>{isFixedHereShown ? sheetMessages.fixWithAgent() : sheetMessages.askAgentToFix()}</Button>)}</Popover.Popup></Popover.Root>),
-      )}</>;
+  let isAsking = isBusy && !isFixedHere && isFixShown;
+  return <><Tooltip {...placement} content={errorWords} open={isOpen && isTouchSmall} multiline className="max-w-[320px]" /><Popover.Root open={isOpen && !isTouchSmall}><Layers.Card mode="beside" {...placement} ref={attachCard} data-error-card collisionAvoidance={{
+            fallbackAxisSide: 'none',
+          }} padding="md" aria-label={sheetMessages.errorInThisCell()} aria-hidden={!isCardShown} className="pointer-events-none flex max-w-[320px] min-w-[240px] flex-col items-start gap-2">{errorWords}{cardOf !== null &&
+              dataOffer !== null &&
+              (<Button variant="secondary" size="sm" className="pointer-events-auto" tabIndex={-1} onMouseDown={preventMouseDownDefault} onClick={() => {
+                  mouse.cardIsPutAway();
+                  onPutAway(cardOf);
+                  dataOffer.take();
+                }}>{dataOffer.label}</Button>)}{cardOf !== null &&
+              dataOffer === null &&
+              (<Button variant="secondary" size="sm" aria-disabled={!canFix || isAsking} aria-busy={isAsking || undefined} className={`pointer-events-auto ${canFix || isAsking ? '' : 'opacity-disabled'}`} tabIndex={-1} onMouseDown={preventMouseDownDefault} onClick={() => {
+                  if (!canFix || !onFixAsked(cardOf, isFixedHere)) return;
+                  mouse.cardIsPutAway();
+                  onPutAway(cardOf);
+                }}><SpinnerOverChildren isSpinner={isAsking}>{isFixedHere ? sheetMessages.fixWithAgent() : sheetMessages.askAgentToFix()}</SpinnerOverChildren></Button>)}</Layers.Card></Popover.Root></>;
 });

@@ -7,74 +7,75 @@
  * Pure: unit-tested without a DOM.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { ElementType } from '@openartifactsai/whiteboard-core';
 
 /** The gerund of the leading verb of a request, by verb. */
 export const ASK_VERB_GERUNDS: Readonly<Record<string, string>> = {
-  add: 'Adding',
-  align: 'Aligning',
-  arrange: 'Arranging',
-  brainstorm: 'Brainstorming',
-  build: 'Building',
-  change: 'Changing',
-  chart: 'Charting',
-  check: 'Checking',
-  clean: 'Cleaning up',
-  cluster: 'Clustering',
-  color: 'Coloring',
-  colour: 'Colouring',
-  connect: 'Connecting',
-  convert: 'Converting',
-  create: 'Creating',
-  delete: 'Deleting',
-  design: 'Designing',
-  diagram: 'Diagramming',
-  draft: 'Drafting',
-  draw: 'Drawing',
-  expand: 'Expanding',
-  explain: 'Explaining',
-  fill: 'Filling in',
-  fix: 'Fixing',
-  format: 'Formatting',
-  group: 'Grouping',
-  improve: 'Improving',
-  label: 'Labeling',
-  link: 'Linking',
-  list: 'Listing',
-  make: 'Making',
-  map: 'Mapping',
-  merge: 'Merging',
-  move: 'Moving',
-  number: 'Numbering',
-  organize: 'Organizing',
-  organise: 'Organising',
-  outline: 'Outlining',
-  plan: 'Planning',
-  polish: 'Polishing',
-  put: 'Placing',
-  rearrange: 'Rearranging',
-  redo: 'Redoing',
-  remove: 'Removing',
-  rename: 'Renaming',
-  reorder: 'Reordering',
-  reorganize: 'Reorganizing',
-  resize: 'Resizing',
-  restyle: 'Restyling',
-  rewrite: 'Rewriting',
-  shorten: 'Shortening',
-  simplify: 'Simplifying',
-  sketch: 'Sketching',
-  sort: 'Sorting',
-  split: 'Splitting',
-  structure: 'Structuring',
-  style: 'Styling',
-  summarize: 'Summarizing',
-  summarise: 'Summarising',
-  tidy: 'Tidying',
-  translate: 'Translating',
-  turn: 'Turning',
-  update: 'Updating',
-  write: 'Writing',
+  add: uiText('Adding'),
+  align: uiText('Aligning'),
+  arrange: uiText('Arranging'),
+  brainstorm: uiText('Brainstorming'),
+  build: uiText('Building'),
+  change: uiText('Changing'),
+  chart: uiText('Charting'),
+  check: uiText('Checking'),
+  clean: uiText('Cleaning up'),
+  cluster: uiText('Clustering'),
+  color: uiText('Coloring'),
+  colour: uiText('Colouring'),
+  connect: uiText('Connecting'),
+  convert: uiText('Converting'),
+  create: uiText('Creating'),
+  delete: uiText('Deleting'),
+  design: uiText('Designing'),
+  diagram: uiText('Diagramming'),
+  draft: uiText('Drafting'),
+  draw: uiText('Drawing'),
+  expand: uiText('Expanding'),
+  explain: uiText('Explaining'),
+  fill: uiText('Filling in'),
+  fix: uiText('Fixing'),
+  format: uiText('Formatting'),
+  group: uiText('Grouping'),
+  improve: uiText('Improving'),
+  label: uiText('Labeling'),
+  link: uiText('Linking'),
+  list: uiText('Listing'),
+  make: uiText('Making'),
+  map: uiText('Mapping'),
+  merge: uiText('Merging'),
+  move: uiText('Moving'),
+  number: uiText('Numbering'),
+  organize: uiText('Organizing'),
+  organise: uiText('Organising'),
+  outline: uiText('Outlining'),
+  plan: uiText('Planning'),
+  polish: uiText('Polishing'),
+  put: uiText('Placing'),
+  rearrange: uiText('Rearranging'),
+  redo: uiText('Redoing'),
+  remove: uiText('Removing'),
+  rename: uiText('Renaming'),
+  reorder: uiText('Reordering'),
+  reorganize: uiText('Reorganizing'),
+  resize: uiText('Resizing'),
+  restyle: uiText('Restyling'),
+  rewrite: uiText('Rewriting'),
+  shorten: uiText('Shortening'),
+  simplify: uiText('Simplifying'),
+  sketch: uiText('Sketching'),
+  sort: uiText('Sorting'),
+  split: uiText('Splitting'),
+  structure: uiText('Structuring'),
+  style: uiText('Styling'),
+  summarize: uiText('Summarizing'),
+  summarise: uiText('Summarising'),
+  tidy: uiText('Tidying'),
+  translate: uiText('Translating'),
+  turn: uiText('Turning'),
+  update: uiText('Updating'),
+  write: uiText('Writing'),
 };
 
 /** Greetings and polite openers dropped before looking for the verb. */
@@ -109,18 +110,18 @@ export function elementActivity(type: ElementType): string | undefined {
     case 'text':
     case 'note':
     case 'shape':
-      return 'Writing';
+      return uiText('Writing');
     case 'stroke':
     case 'image':
-      return 'Sketching';
+      return uiText('Sketching');
     case 'arrow':
-      return 'Connecting';
+      return uiText('Connecting');
     case 'container':
-      return 'Grouping';
+      return uiText('Grouping');
     case 'table':
-      return 'Charting';
+      return uiText('Charting');
     case 'html':
-      return 'Building';
+      return uiText('Building');
     default:
       return undefined;
   }
@@ -128,25 +129,25 @@ export function elementActivity(type: ElementType): string | undefined {
 
 /** The line a screen reader hears for an activity: "The agent is adding on the board." */
 export function activityAnnouncement(activity: string): string {
-  return `The agent is ${activity.toLowerCase()} on the board.`;
+  return uiFormat`The agent is ${activity.toLowerCase()} on the board.`;
 }
 
 /** Words shown on a claim while nothing more specific is known. */
 export const WORKING_WORDS: readonly string[] = [
-  'Thinking',
-  'Pondering',
-  'Mulling',
-  'Tinkering',
-  'Puzzling',
-  'Doodling',
-  'Noodling',
-  'Brewing',
-  'Scheming',
-  'Musing',
-  'Conjuring',
-  'Percolating',
-  'Whittling',
-  'Untangling',
+  uiText('Thinking'),
+  uiText('Pondering'),
+  uiText('Mulling'),
+  uiText('Tinkering'),
+  uiText('Puzzling'),
+  uiText('Doodling'),
+  uiText('Noodling'),
+  uiText('Brewing'),
+  uiText('Scheming'),
+  uiText('Musing'),
+  uiText('Conjuring'),
+  uiText('Percolating'),
+  uiText('Whittling'),
+  uiText('Untangling'),
 ];
 
 /** Least time a working word stays before a more specific label replaces it (ms). */

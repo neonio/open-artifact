@@ -46,9 +46,46 @@ const binaryOf = (bundle: string) => join(bundle, 'Contents', 'MacOS', 'Open Art
 const plistOf = (bundle: string) =>
   JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(bundle, 'Contents', 'Info.plist')], { encoding: 'utf8' })) as AppPlist;
 const manifestPath = (bundle: string) => join(bundle, 'Contents', 'Resources', 'artifact-app.json');
-/** Free kilobytes on the volume of `path` (`df -k`). */
-const freeKb = (path: string) => Number(present(execFileSync('/bin/df', ['-k', path], { encoding: 'utf8' }).trim().split('\n').at(-1)).split(/\s+/)[3]);
 const SESSION = { session: 'installed-apps', workspace: null as string | null };
+
+/** APFS gives an unmodified clone and its source the same content ID. Keep the 64-bit IDs as strings. */
+function contentIds(bundle: string, paths: string[]) {
+  const script = String.raw`
+    ObjC.import('Foundation');
+    function run(paths) {
+      const bundle = paths.shift();
+      const key = $('NSURLFileContentIdentifierKey');
+      return paths.map(name => {
+        const path = bundle + '/' + name;
+        const value = Ref();
+        if (!$.NSURL.fileURLWithPath(path).getResourceValueForKeyError(value, key, null)) throw new Error('No content ID for ' + path);
+        return ObjC.unwrap(value[0].stringValue);
+      }).join('\n');
+    }`;
+  const ids = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, bundle, ...paths], { encoding: 'utf8' }).trim().split('\n');
+  assert.equal(ids.length, paths.length);
+  assert.ok(ids.every((id) => /^[1-9]\d*$/.test(id)), 'expected APFS content IDs');
+  return ids;
+}
+
+/** Count bytes shared after signing. Free space on the volume changes with unrelated writes. */
+function cloneSize(bundle: string) {
+  // Count each file once, without following the links in Electron Framework.framework.
+  const files = execFileSync('/usr/bin/find', ['.', '-type', 'f', '-size', '+0c', '-print0'], { cwd: BUNDLE, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const source = contentIds(BUNDLE, files);
+  const target = contentIds(bundle, files);
+  let size = 0;
+  let shared = 0;
+  for (const [i, file] of files.entries()) {
+    const original = statSync(join(BUNDLE, file));
+    const installed = statSync(join(bundle, file));
+    assert.equal(installed.dev, original.dev);
+    assert.notEqual(installed.ino, original.ino, `hard link to the template: ${file}`);
+    size += original.size;
+    if (source[i] === target[i]) shared += original.size;
+  }
+  return { shared, size };
+}
 
 /** Every `.app` under `dir`. */
 function appsUnder(dir: string) {
@@ -184,9 +221,7 @@ describe('install as app (the packaged app)', { skip: process.platform === 'win3
     assert.equal(before.needsCopy, false, js(before));
     assert.match(before.suggestedName, /^[\x20-\x7e]+$/, `an ASCII name is expected for the ps checks: ${before.suggestedName}`);
 
-    const free0 = freeKb(profile.root);
     const result = await install(docId);
-    const free1 = freeKb(profile.root);
     assert.equal(result.launch, 'skipped', js(result));
     const { bundle, installId, displayName, record } = installed[docId];
     assert.equal(displayName, before.suggestedName);
@@ -220,11 +255,9 @@ describe('install as app (the packaged app)', { skip: process.platform === 'win3
     assert.equal(again.reused, true, js(again));
     assert.equal(appsUnder(installDir()).length, 1, js(appsUnder(installDir())));
 
-    const used = free0 - free1;
-    const size = Number(execFileSync('/usr/bin/du', ['-sk', BUNDLE], { encoding: 'utf8' }).split(/\s+/)[0]);
-    t.diagnostic(`df -k: ${used} KB used by the install (the desktop package is ${size} KB)`);
-    // Other writes on the volume move the number; a copy would take the whole package.
-    assert.ok(used < size / 4, `the install took ${used} KB of ${size} KB: not a clone?`);
+    const { shared, size } = cloneSize(bundle);
+    t.diagnostic(`APFS clone shares ${shared} of ${size} bytes with the template`);
+    assert.ok(shared > size * 3 / 4, 'the installed app must share over three quarters of the template');
   });
 
   it('two artifacts of one title make two packages', T, async () => {

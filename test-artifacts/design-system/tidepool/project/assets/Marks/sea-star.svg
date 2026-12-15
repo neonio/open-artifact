@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="Coral sea star">
+  <g transform="translate(120 120)"><path fill="#f6704c" d="M0-95C15-96 17-45 32-33S91-42 96-26C102-10 50 2 46 16S73 72 58 82C45 90 18 51 0 51S-47 91-60 80C-72 69-40 34-45 15S-101-13-96-28C-91-44-46-24-31-34S-15-94 0-95Z"/>
+  <g fill="#fff5d7"><g transform="rotate(0)">
+    <circle cy="-62" r="3"/><circle cx="-4" cy="-43" r="4.5"/><circle cx="6" cy="-29" r="3"/>
+    <circle cy="-15" r="4"/><circle cx="-15" cy="-26" r="2.5"/>
+  </g><g transform="rotate(72)">
+    <circle cy="-62" r="3"/><circle cx="-4" cy="-43" r="4.5"/><circle cx="6" cy="-29" r="3"/>
+    <circle cy="-15" r="4"/><circle cx="-15" cy="-26" r="2.5"/>
+  </g><g transform="rotate(144)">
+    <circle cy="-62" r="3"/><circle cx="-4" cy="-43" r="4.5"/><circle cx="6" cy="-29" r="3"/>
+    <circle cy="-15" r="4"/><circle cx="-15" cy="-26" r="2.5"/>
+  </g><g transform="rotate(216)">
+    <circle cy="-62" r="3"/><circle cx="-4" cy="-43" r="4.5"/><circle cx="6" cy="-29" r="3"/>
+    <circle cy="-15" r="4"/><circle cx="-15" cy="-26" r="2.5"/>
+  </g><g transform="rotate(288)">
+    <circle cy="-62" r="3"/><circle cx="-4" cy="-43" r="4.5"/><circle cx="6" cy="-29" r="3"/>
+    <circle cy="-15" r="4"/><circle cx="-15" cy="-26" r="2.5"/>
+  </g></g></g>
+</svg>

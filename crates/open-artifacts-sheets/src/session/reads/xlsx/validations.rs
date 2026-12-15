@@ -35,8 +35,9 @@ type Cell = (LineId, LineId);
 
 /// What a validation holds its cells to.
 pub enum Rule {
-    /// A dropdown's options, where they are in the sheet of options.
-    List(String),
+    /// A dropdown's options, where they are in the sheet of options, and whether a value not among them is refused:
+    /// not for a dropdown that allows several, whose cells hold their labels joined.
+    List(String, bool),
     /// Numbers within limits.
     Decimal(Limits),
     /// Nothing: the cells only tell their prompt.
@@ -55,7 +56,12 @@ impl Validation {
     pub fn write(&self, out: &mut String) {
         out.push_str("<dataValidation");
         match &self.rule {
-            Rule::List(_) => out.push_str(" type=\"list\""),
+            Rule::List(_, refuses_others) => {
+                out.push_str(" type=\"list\"");
+                if *refuses_others {
+                    out.push_str(" showErrorMessage=\"1\"");
+                }
+            }
             Rule::Decimal((minimum, maximum)) => {
                 out.push_str(" type=\"decimal\"");
                 match (minimum, maximum) {
@@ -74,7 +80,7 @@ impl Validation {
         }
         let _ = write!(out, " sqref=\"{}\">", attribute(&self.sqref));
         match &self.rule {
-            Rule::List(formula) => {
+            Rule::List(formula, _) => {
                 let _ = write!(out, "<formula1>{}</formula1>", text(formula));
             }
             Rule::Decimal((minimum, maximum)) => {
@@ -90,9 +96,9 @@ impl Validation {
 }
 
 /// A sheet's cells as the file holds them: the dropdowns its cells offer (each with its cells by their prompt), and
-/// the validations of the other cells.
+/// the validations of the other cells. A dropdown tells whether it allows several options in a cell.
 pub struct Held<'a> {
-    pub lists: Vec<(&'a [DropdownOption], Vec<(Option<String>, String)>)>,
+    pub lists: Vec<(&'a [DropdownOption], bool, Vec<(Option<String>, String)>)>,
     pub others: Vec<Validation>,
 }
 
@@ -119,7 +125,7 @@ pub fn held<'a>(workbook: &Workbook, sheet: &'a Sheet) -> Held<'a> {
         match control.and_then(|c| c.get("kind")?.as_str()) {
             Some("dropdown") => {
                 let Some(id) = control.and_then(|c| c.get("dropdownId")?.as_str()) else { continue };
-                if sheet.dropdowns.values().any(|(d, _)| d == id) {
+                if sheet.dropdowns.values().any(|(d, ..)| d == id) {
                     offering.entry(id).or_default().entry(prompt).or_default().push(at);
                 }
             }
@@ -140,9 +146,10 @@ pub fn held<'a>(workbook: &Workbook, sheet: &'a Sheet) -> Held<'a> {
     let lists = sheet
         .dropdowns
         .values()
-        .filter_map(|(id, options)| {
+        .filter_map(|(id, options, several)| {
             let groups = offering.remove(id.as_str())?;
-            Some((options.as_slice(), groups.into_iter().map(|(prompt, cells)| (prompt, sqref(sheet, &cells))).collect()))
+            let groups = groups.into_iter().map(|(prompt, cells)| (prompt, sqref(sheet, &cells))).collect();
+            Some((options.as_slice(), *several, groups))
         })
         .collect();
     others.sort_by(|a, b| key_order(&a.0, &b.0));

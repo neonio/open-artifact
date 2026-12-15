@@ -4,6 +4,7 @@ import type { SaidOfFilterItem, SaidOfSortColumn } from './own-filters.ts';
 import { sortOrderLabel } from '../i18n/grid-action-labels.ts';
 import { translateMessage, joinMessageParts, localeForSheetFormatting } from '../i18n/messages.ts';
 import { filterMessages, describeFilterLineAlternatives } from './filter-messages.ts';
+import { customSortLabel } from '../i18n/sheet-messages.ts';
 import { ruleColumnName } from '../messages/conditional-format.ts';
 /** What rows a filter lets through, line by line, and the columns they are sorted by. */
 export interface FilterAndSortSaid {
@@ -121,11 +122,7 @@ export function filterAndSortSummary(filterAndSort: FilterAndSortSaid): string {
   return thenSort === null ? first : joinAsUnitList([first, thenSort]);
 }
 export const customSortMessages = {
-  customSort: () =>
-    translateMessage({
-      defaultMessage: 'Custom sort',
-      id: '+l/tNxISuS',
-    }),
+  customSort: () => customSortLabel(),
   appliesTo: () =>
     translateMessage({
       defaultMessage: 'Applies to',
@@ -154,17 +151,17 @@ export const customSortMessages = {
   sortBy: () =>
     translateMessage({
       defaultMessage: 'Sort by',
-      id: 'UttQy+KeSu',
+      id: 'Xl7vJS2If8',
     }),
   thenBy: () =>
     translateMessage({
       defaultMessage: 'Then by',
-      id: 'UJcjXcwLqv',
+      id: 'rDvfvOhCqS',
     }),
   addColumn: () =>
     translateMessage({
       defaultMessage: 'Sort by another column',
-      id: '85Lqd+Uir5',
+      id: 'PtthFcaBWr',
     }),
   sortCells: () =>
     translateMessage({
@@ -174,7 +171,7 @@ export const customSortMessages = {
   keysThatMove: () =>
     translateMessage({
       defaultMessage: 'Use the up and down arrow keys to move it.',
-      id: 'uWw+xP0N6j',
+      id: 'uod1I/VNzl',
     }),
 };
 export const columnLettersLabel = (letters: string): string =>
@@ -191,7 +188,7 @@ export const labeledSortColumnWords = (label: string, column: string): string =>
   translateMessage(
     {
       defaultMessage: '{label}: {column}',
-      id: 'uejRhJTxo2',
+      id: 'aEYbAoRwGi',
     },
     {
       label,
@@ -202,7 +199,7 @@ export const sortOrderOfColumnLabel = (column: string, direction: string): strin
   translateMessage(
     {
       defaultMessage: 'Order of {column}: {direction}',
-      id: 'gCmbSkn1um',
+      id: 'gcqqZh5MYe',
     },
     {
       column,
@@ -213,7 +210,7 @@ export const removeSortColumnLabel = (column: string): string =>
   translateMessage(
     {
       defaultMessage: 'Remove {column} from the sort',
-      id: 'wUpSuFcVVg',
+      id: '2nvnoYDitg',
     },
     {
       column,
@@ -223,7 +220,7 @@ export const reorderSortColumnLabel = (column: string): string =>
   translateMessage(
     {
       defaultMessage: 'Reorder {column}',
-      id: 'KM4xGxgZK2',
+      id: 'lellUVsT6a',
     },
     {
       column,
@@ -244,6 +241,11 @@ export const sortAndFilterMessages = {
     translateMessage({
       defaultMessage: 'Filter',
       id: 'IO44/rneD7',
+    }),
+  customFilter: () =>
+    translateMessage({
+      defaultMessage: 'Custom filter',
+      id: 'QjXLYFvOiK',
     }),
   whichRowsToShow: () =>
     translateMessage({
@@ -283,7 +285,7 @@ export const sortAndFilterMessages = {
   noTable: () =>
     translateMessage({
       defaultMessage: 'No table here to filter',
-      id: 'IWeLjLwBqR',
+      id: 'eNJ9k9pI/B',
     }),
   notUnderstood: () =>
     translateMessage({
@@ -293,7 +295,7 @@ export const sortAndFilterMessages = {
   onlyFiltersAndSorts: () =>
     translateMessage({
       defaultMessage: 'This only filters and sorts rows.',
-      id: 'B4ffHHuHYt',
+      id: 'TO2nW4Fh4x',
     }),
   agentIsWorking: () =>
     translateMessage({
@@ -325,7 +327,7 @@ export const sortAndFilterMessages = {
       {
         defaultMessage:
           '{count, plural, one {Can’t sort this table while it has a blank row.} other {Can’t sort this table while it has blank rows.}}',
-        id: '2/P/UNgigV',
+        id: 'FFwIzXjHUb',
       },
       {
         count: blankRows,
@@ -334,7 +336,7 @@ export const sortAndFilterMessages = {
   tableHasSections: () =>
     translateMessage({
       defaultMessage: 'Can’t sort this table while it has sections or subtotals.',
-      id: 'EBcH8Qxjwo',
+      id: '510+bdv69e',
     }),
   cannotEdit: () =>
     translateMessage({

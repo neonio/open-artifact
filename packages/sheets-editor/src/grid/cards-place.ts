@@ -11,16 +11,17 @@ import type { AxisLinesOnShow, LinesOnShow } from './lines-slide.ts';
 import { resetScrollForFreezeDrag, layoutOfView } from './layout.ts';
 import { showSheetPointedIn } from '../formulas/sheet-pointed-in.ts';
 import { rowPanes, columnPanes } from './geometry.ts';
-import { errorsOfferShown } from '../formulas/fix/errors-offer.ts';
+import { errorsOfferShown } from '../formulas/fix/errors-offer.tsx';
 import { a1OfFirstAndLast } from '../view/page-view.ts';
 import { GRID_PIXEL_SLACK } from './entry-hints.ts';
 import { profileOfUser } from '../chips/people-list.ts';
 import { CELL_POPUP_SIDE_OFFSETS, POPUP_EDGE_GAP } from '../ui/popup-placement.ts';
 import { drawnBoxOfSpans } from './view-boxes.ts';
+import { FLAG_HEIGHT } from '../presence/flags.ts';
 import { shownLineAtOrBefore, shownLineAtOrAfter } from '../model/line-sizes.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { PageState } from '../state/initial-state.ts';
-import { ceilSheetPixels } from '../view/device-pixels.ts';
+import type { DrawnCell, DrawnRow, OptionChip } from './grid-drawing.tsx';
 /** A person as a chip in a cell shows them: their id, name and picture. */
 export interface ChipPerson {
   userId: string;
@@ -118,12 +119,13 @@ export function errorsOfferedView(state: PageState, reads: ReadsWithTextMeasurer
 export function errorsOfferCornerPlace(
   selectionRect: EdgesOfCells,
   { areMoreBelow, leftOfFirst, rightOfFixes }: ErrorsOfferReach,
-  zoom: number,
+  { zoom, areListRowsTall }: Pick<PageState, 'zoom' | 'areListRowsTall'>,
+  explainedCardCovers: 'line' | 'all',
   explainedCard: PaneRect | null,
   cellBoxes: readonly CellBoxForOffer[],
   otherBoxes: readonly PaneRect[],
 ): ErrorsOfferCorner | null {
-  let [offerHeight, offerWidth] = [ERRORS_OFFER_HEIGHT / zoom, ERRORS_OFFER_WIDTH / zoom];
+  let [offerHeight, offerWidth] = [SELECTION_SUMMARY_HEIGHT(areListRowsTall) / zoom, ERRORS_OFFER_WIDTH / zoom];
   let lowestTop = selectionRect.bottom - offerHeight;
   let rightmostLeft = Math.max(selectionRect.left, selectionRect.right - offerWidth);
   let freePlaceFrom = (
@@ -155,7 +157,7 @@ export function errorsOfferCornerPlace(
         }
       : null;
   };
-  let cardTopPart = (ERRORS_OFFER_HEIGHT - ERRORS_OFFER_TOP_PART) / zoom;
+  let cardTopPart = explainedCardCovers === 'line' ? (SELECTION_SUMMARY_HEIGHT(areListRowsTall) - ERRORS_OFFER_HEIGHT) / zoom : 0;
   let cardBoxes: PaneRect[] =
     explainedCard === null
       ? []
@@ -185,7 +187,8 @@ export function errorsOfferCornerPlace(
           'down',
         );
     if (placeBelow !== null && placeBelow.top - bottomOfLast <= ERRORS_OFFER_MAX_DROP / zoom) return placeBelow;
-    let placeBeside = areMoreBelow || rightOfLast > rightmostLeft ? null : freePlaceFrom(boxesInTheWay, rightOfLast, lastOffered.top, 'down');
+    let placeBeside =
+      areMoreBelow || rightOfLast > rightmostLeft ? null : freePlaceFrom(boxesInTheWay, rightOfLast, lastOffered.top, 'down');
     if (placeBeside?.top === lastOffered.top) return placeBeside;
     let rightOfOffered = Math.max(...offeredBoxes.map((box) => box.left + box.width));
     let rightOfOfferedAndFixes = Math.max(rightOfOffered, rightOfFixes);
@@ -199,18 +202,6 @@ export function errorsOfferCornerPlace(
   let left = clampWithinBounds(selectionRect.left, leftOfFirst, rightmostLeft);
   return freePlaceFrom(boxesInError, left, lowestTop, 'up') ?? freePlaceFrom(cardBoxes, left, lowestTop, 'up');
 }
-export function selectionSummaryPlace(box: PaneRect, pageSize: SizeOnPage): SelectionSummaryPlace {
-  let height = ceilSheetPixels( SELECTION_SUMMARY_HEIGHT);
-  let right = Math.min(box.left + box.width, pageSize.width);
-  let topBelow = box.top + box.height + SELECTION_SUMMARY_GAP;
-  let topAbove = box.top - SELECTION_SUMMARY_GAP - height;
-  let lowestTop = pageSize.height - SELECTION_SUMMARY_GAP - height;
-  return {
-    center: (Math.max(box.left, 0) + right) / 2,
-    top: topBelow <= lowestTop ? topBelow : topAbove >= SELECTION_SUMMARY_GAP && topAbove <= lowestTop ? topAbove : lowestTop,
-    height,
-  };
-}
 export function chipPersonOf(profilesById: ReadonlyMap<string, ProfileOfPerson>, person: Person): ChipPerson {
   let { userId, name, avatarUrl } = profileOfUser(profilesById, person);
   return {
@@ -219,9 +210,32 @@ export function chipPersonOf(profilesById: ReadonlyMap<string, ProfileOfPerson>,
     avatarUrl: avatarUrl === '' ? null : avatarUrl,
   };
 }
-export const SELECTION_SUMMARY_HEIGHT = 20;
-export const ERRORS_OFFER_HEIGHT = 84;
-export const ERRORS_OFFER_TOP_PART = 44;
+/** The boxes a cell and the text running on from it take on screen, clipped to the part frozen lines leave in view. */
+export function frozenCardsBox(
+  cell: Pick<DrawnCell, 'frozenBy' | 'left' | 'top' | 'width' | 'height' | 'textLeft' | 'textWidth'>,
+  row: Pick<DrawnRow, 'top'>,
+  shownFrom: Pick<PaneRect, 'left' | 'top'>,
+): PaneRect[] {
+  let [isFrozenAcross, isFrozenDown] = [cell.frozenBy === 'column' || cell.frozenBy === 'both', cell.frozenBy === 'row' || cell.frozenBy === 'both'],
+    top = isFrozenDown ? row.top + cell.top : Math.max(row.top + cell.top, shownFrom.top),
+    height = row.top + cell.top + cell.height - top;
+  return [[cell.left, cell.width], ...(cell.textWidth > cell.width ? [[cell.textLeft, cell.textWidth]] : [])].flatMap(([stretchLeft = 0, stretchWidth = 0]: number[]) => {
+    let left = isFrozenAcross ? stretchLeft : Math.max(stretchLeft, shownFrom.left);
+    return height > 0 && stretchLeft + stretchWidth > left
+      ? [
+          {
+            left,
+            top,
+            width: stretchLeft + stretchWidth - left,
+            height,
+          },
+        ]
+      : [];
+  });
+}
+export const SELECTION_SUMMARY_HEIGHT = (areListRowsTall: boolean): number => (areListRowsTall ? 108 : 84);
+export const ERRORS_OFFER_HEIGHT = 44;
+export const ERRORS_OFFER_TOP_PART = 3;
 export const ERRORS_OFFER_WIDTH = 304;
 export const ERRORS_OFFER_MAX_DROP = 120;
 export const EXPLAINED_CARD_MIN_ROOM = 52;
@@ -247,7 +261,13 @@ export const rectOfSpans = ({ across, down }: AreaSpansOnScreen): PaneRect => ({
 export const clampWithinBounds = (low: number, value: number, high: number): number => Math.max(low, Math.min(value, high));
 export const FIX_PILL_REACH = 260;
 export const FIX_PILL_ROOM_ABOVE = 64;
-export const SELECTION_SUMMARY_GAP = 3;
+export const doesCellShowAnything = ({ text, pill, checkbox }: Pick<DrawnCell, 'text' | 'pill' | 'checkbox'>): boolean =>
+  text !== '' || pill !== null || checkbox !== null;
+export const boxWithRoomForFlag = <Box extends Pick<PaneRect, 'top' | 'height'>>({ box }: { box: Box }): Box => ({
+  ...box,
+  top: box.top - FLAG_HEIGHT,
+  height: box.height + 2 * FLAG_HEIGHT,
+});
 export const doColumnSpansOverlap = (
   first: Pick<CellArea, 'leftColumnIndex' | 'columnCount'>,
   second: Pick<CellArea, 'leftColumnIndex' | 'columnCount'>,
@@ -256,6 +276,7 @@ export const doColumnSpansOverlap = (
 export const NO_LINES_IN_TEXT_BOX: readonly number[] = [];
 export const NO_NUMBERS_OF_LINES: readonly (number | null)[] = [];
 export const NO_OTHER_PEOPLE: readonly ChipPerson[] = [];
+export const NO_CARDS_PLACED: readonly OptionChip[] = [];
 export const NO_BORDER_LINES: readonly BorderLinesInBox[] = [];
 export const linesAroundIndexes = (indexes: readonly number[], edges: LineSizes): ShownLines => ({
   before: shownLineAtOrBefore(edges, (indexes[0] ?? 0) - 1),

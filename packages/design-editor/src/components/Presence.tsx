@@ -2,9 +2,12 @@
  * Other people (and the agent) on the design: the shared presence views
  * (`@openartifactsai/editor-kit`, PresenceViews.tsx) fed with the design's world boxes: peers'
  * selected artboards, notes and elements, the artboard each is editing,
- * and the artboards the agent just changed.
+ * the artboards the agent just changed, and the lines peers type in cursor
+ * chat beside their pointers.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { useOthersCursors } from '../services/others-cursors.ts';
 import { useMemo, type ReactNode } from 'react';
 import { PeerBoxes, PeerCursors, PresenceAvatars as SharedAvatars, type PeerBox } from '@openartifactsai/editor-kit/react';
 import { AGENT_COLOR } from '@openartifactsai/editor-kit';
@@ -48,22 +51,23 @@ export function PresenceLayer(): ReactNode {
         }
       }
       const editing = d.editing ? canvas.boards[d.editing] : undefined;
-      if (editing) out.push({ key: `${peer.id}:editing`, color: peer.color, rect: editing, label: `${peer.name} is editing` });
+      if (editing) out.push({ key: `${peer.id}:editing`, color: peer.color, rect: editing, label: uiFormat`${peer.name} is editing` });
     }
     for (const path of agentWrote?.paths ?? []) {
       const e = canvas.boards[path];
-      if (e && here(e.page)) out.push({ key: `agent:${path}`, color: AGENT_COLOR, rect: e, label: 'Agent edited', agent: true });
+      if (e && here(e.page)) out.push({ key: `agent:${path}`, color: AGENT_COLOR, rect: e, label: uiText('Agent edited'), agent: true });
     }
     return out;
     // layoutTick: element boxes move as artboards re-render.
   }, [peers, agentWrote, canvas, page, layoutTick]);
 
+  const cursorsShown = useOthersCursors((s) => s.shown);
   const camera = useLiveCamera(mode === 'canvas' && (boxes.length > 0 || peers.some(peer => peer.cursor && here(peer.state?.page))));
   if (mode !== 'canvas') return null;
   return (
     <div data-presence-layer="" className="contents">
       <PeerBoxes camera={camera} boxes={boxes} />
-      <PeerCursors camera={camera} peers={peers} shown={(peer: DesignPeer) => here(peer.state?.page)} interpolate={false} />
+      <PeerCursors camera={camera} peers={peers} shown={(peer: DesignPeer) => cursorsShown && here(peer.state?.page)} interpolate={false} message={(peer: DesignPeer) => peer.state?.chat ?? ''} />
     </div>
   );
 }

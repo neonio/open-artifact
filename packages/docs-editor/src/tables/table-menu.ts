@@ -20,6 +20,11 @@ import {
   splitCell,
 } from 'prosemirror-tables';
 import type { EditorView } from 'prosemirror-view';
+import { startedHere, suggestingNow } from '../suggest/mode.ts';
+import { showNotice } from '../suggest/store.ts';
+import { MOVED_PARTS, ROWS_SORTED } from '../suggest/table-shape.ts';
+import { drawnWidths, planDistribute } from './distribute.ts';
+import { mergeAroundSuggested } from './merge-around.ts';
 import {
   CELL_COLORS,
   COLUMN_WIDTHS,
@@ -29,6 +34,7 @@ import {
   type SortDir,
   canSort,
   columnWidth,
+  FULL_WIDTH,
   hasHeaderColumn,
   headerRowCount,
   headersForInsert,
@@ -37,18 +43,29 @@ import {
   moveRefusalText,
   planMove,
   replaceRows,
+  ROWS_REFUSED,
+  type RowSpan,
+  type RowsRefusal,
+  rowBoundaryClear,
+  rowsLanding,
+  rowsReach,
+  rowsRefusal,
+  rowsStay,
+  rowsWithRowsMoved,
   rowsSortedBy,
   rowsWithColumnMoved,
   rowsWithRowMoved,
   setCellsAttr,
   setColumnWidths,
   sortedBodyOrder,
+  tableCells,
   toggleHeaderColumn,
   toggleHeaderRow,
 } from './table-ops.ts';
 
 /** Names of the icons the menus draw (the view maps them to icons). */
 export type TableIcon =
+  | 'distribute'
   | 'rowAbove'
   | 'rowBelow'
   | 'colLeft'
@@ -125,16 +142,16 @@ export function refOf(target: CellTarget): CellRef {
 
 /** Finds a cell again: by its id, else at its position. */
 export function resolveRef(state: EditorState, ref: CellRef): CellTarget | null {
-  if (ref.bid) {
-    let found: number | null = null;
-    state.doc.descendants((node, pos) => {
-      if (found !== null) return false;
-      if (node.type.spec.tableRole === 'cell' && node.attrs.bid === ref.bid) found = pos;
-      return found === null && !node.isTextblock;
-    });
-    if (found !== null) return targetOf(state, found);
-  }
-  return targetOf(state, ref.pos);
+  // Hover and drag resolve the same cell every frame. Search only if the document moved it.
+  const here = targetOf(state, ref.pos);
+  if (!ref.bid || here?.cell.attrs.bid === ref.bid) return here;
+  let found: number | null = null;
+  state.doc.descendants((node, pos) => {
+    if (found !== null) return false;
+    if (node.type.spec.tableRole === 'cell' && node.attrs.bid === ref.bid) found = pos;
+    return found === null && !node.isTextblock;
+  });
+  return found === null ? here : targetOf(state, found);
 }
 
 /** The cells an edit applies to: the selected ones, or the cursor's. */
@@ -201,8 +218,14 @@ function runTableCommand(view: EditorView, command: PMCommand, after?: (tr: Tran
   if (!ran || !done) return false;
   const tr = done as Transaction;
   after?.(tr);
-  view.dispatch(tr.scrollIntoView());
-  return true;
+  return dispatchLanded(view, tr.scrollIntoView());
+}
+
+/** Dispatches `tr`; false when it was turned away (a refusal said why), so no success line follows. */
+function dispatchLanded(view: EditorView, tr: Transaction): boolean {
+  const before = view.state.doc;
+  view.dispatch(tr);
+  return !tr.docChanged || view.state.doc !== before;
 }
 
 export interface SwatchModel {
@@ -338,14 +361,69 @@ export function moveTo(view: EditorView, target: CellTarget, kind: 'row' | 'col'
   const landed = landingIndex(from, boundary);
   if (landed === from) return false;
   const rows = kind === 'row' ? rowsWithRowMoved(target.table, from, boundary) : rowsWithColumnMoved(target.table, from, boundary);
-  const tr = view.state.tr;
+  const moved = kind === 'row' ? [target.table.child(from).attrs.bid] : tableCells(target.table).filter(cell => cell.left === from).map(cell => cell.node.attrs.bid);
+  const tr = view.state.tr.setMeta(MOVED_PARTS, moved.filter((bid): bid is string => typeof bid === 'string'));
   replaceRows(tr, target.tablePos, rows);
   caretAt(tr, target.tablePos, kind === 'row' ? landed : target.row, kind === 'row' ? target.col : landed);
-  view.dispatch(tr.scrollIntoView());
+  if (!dispatchLanded(view, tr.scrollIntoView())) return false;
   const map = TableMap.get(target.table);
   const step: MoveDir = dir ?? (kind === 'row' ? (landed < from ? 'up' : 'down') : landed < from ? 'left' : 'right');
   say(moveDoneText(step, landed + 1, kind === 'row' ? map.height : map.width));
   return true;
+}
+
+/** A suggestion waits on the table, on something round it, or on one of rows `[top, bottom)` or their cells. */
+function pendingOverRows(state: EditorState, target: CellTarget, [top, bottom]: RowSpan): boolean {
+  const $table = state.doc.resolve(target.tablePos);
+  for (let depth = $table.depth; depth > 0; depth--) if ($table.node(depth).attrs.suggestId) return true;
+  if (target.table.attrs.suggestId) return true;
+  for (let row = top; row < bottom; row++) {
+    const line = target.table.child(row);
+    if (line.attrs.suggestId) return true;
+    let held = false;
+    line.forEach(cell => {
+      if (cell.attrs.suggestId) held = true;
+    });
+    if (held) return true;
+  }
+  return false;
+}
+
+/** Why rows `[top, bottom)` can't be picked up together (said as the drag starts), or null. */
+export function rowsPickUpRefusal(state: EditorState, target: CellTarget, span: RowSpan): RowsRefusal | null {
+  return rowsRefusal(target.table, span) ?? (pendingOverRows(state, target, span) ? 'pending' : null);
+}
+
+/**
+ * Moves rows `[top, bottom)` of the target's table together to the line `boundary`, keeping them selected; or says why
+ * they can't go. A drop among the rows themselves does nothing.
+ */
+export function moveRowsTo(view: EditorView, target: CellTarget, span: RowSpan, boundary: number, say: Say): boolean {
+  if (rowsStay(span, boundary)) return false;
+  const table = target.table;
+  const [up, down] = rowsReach(table, span);
+  const refused =
+    rowsPickUpRefusal(view.state, target, span) ??
+    (boundary < headerRowCount(table) || !rowBoundaryClear(table, boundary) ? 'table' : null) ??
+    (boundary < up || boundary > down ? 'pastMerged' : null) ??
+    (suggestingNow() ? 'table' : null);
+  if (refused) {
+    say(ROWS_REFUSED[refused]);
+    return false;
+  }
+  const rows = rowsWithRowsMoved(table, span, boundary);
+  const moved = rows.slice(rowsLanding(span, boundary), rowsLanding(span, boundary) + span[1] - span[0]);
+  const tr = view.state.tr.setMeta(MOVED_PARTS, moved.map(row => row.attrs.bid).filter((bid): bid is string => typeof bid === 'string'));
+  replaceRows(tr, target.tablePos, rows);
+  const now = tr.doc.nodeAt(target.tablePos);
+  if (now) {
+    const map = TableMap.get(now);
+    const first = rowsLanding(span, boundary);
+    const last = first + span[1] - span[0] - 1;
+    const start = target.tablePos + 1;
+    tr.setSelection(CellSelection.rowSelection(tr.doc.resolve(start + map.map[first * map.width]!), tr.doc.resolve(start + map.map[last * map.width + map.width - 1]!)));
+  }
+  return dispatchLanded(view, tr.scrollIntoView());
 }
 
 export function sortAction(ref: CellRef, dir: SortDir, say: Say): TableAction {
@@ -360,13 +438,12 @@ export function sortAction(ref: CellRef, dir: SortDir, say: Say): TableAction {
       const done = dir === 'asc' ? 'Column sorted ascending' : 'Column sorted descending';
       if (!rows) return say(done);
       const order = sortedBodyOrder(target.table, target.col, dir);
-      const tr = view.state.tr;
+      const tr = view.state.tr.setMeta(ROWS_SORTED, true);
       replaceRows(tr, target.tablePos, rows);
       const headers = headerRowCount(target.table);
       const landed = target.row < headers ? target.row : headers + order.indexOf(target.row);
       caretAt(tr, target.tablePos, landed, target.col);
-      view.dispatch(tr.scrollIntoView());
-      say(done);
+      if (dispatchLanded(view, tr.scrollIntoView())) say(done);
     },
   };
 }
@@ -445,6 +522,12 @@ export function cellMenu(state: EditorState, say: Say, cellPos?: number): CellMe
       label: 'Merge cells',
       icon: 'merge',
       run: view => {
+        const around = suggestingNow() ? null : mergeAroundSuggested(view.state);
+        if (around) {
+          if (!dispatchLanded(view, around.tr.scrollIntoView())) return;
+          if (around.said) showNotice(around.said);
+          return say(around.said ?? 'Cells merged');
+        }
         if (runTableCommand(view, mergeCells)) say('Cells merged');
       },
     });
@@ -458,6 +541,26 @@ export function cellMenu(state: EditorState, say: Say, cellPos?: number): CellMe
         if (!now) return say('That cell is gone.');
         view.dispatch(caretIn(view.state.tr, now.cellPos));
         if (runTableCommand(view, splitCell)) say('Cell split');
+      },
+    });
+  if (TableMap.get(target.table).width > 1)
+    structure.push({
+      key: 'distribute',
+      label: 'Distribute columns',
+      icon: 'distribute',
+      run: view => {
+        const now = resolveRef(view.state, ref);
+        if (!now) return say('That cell is gone.');
+        const width = TableMap.get(now.table).width;
+        const drawn = drawnWidths(view.nodeDOM(now.tablePos), width);
+        const known = drawn.length ? drawn : Array.from({ length: width }, (_, col) => columnWidth(now.table, col) ?? FULL_WIDTH / width);
+        const plan = planDistribute(now.table, known, suggestingNow(), startedHere);
+        if (!plan) return;
+        if ('refused' in plan) return say(plan.refused);
+        const tr = view.state.tr;
+        plan.cols.forEach((col, at) => setColumnWidths(tr, now.tablePos, [col], plan.px[at]!));
+        if (tr.docChanged) view.dispatch(tr);
+        say('Columns distributed');
       },
     });
   const header = (column: boolean): TableAction => ({

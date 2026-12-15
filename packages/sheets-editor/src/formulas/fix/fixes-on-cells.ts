@@ -6,25 +6,24 @@ import { withNoEffects, NAVIGATING_MODE } from '../../state/transitions.ts';
 import type { PageEffect, PageTransition } from '../../state/transitions.ts';
 import { fixAskFor, askAgentToFixFormula, fewestCellsToReadAt, formulaBeforeSortOrMove, cameToBeforeASortAt, formulaLostToLastAct } from './ask.ts';
 import { shiftFormulaRows, withFixesOnCells, STOP_FIX_ASKS_EFFECTS, NO_FIXES_ON_CELLS } from './cells-to-fix.ts';
-import { newAwaitedHold, asLandedHold, holdOneMoreAct, isHoldReleased, answerHoldOf } from '../../format/answer-holds.ts';
-import type { HowActBegan } from '../../format/answer-holds.ts';
 import { readsAsStored } from '../../model/workbook.ts';
 import { mightFormulaSpill } from '../agent-answer-checks.ts';
 import { findFormulaReferences, resolveFormulaReference } from '../references.ts';
 import { isNonNullObject } from '../../utils/objects.ts';
 import { checkFixAnswer } from './answer-checks.ts';
 import { whyCallFailed } from '../from-words/ask-agent.ts';
-import { withoutStaleOffer, errorsOfferShown, resetBaselineOfOffer } from './errors-offer.ts';
+import { withoutStaleOffer, errorsOfferShown, resetBaselineOfOffer } from './errors-offer.tsx';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../../model/edit-effects.ts';
 import { isSameCell, mergedAreaOrCellOf, scrollToShowSelection, activeAnchorCell } from '../../selection/model.ts';
 import type { CellArea } from '../../selection/model.ts';
 import { areaToA1AsStored } from '../from-words/where.ts';
 import { ownRowOrderOfSheet } from '../../model/line-ids.ts';
-import { cellUnderPoint, isCellInSight, cellKeyText, isExplainingBlocked } from '../../state/explained-under-cell.ts';
+import { cellUnderPoint, isCellInSight, isExplainingBlocked } from '../../state/explained-under-cell.ts';
 import { escapeInCellsDoes } from '../../state/escape.ts';
 import { layoutOfView } from '../../grid/layout.ts';
 import { isLineShown } from '../../model/line-sizes.ts';
 import { isEffectAnEdit } from '../../state/edit-refusals.ts';
+import { cellTablesOfSheet } from '../../tables/filtered-rows.ts';
 import { isSameJson } from '../../import/column-readings.ts';
 import { cellKeyOf } from '../error-tells.ts';
 import type { CellId, WorkbookReads } from '../../model/workbook.ts';
@@ -40,11 +39,9 @@ import type { ReadsWithTextMeasurer } from '../../state/controller.ts';
 import type { KeyPressed, PageEvent } from '../../state/event-reducer.ts';
 import type { GridPoint } from '../../grid/geometry.ts';
 import type { NumberFormatReply } from '../../format/custom-number-format.ts';
-/** What a key does to the fix at the active cell, and how the act began. */
 export interface FixKeyAction {
-  does: 'keeps' | 'discards' | 'nothing' | 'bringsPill';
+  does: 'keeps' | 'discards' | 'bringsPill';
   fix: FixFound;
-  how: HowActBegan;
 }
 /** The stage of the fixes the bar over the sheet shows, and how many fixes it tells of. */
 export interface FixesBarStage {
@@ -157,9 +154,7 @@ export function askAgentForFixes(state: PageState, reads: ReadsWithTextMeasurer,
         isOfSelection: which === 'toOfferInSelection',
         isKept: false,
         pointedAt: null,
-        hasPersonLeft: state.isWindowLeft,
         stoodAt: state.activeCell,
-        hold: newAwaitedHold(firstAskId),
       },
       askCount: firstAskId + asks.length - 1,
       offerDueBackOn: state.fixesOnCells.offerDueBackOn.filter((dueOn) => dueOn !== sheetId),
@@ -265,7 +260,6 @@ export function receiveFixAnswer(state: PageState, reads: WorkbookReads, askId: 
             awaited,
             fixes,
             whyACallFailed,
-            hold: awaited.size === 0 ? asLandedHold(stage.hold) : stage.hold,
           },
         }),
   );
@@ -289,7 +283,6 @@ export function stopAwaitingFixes(state: PageState): PageTransition {
   let stageStopped = {
     ...stage,
     awaited: new Map<number, FixAwaited>(),
-    hold: asLandedHold(stage.hold),
   };
   return {
     state: withFixesOnCells(state, {
@@ -298,12 +291,10 @@ export function stopAwaitingFixes(state: PageState): PageTransition {
     effects: STOP_FIX_ASKS_EFFECTS,
   };
 }
-export function discardFixes(state: PageState, how: HowActBegan): PageTransition {
+export function discardFixes(state: PageState): PageTransition {
   let { stage } = state.fixesOnCells;
   if (stage === null || stage.isKept) return withNoEffects(state);
-  let held = holdOneMoreAct(state, 'fixes', how);
-  if (stage.awaited.size > 0) return stopAwaitingFixes(held);
-  if (!isHoldReleased(stage.hold, how)) return withNoEffects(held);
+  if (stage.awaited.size > 0) return stopAwaitingFixes(state);
   let { state: heldState, effects: heldEffects } = endFixes(state);
   let fixCount = fixesNotKept(stage).length;
   if (fixCount === 0)
@@ -322,10 +313,9 @@ export function discardFixes(state: PageState, how: HowActBegan): PageTransition
     effects: heldEffects,
   };
 }
-export function keepFixes(state: PageState, reads: WorkbookReads, how: HowActBegan): PageTransition {
+export function keepFixes(state: PageState, reads: WorkbookReads): PageTransition {
   let { stage } = state.fixesOnCells;
-  if (stage === null || stage.isKept) return withNoEffects(state);
-  if (!isHoldReleased(stage.hold, how)) return withNoEffects(holdOneMoreAct(state, 'fixes', how));
+  if (stage === null || stage.isKept || stage.awaited.size > 0) return withNoEffects(state);
   if (!hasFixesNotKept(stage)) return withNoEffects(state);
   let fixesLeft = fixesNotKept(stage);
   return queueEdit(
@@ -435,44 +425,27 @@ export function fixPillShown(state: PageState, reads: ReadsWithTextMeasurer): Fi
 }
 export function fixPillOfActiveCell(state: PageState, reads: ReadsWithTextMeasurer): FixFound | null {
   let fix = fixAtActiveCell(state, reads);
-  let hasPersonLeft = state.fixesOnCells.stage?.hasPersonLeft === true;
-  return fix !== null && !hasPersonLeft && fixPillShown(state, reads) === fix ? fix : null;
+  return fix !== null && fixPillShown(state, reads) === fix ? fix : null;
 }
-export function fixKeyAction(
-  state: PageState,
-  reads: ReadsWithTextMeasurer,
-  { key, pillOfFixSeen, isReadLate, ...event }: KeyPressed,
-): FixKeyAction | null {
+export function fixKeyAction(state: PageState, reads: ReadsWithTextMeasurer, key: string): FixKeyAction | null {
   let fix = key === 'Enter' || key === 'Escape' || key === 'F2' ? fixAtActiveCell(state, reads) : null;
   if (fix === null || (key === 'Escape' && escapeInCellsDoes(state) !== 'stepsOut')) return null;
-  let hasPill = fixPillOfActiveCell(state, reads) !== null;
-  let isPillSeenAndFree = pillOfFixSeen === cellKeyText(fix.cellId) && isHoldReleased(answerHoldOf(state, 'fixes'), event);
-  if (hasPill && key !== 'F2' && isPillSeenAndFree)
+  if (fixPillOfActiveCell(state, reads) !== null && key !== 'F2')
     return {
       does: key === 'Enter' ? 'keeps' : 'discards',
       fix,
-      how: event,
     };
-  if (key === 'Escape')
-    return hasPill
-      ? {
-          does: 'nothing',
-          fix,
-          how: event,
-        }
-      : null;
+  if (key === 'Escape') return null;
   return {
-    does: isReadLate === true && state.fixesOnCells.stage?.hasPersonLeft === true ? 'nothing' : 'bringsPill',
+    does: 'bringsPill',
     fix,
-    how: event,
   };
 }
-export function actOnFixKey(state: PageState, reads: ReadsWithTextMeasurer, { does, fix, how }: FixKeyAction): PageTransition {
-  let held = holdOneMoreAct(state, 'fixes', how);
+export function actOnFixKey(held: PageState, reads: ReadsWithTextMeasurer, { does, fix }: FixKeyAction): PageTransition {
   let { stage } = held.fixesOnCells;
   if (does === 'keeps') return keepFix(held, reads, fix.cellId);
   if (does === 'discards') return discardFix(held, fix.cellId);
-  if (does === 'nothing' || stage === null) return withNoEffects(held);
+  if (stage === null) return withNoEffects(held);
   return withNoEffects({
     ...scrollToShowSelection(
       withFixesOnCells(held, {
@@ -513,7 +486,6 @@ export function dropFixesTakenBack(state: PageState, reads: WorkbookReads, taken
           },
         }),
         reads,
-        {},
       );
 }
 export function areCellsInSight(state: PageState, reads: ReadsWithTextMeasurer, cellIds: CellId[]): boolean {
@@ -535,36 +507,15 @@ export function endFixesToldDuringAct({ state, effects }: PageTransition, event:
 }
 export function updateFixPresence(state: PageState, event: PageEvent): PageState {
   let { stage } = state.fixesOnCells;
-  if (stage === null) return state;
-  let isPressByTouch = event.kind === 'pointerPressed' && event.isByMouse !== true;
-  let stageNow =
-    stage.stoodAt !== null && (isPressByTouch || !isSameCell(state.activeCell, stage.stoodAt))
-      ? {
+  if (stage === null || stage.stoodAt === null) return state;
+  return (event.kind === 'pointerPressed' && event.isByMouse !== !0) || !isSameCell(state.activeCell, stage.stoodAt)
+    ? withFixesOnCells(state, {
+        stage: {
           ...stage,
           stoodAt: null,
-        }
-      : stage;
-  if (event.kind === 'windowCaretChanged' && !event.hasCaret)
-    return withFixesOnCells(state, {
-      stage: {
-        ...stageNow,
-        hasPersonLeft: true,
-        pointedAt: null,
-      },
-    });
-  let hasPersonActed = (event.kind === 'keyPressed' && event.isReadLate !== true) || event.kind === 'pointerPressed';
-  if (stageNow.hasPersonLeft && hasPersonActed)
-    return withFixesOnCells(state, {
-      stage: {
-        ...stageNow,
-        hasPersonLeft: false,
-      },
-    });
-  return stageNow === stage
-    ? state
-    : withFixesOnCells(state, {
-        stage: stageNow,
-      });
+        },
+      })
+    : state;
 }
 export function followTableBeingDeclared(state: PageState, reads: WorkbookReads, effects: PageEffect[], event: PageEvent): PageState {
   let { stage } = state.fixesOnCells;
@@ -581,7 +532,7 @@ export function followTableBeingDeclared(state: PageState, reads: WorkbookReads,
     });
   let { tableBeingDeclared, atChangeCount } = stage;
   if (tableBeingDeclared === null || event.kind !== 'workbookChanged' || event.isUnasked) return state;
-  let tablesNow = reads.cellTables(stage.sheetId);
+  let tablesNow = cellTablesOfSheet(reads, stage.sheetId);
   let isTableDeclared =
     Array.isArray(tablesNow) && tablesNow.some(({ cellTable }) => isSameJson(cellTable, tableBeingDeclared));
   return withFixesOnCells(state, {
@@ -813,4 +764,4 @@ export const isFixPillBlocked = (state: PageState): boolean =>
 export const fixAtActiveCell = (state: PageState, reads: WorkbookReads): FixFound | null =>
   isFixPillBlocked(state) ? null : fixAtCell(state, activeAnchorCell(state, reads));
 export const isFixAtSelectionShown = ({ explainedUnderCell, fixesOnCells }: Pick<PageState, 'explainedUnderCell' | 'fixesOnCells'>): boolean =>
-  !explainedUnderCell.isSelectionByMouse && fixesOnCells.stage?.hasPersonLeft !== true && fixesOnCells.stage?.stoodAt === null;
+  !explainedUnderCell.isSelectionByMouse && fixesOnCells.stage?.stoodAt === null;

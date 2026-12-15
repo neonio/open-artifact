@@ -5,8 +5,8 @@ export interface TooltipHeldAsPaneOpens {
   end: () => void;
 }
 export function useTooltipHeldAsPaneOpens(): TooltipHeldAsPaneOpens {
-  let [isHeld, setIsHeld] = React.useState(true);
-  let end = () => setIsHeld(false);
+  let [isHeld, setIsHeld] = React.useState(!0),
+    end = () => setIsHeld(!1);
   return {
     ofButton: {
       ...(isHeld && {

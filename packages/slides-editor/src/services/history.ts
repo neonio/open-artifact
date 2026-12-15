@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import { createHistory } from '@openartifactsai/editor-kit';
 import { useCapability } from '@openartifactsai/runtime';
 import { createSourceDeck, DECK_PATH, DECK_STYLESHEET_PATH, deckFormatKind, parseDeckIndex, resolveOrder, slideIdFromPath } from '@openartifactsai/slides-core';
@@ -27,7 +28,7 @@ export async function startHistory(): Promise<void> {
     ...history,
     async restore(version, paths) {
       await flush();
-      if (isDirty(useDeck.getState())) throw new Error('Save your pending slide edits before restoring this version.');
+      if (isDirty(useDeck.getState())) throw new Error(uiText('Save your pending slide edits before restoring this version.'));
       return history.restore(version, paths);
     },
   });

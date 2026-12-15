@@ -6,6 +6,7 @@
  * re-saved slide byte-stable.
  */
 
+import { BLOB_PATTERN, LIMITS } from '../limits.ts';
 import type { ItemMargin, ShapeKind } from '../model.ts';
 import { formatClipPath, parseClipPath } from './clip-path.ts';
 import { formatNumber } from './color.ts';
@@ -34,6 +35,14 @@ import {
   splitTopLevel,
   type ParseResult,
 } from './values.ts';
+/** Only stored, bundled or self-contained pictures can paint glyphs. */
+export function isTextPicture(src: string): boolean {
+  if (BLOB_PATTERN.test(src)) return true;
+  if (/^project\/ds\/[a-z0-9][a-z0-9_-]{0,63}\/(?:[\w][\w.@-]{0,99}\/){0,8}[\w][\w.@-]{0,99}\.(?:png|jpe?g|gif|webp|avif|svg)$/i.test(src)) return !src.includes('..');
+  if (!/^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/.test(src)) return false;
+  return src.length < LIMITS.slideFileBytes && (!src.startsWith('data:image/svg+xml;') || src.length <= LIMITS.svgBytes);
+}
+
 
 /** Every property of the subset, in serialization order. */
 export const CSS_PROPERTIES = [
@@ -255,7 +264,7 @@ function lengthPercentAuto(property: CssProperty, raw: string, options: { calc?:
   }
   if (options.calc) {
     const calc = /^calc\(\s*([+-]?[\d.]+)%\s*([+-])\s*([\d.]+)(px)?\s*\)$/.exec(value);
-    if (calc) {
+    if (calc && Number.isFinite(Number(calc[1])) && Number.isFinite(Number(calc[3]))) {
       return done(property, `calc(${formatNumber(Number(calc[1]), 3)}% ${calc[2]} ${px(Number(calc[3]))})`);
     }
   }
@@ -431,15 +440,19 @@ function backgroundFor(raw: string, ctx: StyleContext): DeclResult {
   const parsed = parseBackground(raw);
   if (!parsed.ok) return fail(parsed.reason);
   const bg = parsed.value;
-  const flatOnly = ctx.element === 'tr' || ctx.element === 'shape' || ctx.element === 'hr';
+  const flatOnly = ctx.element === 'cell' || ctx.element === 'tr' || ctx.element === 'shape' || ctx.element === 'hr';
   if (flatOnly && (bg.gradient || bg.image)) {
-    if (ctx.element === 'tr') return fail('a <tr> background is a flat color');
+    if (ctx.element === 'tr' || ctx.element === 'cell') return fail(`${tagName(ctx)} takes a flat background color`);
     // Shapes and lines take a flat fill: heal a gradient to its color under, else its first stop.
     const color = bg.color ?? bg.gradient?.stops[0]?.color;
     if (!color) return fail('a flat color is needed here');
     return done('background', color, { warning: `${tagName(ctx)} takes a flat fill; the gradient became ${color}` });
   }
   if (bg.image && !isText(ctx)) return fail('url() backgrounds fill text only (background-clip:text); use an <img>');
+  if (bg.image) {
+    if (/^_blob\//.test(bg.image.url)) bg.image.url = '/' + bg.image.url;
+    if (!isTextPicture(bg.image.url)) return fail('a picture fill needs an uploaded image or a local design image');
+  }
   return done('background', formatBackground(bg));
 }
 
@@ -506,7 +519,7 @@ export function parseDeclaration(name: string, raw: string, ctx: StyleContext): 
     case 'right':
     case 'bottom':
       if (!ctx.pinned) return fail(`${property} applies to position:absolute elements only (relative does not offset)`);
-      return lengthPercentAuto(property, value, { calc: property === 'left' || property === 'top', clampNegative: true });
+      return lengthPercentAuto(property, value, { calc: true, clampNegative: true });
     case 'width':
     case 'height':
       if (['section', 'span', 'tr', 'connector'].includes(ctx.element)) return notHere();
@@ -593,8 +606,8 @@ export function parseDeclaration(name: string, raw: string, ctx: StyleContext): 
       if (!isDiv(ctx)) return notHere();
       return keyword(property, value, ['hidden', 'visible'], { clip: 'hidden' });
     case 'background':
-      if (ctx.element === 'span' || ctx.element === 'cell') return fail(`${tag} takes no background (color a <tr>, or the table)`);
-      if (!(container || text || ['img', 'table', 'icon', 'tr', 'shape', 'hr'].includes(ctx.element))) return notHere();
+      if (ctx.element === 'span') return fail(`${tag} takes no background`);
+      if (!(container || text || ['img', 'table', 'cell', 'icon', 'tr', 'shape', 'hr'].includes(ctx.element))) return notHere();
       return backgroundFor(value, ctx);
     case 'background-clip':
       if (!text) return notHere();
@@ -620,10 +633,10 @@ export function parseDeclaration(name: string, raw: string, ctx: StyleContext): 
       return done(property, px(len.value), { note: len.note, warning: len.warning });
     }
     case 'font-weight':
-      if (!(text || container || ctx.element === 'span' || ctx.element === 'table' || (ctx.element === 'cell' && ctx.header))) return notHere();
+      if (!(text || container || ctx.element === 'span' || ['cell', 'tr', 'table'].includes(ctx.element))) return notHere();
       return parseFontWeight(value, ctx);
     case 'font-style':
-      if (!(text || container || ctx.element === 'span')) return notHere();
+      if (!(text || container || ['span', 'cell', 'table'].includes(ctx.element))) return notHere();
       return keyword(property, value, ['normal', 'italic'], { oblique: 'italic' });
     case 'line-height':
       if (!(text || container || ctx.element === 'table')) return notHere();
@@ -639,7 +652,7 @@ export function parseDeclaration(name: string, raw: string, ctx: StyleContext): 
       if (!(text || container)) return notHere();
       return keyword(property, value, ['none', 'uppercase', 'lowercase', 'capitalize']);
     case 'white-space':
-      if (!text) return notHere();
+      if (!(text || ctx.element === 'cell')) return notHere();
       return keyword(property, value, ['normal', 'nowrap'], { pre: 'nowrap', 'pre-line': 'normal', 'pre-wrap': 'normal' });
     case 'text-decoration':
       if (!(text || ctx.element === 'span')) return notHere();
@@ -659,6 +672,16 @@ export function parseDeclaration(name: string, raw: string, ctx: StyleContext): 
       const strokeOnly = ctx.element === 'shape' || ctx.element === 'hr' || ctx.element === 'connector';
       if (!(isDiv(ctx) || text || strokeOnly || ['img', 'table', 'icon'].includes(ctx.element))) return notHere();
       const b = parseBorder(value, strokeOnly ? 32 : 16);
+      if (b.ok && ctx.element === 'connector') {
+        // A connector paints an SVG path. A CSS border would outline its host rectangle.
+        const { width, style, color } = b.value;
+        const set: [CssProperty, string][] = [
+          ['border-width', px(width)],
+          ['border-style', style === 'dotted' || style === 'dashed' ? style : 'solid'],
+        ];
+        if (splitTopLevel(value, 'space').some(part => parseColorValue(part).ok)) set.push(['color', color]);
+        return { ok: true, set, note: b.note, warning: b.warning };
+      }
       return b.ok ? done(property, formatBorder(b.value), { note: b.note, warning: b.warning }) : fail(b.reason);
     }
     case 'border-top':

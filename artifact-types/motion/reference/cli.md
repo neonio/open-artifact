@@ -29,7 +29,9 @@ in the working directory, or where the person says, and `open-artifacts open <ro
 | `open-artifacts wait <root> [--timeout 600]` | Waits for a request or comment sent from the page and prints it; exit 2 on timeout. |
 | `open-artifacts asking <root> [--done]` | Run just before you ask the person something: the page shows "Waiting for you" until your next read, write or `wait` (`--done`: now). |
 | `open-artifacts context <root>` | What the viewer has on screen right now: the time, the scene, what is selected, the version and aspect ratio on show. |
-| `open-artifacts stills <root> --at <t1,t2,…> [--version id] [--ratio w:h] [--scale n] [--out dir] [--rough]` | PNG stills at played seconds, drawn as Export draws them, by a headless Chrome or Chromium: how you look at the film once it is whole (`reference/look.md`); `--version` and `--ratio` draw another version or listed aspect ratio. |
+| `open-artifacts stills <root> --at <t1,t2,…> [--version id] [--ratio w:h] [--scale n] [--out dir] [--rough] [--check] [--json]` | Renders PNGs at played seconds in a local Chrome or Chromium. With `--check`, inspect the diagnostics as well as the frames. See `reference/look.md` for contact sheets, sound checks and the page route. Local originals stay on the device. The command can use an approved video copy. |
+| `open-artifacts measure <video> <folder> [--from s] [--to s] [--density n]` | Measures a screen recording for a rebuild (`reference/rebuild.md`) with ffmpeg and ffprobe: writes `report.txt` (the size to build at, the pointer's path, each change with its times, each screen's boxes and lines of text), `recording.json`, contact sheets and a picture of each screen into `<folder>`. 120 s at most a run. |
+| `open-artifacts measure-compare <folder> <still.png> <second> [--box x,y,w,h]` | Says which lines and boxes of a still of the rebuilt film sit more than 2 px from the recording at that second of it, and writes `compare-<second>.jpg` beside the report. |
 | `open-artifacts share <root> [--off] [--json]` | Shares it on the local network when the person asks (Sharing below); prints a link per role. |
 
 A refused call prints `{"error": "<CODE>", "message": …}`, exits 1 and writes nothing: fix what the message names
@@ -83,6 +85,9 @@ you and changes the sharing.
   `<root>/.sharing.json`: leave it, and keep it out of git.
 
 ## History
+
+On a standalone page, **More → Version history** opens the list of saves. Pick a save to inspect the files or
+preview the film without sound. Restoring waits for current edits to finish saving and needs permission from the host.
 
 Every change to the film is kept in `<root>/history/`: one version per burst of edits by one author (the person in
 the page, you, or the original files), the newest 500. `open-artifacts history <root> [--json]` lists them, newest

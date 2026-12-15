@@ -40,11 +40,13 @@ import {
   SITES_ROUTES,
   SHARES_ROUTES,
   LOCAL_SITE,
+  SHARE_ROLES_WIDEST_FIRST,
   OpenArtifactsError,
   PROFILE_STARTER_PREFIX,
   SHELL_FRAME_NAME,
   SHELL_PARAMS,
   TYPE_API_ROUTES,
+  ARTIFACT_INFO_MAX_LINKS,
   RESTRICTED_FRAME_SANDBOX,
   TYPE_SERVER_ROUTES,
   artifactIdOf,
@@ -52,12 +54,16 @@ import {
   restrictedTypeNotice,
   artifactUrl,
   askRequestText,
+  attachmentLines,
+  ASK_ATTACHMENT_BYTES,
   errorBody,
   shellComputer,
   shellPath,
   taskMessage,
   type ArtifactDetail,
   type ArtifactRecord,
+  type TypeApiArtifactInfo,
+  type TypeApiArtifactInfoRequest,
   type ArtifactView,
   type AddArtifactRequest,
   type AssignArtifactRequest,
@@ -137,6 +143,7 @@ import { DATA_TYPE, DataRefresher } from './data-refresh.ts';
 import { HarnessHub, SESSION_MODEL_TEXT_MAX, systemBrowse, systemLaunchDesktop, type PollParams } from './harness.ts';
 import { embedOrigins, remoteOf, type ViewSink } from './harness-embed.ts';
 import { Inbox } from './inbox.ts';
+import { linkedArtifacts } from './linked-artifacts.ts';
 import { RequestLedger } from './requests.ts';
 import { LinkHub } from './link.ts';
 import { WebShareHub } from './web-share.ts';
@@ -154,6 +161,8 @@ import { OrcaWaker, type OrcaWakerOptions } from './orca-wake.ts';
 import { HOME_HARNESS, Ownership, ownerGoneMs } from './ownership.ts';
 import { ensureDir, expandHome, files, homeResolution, inside, openArtifactsHome, readJson, realInside, writeJson } from './paths.ts';
 import { ACTION_CALL_MS, TypeServers } from './servers.ts';
+import { proxyRequest, proxyUpgrade, type ProxyTarget } from './local-proxy.ts';
+import { artifactHostOf, loopbackHostPort, retargetLocalName, typeHostOf } from '@openartifactsai/protocol/local-names';
 import { badModeVariable, nodeChildren } from './node-children.ts';
 import { readPreset, type CloudPreset } from './preset.ts';
 import { ReleaseGuard, releaseView, writeMarkerRelease } from './release-guard.ts';
@@ -194,10 +203,13 @@ import { PageMcpService, routePageMcp, type McpArtifact } from './page-mcp.ts';
 import { HarnessSources } from './models/harness-sources.ts';
 import { McpSampling } from './models/mcp-sampling.ts';
 import type { CliSource } from './models/cli/index.ts';
+import { ArtifactTitles } from './artifact-titles.ts';
 import { Tools, type ShareAccess } from './tools.ts';
-import { BUILTIN_TYPE_IDS, TypeRegistry, isBuiltinPage, isSiteKindType, siteRefusal, typeLocation, type ListedType, type TypeInfo } from './types.ts';
+import { BUILTIN_TYPE_IDS, TypeRegistry, isBuiltinPage, isPageType, isSiteKindType, siteRefusal, typeLocation, type ListedType, type TypeInfo } from './types.ts';
+import { PageMetaCache, type PageMeta, type PageThumbnail } from './page-meta.ts';
 import { checkType, newType, setProjectTrusted, setTypeEnabled, typeFromPage, typeFromSaved } from './type-authoring.ts';
 import { WakeRouter, type WakeItem, type WakeResult } from './wake.ts';
+import { askAttachments, markAskAttachmentsSent, saveAskAttachment } from './ask-attachments.ts';
 import { acceptWebSocket, type WebSocketConnection } from '@openartifactsai/server-sdk/ws';
 import { findChrome, snapshotPage } from '@openartifactsai/server-sdk/snapshot';
 import { areaScript, captureRecipe } from '@openartifactsai/library-page/library';
@@ -312,6 +324,7 @@ const CONTENT_TYPES: Record<string, string> = {
   '.webm': 'video/webm',
   '.pdf': 'application/pdf',
   '.wasm': 'application/wasm',
+  '.msg': 'application/vnd.ms-outlook',
   '.glb': 'model/gltf-binary',
   '.fbx': 'model/x-fbx',
   '.stl': 'model/stl',
@@ -320,7 +333,6 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 /** A static entry's own origin: `http://<artifact id>.frame.localhost:<port>`. */
-const FRAME_HOST = /^(art_[0-9a-z]+)\.frame\.localhost:(\d+)$/;
 
 /** `GET /api/open-artifacts.type.icon?id=`: a type's icon, for the home page (not the Type API, despite its prefix). */
 const TYPE_ICON_ROUTE = 'type.icon';
@@ -513,9 +525,11 @@ const FALLBACK_SHELL = `<!doctype html>
     at.searchParams.set(${JSON.stringify(LEGACY_SHELL_PARAMS.id)}, boot.id);
     const frame = document.createElement('iframe');
     frame.name = ${JSON.stringify(SHELL_FRAME_NAME)};
-    frame.allow = 'clipboard-read; clipboard-write; fullscreen';
-    // A restricted static type's page (installed, or a project not trusted yet): no popups, no top navigation.
-    if (boot.pageKind === 'static' && boot.sandbox) frame.setAttribute('sandbox', boot.sandbox);
+    const restricted = boot.pageKind === 'static' && Boolean(boot.sandbox);
+    // A restricted static type's page (installed, or a project not trusted yet): no popups, no top navigation, and no
+    // microphone, camera or screen to record.
+    frame.allow = restricted ? 'clipboard-read; clipboard-write; fullscreen' : 'clipboard-read; clipboard-write; fullscreen; microphone; camera; display-capture';
+    if (restricted) frame.setAttribute('sandbox', boot.sandbox);
     frame.src = at.href;
     document.body.append(frame);
     return;
@@ -607,6 +621,8 @@ interface ShellOpen {
 
 /** An open for the Shell: in flight, or settled at `at`; `taken` once a boot request has had it. */
 interface ShellOpening {
+  /** The Shell origin the open was for (the page registers it with its server). */
+  shell: string | undefined;
   done: Promise<ShellOpen>;
   at: number | null;
   taken: boolean;
@@ -655,6 +671,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   readonly harnesses: HarnessHub;
   /** Cloud remotes and the sync of what is published to them. */
   readonly link: LinkHub;
+  private readonly titles: ArtifactTitles;
   /** Sharing artifacts to the web (the share service): the person's, never an agent tool's. */
   readonly webShare: WebShareHub;
   /** The sites artifacts are shared to: this network, the official site and the ones the person added (`sites.ts`). */
@@ -704,6 +721,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   private readonly shellOpens = new Map<string, ShellOpening>();
   private readonly watchers = new Map<string, { watcher: FSWatcher; stop: () => void }>();
   private readonly contentStamps = new Map<string, { at: number; value: string }>();
+  /** What page artifacts say of themselves in their head (description, thumbnails). */
+  readonly pageMeta = new PageMetaCache();
   /** Long actions the agent started, by `<type>:<task>`. */
   private readonly tasks = new Map<string, StartedTask>();
   /** Ends that came before their start was known (a quick task), by `<type>:<task>`. */
@@ -786,7 +805,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
           kind: entry.kind,
           state: entry.state,
           at: entry.at,
-          ...(entry.text ? { text: entry.text } : {}),
+          ...(entry.text ? { text: entry.text, ...(entry.images?.length ? { images: entry.images } : {}) } : {}),
           ...(entry.reply ? { reply: entry.reply, ...(entry.repliedAt ? { repliedAt: entry.repliedAt } : {}) } : {}),
         });
         // One a site sent here: its pages read where it stands from the site, which is told.
@@ -943,7 +962,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       webShare: this.webShare,
       preset: () => this.preset,
       save: (patch) => this.saveSharing(patch),
-      sharedOnLan: (record) => this.sharedOnLan(record),
+      sharedOnLan: (record) => this.lanState(record)?.shared === true,
       log,
     });
     this.shares = new Shares({
@@ -957,7 +976,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
         const entry = type?.entry;
         return type && entry && entry.kind !== 'static' && entry.share ? null : `${type?.title ?? record.type} pages cannot be shared on the network.`;
       },
-      sharedOnLan: (record) => this.sharedOnLan(record),
+      lanState: (record) => this.lanState(record),
       dataStatus: (id) => this.data.status(id),
       confirmData: async (id, on) => void (await this.data.confirm(id, on)),
       customType: (record) => {
@@ -977,13 +996,17 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       webShare: this.webShare,
       link: this.link,
       changed: (ids) => {
-        for (const id of ids) this.broadcast({ type: 'artifacts/changed', id });
+        for (const id of ids) {
+          this.shares.accessChanged(id);
+          this.broadcast({ type: 'artifacts/changed', id });
+        }
       },
       emit: (event) => this.libraryEvent(event),
       log,
       ...(Number(process.env.OPEN_ARTIFACTS_SHARE_AUTO_MS) > 0 ? { autoDelayMs: Number(process.env.OPEN_ARTIFACTS_SHARE_AUTO_MS) } : {}),
     });
     this.folders.extend = (view, record, all, artifacts) => this.folderShares.extendView(view, record, all, artifacts);
+    this.titles = new ArtifactTitles({ store: this.store, servers: this.servers, link: this.link, typeOf: (record) => this.typeOf(record), log });
     this.tools = new Tools({
       types: this.types,
       store: this.store,
@@ -994,7 +1017,23 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       viewUrl: (id) => this.viewUrl(id),
       libraryFolder: (id) => this.folders.get(id) !== null,
       folderPathOf: (id) => this.folders.pathOf(this.store.get(id)?.folderId),
+      libraryFolders: () => {
+        const all = this.folders.list();
+        const nodes = this.folders.artifactNodes();
+        return all.map((record) => {
+          const view = this.folders.view(record, all, nodes);
+          return { id: record.id, name: record.name, path: this.folders.pathOf(record.id)?.path ?? record.name, parent: view.parentId, shared: view.shared };
+        });
+      },
+      // As `folders.move` from an agent's session: never previewed, never sent (what joins a shared folder waits).
+      moveToFolder: (id, to, from) => {
+        const before = this.folders.liveId(this.store.get(id)?.folderId);
+        const { moved } = this.folders.moveArtifact(id, to, from);
+        this.folderShares.personChanged([before, to], { agent: true });
+        return { moved };
+      },
       created: (record) => this.folderShares.created(record),
+      descriptionOf: (record) => this.pageMetaOf(record)?.description ?? null,
       snapshotLink: (record) => this.shares.snapshotLink(record),
       // The library page, or the home page when this build has none.
       homeUrl: () => `${this.origin}${existsSync(join(this.homeDir, 'library', 'index.html')) ? LIBRARY_PATH : '/'}`,
@@ -1115,6 +1154,8 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       },
     });
     this.harnesses.on('changed', () => this.broadcast({ type: 'harness/changed' }));
+    // A session's title, model or effort was read anew: the Shell and the pages show it.
+    this.harnesses.on('info', () => this.broadcast({ type: 'harness/changed' }));
     // An app that connected with `caps.sample` stays listed once it goes (unavailable, "not connected").
     this.harnesses.on('changed', () => void this.harnessSources.all());
     // An adapter that lent `host:` connectors went away: its tool list is not kept.
@@ -1328,6 +1369,7 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     } catch (error) {
       this.log(`runtime: registering this runtime failed: ${(error as Error)?.message ?? error}`);
     }
+    this.titles.recover();
     // Links handed out before a restart keep working: open what is shared again.
     void this.remountShared();
     // Published artifacts sync again, and each remote's events come in (nothing without a remote).
@@ -1338,17 +1380,26 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
   }
 
   /** The library and startup use the same checked sharing record as the editor. */
-  private sharedOnLan(record: ArtifactRecord): boolean {
+  private lanState(record: ArtifactRecord): { on: boolean; shared: boolean } | null {
     try {
-      return readSharingState(new WorkspaceDirectory(this.store.authorizedRoot(record)))?.lan === true;
+      const state = readSharingState(new WorkspaceDirectory(this.store.authorizedRoot(record)));
+      if (!state) return null;
+      if (state.lan !== true) return { on: false, shared: false };
+      // SharingFile.read defaults a missing switch to on. Even with every link off, remount the listener.
+      const links = state.links as Record<string, { token?: unknown; on?: boolean }> | undefined;
+      const closed = SHARE_ROLES_WIDEST_FIRST.every((role) => {
+        const link = links?.[role];
+        return link?.on === false && typeof link.token === 'string' && link.token.length >= 16;
+      });
+      return { on: true, shared: !closed };
     } catch {
-      return false;
+      return null;
     }
   }
 
   private async remountShared(): Promise<void> {
     for (const record of this.store.list()) {
-      if (!this.sharedOnLan(record)) continue;
+      if (!this.lanState(record)?.on) continue;
       try {
         await this.openPage(record);
       } catch (error) {
@@ -1616,16 +1667,79 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
 
   // ---- requests ----------------------------------------------------------------------------------------------------
 
-  /** Our own names and the static entries' (DNS rebinding gets a 421). */
+  /**
+   * Our own names, the artifacts' (`<id>.frame.localhost`) and the type servers' (`<label>.type.localhost`), on any
+   * port: a forward may give the daemon another one on the person's computer (`ssh -L 4801:127.0.0.1:4800`). A page
+   * elsewhere cannot make a browser send one of these names here (DNS rebinding names its own host: a 421).
+   */
   private hostAllowed(req: IncomingMessage): boolean {
     const host = String(req.headers.host ?? '');
-    return this.hosts.has(host) || this.frameIdOf(host) !== null;
+    return this.hosts.has(host) || loopbackHostPort(host) !== null || artifactHostOf(host) !== null || typeHostOf(host) !== null;
   }
 
-  /** The artifact id of a static entry's host, or `null`. */
+  /** The artifact id of an artifact's own host (a static entry, or a frame type's page origin), or `null`. */
   private frameIdOf(host: string | undefined): string | null {
-    const match = FRAME_HOST.exec(String(host ?? '').toLowerCase());
-    return match && Number(match[2]) === this.port ? match[1]! : null;
+    return artifactHostOf(host)?.id ?? null;
+  }
+
+  /**
+   * The port in the Host a browser reached the daemon by (`''` for the default one), when it names this computer
+   * literally; else the daemon's own. Behind a forward it is the person's side of it, which their pages must use.
+   */
+  private portOf(req: IncomingMessage | undefined): string {
+    return loopbackHostPort(req?.headers.host) ?? String(this.port);
+  }
+
+  /**
+   * Whether pages of type servers that answer by name get addresses on the daemon's port (`<label>.type.localhost`),
+   * so one forwarded port reaches them all. `OPEN_ARTIFACTS_EDITOR_ADDRESSES=ports` keeps each server's own port.
+   */
+  private get editorsByName(): boolean {
+    return process.env.OPEN_ARTIFACTS_EDITOR_ADDRESSES !== 'ports';
+  }
+
+  /**
+   * Where a request on a type server's name goes: the server whose label it is (`<label>.type.localhost`), or the
+   * server of the artifact's type (`<id>.frame.localhost`, a frame type's page origin); `static` for a static entry,
+   * which the daemon answers itself; `null` when no server answers that name.
+   */
+  private async namedTarget(host: string | undefined): Promise<ProxyTarget | 'static' | null> {
+    const typeHost = typeHostOf(host);
+    let at: URL | null = null;
+    if (typeHost) at = await this.servers.byLabel(typeHost.label);
+    else {
+      const id = this.frameIdOf(host);
+      const record = id ? this.store.get(id) : null;
+      const type = record ? this.typeOf(record) : null;
+      if (!record || !type?.entry) return null;
+      if (type.entry.kind === 'static') return 'static';
+      if (typeMismatch(record, type)) return null;
+      at = await this.servers.named(type);
+    }
+    return at ? { host: at.hostname.replace(/^\[|\]$/g, ''), port: Number(at.port) } : null;
+  }
+
+  /**
+   * A request on an artifact's or a type server's name: a static entry, or passed to the type's server as it came.
+   * Never one of the daemon's own routes.
+   */
+  private async namedRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Static entries and the type servers' pages are for this computer only.
+    if (!isLoopback(req.socket.remoteAddress)) return this.notFound(req, res);
+    const target = await this.namedTarget(req.headers.host);
+    if (target === 'static') return this.staticEntry(req, res, this.frameIdOf(req.headers.host)!, new URL(req.url ?? '/', 'http://local'));
+    if (!target) return this.notFound(req, res);
+    proxyRequest(req, res, target);
+  }
+
+  /** A WebSocket on an artifact's or a type server's name: passed to the type's server ({@link namedRequest}). */
+  private async namedUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const target = isLoopback(req.socket.remoteAddress) ? await this.namedTarget(req.headers.host).catch(() => null) : null;
+    if (!target || target === 'static') {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    proxyUpgrade(req, socket, head, target);
   }
 
   /** A static entry's origin. */
@@ -1643,11 +1757,16 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
     }
   }
 
-  /** A write from the home page or Shell (same origin, JSON) or a process with the token. */
-  private writeAllowed(req: IncomingMessage): boolean {
+  /**
+   * A write from the home page or Shell (same origin, JSON) or a process with the token. An image for the Ask pane
+   * (`artifacts.attach`) is its bytes (`application/octet-stream`): like JSON, a type no cross-site form can send.
+   */
+  private writeAllowed(req: IncomingMessage, name?: string): boolean {
     if (this.hasToken(req)) return true;
     if (!isLoopback(req.socket.remoteAddress)) return false;
-    return req.headers.origin !== undefined && this.originOk(req) && String(req.headers['content-type'] ?? '').startsWith('application/json');
+    const type = String(req.headers['content-type'] ?? '');
+    const typeOk = type.startsWith('application/json') || (name === LIBRARY_ROUTES.attach && type.startsWith('application/octet-stream'));
+    return req.headers.origin !== undefined && this.originOk(req) && typeOk;
   }
 
   /**
@@ -1727,17 +1846,13 @@ export class Daemon extends EventEmitter<{ exit: [] }> {
       res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Misdirected request');
       return;
     }
+    // An artifact's or a type server's name: its page, never one of the daemon's routes (nor renamed like them).
+    if (this.frameIdOf(req.headers.host) !== null || typeHostOf(req.headers.host)) return this.namedRequest(req, res);
     // A peer from before the rename (an adapter, a CLI, a page) uses `/api/open-artifact.*`, `/__open-artifact/*` and
     // `X-Open-Artifact-*`: the same routes.
     if (adoptLegacyRequest(req)) this.legacyRequests.add(req);
     const url = new URL(req.url ?? '/', 'http://local');
     const p = url.pathname;
-    const frameId = this.frameIdOf(req.headers.host);
-    if (frameId) {
-      // Static entries are for this computer only.
-      if (isLoopback(req.socket.remoteAddress)) return this.staticEntry(req, res, frameId, url);
-      return this.notFound(req, res);
-    }
     // The daemon is for this computer; shared pages are the type servers'.
     if (!isLoopback(req.socket.remoteAddress)) return this.notFound(req, res);
     if (p === '/__open-artifacts/health') {
@@ -1900,17 +2015,20 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
    * boot request that follows the page that started it (so a failure is not kept past that pair, and a reload retries).
    */
   private openForShell(record: ArtifactRecord, req: IncomingMessage | undefined, reuse: boolean): Promise<ShellOpen> {
+    const context = { lang: langOf(req), ...(req?.headers.host ? { shell: `http://${req.headers.host}` } : {}) };
+    // The server registers the Shell that asked (its broker's origin, where a stale address goes back to): an open
+    // for a Shell on another origin (another port of a forward) is its own.
     const have = this.shellOpens.get(record.id);
-    if (have && have.at === null) {
+    if (have && have.shell === context.shell && have.at === null) {
       if (reuse) have.taken = true;
       return have.done;
     }
-    if (have && reuse && !have.taken && Date.now() - have.at! < BOOT_REUSE_MS) {
+    if (have && have.shell === context.shell && reuse && !have.taken && Date.now() - have.at! < BOOT_REUSE_MS) {
       this.shellOpens.delete(record.id);
       return have.done;
     }
-    const context = { lang: langOf(req), ...(req?.headers.host ? { shell: `http://${req.headers.host}` } : {}) };
     const opening: ShellOpening = {
+      shell: context.shell,
       at: null,
       taken: false,
       done: this.openPage(record, context).then(
@@ -1939,7 +2057,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const boot = this.bootOf(record);
     if (boot.empty) return boot;
     const opened = await this.openForShell(record, req, options.reuse ?? false);
-    return { ...boot, page: opened.page?.page ?? null, pageUrl: opened.page?.page_url ?? null, pageKind: opened.page?.kind ?? null, problem: opened.problem };
+    // Addresses by name are on the port this browser reached the daemon by.
+    const port = this.portOf(req);
+    const here = (address: string | undefined): string | null => (address ? retargetLocalName(address, port) : null);
+    return { ...boot, page: here(opened.page?.page), pageUrl: here(opened.page?.page_url), pageKind: opened.page?.kind ?? null, problem: opened.problem };
   }
 
   /**
@@ -1978,7 +2099,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     }
     // A restricted static type's page stays on a page origin of this daemon: frame-src holds every navigation of the
     // Shell's frame, the page's own too (CSP host sources cannot spell an id with '_': any page origin on this port).
-    const policy = restrictedStatic(this.typeOf(record)) ? `frame-src http://*.frame.localhost:${this.port}` : null;
+    const port = this.portOf(req);
+    const policy = restrictedStatic(this.typeOf(record)) ? `frame-src http://*.frame.localhost${port ? `:${port}` : ''}` : null;
     sendHtml(res, (template ?? FALLBACK_SHELL).replace(BOOT_PLACEHOLDER, () => scriptJson(boot)), policy);
   }
 
@@ -2195,6 +2317,14 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
    */
   private sharePreview(record: ArtifactRecord): Uint8Array | null {
     const picked = this.pickedAt(record.id) !== null;
+    const declared = picked ? null : this.pageMetaOf(record)?.thumbnail;
+    if (declared) {
+      try {
+        return readFileSync(declared.file);
+      } catch {
+        return null;
+      }
+    }
     if (!picked) {
       const v = this.thumbnailOf(record.id);
       if (!v || v !== this.contentAt(record)) return null;
@@ -2211,13 +2341,32 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     return readJson<{ v?: string } | null>(join(files.thumbnails(), `${id}.json`), null)?.v ?? null;
   }
 
+  /** What a page artifact's head says of it; null for an artifact of another type. */
+  pageMetaOf(record: ArtifactRecord): PageMeta | null {
+    return isPageType(this.typeOf(record)) ? this.pageMeta.of(record.root) : null;
+  }
+
+  /**
+   * The picture a page names for its card (`<link rel="artifact-thumbnail">`), when the person has not chosen one:
+   * it stands in for the captured one, which is then not taken. `dark`: the one for the dark scheme, else the other.
+   */
+  private declaredThumbnail(record: ArtifactRecord, dark = false): PageThumbnail | null {
+    if (this.pickedAt(record.id) !== null) return null;
+    const meta = this.pageMetaOf(record);
+    return (dark ? meta?.thumbnailDark : null) ?? meta?.thumbnail ?? null;
+  }
+
   /**
    * The thumbnail's Library API address, or `null` when none exists: the chosen one's carries when it was chosen as
-   * `v=`, the captured one's the content stamp it was taken at.
+   * `v=`, the one a page names the content stamp (so hosts see it is current), the captured one's the content stamp it
+   * was taken at.
    */
-  private thumbnailUrlOf(id: string): string | null {
-    const v = this.pickedAt(id) ?? this.thumbnailOf(id);
-    if (!v || (this.pickedAt(id) === null && !existsSync(this.thumbnailFile(id)))) return null;
+  private thumbnailUrlOf(record: ArtifactRecord): string | null {
+    const id = record.id;
+    const picked = this.pickedAt(id);
+    const declared = picked === null && this.declaredThumbnail(record) !== null;
+    const v = picked ?? (declared ? this.contentAt(record) : this.thumbnailOf(id));
+    if (!v || (picked === null && !declared && !existsSync(this.thumbnailFile(id)))) return null;
     return `/api/open-artifacts.${LIBRARY_ROUTES.thumbnail}?id=${encodeURIComponent(id)}&v=${encodeURIComponent(v)}`;
   }
 
@@ -2265,8 +2414,12 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
   /** One artifact as lists show it. */
   artifactView(record: ArtifactRecord): ArtifactView {
     const type = this.typeOf(record);
+    const meta = isPageType(type) ? this.pageMeta.of(record.root) : null;
     const live = this.harnesses.statusOf(record.owner);
     const wakes = !live.live && this.wakesSession(record.owner);
+    const shares = this.shares.summaries(record);
+    // The owner session as its app shows it: read for an open artifact's views, only what is known for the lists.
+    const info = this.pages.has(record.id) ? this.harnesses.infos.get(record.owner) : this.harnesses.infos.peek(record.owner);
     return {
       id: record.id,
       url: artifactUrl(record.id),
@@ -2287,6 +2440,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
             session: record.owner.session,
             workspace: record.owner.workspace,
             ...live,
+            agentName: this.harnesses.agentNameOf(record.owner.harness),
+            ...(info.title ? { sessionTitle: info.title } : {}),
+            ...(info.model ? { model: info.model } : {}),
+            ...(info.effort ? { effort: info.effort } : {}),
             working: this.harnesses.workingOn(record.owner, record.id),
             ...(wakes ? { wakes: true } : {}),
           }
@@ -2296,10 +2453,12 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       updatedAt: record.updatedAt,
       openedAt: record.openedAt ?? null,
       contentAt: this.contentAt(record),
-      thumbnail: this.thumbnailUrlOf(record.id),
+      thumbnail: this.thumbnailUrlOf(record),
       ...(this.pickedAt(record.id) !== null ? { thumbnailPicked: true } : {}),
-      shared: this.sharedOnLan(record),
-      shares: this.shares.summaries(record),
+      ...(meta?.thumbnailDark && this.pickedAt(record.id) === null ? { thumbnailDark: true } : {}),
+      ...(meta?.description ? { description: meta.description } : {}),
+      shared: shares.some((target) => target.site === LOCAL_SITE && target.shared),
+      shares,
       open: this.pages.has(record.id),
       remote: record.remote ? { name: record.remote.name, host: record.remote.host, url: record.remote.url, syncedAt: record.remote.syncedAt } : null,
       // Where a reader opens it: with no page of its own, its address inside a shared folder (its own link answers 404).
@@ -2389,17 +2548,22 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
    */
   private originRefusal(req: IncomingMessage, name: string): string | null {
     const origin = req.headers.origin;
-    if (origin !== undefined && !this.ownOrigin(origin)) return `${name} comes from the open-artifacts command line or this daemon's own page, not from ${origin}.`;
+    if (origin !== undefined && !this.ownOrigin(origin, req)) return `${name} comes from the open-artifacts command line or this daemon's own page, not from ${origin}.`;
     const site = req.headers['sec-fetch-site'];
     if (site !== undefined && site !== 'same-origin' && site !== 'none') return `${name} comes from the open-artifacts command line or this daemon's own page, not from another site.`;
     return null;
   }
 
-  /** An origin of this daemon's own pages (the Shell, the home page): `http://<one of its hosts>`. */
-  private ownOrigin(origin: string): boolean {
+  /**
+   * An origin of this daemon's own pages (the Shell, the home page): `http://<one of its hosts>`, or, behind a forward
+   * that gives the daemon another port, `http://<the request's own host>` when that names this computer literally (a
+   * page on another port of it is still another origin).
+   */
+  private ownOrigin(origin: string, req: IncomingMessage): boolean {
     try {
       const u = new URL(origin);
-      return u.protocol === 'http:' && `${u.protocol}//${u.host}` === origin && this.hosts.has(u.host);
+      if (u.protocol !== 'http:' || `${u.protocol}//${u.host}` !== origin) return false;
+      return this.hosts.has(u.host) || (u.host === req.headers.host && loopbackHostPort(u.host) !== null);
     } catch {
       return false;
     }
@@ -2666,7 +2830,9 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       this.watchFolder(record);
     } else {
       const got = await this.servers.open(type, record, { ...(context.lang ? { lang: context.lang } : {}), shell: context.shell ?? this.origin });
-      out = { kind, page: got.url, page_url: got.page_url };
+      // By name on the daemon's port when the server answers so: one forwarded port reaches every type's pages.
+      const named = (address: string): string => (this.editorsByName ? this.servers.addressByName(type.id, address, String(this.port)) : address);
+      out = { kind, page: named(got.url), page_url: named(got.page_url) };
     }
     this.pages.set(record.id, { ...out, lastUsed: Date.now() });
     return out;
@@ -2702,7 +2868,9 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     try {
       const watcher = watch(record.root, { recursive: true, persistent: false }, (_event, name) => {
         const rel = String(name ?? '').split(sep).join('/');
-        if (!rel || rel.split('/').some((part) => part.startsWith('.'))) return;
+        // `_agent/` is this computer's agent channel (snapshots, images sent from the Ask pane): not the page's files, so
+        // writing there neither reloads the page nor reads the record again.
+        if (!rel || rel.split('/').some((part) => part.startsWith('.')) || rel === '_agent' || rel.startsWith('_agent/')) return;
         changed.add(rel);
         clearTimeout(timer);
         timer = setTimeout(() => {
@@ -2741,8 +2909,11 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     if (typeMismatch(record, type)) return this.notFound(req, res);
     // The Shell's frame address visited as a page of its own (copied, opened from history): the Shell shows it. The
     // bare address (`page_url`, "Open in new tab") stays the page without the Shell.
-    if (req.method === 'GET' && req.headers['sec-fetch-dest'] === 'document' && (url.searchParams.has(SHELL_PARAMS.shell) || url.searchParams.has(LEGACY_SHELL_PARAMS.shell))) {
-      res.writeHead(302, { Location: this.origin + shellPath(id), 'Cache-Control': 'no-store' }).end();
+    const shell = url.searchParams.get(SHELL_PARAMS.shell) ?? url.searchParams.get(LEGACY_SHELL_PARAMS.shell);
+    if (req.method === 'GET' && req.headers['sec-fetch-dest'] === 'document' && shell !== null) {
+      // The Shell that framed it, when that is this computer's (another port behind a forward); never anywhere else.
+      const back = /^http:\/\/[^/?#]+$/.test(shell) && loopbackHostPort(shell.slice('http://'.length)) !== null ? shell : this.origin;
+      res.writeHead(302, { Location: back + shellPath(id), 'Cache-Control': 'no-store' }).end();
       return;
     }
     const page = this.pages.get(id);
@@ -2799,6 +2970,8 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const headers: Record<string, string> = { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     const disposition = answer.headers.get('content-disposition');
     if (disposition) headers['Content-Disposition'] = disposition;
+    const summary = answer.headers.get('x-open-artifacts-zip');
+    if (record.type === 'design-system' && summary && /^\d{1,5},\d{1,10},\d{1,10}$/.test(summary)) headers['X-Open-Artifacts-Zip'] = summary;
     if (head || !answer.body) {
       void answer.body?.cancel();
       res.writeHead(200, headers).end();
@@ -2874,6 +3047,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
 
   private presenceOf(record: ArtifactRecord): TypeApiPresence {
     const live = this.harnesses.statusOf(record.owner);
+    const info = this.harnesses.infos.get(record.owner);
     return {
       presence: live.live ? 'online' : record.owner ? 'offline' : 'none',
       canSend: true,
@@ -2883,6 +3057,9 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       wakesIdle: this.harnesses.wakesIdle(record.owner?.harness),
       waiting: this.requests.waitingCount(record.id),
       requests: this.requests.of(record.id, { summary: true }),
+      // Where what the person sends goes, when anything is known of it beyond its app: the type server passes it on to
+      // the owner's own pages only.
+      ...(record.owner && (info.title || info.model || info.effort) ? { session: { app: live.harnessTitle ?? record.owner.harness, ...info } } : {}),
     };
   }
 
@@ -2949,6 +3126,13 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         };
         return sendJson(res, 200, answer);
       }
+      case TYPE_API_ROUTES.artifactInfo: {
+        const request = body as Partial<TypeApiArtifactInfoRequest>;
+        theirs(request.id);
+        const links = Array.isArray(request.links) ? request.links.filter((link): link is string => typeof link === 'string' && link.length <= 4096).slice(0, ARTIFACT_INFO_MAX_LINKS) : [];
+        const answer: TypeApiArtifactInfo = { artifacts: links.length ? linkedArtifacts(links, this.store.list()) : {} };
+        return sendJson(res, 200, answer);
+      }
       case TYPE_API_ROUTES.wake: {
         const request = body as Partial<TypeApiWakeRequest>;
         const record = theirs(request.id);
@@ -3005,8 +3189,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
         this.contentStamps.delete(record.root);
         const author = String(body.author ?? '');
-        const patch: Partial<ArtifactRecord> = {};
-        if (title && title !== record.title) patch.title = title;
+        const patch = this.titles.reported(record, title, author);
         const paths = Array.isArray(body.paths) ? body.paths.filter((x): x is string => typeof x === 'string').slice(0, 200) : [];
         // Page writes while the agent's write action runs are the agent's doing, not the person's.
         if (author && author !== 'agent' && !this.isAgentActing(record.id)) {
@@ -3504,7 +3687,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     const query = (key: string): string | null => url.searchParams.get(key);
     switch (name) {
       case H.get:
-        return sendJson(res, 200, await shares.view(query('id')));
+        return sendJson(res, 200, await shares.view(query('id'), query('fresh') === '1'));
       case H.facts:
         return sendJson(res, 200, await shares.facts(query('id'), query('site'), query('sync')));
       case H.list:
@@ -3551,7 +3734,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
     }
     // HEAD reads as GET does (node leaves the body out).
     const get = req.method === 'GET' || req.method === 'HEAD';
-    if (!get && !this.writeAllowed(req)) {
+    if (!get && !this.writeAllowed(req, name)) {
       req.resume();
       return sendJson(res, 403, { code: 'not_granted', message: 'Writes come from this origin (JSON) or carry the daemon token.' });
     }
@@ -3572,13 +3755,14 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         // `sharing=shared|private`: shared on any site (this network, a snapshot, a live site) or on none.
         const sharing = url.searchParams.get('sharing');
         if (sharing && sharing !== 'shared' && sharing !== 'private') throw new OpenArtifactsError('invalid_argument', 'sharing: shared or private.');
-        const list = this.store
-          .list()
-          .filter((a) => (!type || a.type === type) && (!harness || a.owner?.harness === harness) && (!sharing || this.shares.sharedAnywhere(a) === (sharing === 'shared')));
+        const records = this.store.list().filter((a) => (!type || a.type === type) && (!harness || a.owner?.harness === harness));
+        await this.shares.refreshSummaries(records);
+        const list = sharing ? records.filter((a) => this.shares.sharedAnywhere(a) === (sharing === 'shared')) : records;
         return sendJson(res, 200, { artifacts: list.map((a) => this.artifactView(a)) });
       }
       case R.artifact: {
         const record = this.store.require(url.searchParams.get('id'));
+        await this.shares.refreshSummaries([record]);
         const detail: ArtifactDetail = { ...this.artifactView(record), bytes: this.folderBytes(record.root) };
         return sendJson(res, 200, detail);
       }
@@ -3779,15 +3963,16 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         const record = this.store.require(url.searchParams.get('id'));
         if (get) {
           let image: Buffer;
+          const declared = this.declaredThumbnail(record, url.searchParams.get('scheme') === 'dark');
           try {
-            image = readFileSync(this.pickedAt(record.id) !== null ? this.pickedFile(record.id) : this.thumbnailFile(record.id));
+            image = readFileSync(declared ? declared.file : this.pickedAt(record.id) !== null ? this.pickedFile(record.id) : this.thumbnailFile(record.id));
           } catch {
             throw new OpenArtifactsError('not_found', 'No thumbnail yet.');
           }
           // The address carries the content stamp (v=), so a new picture is a new address.
           res
             .writeHead(200, {
-              'Content-Type': 'image/jpeg',
+              'Content-Type': declared ? declared.type : 'image/jpeg',
               'Cache-Control': url.searchParams.get('v') ? 'private, max-age=31536000, immutable' : 'no-store',
               'Content-Length': image.length,
             })
@@ -3833,14 +4018,15 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
           body.host !== false && record.owner
             ? await this.harnesses.hostOpen(record.owner, { url: artifactUrl(record.id), view_url: this.viewUrl(record.id), title: record.title })
             : false;
-        return sendJson(res, 200, { view_url: this.viewUrl(record.id), page: page.page, page_url: page.page_url, shownInHarness: shown });
+        const port = this.portOf(req);
+        return sendJson(res, 200, { view_url: this.viewUrl(record.id), page: retargetLocalName(page.page, port), page_url: retargetLocalName(page.page_url, port), shownInHarness: shown });
       }
       case R.preview: {
         // Start its page without counting as an opening and without the Shell (for thumbnails); the idle sweep stops it.
         const body = await readJsonBody<{ id: string; url: string }>(req);
         const record = this.store.require(body.id ?? body.url);
         const page = await this.openPage(record, { lang: langOf(req) });
-        return sendJson(res, 200, { page_url: page.page_url, view_url: this.viewUrl(record.id) });
+        return sendJson(res, 200, { page_url: retargetLocalName(page.page_url, this.portOf(req)), view_url: this.viewUrl(record.id) });
       }
       case R.create: {
         // From the home page: a type and a title, no session. The artifact belongs to nobody until an agent adopts it.
@@ -4079,7 +4265,10 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         // What the person typed, then how to take the artifact over (unless their text names the artifact already,
         // as the prompt of an empty artifact does); nothing typed: the take-over prompt alone.
         const asked = body.text === undefined || body.text === null ? '' : askRequestText(body.text);
-        const text = !asked ? takeOver : asked.includes(view.url) ? asked : `${asked}\n\n${takeOver}`;
+        // The images the person attached: named after their words, before how to take the artifact over.
+        const attachments = askAttachments(record.root, body.attachments);
+        const words = attachments.length ? [asked, attachmentLines(attachments).join('\n')].filter(Boolean).join('\n\n') : asked;
+        const text = !words ? takeOver : asked.includes(view.url) ? words : `${words}\n\n${takeOver}`;
         const started = hosted
           ? await this.startByHost(adapterId, startHarness, app, record, { text, ...(model ? { model } : {}), ...(model && effort ? { effort } : {}) })
           : profileStart
@@ -4103,6 +4292,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         if (!result.started) {
           throw new OpenArtifactsError('unavailable', `${app} did not start a session.`, { fix: 'Try again, or start a session in the app yourself and hand the artifact to it.', status: 502 });
         }
+        markAskAttachmentsSent(attachments);
         // Meanwhile a session may have taken it (it adopted or wrote it, perhaps the new one itself): it stays with that one.
         const now = this.store.require(record.id);
         const taken = now.owner && sessionKeyOf(now.owner) && sessionKeyOf(now.owner) !== had ? now.owner : null;
@@ -4127,10 +4317,14 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
       case R.update: {
         const body = await readJsonBody<UpdateArtifactRequest & { url: string }>(req);
         const record = this.store.require(body.id ?? body.url);
-        const patch: Partial<ArtifactRecord> = {};
-        if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 200);
-        if (typeof body.pinned === 'boolean') patch.pinnedAt = body.pinned ? new Date().toISOString() : null;
-        return sendJson(res, 200, this.artifactView(this.store.update(record.id, patch)));
+        if (body.title !== undefined) {
+          await this.titles.rename(record.id, body.title);
+          this.contentStamps.delete(record.root);
+        }
+        const updated = typeof body.pinned === 'boolean'
+          ? this.store.update(record.id, { pinnedAt: body.pinned ? new Date().toISOString() : null })
+          : this.store.require(record.id);
+        return sendJson(res, 200, this.artifactView(updated));
       }
       case R.folders: {
         const answer: FoldersResponse = { folders: this.folders.views(), limits: { ...FOLDER_LIMITS } };
@@ -4254,11 +4448,45 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
         if (record.share) this.log(`share: ${record.id} was deleted here; its share ${link} stays live until the person stops it`);
         return sendJson(res, 200, { deleted: record.id, folderKept: record.root, ...shared });
       }
+      case R.attach: {
+        // An image the person adds to a message in the Ask pane: theirs to send, from this daemon's Shell (or the
+        // CLI's token), not from another origin and not from inside a session. Kept in the artifact's agent channel.
+        if (get) throw new OpenArtifactsError('invalid_argument', `${name} is a POST.`, { status: 405 });
+        const refusal =
+          this.originRefusal(req, name) ??
+          (req.headers['x-open-artifacts-agent'] ? 'Images for the Ask pane are the person\'s to add: they add them in the Ask pane of the artifact\'s page.' : null);
+        if (refusal) {
+          req.resume();
+          return sendJson(res, 403, { code: 'not_granted', message: refusal });
+        }
+        const record = this.store.require(url.searchParams.get('id') ?? url.searchParams.get('url'));
+        const declared = Number(req.headers['content-length']);
+        if (Number.isFinite(declared) && declared > ASK_ATTACHMENT_BYTES) {
+          req.resume();
+          throw new OpenArtifactsError('too_large', `An image is at most ${ASK_ATTACHMENT_BYTES / 1_000_000} MB.`, { status: 413 });
+        }
+        const bytes = await readBody(req, ASK_ATTACHMENT_BYTES).catch((error: unknown) => {
+          throw error instanceof OpenArtifactsError && error.code === 'too_large' ? new OpenArtifactsError('too_large', `An image is at most ${ASK_ATTACHMENT_BYTES / 1_000_000} MB.`, { status: 413 }) : error;
+        });
+        const kept = saveAskAttachment(record.root, url.searchParams.get('name'), bytes);
+        this.log(`audit: kept the image ${kept.attachment} (${kept.type}, ${kept.size} bytes) for a message about ${record.id}, asked by ${this.askedBy(req, name)}`);
+        return sendJson(res, 200, kept);
+      }
       case R.ask: {
         const body = await readJsonBody<AskRequest & { url: string }>(req);
         const record = this.store.require(body.id ?? body.url);
         const text = askRequestText(body.text);
-        const result = await this.wake.ask(record.id, text, typeof body.label === 'string' ? body.label : undefined);
+        // The images it names: this artifact's, kept by artifacts.attach.
+        const attachments = askAttachments(record.root, body.attachments);
+        // Only a hand-over with this artifact's own prompt can leave the prompt out of the person's words.
+        let userText = text;
+        if (typeof body.userText === 'string') {
+          const brief = body.userText.trim();
+          const prompt = takeOverPrompt(record, this.typeOf(record)?.title ?? record.type);
+          if (text === (brief ? `${brief}\n\n${prompt}` : prompt)) userText = brief;
+        }
+        const result = await this.wake.ask(record.id, text, typeof body.label === 'string' ? body.label : undefined, userText, attachments);
+        markAskAttachmentsSent(attachments);
         return sendJson(res, 200, result);
       }
       case R.adopt: {
@@ -4663,7 +4891,16 @@ ${rows ? `<ul>\n${rows}\n</ul>` : '<p>No artifacts yet. Ask an agent to make one
   private onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     socket.on('error', () => undefined);
     this.lastActivity = Date.now();
-    if (!this.hostAllowed(req) || !this.originOk(req)) {
+    if (!this.hostAllowed(req)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return;
+    }
+    // The type server checks who may open its sockets (it sees the same Origin): the daemon only passes them on.
+    if (this.frameIdOf(req.headers.host) !== null || typeHostOf(req.headers.host)) {
+      void this.namedUpgrade(req, socket, head);
+      return;
+    }
+    if (!this.originOk(req)) {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }

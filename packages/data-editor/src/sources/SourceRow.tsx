@@ -138,6 +138,8 @@ export interface SourceRowProps {
   onOpen: (id: string) => void;
   onConnect: ConnectSource;
   onRefresh: (dataset: Dataset) => void;
+  grouped?: boolean;
+  preview?: string | undefined;
   /** How a calculation uses it ("used as orders in the formula"). */
   usedAs?: string;
   /** Lit or dimmed while a formula's argument is pointed at. */
@@ -146,7 +148,7 @@ export interface SourceRowProps {
 }
 
 /** One source in the list: its name, connector and age, status, and the fix or Retry it needs. */
-export function SourceRow({ ds, run, now, unasked, down, canAskAgent, rowRef, onOpen, onConnect, onRefresh, usedAs, light, onPoint }: SourceRowProps): ReactElement {
+export function SourceRow({ ds, run, now, unasked, down, canAskAgent, rowRef, onOpen, onConnect, onRefresh, usedAs, light, onPoint, preview, grouped }: SourceRowProps): ReactElement {
   const loading = useMinimumOnFlag(isDatasetLoading(ds, run, unasked), 1000);
   const [busy, track] = useBusyTracker();
   const status = getSourceRowStatus(ds, run, now, loading);
@@ -165,7 +167,11 @@ export function SourceRow({ ds, run, now, unasked, down, canAskAgent, rowRef, on
     else if (rowRef) rowRef.current = node;
   };
   const Icon = KIND_ICONS[ds.source.kind];
-  const caption = fixes || loading ? '' : getSourceRowCaption(ds, run, now);
+  const result = !status && preview ? preview : undefined;
+  const value = retryable && preview !== undefined ? getSourceFailureLabel(ds) : result;
+  const long = value !== undefined && value.length > 12;
+  const caption = fixes || loading ? '' : value ?? getSourceRowCaption(ds, run, now, undefined, grouped);
+  const label = result ? `${title}, ${result}` : getSourceRowAccessibleLabel(title, ds, run, now);
   const certified = getCertificationWords(ds, run, now);
   const main = (
     <button
@@ -173,16 +179,20 @@ export function SourceRow({ ds, run, now, unasked, down, canAskAgent, rowRef, on
       type="button"
       data-source-row=""
       data-row-main=""
-      aria-label={certified === null ? getSourceRowAccessibleLabel(title, ds, run, now) : `${title}, ${certified.words}`}
+      aria-label={certified === null ? label : `${title}, ${certified.words}`}
       aria-description={description === '' ? undefined : description}
       className="flex h-8 w-full min-w-0 items-center gap-1 rounded-[6px] py-1.5 pr-2 pl-2 text-left text-[13px] text-fg focus-visible:outline-2 focus-visible:outline-accent"
       onClick={() => onOpen(ds.id)}
     >
-      <span className="flex min-w-0 flex-1 items-center gap-1">
+      <span className={cn('flex min-w-0 items-center gap-1', long ? 'flex-initial' : 'flex-1')}>
         <RowWords>{title}</RowWords>
       </span>
       {caption === '' ? null : (
-        <span data-source-meta="" className="max-w-[60%] shrink truncate pr-0.5 text-xs text-fg-muted">
+        <span data-source-meta="" data-calculation={value ? true : undefined} title={caption} className={cn(
+          'truncate pe-0.5 text-xs text-fg-muted',
+          long ? 'min-w-[5em] flex-1 text-end' : 'max-w-[60%] shrink',
+          value && 'tabular-nums',
+        )}>
           {caption}
         </span>
       )}

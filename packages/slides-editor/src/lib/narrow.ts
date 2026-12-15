@@ -3,6 +3,9 @@
 /** From this window width on the slide rail shows beside the stage, px. */
 export const RAIL_MIN_WIDTH = 1024;
 
+/** Keep at least 440px for editing next to the inspector. On a phone it opens below the slide. */
+export const PANEL_MIN_WIDTH = 744;
+
 /** How far under {@link RAIL_MIN_WIDTH} the window must fall before the rail hides, px (so a window near the line doesn't flicker). */
 export const RAIL_HYSTERESIS = 16;
 

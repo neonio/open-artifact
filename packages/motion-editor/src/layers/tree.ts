@@ -48,7 +48,20 @@ export const layerSummary = (row: LayerRow): string => (row.many > 0 ? itemCount
 /** Parts of a spoken label, the empty ones left out. */
 export const joinLabel = (parts: readonly string[]): string => parts.filter((part) => part !== '').join(', ');
 
-export const layerAccessibleLabel = (row: LayerRow): string => joinLabel([layerTypeLabel(row), layerSummary(row)]);
+/**
+ * A row its words name: words with no name of their own, or a thing called only by the class the film's code gives it
+ * (not a group) that holds words.
+ */
+export const isTextNamed = (row: LayerRow): boolean =>
+  (row.name === '' ? row.kind === 'text' : row.coded === true && row.kind !== 'group') && row.many === 0 && layerSummary(row) !== '';
+
+/** What a row's Appearance names after its title: its kind, or for a thing its words name, those words (words alone: nothing). */
+export function layerSecondLabel(row: LayerRow): string | null {
+  if (!isTextNamed(row)) return layerTypeLabel(row);
+  return row.kind === 'text' ? null : layerSummary(row);
+}
+
+export const layerAccessibleLabel = (row: LayerRow): string => (isTextNamed(row) ? layerSummary(row) : joinLabel([layerTypeLabel(row), layerSummary(row)]));
 
 /** A short name for a row in a sentence (four words of its text at most). */
 export function layerShortLabel(row: LayerRow): string {
@@ -64,7 +77,7 @@ export function layerShortLabel(row: LayerRow): string {
 export function layerToggleName(row: LayerRow, siblings: readonly LayerRow[]): string {
   const label = layerAccessibleLabel(row);
   const alike = siblings.filter((sibling) => layerAccessibleLabel(sibling) === label);
-  return alike.length > 1 ? ofSiblings(label, alike.indexOf(row) + 1, alike.length) : label;
+  return alike.length > 1 ? ofSiblings(label, siblings.indexOf(row) + 1, siblings.length) : label;
 }
 
 /** What tells a layer apart besides its id: its kind, name, how many it packs and its words (spaces aside). */

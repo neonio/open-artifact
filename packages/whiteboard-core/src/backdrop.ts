@@ -8,7 +8,7 @@
 
 import { elementBounds, elementLayoutBox, rotatePointAround, type Box, type ElementMeasures } from './geometry.ts';
 import { elementTurn, type BoardElement, type ElementId, type NoteElement, type ShapeElement } from './schema.ts';
-import { blockColorHex, shapeFillColor, type ColorScheme } from './theme.ts';
+import { noteFillColor, darkInkColor, shapeFillColor, strongerContrastColor, type ColorScheme } from './theme.ts';
 import { drawingLookPaper, imageDrawingLook } from './drawn-svg/looks.ts';
 
 /** Slack (board units) when deciding that text sits inside or overlaps a backdrop. */
@@ -55,8 +55,21 @@ export function isRotatedBoxInside(outer: BoardElement, outerBox: Box, inner: Bo
  * drawing whose look lays paper behind it is a backdrop in that paper's tone.
  */
 export function textBackdropColors(elements: readonly BoardElement[], measures?: ElementMeasures, scheme?: ColorScheme): Map<ElementId, string> {
+  return new Map([...textBackdrops(elements, measures, scheme)].map(([id, backdrop]) => [id, backdrop.color]));
+}
+
+/** What a free text sits on. */
+export interface TextBackdrop {
+  /** The fill or paper color (hex). */
+  color: string;
+  /** A drawing's paper, rather than a note or a filled shape. */
+  paper: boolean;
+}
+
+/** {@link textBackdropColors}, telling a drawing's paper from a note or shape. */
+export function textBackdrops(elements: readonly BoardElement[], measures?: ElementMeasures, scheme?: ColorScheme): Map<ElementId, TextBackdrop> {
   const backdrops: Array<{ el: BoardElement; seen: Box }> = [];
-  const backdropColorByTextId = new Map<ElementId, string>();
+  const backdropByTextId = new Map<ElementId, TextBackdrop>();
   for (const element of elements) {
     const bounds = element.type === 'text' || isOpaqueElement(element) ? elementBounds(element, measures) : undefined;
     if (bounds === undefined) continue;
@@ -76,11 +89,72 @@ export function textBackdropColors(elements: readonly BoardElement[], measures?:
       const look = scheme !== undefined && backdrop.type === 'image' ? imageDrawingLook(backdrop) : undefined;
       const paper = look !== undefined && scheme !== undefined ? drawingLookPaper(look, scheme) : undefined;
       const inside = backdropBox !== undefined && textBox !== undefined && isRotatedBoxInside(backdrop, backdropBox, element, textBox);
-      if (inside && paper !== undefined) backdropColorByTextId.set(element.id, paper);
+      if (inside && paper !== undefined) backdropByTextId.set(element.id, { color: paper, paper: true });
       else if (inside && isTextBackdropElement(backdrop))
-        backdropColorByTextId.set(element.id, backdrop.type === 'shape' ? shapeFillColor(backdrop) : blockColorHex(backdrop.color));
+        backdropByTextId.set(element.id, { color: backdrop.type === 'shape' ? shapeFillColor(backdrop) : noteFillColor(backdrop.color), paper: false });
       break;
     }
   }
-  return backdropColorByTextId;
+  return backdropByTextId;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Plates under a drawing                                                     */
+/* -------------------------------------------------------------------------- */
+
+/** The warm grey a drawing set on a light plate is drawn in on a dark board. */
+export const GRAPHITE_INK = '#6f6a63';
+
+type Boxed = BoardElement & { x: number; y: number; w: number; h: number };
+
+function isBoxed(element: BoardElement): element is Boxed {
+  return 'w' in element && 'h' in element;
+}
+
+function isSolidFilled(element: BoardElement): element is NoteElement | ShapeElement {
+  return element.type === 'note' || (element.type === 'shape' && element.hollow !== true);
+}
+
+/**
+ * True for what a drawing on top reads as set on: a picture, an embedded
+ * page, or a note or filled shape light enough that graphite reads on it
+ * better than the board's light ink.
+ */
+function isPlate(element: BoardElement): boolean {
+  if (element.type === 'image' || element.type === 'html') return true;
+  if (!isSolidFilled(element)) return false;
+  const fill = element.type === 'shape' ? shapeFillColor(element) : noteFillColor(element.color);
+  return strongerContrastColor(fill, darkInkColor(GRAPHITE_INK), GRAPHITE_INK) === GRAPHITE_INK;
+}
+
+/**
+ * The plate a drawing sits on, if any: walking the elements drawn before
+ * it, bottom to top, the last plate overlapping the square at its middle
+ * (as wide as its shorter side) — unless a solid note or rectangle that
+ * holds the whole square was drawn over that plate. Elements `counts`
+ * turns down are passed over.
+ */
+export function drawingPlate(drawing: Boxed, elements: readonly BoardElement[], counts: (element: BoardElement) => boolean = () => true): BoardElement | undefined {
+  const middle = { x: drawing.x + drawing.w / 2, y: drawing.y + drawing.h / 2 };
+  const reach = Math.min(drawing.w, drawing.h) / 2;
+  let plate: BoardElement | undefined;
+  for (const element of elements) {
+    if (element.id === drawing.id) break;
+    if (!isBoxed(element) || !counts(element)) continue;
+    const turn = elementTurn(element);
+    const { x, y } = turn === 0 ? middle : rotatePointAround(middle, { x: element.x + element.w / 2, y: element.y + element.h / 2 }, -turn);
+    const [left, top, right, bottom] = [x - reach, y - reach, x + reach, y + reach];
+    if (right <= element.x || element.x + element.w <= left || bottom <= element.y || element.y + element.h <= top) continue;
+    if (isPlate(element)) plate = element;
+    else if (
+      isSolidFilled(element) &&
+      (element.type === 'note' || element.kind === 'rect' || element.kind === 'rounded') &&
+      element.x <= left &&
+      right <= element.x + element.w &&
+      element.y <= top &&
+      bottom <= element.y + element.h
+    )
+      plate = undefined;
+  }
+  return plate;
 }

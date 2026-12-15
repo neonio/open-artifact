@@ -20,6 +20,8 @@ import {
   getSourceConnectorSpec,
   isPlainObject,
   parseParameters,
+  parseQueryRules,
+  reportsMissingTool,
   type UnknownRecord,
 } from '@openartifactsai/data-core';
 import type {
@@ -107,9 +109,12 @@ export function readSharedCall(value: unknown): SharedConnectorCall | null {
 export function fillSharedCall(call: SharedConnectorCall, params: unknown): { args: Record<string, unknown> } | { refused: string } {
   const template = canonicalJson(call.args);
   const values = parseParameters(params);
+  // Recheck the stored approval, including entries read back from disk after an upgrade.
+  const rules = parseQueryRules(call.rules);
+  if (rules === null) return { refused: 'The approved filter rules cannot be read.' };
   const filled =
     call.call === true
-      ? fillCallArguments(template, values, call.rules as Parameters<typeof fillCallArguments>[2], false)
+      ? fillCallArguments(template, values, rules, false)
       : fillKnownConnectorArguments(template, getSourceConnectorSpec({ connector: call.connector }), call.tool, values);
   if ('unfilled' in filled && typeof filled.unfilled === 'string') return { refused: filled.unfilled };
   try {
@@ -206,7 +211,8 @@ export class ConnectorShares {
       this.#log(`${artifact}: stopped sharing ${connector}`);
       return { connector, holder: null, count: 0 };
     }
-    const holder: ConnectorShareHolder = { sharer: { id: sharer.id, name: sharer.name }, at: this.#now() };
+    const at = Math.max(this.#now(), (shares[connector]?.at ?? -1) + 1);
+    const holder: ConnectorShareHolder = { sharer: { id: sharer.id, name: sharer.name }, at };
     shares[connector] = { ...holder, calls: [...approved.values()] };
     this.#save();
     this.#log(`${artifact}: sharing ${connector} for ${approved.size} call(s)`);
@@ -270,7 +276,7 @@ export class ConnectorShares {
       try {
         answer = await running;
       } catch (error) {
-        return { ok: false, code: failureCode(error), sharer: share.sharer };
+        return { ok: false, code: reportsMissingTool(error) ? 'tool_missing' : failureCode(error), sharer: share.sharer };
       }
       if (answer.result.isError !== true && Buffer.byteLength(JSON.stringify(answer.result)) > SHARED_RESULT_MAX_BYTES) answer = { result: {}, ranAt: answer.ranAt, tooLarge: true };
       // Kept only while the share it ran for still stands.
@@ -278,6 +284,7 @@ export class ConnectorShares {
     }
     if (answer.tooLarge === true) return { ok: false, code: 'too_large', sharer: share.sharer };
     if (answer.result.isError === true) {
+      if (reportsMissingTool(answer.result)) return { ok: false, code: 'tool_missing', sharer: share.sharer };
       const own = options.viewerId === share.sharer.id;
       const said = toolErrorText(answer.result);
       return { ok: false, code: 'tool_error', sharer: share.sharer, ...(own && said !== '' ? { message: said } : {}) };

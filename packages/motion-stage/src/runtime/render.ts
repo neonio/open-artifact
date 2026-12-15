@@ -5,6 +5,7 @@ import type { FilmSeconds } from '@openartifactsai/motion-core';
 import { RealMessageChannel, filmTime, realNow, setFilmTime } from './determinism.ts';
 import { film, filmAt, isThenable, playedDuration } from './film.ts';
 import { fxFrameBegins, fxPaintLive } from './fx/index.ts';
+import { animationsFrameBegins, drawAnimations } from './anim/index.ts';
 import { say } from './port.ts';
 import { anyRetouch, apply, isDue, setRecord, tell } from './retouch/retouch.ts';
 import { stretchOf } from './stretch.ts';
@@ -12,6 +13,7 @@ import type { Stretch } from './stretch.ts';
 import { builtStage, stageParts } from './stage.ts';
 import { stageSize } from './stage-size.ts';
 import { tellTexts } from './texts.ts';
+import { untype } from './typing/index.ts';
 import { syncVideos, videoSeeks } from './video-sync.ts';
 import type { VideoMode } from './video-sync.ts';
 
@@ -112,11 +114,16 @@ export function drawOwn(T: number): boolean | null {
   const cut = film.cut;
   const kit = film.kit;
   if (!cut || !kit || renderState.gavePromise || renderState.warnedAsync) return null;
+  untype();
   setFilmTime(T as FilmSeconds);
   fxFrameBegins();
+  animationsFrameBegins();
   try {
     const drawn = cut.render(T as FilmSeconds, kit);
-    if (!isThenable(drawn)) return true;
+    if (!isThenable(drawn)) {
+      drawAnimations(T);
+      return true;
+    }
     // It may still paint when it settles, so it is waited for like any render's, and the draw that began it is done again (afterSample).
     renderState.gavePromise = true;
     void track(Promise.race([Promise.resolve(drawn), new Promise<void>((resolve) => setTimeout(resolve, RENDER_LIMIT_MS))]));
@@ -132,9 +139,9 @@ export function drawOwn(T: number): boolean | null {
  * whether the redraw is still wanted then. null: no such sample; else the redraw's own promise, wrapped so it is
  * handed over as it is, or null where it drew at once or was not wanted.
  */
-export function afterSample(before: boolean, t: PlaySeconds | (() => PlaySeconds), again?: () => boolean): Promise<{ q: Promise<unknown> | null }> | null {
+export function afterSample(before: boolean, t: PlaySeconds | (() => PlaySeconds), again?: () => boolean, captions?: boolean): Promise<{ q: Promise<unknown> | null }> | null {
   if (before || !renderState.gavePromise) return null;
-  return Promise.resolve(rendersSettle()).then(() => ({ q: again && !again() ? null : renderAt(typeof t === 'function' ? t() : t) }));
+  return Promise.resolve(rendersSettle()).then(() => ({ q: again && !again() ? null : renderAt(typeof t === 'function' ? t() : t, captions) }));
 }
 
 /** A fault in laying what a person changed by hand costs their changes, not the film. */
@@ -178,10 +185,11 @@ function lay<T>(value: T): T {
 }
 
 /** Draws played moment `t`. Gives back the render's promise, bounded, if it gave one. */
-export function renderAt(t: PlaySeconds): Promise<unknown> | null {
+export function renderAt(t: PlaySeconds, captions?: boolean): Promise<unknown> | null {
   const cut = film.cut;
   const kit = film.kit;
   if (!cut || !kit) return null;
+  untype();
   renderState.count++;
   renderState.drawnAt = t;
   const played = Math.max(0, Math.min(playedDuration(), Number(t) || 0)) as PlaySeconds;
@@ -193,6 +201,7 @@ export function renderAt(t: PlaySeconds): Promise<unknown> | null {
   if (on) tellDue(on, cut.duration);
   setFilmTime(at.T);
   fxFrameBegins();
+  animationsFrameBegins();
   const parts = builtStage();
   parts.fxWatch.clear(stageSize.width, stageSize.height);
   videoSeeks.clear();
@@ -208,8 +217,9 @@ export function renderAt(t: PlaySeconds): Promise<unknown> | null {
     return null;
   }
   if (on) lay(undefined);
+  drawAnimations(at.T);
   drawTitles(at.T);
-  film.captions?.draw(played, parts.stage);
+  film.captions?.draw(played, parts.stage, captions ?? film.captionOverride ?? !film.meta?.captionsOff);
   film.laid?.draw(played, parts.stage);
   if (!busy.framing) fxPaintLive(isPlaying(), realNow);
   if (!isThenable(drawn)) {
@@ -233,8 +243,11 @@ export function renderAt(t: PlaySeconds): Promise<unknown> | null {
     if (!wasOk) forgetErrors();
     // The caption of the frame drawn last: a later one may be up by now.
     const now = stageParts();
-    if (now && renderState.drawnAt === t) drawTitles(at.T);
-    if (now) film.captions?.draw(film.played, now.stage);
+    if (now && renderState.drawnAt === t) {
+      drawAnimations(at.T);
+      drawTitles(at.T);
+    }
+    if (now) film.captions?.draw(film.played, now.stage, captions ?? film.captionOverride ?? !film.meta?.captionsOff);
     if (now) film.laid?.draw(film.played, now.stage);
     if (!busy.framing && renderState.drawnAt === t) fxPaintLive(isPlaying(), realNow);
     return value;
@@ -244,8 +257,8 @@ export function renderAt(t: PlaySeconds): Promise<unknown> | null {
 
 export function syncClips(mode: VideoMode, quick: boolean = false): Promise<unknown> | null {
   const cut = film.cut;
-  const own = syncVideos(stageParts()?.stage ?? null, filmTime(), mode, { fps: cut?.fps ?? 60, rate: film.rate, retimed: !!film.clock }, quick);
-  const laid = film.laid?.sync(film.played, mode, quick) ?? null;
+  const own = syncVideos(stageParts()?.stage ?? null, filmTime(), mode, { fps: cut?.fps ?? 60, rate: film.rate, retimed: !!film.clock, pace: film.pace }, quick);
+  const laid = film.laid?.sync(film.played, mode, quick, film.pace) ?? null;
   return own && laid ? Promise.all([own, laid]) : (own ?? laid);
 }
 
@@ -351,7 +364,11 @@ function flushRender(): void {
     const now = pending ?? asked ?? ask;
     if (!busy.framing) void syncClips(now.playing ? 'play' : 'hold');
     say({ type: 'presented', seq: ask.seq, t: ask.t, ok, ms: Math.round((realNow() - began) * 10) / 10 });
-    if (!now.playing && !busy.framing) tellTexts();
+    if (!now.playing && !busy.framing) {
+      // A render that gave a promise may have drawn over the typed words.
+      untype();
+      tellTexts();
+    }
   };
   const failed = (error: unknown): void => {
     renderState.ok = false;

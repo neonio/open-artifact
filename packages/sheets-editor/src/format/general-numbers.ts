@@ -7,6 +7,8 @@ export function generalTextWithoutExponent(number: number): string {
   return Math.abs(number) >= 1 ? generalNumberFormatter.format(number) : '0';
 }
 export function generalNumberText(number: number, maxChars: number): string {
+  let plain = String(number);
+  if (plain.length <= Math.min(maxChars, MAX_SIGNIFICANT_DIGITS) && !plain.includes('e')) return plain;
   if (toFixedText(number, 0).length > maxChars && toExponentialText(number, 0).length > maxChars) return generalTextWithoutExponent(number);
   for (let digits = MAX_SIGNIFICANT_DIGITS; digits >= 1; digits -= 1) {
     let text = toPrecisionText(number, digits);

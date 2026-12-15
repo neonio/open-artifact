@@ -9,6 +9,8 @@
 //      own for it. The dialog's input has the keyboard, Make a copy is off until the text is such a link (a hint says
 //      so for other text), and Enter makes the copy: a new artifact with the page's files, byte for byte, and a marker
 //      of its own, which then opens in the page's place (`/a/<id>`).
+//      Closing the dialog before it finishes keeps the original destination. In a shared folder the move waits for a
+//      choice, and Move only leaves the copy off the service.
 //  (b) Copies turned off (`share <id> --no-copy`): the dialog says the owner does not allow copies, as an alert, and
 //      gives the input back; nothing is written; Escape closes it, and the keyboard is back on the New button.
 //  (c) A share page link pasted on the page (nothing focused) opens the dialog with the link in it; text that is not
@@ -47,7 +49,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createHarness } from '@openartifactsai/harness-kit';
-import { findChrome, launch } from './lib/browser.mjs';
+import { findChrome, launch, screenshots } from './lib/browser.mjs';
 import { startFakeClaudeServer } from './lib/fake-claude-server.mjs';
 import { startFakeShareServer } from './lib/fake-share-server.mjs';
 import { png, until } from './lib/http.mjs';
@@ -55,6 +57,7 @@ import { browserOff, removeTmp, repoRoot, skipFor, tmpDir } from './lib/target.m
 
 const CLI = path.join(repoRoot, 'packages', 'daemon', 'src', 'bin', 'open-artifacts.ts');
 const T = { timeout: 90000 };
+const shots = screenshots();
 const IGNORE = [/favicon\.ico/];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const idOf = url => url.slice('open-artifacts://artifact/'.length);
@@ -177,7 +180,15 @@ describe('importing a shared artifact from its link on the home page', { skip: s
   const ctx = {};
 
   before(async () => {
-    ctx.fake = await startFakeShareServer({ autoApprove: true });
+    ctx.fake = await startFakeShareServer({
+      autoApprove: true,
+      folders: true,
+      discovery: origin => ({
+        open_artifacts: 1,
+        site: { name: 'Team', account_url: `${origin}/account` },
+        snapshot: { protocol: 1, api: `${origin}/api/v1`, access: ['link'], roles: ['viewer'], copy: true, folders: { max: 50 } },
+      }),
+    });
     ctx.claude = await startFakeClaudeServer();
     const root = tmpDir('library-import-link');
     ctx.root = root;
@@ -194,13 +205,14 @@ describe('importing a shared artifact from its link on the home page', { skip: s
       HOME: userHome,
       USERPROFILE: userHome,
       OPEN_ARTIFACTS_HOME: ctx.home,
+      OPEN_ARTIFACTS_OFFICIAL_SITE_URL: ctx.fake.origin,
       OPEN_ARTIFACTS_USER_TYPES: path.join(root, 'types'),
       OPEN_ARTIFACTS_INSTALLED_TYPES: path.join(root, 'installed-types'),
       OPEN_ARTIFACTS_TYPE_SERVER_HOME: path.join(root, 'servers'),
       OPEN_ARTIFACTS_BROWSER: 'none',
       OPEN_ARTIFACTS_IDLE_MS: '0',
     };
-    for (const key of ['OPEN_ARTIFACTS_EXTRA_TYPES', 'OPEN_ARTIFACTS_SHELL_DIR', 'OPEN_ARTIFACTS_HOME_DIR', 'OPEN_ARTIFACTS_REMOTE', 'OPEN_ARTIFACTS_REMOTE_TOKEN', 'OPEN_ARTIFACTS_HARNESS', 'OPEN_ARTIFACTS_SESSION', 'OPEN_ARTIFACTS_DAEMON_BIN']) delete ctx.env[key];
+    for (const key of ['OPEN_ARTIFACTS_EXTRA_TYPES', 'OPEN_ARTIFACTS_SHELL_DIR', 'OPEN_ARTIFACTS_HOME_DIR', 'OPEN_ARTIFACTS_REMOTE', 'OPEN_ARTIFACTS_REMOTE_TOKEN', 'OPEN_ARTIFACTS_HARNESS', 'OPEN_ARTIFACTS_SESSION', 'OPEN_ARTIFACTS_DAEMON_BIN', 'OPEN_ARTIFACTS_OFFICIAL_SITE', 'OPEN_ARTIFACTS_DEFAULT_SITE']) delete ctx.env[key];
     const port = await freePort();
     assert.notEqual(port, 4800);
     ctx.daemonOut = '';
@@ -371,6 +383,92 @@ describe('importing a shared artifact from its link on the home page', { skip: s
       assert.notEqual(fs.realpathSync(copy.root), fs.realpathSync(ctx.original.root));
       const log = fs.readFileSync(path.join(ctx.home, 'logs', 'daemon.log'), 'utf8');
       assert.ok(log.includes(`audit: imported ${ctx.copyLink} (a copy of ${ctx.pageLink}) as ${id}`), 'the daemon log says what was copied');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('closing a pending import leaves the copy in the original folder and offers Open without leaving the new one', T, async () => {
+    assert.ok(ctx.copyLink, 'the page is shared');
+    const folder = async name => {
+      const response = await fetch(`${ctx.state.url}/api/open-artifacts.folders.create`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ctx.state.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name, parentId: null }),
+      });
+      assert.ok(response.ok, await response.clone().text());
+      return (await response.json()).folder.id;
+    };
+    const original = await folder('Launch');
+    const other = await folder('Plans');
+    const title = q('[data-testid=folder-title]');
+    const before = await listed();
+    const page = await ctx.browser.load(`${ctx.state.url}/#folder/${original}`, { ready: `${title}?.textContent === 'Launch'`, ignore: IGNORE });
+    try {
+      // Hold the request until the user has had time to close the dialog and go elsewhere.
+      await page.evaluate(`(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          if (String(input.url ?? input).endsWith('/api/open-artifacts.artifacts.import')) {
+            await new Promise(resolve => { window.releaseImport = resolve; });
+          }
+          return fetch(input, options);
+        };
+      })()`);
+      await openDialog(page);
+      await page.type(ctx.copyLink);
+      await page.press('Enter');
+      assert.ok(await page.waitFor(`!!window.releaseImport && ${q(PRIMARY)}?.disabled`, 5000));
+      await page.press('Escape');
+      assert.ok(await page.waitFor(`!${q(DIALOG)}`, 5000), 'the copy can continue in the background');
+      await page.evaluate(`location.hash = 'folder/${other}'`);
+      assert.ok(await page.waitFor(`${title}?.textContent === 'Plans'`, 5000));
+      await page.evaluate('window.releaseImport()');
+      const open = '[data-testid=open-import]';
+      assert.ok(await page.waitFor(`!!${q(open)}`, 15000), 'the notice offers Open');
+      assert.equal(await page.evaluate('location.hash'), `#folder/${other}`);
+      const copies = (await listed()).filter(id => !before.includes(id));
+      assert.equal(copies.length, 1);
+      assert.equal((await artifact(copies[0])).folderId, original);
+      await shots(page, 'library-import-background.png');
+      await clickOn(page, open);
+      assert.ok(await until(async () => (await page.evaluate('location.pathname').catch(() => '')) === `/a/${copies[0]}`, 10000));
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('a copy into a shared folder waits for the decision and Move only keeps the copy private', T, async () => {
+    assert.ok(ctx.copyLink, 'the page is shared');
+    const made = await cli(['folder', 'create', 'Team notes', ctx.original.id, '--json']);
+    assert.equal(made.code, 0, made.stderr);
+    const { folder } = JSON.parse(made.stdout);
+    const shared = await cli(['folder', 'share', folder.id, '--yes']);
+    assert.equal(shared.code, 0, shared.stderr);
+    const before = await listed();
+    const snapshot = () => [...ctx.fake.folders.values()].find(f => f.title === 'Team notes').items.map(i => i.share);
+    const members = snapshot();
+    assert.equal(members.length, 1);
+    const page = await ctx.browser.load(`${ctx.state.url}/#folder/${folder.id}`, {
+      ready: `${q('[data-testid=folder-title]')}?.textContent === 'Team notes'`,
+      ignore: [...IGNORE, /status of 409/, /HTTP 409: \S+folders\.move/],
+    });
+    try {
+      await openDialog(page);
+      await page.type(ctx.copyLink);
+      await page.press('Enter');
+      assert.ok(await page.waitFor(`!!${q('[data-testid=move-only]')} && !!${q('[data-testid=move-confirm]')} && !${q(DIALOG)}`, 10000));
+      const copies = (await listed()).filter(id => !before.includes(id));
+      assert.equal(copies.length, 1);
+      assert.equal((await artifact(copies[0])).folderId ?? null, null);
+      assert.deepEqual(snapshot(), members, 'nothing shared before the decision');
+      await shots(page, 'library-import-confirm.png');
+      await clickOn(page, '[data-testid=move-only]');
+      assert.ok(await until(async () => (await page.evaluate('location.pathname').catch(() => '')) === `/a/${copies[0]}`, 15000));
+      assert.equal((await artifact(copies[0])).folderId, folder.id);
+      assert.deepEqual(snapshot(), members, 'Move only leaves the service unchanged');
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();

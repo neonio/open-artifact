@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Pause, RotateCcw } from 'lucide-react';
 import { ChromeButton, ToolButton } from '@openartifactsai/editor-kit/react';
-import { Section, cn, isComposingKey } from '@openartifactsai/ui';
+import { cn, isComposingKey } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
 import type { EditableWord, EditableWordGroup } from '@openartifactsai/motion-core';
 import { useComments } from '../comments/comments.ts';
 import { pause } from '../engine/actions.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
-import { retypeWords } from './edit.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
+import { setWords } from './edit.ts';
 import { groupWords } from './text-model.ts';
 import { useEditableWords, useText } from './text-store.ts';
 import * as words from './words.ts';
@@ -42,7 +43,7 @@ function TextField({ word, number, order, disabled }: { word: EditableWord; numb
     field.current.scrollIntoView({ block: 'nearest' });
   }, [asked, quiet]);
   const commit = (): void => {
-    if (draft !== word.text && !retypeWords(word.id, draft)) setDraft(word.text);
+    if (draft !== word.text && !setWords(word.id, draft)) setDraft(word.text);
   };
   const label = words.textNumber(number);
   return (
@@ -84,7 +85,7 @@ function TextField({ word, number, order, disabled }: { word: EditableWord; numb
         }}
       />
       {word.changed ? (
-        <ToolButton label={words.resetText(number)} tipSide="left" size="md" disabled={disabled} icon={<RotateCcw />} onClick={() => retypeWords(word.id, '')} />
+        <ToolButton label={words.resetText(number)} tipSide="left" size="md" disabled={disabled} icon={<RotateCcw />} onClick={() => setWords(word.id, '')} />
       ) : (
         <span className="size-8 shrink-0" />
       )}
@@ -97,7 +98,7 @@ export function TextSection(): ReactElement | null {
   const ready = useFilm((s) => s.stage === 'ready');
   const playing = usePlayback((s) => s.playing);
   const commentsOn = useComments((s) => s.on);
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   const agent = useWorking((s) => s.name);
   const { words: list, fieldless } = useEditableWords();
   if (!ready) return null;
@@ -129,5 +130,5 @@ export function TextSection(): ReactElement | null {
       </>
     );
   }
-  return <Section title={words.TEXT}>{body}</Section>;
+  return <FoldSection fold="text" title={words.TEXT}>{body}</FoldSection>;
 }

@@ -4,10 +4,10 @@
  */
 
 import { decodeFilm, playSeconds, type PlaySeconds } from '@openartifactsai/motion-core';
-import type { StageFilm, StageMeta } from '@openartifactsai/motion-stage';
+import type { StageMeta } from '@openartifactsai/motion-stage';
 import runtime from 'virtual:motion-stage-runtime';
 import { applyFilmRecords } from '../engine/applied-film.ts';
-import { filmStageFaces } from '../engine/film-faces.ts';
+import { filmStageFaces, type FilmFontsIo } from '../engine/film-faces.ts';
 import { readFilmRecords } from '../engine/records.ts';
 import { buildStageFilm, stageKey } from '../engine/stage-film.ts';
 import { StageController } from '../engine/stage-controller.ts';
@@ -15,19 +15,25 @@ import { PREVIEW_STAGE_TITLE } from '../engine/words.ts';
 import { assetBytes, assetUrl } from '../host/assets.ts';
 import { pageFontsIo } from '../host/fonts.ts';
 import type { FilmDocuments } from '../host/live-film.ts';
+import { LoadTurns } from './film-pool.ts';
+
+/** The grid's players take turns to load. */
+const loadTurns = new LoadTurns();
+/** A load that never says ready or failed gives up its turn after this long. */
+const LOAD_TURN_MS = 20_000;
 
 /** The stage film a view's documents make, and a key that changes when it does; `null` when there is no film yet. */
-export async function viewStageFilm(documents: FilmDocuments): Promise<{ film: StageFilm; key: string } | null> {
+export async function viewStageFilm(documents: FilmDocuments, fontsIo: FilmFontsIo = pageFontsIo) {
   const film = decodeFilm(documents);
   if (film.script.trim() === '') return null;
   const records = readFilmRecords(film);
   const applied = applyFilmRecords(film, records);
-  const fonts = await filmStageFaces(applied.script, applied.modules, pageFontsIo);
-  const { stageFilm } = await buildStageFilm(film, { script: applied.script, modules: applied.modules, faces: fonts.faces }, 'final', {
+  const fonts = await filmStageFaces(applied.script, applied.modules, fontsIo);
+  const { stageFilm, missing } = await buildStageFilm(film, { script: applied.script, modules: applied.modules, faces: fonts.faces }, 'final', {
     bytes: assetBytes,
     url: assetUrl,
   });
-  return { film: stageFilm, key: stageKey(film) };
+  return { film: stageFilm, key: stageKey(film), source: film, records, missing };
 }
 
 /** A soundless player of one view in a container of the page's. */
@@ -57,15 +63,41 @@ export class Follower {
     this.#stage.attach(container);
   }
 
-  /** Loads the view's documents unless they make the film on show already. */
-  async show(documents: FilmDocuments): Promise<void> {
+  #leaveTurn: (() => void) | null = null;
+  #loads = 0;
+
+  /**
+   * Loads the view's documents unless they make the film on show already. Given a `rank`, the load waits its turn
+   * among the grid's players (lowest rank first).
+   */
+  async show(documents: FilmDocuments, rank?: () => number): Promise<void> {
     const token = ++this.#token;
     const built = await viewStageFilm(documents);
     if (token !== this.#token || built === null || built.key === this.#key) return;
     this.#key = built.key;
     // The film shown until now is not the one loading: nothing is ready until the stage says so.
     this.#meta = null;
-    this.#stage.load(built.film);
+    this.#leaveTurn?.();
+    this.#leaveTurn = null;
+    if (rank === undefined) return this.#stage.load(built.film);
+    const load = ++this.#loads;
+    this.#leaveTurn = loadTurns.queue(rank, () => {
+      if (load !== this.#loads) return Promise.resolve();
+      this.#stage.load(built.film);
+      return new Promise<void>((done) => {
+        const timer = setTimeout(done, LOAD_TURN_MS);
+        const stop = this.onMeta(() => {
+          clearTimeout(timer);
+          stop();
+          done();
+        });
+      });
+    });
+  }
+
+  /** Moves the player into `container` as it is, where the browser can (see {@link StageController.move}). */
+  moveTo(container: HTMLElement): boolean {
+    return this.#stage.move(container);
   }
 
   get meta(): StageMeta | null {
@@ -77,11 +109,11 @@ export class Follower {
     return () => void this.#listeners.delete(listener);
   }
 
-  /** Shows the moment `t` (held within the film). */
-  render(t: PlaySeconds, playing: boolean): void {
+  /** Shows the moment `t` (held within the film), its clips playing at `pace` times their speed. */
+  render(t: PlaySeconds, playing: boolean, pace = 1): void {
     if (!this.#stage.live) return;
     const duration = this.#meta?.duration ?? 0;
-    this.#stage.render(playSeconds(Math.min(Math.max(0, t), duration)), playing);
+    this.#stage.render(playSeconds(Math.min(Math.max(0, t), duration)), playing, pace);
   }
 
   /** A still of the moment `t` as an SVG URL, `width` pixels wide; `null` when there is none. */
@@ -104,6 +136,8 @@ export class Follower {
 
   dispose(): void {
     this.#token++;
+    this.#leaveTurn?.();
+    this.#leaveTurn = null;
     this.#stage.dispose();
     this.#listeners.clear();
   }

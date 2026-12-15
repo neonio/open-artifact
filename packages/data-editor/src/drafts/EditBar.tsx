@@ -11,7 +11,7 @@ import { Button, cn } from '@openartifactsai/ui';
 import { useFocusHandoff } from '../sources/focus.ts';
 import { useShown, areDraftsFree } from '../state/shown.ts';
 import { isDraftBarShown, isDraftWorkingShown } from './draft-state.ts';
-import { cancelPageEdits, redoPageEdit, savePageEdits, undoPageEdit, useEditFlow } from './edit-flow.ts';
+import { cancelPageEdits, redoPageEdit, saveFromKeyboard, savePageEdits, undoPageEdit, useEditFlow } from './edit-flow.ts';
 import { cancelDraft, redoDraft, saveDraft, undoDraft, useDraftFlow } from './flow.ts';
 import { useEditKeys } from './keys.ts';
 import {
@@ -27,6 +27,7 @@ import {
   NOTHING_TO_UNDO_YET_LABEL,
   REDO_LABEL,
   REMIX_REQUEST_WORDS,
+  PUBLISHED_LABEL,
   SAVED_LABEL,
   SAVE_LABEL,
   SAVING_LABEL,
@@ -178,11 +179,11 @@ export function EditHistoryButtons({
   );
 }
 
-/** A status line in place of the bar; "Saved" gets a check. */
+/** A status line in place of the bar; "Saved" and "Published" get a check. */
 export function EditStatus({ words }: { words: string }): ReactNode {
   return (
     <span role="status" className="flex items-center gap-1.5 text-[13px] text-chrome-muted">
-      {words === SAVED_LABEL ? <Check className="size-3.5" aria-hidden="true" /> : null}
+      {words === SAVED_LABEL || words === PUBLISHED_LABEL ? <Check className="size-3.5" aria-hidden="true" /> : null}
       {words}
     </span>
   );
@@ -204,9 +205,9 @@ export function PageEditBar({ tipSide }: { tipSide?: ChromeSide }): ReactNode {
   const commenting = useShown((state) => state.commenting);
   const viewingVersion = useShown((state) => state.version !== null);
   const keys = flow.phase === 'editing' && flow.dialog === null && !commenting;
-  useEditKeys(keys, (key, repeat) => {
+  useEditKeys(keys || flow.phase === 'saving', (key, repeat) => {
     if (key === 'save') {
-      if (!repeat) void savePageEdits();
+      if (!repeat) void saveFromKeyboard();
     } else if (key === 'undo') undoPageEdit();
     else redoPageEdit();
     return true;

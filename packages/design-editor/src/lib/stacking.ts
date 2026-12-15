@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 /**
  * Stacking shortcuts: one step up or down, or all the way to the front or
  * back. Read from the physical bracket keys, so the layout doesn't matter.
@@ -55,10 +56,10 @@ export function stackOrderOf(press: StackPress, apple: boolean): StackOrder | nu
 }
 
 const SAID = new Map<StackOrder, readonly [moved: string, stuck: string]>([
-  ['forward', ['Brought forward', 'Already at the front']],
-  ['backward', ['Sent backward', 'Already at the back']],
-  ['front', ['Brought to the front', 'Already at the front']],
-  ['back', ['Sent to the back', 'Already at the back']],
+  ['forward', [uiText('Brought forward'), uiText('Already at the front')]],
+  ['backward', [uiText('Sent backward'), uiText('Already at the back')]],
+  ['front', [uiText('Brought to the front'), uiText('Already at the front')]],
+  ['back', [uiText('Sent to the back'), uiText('Already at the back')]],
 ]);
 
 /** What a screen reader hears after a stacking move (`moved` false: it was already at that end). */

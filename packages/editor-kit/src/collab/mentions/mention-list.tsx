@@ -7,6 +7,7 @@
  * {@link useMentions} is shared by the composer and the edit box. It also remembers whom each picked `@Name` stands
  * for, so the box can say whom the message names when it is sent.
  */
+import { uiFormat, uiText } from '../language.ts';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { isComposingKey } from '@openartifactsai/ui';
@@ -146,7 +147,7 @@ export function useMentions(spec: MentionsSpec | undefined, value: string, onCha
     setCaret(next.caret);
     placeCaret.current = next.caret;
     onChange(next.text);
-    setAdded(`${option.label} added`);
+    setAdded(uiFormat`${option.label} added`);
   };
 
   const agentName = spec?.agentName ?? '';
@@ -317,7 +318,7 @@ function MentionList({
       ref={listRef}
       id={id}
       role="listbox"
-      aria-label="Mention suggestions"
+      aria-label={uiText('Mention suggestions')}
       data-mention-list=""
       className={LIST}
       style={{ width: LIST_WIDTH, ...(place ?? { left: 0, top: 0, visibility: 'hidden' }) }}

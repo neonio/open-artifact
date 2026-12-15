@@ -96,6 +96,7 @@ const asked = {
   leading: 'normal',
   tracking: 0,
   align: 'left',
+  face: 'display',
 };
 
 test('every host message is accepted in its own shape', () => {
@@ -111,12 +112,14 @@ test('every host message is accepted in its own shape', () => {
     { type: 'retouch', record: null },
     { type: 'retouch', record: { layers: [entry] } },
     { type: 'look', seq: 4, id: 'title', t: null },
+    { type: 'look', seq: 5, id: 'title', t: 2, face: true },
   ];
   for (const message of good) assert.ok(isHostToStage(message), JSON.stringify(message));
 });
 
 test('a host message with a wrong field, or of no known type, is refused', () => {
   const bad: unknown[] = [
+    { type: 'look', seq: 5, id: 'title', t: 2, face: 1 },
     null,
     'render',
     { type: 'render', seq: 1, t: '0.5', playing: false },

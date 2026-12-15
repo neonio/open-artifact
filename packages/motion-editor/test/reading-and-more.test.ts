@@ -49,8 +49,8 @@ const row = (kind: LayerRow['kind'], texts: string[], from: number, kids: LayerR
 test('the words a reading found: text rows, nested ones too, each line once with its spaces collapsed', () => {
   const rows = [row('group', ['ignored'], 0, [row('text', ['  Hello\n world '], 0), row('text', ['Hello world'], 2)]), row('text', ['Second', ''], 3)];
   assert.deepEqual(readLines(rows, 0), [
-    { text: 'Hello world', atStart: true },
-    { text: 'Second', atStart: false },
+    { text: 'Hello world', atStart: true, from: 0, to: 1, box: null },
+    { text: 'Second', atStart: false, from: 3, to: 4, box: null },
   ]);
 });
 
@@ -121,12 +121,15 @@ test('a film with no parts is read as one', () => {
 });
 
 test('the text file lists each scene, and says where words could not be read', () => {
-  const words = { scene: (name: string, index: number) => name || `Scene ${index + 1}`, startsAt: (s: number) => `from ${s}`, onScreen: 'On screen', spoken: 'Spoken', unread: 'Unread.' };
-  const file = filmTextFile(' My film ', [
-    { name: 'Intro', from: 0, note: 'Opening', shown: ['Hello'], spoken: ['Hi there'] },
-    { name: '', from: 2, note: '', shown: null, spoken: [] },
+  const words = { scene: (index: number) => `Scene ${index + 1}`, length: 'Length', shows: 'Shows', trimmed: '(described before the scene was trimmed)', alsoShows: 'Also shows', onScreen: 'On screen', unread: '(could not be read)', spoken: 'Spoken', sound: 'Sound' };
+  const file = filmTextFile(' My film ', 75.4, [
+    { name: 'Intro', from: 0, note: 'Opening', trimmed: true, also: ['A dog runs'], shown: ['Hello'], spoken: ['Hi there'], sounds: ['Music begins', 'Pop'] },
+    { name: '', from: 62, note: '', shown: null, spoken: [] },
   ], words);
-  assert.equal(file, 'My film\n\nIntro (from 0)\nOpening\nOn screen:\n- Hello\nSpoken:\n- Hi there\n\nScene 2 (from 2)\nUnread.\n');
+  assert.equal(
+    file,
+    'My film\nLength 1:15\n\n0:00  Intro\nShows: Opening (described before the scene was trimmed)\nAlso shows: A dog runs\nOn screen:\n  Hello\nSpoken:\n  Hi there\nSound:\n  Music begins\n  Pop\n\n1:02  Scene 2\nOn screen: (could not be read)\n',
+  );
   assert.equal(textFileName('Café: the “Big” day!'), 'cafe-the-big-day.txt');
   assert.equal(textFileName('   '), 'animation.txt');
 });

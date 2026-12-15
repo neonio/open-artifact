@@ -4,6 +4,7 @@ import { DASHBOARD_ENTRY_FILENAME } from '@openartifactsai/data-core';
 import { dataEngine, type DataEngine } from '../data/engine.ts';
 import { applyStoredLook } from './look.ts';
 import { DASHBOARD_ROOT_ID, mountDashboardPage, type PageHandle, type PageSnapshot } from './runtime.ts';
+import { watchAnchor } from './anchors.ts';
 import { getPageStyleCss } from './tokens.ts';
 
 export interface DashboardPageProps {
@@ -70,8 +71,16 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
   }, [engine]);
 
   useEffect(() => {
-    handle?.update({ files: content.files, lang: content.lang, colors: applied.colors, editing, adopt });
+    // Keep the mounted twins through a save echo. On leaving edit mode the latest files take over.
+    const held = editing ? handle?.snapshot().files : null;
+    handle?.update({ files: held ?? content.files, lang: content.lang, colors: applied.colors, editing, adopt });
   }, [handle, content.files, content.lang, applied.colors, editing, adopt]);
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!handle || !root || editing || content.files.length === 0) return;
+    return watchAnchor({ root, engine, remount: () => handle.restart() });
+  }, [handle, engine, editing, content.files]);
 
   const snapshot = useSyncExternalStore(
     handle === null ? NO_SUBSCRIPTION : handle.subscribe,

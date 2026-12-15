@@ -6,6 +6,8 @@
  *   `<foreignObject>`, or dom-to-svg) and capture size limits;
  * - page-image.ts: a rendered document's viewport as a picture, and an
  *   element as standalone HTML with its computed styles inlined;
+ * - inherited-styles.ts: which inherited values that copy must say itself
+ *   (the browser's own stylesheet sets some on a tag, an `h2`'s weight);
  * - measure.ts and text-layer.ts: the PDF text layer (words and links
  *   measured on a rendered page, words grouped into lines);
  * - document-measure.ts, pagination.ts and pdf-text.ts: a long document
@@ -21,7 +23,7 @@
  *
  * It never imports an editor or a document model; each editor passes its
  * own limits and policies. The pure modules (text-layer.ts, pagination.ts,
- * pdf-text.ts, fonts.ts, font-subset.ts, canvas-area.ts, outline.ts's
+ * pdf-text.ts, fonts.ts, font-subset.ts, canvas-area.ts, inherited-styles.ts, outline.ts's
  * geometry and content-bottom.ts's test of one element) load in `node --test`.
  */
 

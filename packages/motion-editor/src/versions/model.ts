@@ -1,11 +1,14 @@
 import {
   filmViewTiles,
+  isBlankVersion,
   ratiosToAdd,
   sameFilmView,
   versionFilmDocuments,
-  type FilmShape,
+  pageForVersion,
+  versionPlace,
   type FilmShapeId,
   type FilmSize,
+  type RatioShape,
   type FilmVersions,
   type FilmView,
   type FilmViewTile,
@@ -24,6 +27,12 @@ export interface ViewGroup {
   name: string;
   tiles: FilmViewTile[];
   making: boolean;
+  /** How the page counts it to the agent: the first is 1, the others by their place in the records. */
+  place: number;
+  /** A copy still to be varied by the agent. */
+  vary: boolean;
+  /** Started empty: one tile at the film's size until it has scenes. */
+  blank: boolean;
 }
 
 /** The strip: the film's own tiles when versions are off, else one group per version (the first first). */
@@ -31,7 +40,7 @@ export interface StripModel {
   tiles: FilmViewTile[];
   groups: ViewGroup[] | null;
   /** Shapes the film could still be laid out in. */
-  missing: Array<FilmShape & { id: FilmShapeId }>;
+  missing: Array<RatioShape & { id: FilmShapeId }>;
 }
 
 export function stripModel(
@@ -49,15 +58,22 @@ export function stripModel(
   const tiles = tilesOf(versionFilmDocuments(stored, null, versions), null);
   const missing = options.ratios ? ratiosToAdd(own) : [];
   if (!options.versions) return { tiles, groups: null, missing };
-  const groups: ViewGroup[] = [{ version: null, name: nameOf(null, 0), tiles, making: false }];
-  versions.records.forEach((record, index) => {
-    const groupTiles = tilesOf(versionFilmDocuments(stored, record.id, versions), record.id);
-    groups.push({
-      version: record.id,
-      name: nameOf(record.id, index + 1),
+  const groups: ViewGroup[] = pageForVersion(versions, view.version).versions.map((id, index) => {
+    if (id === null) return { version: null, name: nameOf(null, index), tiles, making: false, place: 1, vary: false, blank: false };
+    const record = versions.records.find((one) => one.id === id)!;
+    const blank = isBlankVersion(versions, id);
+    const own = tilesOf(versionFilmDocuments(stored, id, versions), id);
+    const size = tiles[0]?.size ?? { width: 1920, height: 1080 };
+    const groupTiles = blank ? [{ view: { version: id, ratio: null }, size, shape: null }] : own;
+    return {
+      version: id,
+      name: nameOf(id, index),
       tiles: groupTiles,
       making: groupTiles.length === 0,
-    });
+      place: versionPlace(versions, id),
+      vary: record.vary !== undefined,
+      blank,
+    };
   });
   return { tiles, groups, missing };
 }
@@ -72,7 +88,7 @@ export const allTiles = (model: StripModel): FilmViewTile[] => (model.groups ===
 export const gridOffered = (model: StripModel): boolean => allTiles(model).length > 1;
 
 /** The strip shows when there is a choice to make or something to ask for. */
-export function stripShows(model: StripModel, waiting: readonly FilmShapeId[], canAdd: boolean): boolean {
+export function stripShows(model: StripModel, waiting: readonly RatioShape[], canAdd: boolean): boolean {
   return allTiles(model).length > 1 || waiting.length > 0 || canAdd || (model.groups?.length ?? 0) > 1;
 }
 

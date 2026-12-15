@@ -1,6 +1,9 @@
 import { translateMessage, localeForSheetFormatting } from './messages.ts';
+import { withoutFinalStop } from './notice-labels.ts';
+import type { OptionInCellDone } from '../chips/dropdowns.ts';
 import { undoAgentChangesLabel } from './change-labels.ts';
-import { truncateGraphemes, SHEET_NAME_IN_NOTICE_MAX_CHARACTERS } from './grid-action-labels.ts';
+import { truncateGraphemes, SHEET_NAME_IN_NOTICE_MAX_CHARACTERS, PERSON_NAME_IN_NOTICE_MAX_CHARACTERS } from './grid-action-labels.ts';
+import { versionHistoryMessages } from '../history/version-text.ts';
 import { columnLetters } from '../model/a1-references.ts';
 import type { WrittenOfTurn } from '../agent/turn-of-agent.ts';
 /** The cells the agent changed in one turn, as told to the user. */
@@ -79,7 +82,7 @@ export function agentTurnSaidText(said: AgentTurnSaid): string {
       id: 'yTcG0Ex0N2',
     },
     {
-      done: changesText.replace(/\.$/, ''),
+      done: withoutFinalStop(changesText),
       button: undoAgentChangesLabel(),
     },
   );
@@ -199,11 +202,16 @@ export function agentUpdatedCellsText({ cells }: ChangesByAgent): string {
 export function agentUndoRefusalText({ why }: { why: AgentUndoRefusalWhy }): string {
   switch (why) {
     case 'changedSince':
-      return translateMessage({
-        defaultMessage:
-          'Agent’s changes can’t be undone on their own, because some of the same cells have changed since. You can restore an earlier version from Version history.',
-        id: 'fO2Ld7Hdn6',
-      });
+      return translateMessage(
+        {
+          defaultMessage:
+            'Agent’s changes can’t be undone on their own, because some of the same cells have changed since. You can restore an earlier version from {pane}.',
+          id: 'OxnYFd6iGC',
+        },
+        {
+          pane: versionHistoryMessages.title(),
+        },
+      );
     case 'nothingToChange':
       return translateMessage({
         defaultMessage: 'Agent’s changes are already undone.',
@@ -212,10 +220,15 @@ export function agentUndoRefusalText({ why }: { why: AgentUndoRefusalWhy }): str
     case 'notAccepted':
     case 'refused':
     case 'fault':
-      return translateMessage({
-        defaultMessage: 'Agent’s changes can’t be undone. You can restore an earlier version from Version history.',
-        id: 'qJ/SPDccgY',
-      });
+      return translateMessage(
+        {
+          defaultMessage: 'Agent’s changes can’t be undone. You can restore an earlier version from {pane}.',
+          id: 'a+xpHqYvcN',
+        },
+        {
+          pane: versionHistoryMessages.title(),
+        },
+      );
     case 'tooMuch':
     case 'tookTooLong':
     case 'recordDoesNotMatch':
@@ -237,11 +250,66 @@ export function agentUndoRefusalText({ why }: { why: AgentUndoRefusalWhy }): str
       });
   }
 }
+
+/** What adding an option to a cell, or taking one out, did. */
+export function agentTurnDoneLabel(done: OptionInCellDone): string {
+  let { cell } = done,
+    label = truncateGraphemes(done.label, PERSON_NAME_IN_NOTICE_MAX_CHARACTERS);
+  if (done.what === 'optionAddedToCell')
+    return translateMessage(
+      {
+        defaultMessage: 'Added {label} to {cell}.',
+        id: 'ivra7Zp1dL',
+      },
+      {
+        label,
+        cell,
+      },
+    );
+  return done.isSaved
+    ? translateMessage(
+        {
+          defaultMessage: 'Removed {label} from {cell}.',
+          id: 'iAUJ/ywUaI',
+        },
+        {
+          label,
+          cell,
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage: 'Removing {label} from {cell}…',
+          id: 'mphSi0bpz3',
+        },
+        {
+          label,
+          cell,
+        },
+      );
+}
 export const agentIsWorkingText = (): string =>
   translateMessage({
     defaultMessage: 'Agent is working…',
     id: 'Hcg1/BIJPf',
   });
+
+/** What the agent's bubble says of the wait: that work usually takes a minute or two, that it takes longer, or that it waits on the person. */
+export type AgentWaitKind = 'usual' | 'late' | 'held';
+export const agentWaitLabels = (): Record<AgentWaitKind, string> => ({
+  usual: translateMessage({
+    defaultMessage: 'Usually a minute or two',
+    id: 'dntMEYzQrg',
+  }),
+  late: translateMessage({
+    defaultMessage: 'Taking longer than usual',
+    id: 'jEwljYl0DQ',
+  }),
+  held: translateMessage({
+    defaultMessage: 'Waiting for you',
+    id: 'hro1rbYojN',
+  }),
+});
 export const frozeRowsText = (count: number): string =>
   translateMessage(
     {

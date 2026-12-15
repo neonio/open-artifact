@@ -3,6 +3,7 @@
  * stores: what the thread list shows and what the agent is handed.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { contextId, nodeAt, nodeLabel, resolveContextId, runsText, samePath, type ListItem, type NodePath, type Slide, type SlideNode } from '@openartifactsai/slides-core';
 import type { JsonRecord } from '@openartifactsai/runtime';
 
@@ -96,13 +97,13 @@ function partOf(node: SlideNode, anchor: SlideAnchor): PartInfo | null {
   if (anchor.item !== undefined) {
     const item = listItemsOf(node)?.[anchor.item];
     if (!item) return null;
-    return { name: `List item ${anchor.item + 1}`, text: plain(runsText(item.runs)), location: { listItem: anchor.item + 1 } };
+    return { name: uiFormat`List item ${anchor.item + 1}`, text: plain(runsText(item.runs)), location: { listItem: anchor.item + 1 } };
   }
   if (anchor.cell !== undefined && node.kind === 'table') {
     const [row, col] = anchor.cell;
     const cell = node.rows[row]?.cells[col];
     if (!cell) return null;
-    return { name: `Row ${row + 1}, column ${col + 1}`, text: plain(runsText(cell.runs)), location: { cell: { row: row + 1, column: col + 1 } } };
+    return { name: uiFormat`Row ${row + 1}, column ${col + 1}`, text: plain(runsText(cell.runs)), location: { cell: { row: row + 1, column: col + 1 } } };
   }
   return null;
 }
@@ -119,8 +120,8 @@ export function anchoredPath(slide: Slide, anchor: SlideAnchor): NodePath | null
  * in the deck from 1, or 0 when the slide is gone.
  */
 export function describeAnchor(anchor: SlideAnchor, slide: Slide | undefined, number: number): string {
-  if (!anchor.slide) return 'Whole deck';
-  const head = number > 0 ? `Slide ${number}` : 'Deleted slide';
+  if (!anchor.slide) return uiText('Whole deck');
+  const head = number > 0 ? uiFormat`Slide ${number}` : uiText('Deleted slide');
   if (!slide) return head;
   const path = anchoredPath(slide, anchor);
   const node = path ? nodeAt(slide, path) : undefined;
@@ -129,7 +130,7 @@ export function describeAnchor(anchor: SlideAnchor, slide: Slide | undefined, nu
     if (part) return part.text ? withinLabelBytes(`${head} › ${part.name} › ${shortText(part.text)}`) : `${head} › ${part.name}`;
     return withinLabelBytes(`${head} › ${nodeLabel(node, LABEL_TEXT)}`);
   }
-  if (anchor.w !== undefined) return `${head} › Area`;
+  if (anchor.w !== undefined) return uiFormat`${head} \u203a Area`;
   return head;
 }
 

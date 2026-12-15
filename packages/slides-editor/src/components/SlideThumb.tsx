@@ -52,7 +52,7 @@ export const SlideThumb = memo(function SlideThumb({ slide, mode = 'thumb', clas
       onPointerLeave={managed ? () => hoverThumb(id, false) : undefined}
     >
       {live ? (
-        <LiveSlide slide={slide} mode={mode} />
+        <LiveSlide slide={slide} mode={mode} lazyImages={managed && mode === 'thumb'} />
       ) : snapshot ? (
         <img src={snapshot} alt="" draggable={false} decoding="async" aria-hidden className="pointer-events-none absolute inset-0 size-full select-none" />
       ) : (
@@ -63,11 +63,11 @@ export const SlideThumb = memo(function SlideThumb({ slide, mode = 'thumb', clas
 });
 
 /** The slide itself, scaled to the box it fills. */
-function LiveSlide({ slide, mode }: { slide: Slide; mode: RenderOptions['mode'] }): ReactNode {
+function LiveSlide({ slide, mode, lazyImages }: { slide: Slide; mode: RenderOptions['mode']; lazyImages: boolean }): ReactNode {
   const fill = useRef<HTMLDivElement>(null);
   const size = useElementSize(fill);
   const scale = size ? size.w / SLIDE_WIDTH : 0;
-  const options = useMemo<RenderOptions>(() => ({ mode, resolveSrc }), [mode]);
+  const options = useMemo<RenderOptions>(() => ({ mode, resolveSrc, lazyImages }), [mode, lazyImages]);
   return (
     <div ref={fill} className="pointer-events-none absolute inset-0">
       {scale > 0 ? (

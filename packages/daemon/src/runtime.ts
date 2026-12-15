@@ -33,15 +33,16 @@
  * (`runtime/update`); `auto` also downloads; `bundled` never checks.
  */
 
-import { appendFileSync, cpSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { cp } from 'node:fs/promises';
+import { appendFileSync, cpSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import {
   LEGACY_PROTOCOLS,
-  LEGACY_RUNTIME,
   RUNTIME_ENTRY,
   compareVersions,
+  copiedFromRuntime,
   isPrerelease,
+  isWholeRuntime,
+  keepRuntimeCopy,
   missingRuntimes,
   packageProtocols,
   parseVersion,
@@ -85,9 +86,7 @@ import {
   installVersion,
   machineOff,
   npmRegistryUrl,
-  publishFolder as publishFolderOf,
   sha512Of,
-  stagingFolder as stagingFolderOf,
   type PackageVersion,
   type Packument,
 } from './runtime-download.ts';
@@ -274,17 +273,6 @@ export function chooseVersion(packument: Packument, options: { pin?: string | nu
 }
 
 // ---- installing -----------------------------------------------------------------------------------------------------
-
-/** Moves a finished staging folder to `<home>/runtime/<version>`; an existing one wins (another process installed it). */
-function publishFolder(staging: string, version: string): string {
-  return publishFolderOf(openArtifactsHome(), staging, version);
-}
-
-/** A new staging folder in the shared folder (same file system as the target, so the rename is atomic). */
-function stagingFolder(version: string): string {
-  ensureDir(sharedRuntimesOf(openArtifactsHome()));
-  return stagingFolderOf(openArtifactsHome(), version);
-}
 
 /**
  * Installs one version from the registry into the shared folder: downloads the tarball, verifies its sha512 against
@@ -519,20 +507,17 @@ export class RuntimeManager {
    */
   private adopt(record: RuntimeRecord): void {
     const home = openArtifactsHome();
-    const whole = [join('vendor', 'open-artifacts.mjs'), LEGACY_RUNTIME.bundle].some((bundle) => existsSync(join(record.dir, bundle)));
-    if (this.copying || !whole) return;
+    if (this.copying || !isWholeRuntime(record.dir)) return;
     if (resolve(record.dir).startsWith(resolve(sharedRuntimesOf(home)) + sep)) return;
     const newest = sharedRuntimes(home)[0]?.version;
     if (newest && compareVersions(record.version, newest) <= 0) return;
-    const staging = stagingFolder(record.version);
-    this.copying = cp(record.dir, staging, { recursive: true, verbatimSymlinks: true, filter: (from) => !from.split(sep).includes('node_modules') })
-      .then(() => {
-        const dir = publishFolder(staging, record.version);
+    // The same copy the kit makes before it starts a runtime its host replaces in place (`OwnRuntime.copy`).
+    this.copying = keepRuntimeCopy(home, record.dir, record.version)
+      .then((dir) => {
         this.options.log(`runtime: kept a copy of ${record.harness ?? 'a host'}'s runtime ${record.version} in ${dir}`);
         pruneShared([record.version, this.options.version]);
       })
       .catch((error: unknown) => {
-        rmSync(staging, { recursive: true, force: true });
         this.options.log(`runtime: could not copy ${record.dir}: ${(error as Error)?.message ?? error}`);
       })
       .finally(() => {
@@ -640,7 +625,7 @@ export class RuntimeManager {
   }
 }
 
-/** Copies a runtime folder (for tests and tools): the folder without `node_modules`. */
+/** Copies a runtime folder (for tests and tools): the folder without the `node_modules` inside it. */
 export function copyRuntime(from: string, to: string): void {
-  cpSync(from, to, { recursive: true, filter: (path) => !path.split(sep).includes('node_modules') });
+  cpSync(from, to, { recursive: true, filter: (path) => copiedFromRuntime(from, path) });
 }

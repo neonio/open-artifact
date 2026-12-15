@@ -20,7 +20,7 @@ export interface PanelGroup {
  */
 export type PanelContent = 'has' | 'wait' | 'none';
 
-export const PROPERTIES_AND_THEME: PanelGroup = { title: PROPERTIES_AND_THEME_TITLE, ids: ['tweaks', 'style'] };
+export const PROPERTIES_AND_THEME: PanelGroup = { title: PROPERTIES_AND_THEME_TITLE, ids: ['tweaks', 'controls', 'style', 'media'] };
 export const PANEL_GROUPS: readonly PanelGroup[] = [PROPERTIES_AND_THEME];
 
 /** A group's tabs (with the one on show, the name of them all, and the group's panels left out), or one panel alone. */

@@ -102,12 +102,12 @@ export function boundsOfTableToSort(
   };
 }
 export function selectableTablesInSight(state: PageState, reads: ReadsWithTextMeasurer): PartsOfPlacedTable[];
-export function selectableTablesInSight<Table extends PartsOfPlacedTable>(state: PageState, reads: ReadsWithTextMeasurer, tables: Table[]): Table[];
+export function selectableTablesInSight<Table extends PartsOfPlacedTable>(state: PageState, reads: ReadsWithTextMeasurer, tables: readonly Table[]): readonly Table[];
 export function selectableTablesInSight(
   state: PageState,
   reads: ReadsWithTextMeasurer,
-  tables: PartsOfPlacedTable[] = tablesInSightOf(state, reads),
-): PartsOfPlacedTable[] {
+  tables: readonly PartsOfPlacedTable[] = tablesInSightOf(state, reads),
+): readonly PartsOfPlacedTable[] {
   if (tablesReadState(state, state.sheetId) !== 'behind') return tables;
   let hasCellsOnShowInRow = (rowIndex: number, first: number, last: number = first): boolean =>
     reads.columnIndexesOnShowIn(state.sheetId, rowIndex).some((columnIndex) => columnIndex >= first && columnIndex <= last);

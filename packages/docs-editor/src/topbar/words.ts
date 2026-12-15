@@ -6,7 +6,7 @@ export function cleanDocName(text: string): string {
   return text.replace(/[\r\n]+/g, ' ').trim();
 }
 
-export const FORMAT_NAMES: Record<DocExportFormat, string> = { docx: 'Word', pdf: 'PDF', markdown: 'Markdown', html: 'HTML' };
+export const FORMAT_NAMES: Record<DocExportFormat, string> = { docx: 'Word', pdf: 'PDF', markdown: 'Markdown', html: 'HTML', text: 'plain text' };
 
 /** Letter where it is the usual paper (the US, Canada and a few others), else A4. */
 export function defaultPaper(languages: readonly string[] = typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language]): DocPaper {
@@ -37,7 +37,7 @@ export function notesText(notes: readonly ExportNoteLike[]): string | undefined 
 }
 
 /** How a title names the file: "a PDF", "Word". */
-const TITLE_NAMES: Record<DocExportFormat, string> = { docx: 'Word', pdf: 'a PDF', markdown: 'Markdown', html: 'HTML' };
+const TITLE_NAMES: Record<DocExportFormat, string> = { docx: 'Word', pdf: 'a PDF', markdown: 'Markdown', html: 'HTML', text: 'plain text' };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -125,6 +125,13 @@ export function exportFailure(format: DocExportFormat, scope: 'tab' | 'doc', cod
       return `Couldn’t export ${what} as ${name}. Try again in a moment.`;
   }
 }
+
+export const PRINT = 'Print';
+/** The busy state while the print page is made, as `exporting` holds it. */
+export const PRINTING = 'print';
+export const COULDNT_PRINT = 'Couldn’t print';
+export const PRINT_LOADING = 'This is still loading. You can print when it’s done.';
+export const PRINT_CANT = 'This can’t be printed as it is. You may be able to export a PDF instead.';
 
 export const EXPORT_THIS_TAB = 'Export this tab';
 export const EXPORT_ALL_TABS = 'Export all tabs';

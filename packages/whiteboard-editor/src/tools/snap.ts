@@ -11,13 +11,16 @@
 import {
   buildSiblingSnapCandidates,
   elementBounds,
+  snapBoxToGrid,
   type BoardElement,
   type Box,
   type ElementId,
   type ElementMeasures,
   type SnapGuide,
+  type SnapResult,
 } from '@openartifactsai/whiteboard-core';
-import type { Rect } from '../lib/camera.ts';
+import type { Point, Rect } from '../lib/camera.ts';
+import { NOTE_TEMPLATE_SIZE } from './place.ts';
 import type { GuideLine } from '../selection/store.ts';
 
 /** Snap distance, screen pixels. */
@@ -87,6 +90,28 @@ export function nearbyBoxes(boxes: readonly SnapBox[], box: Box, view: Rect, zoo
       gapBetween(other, view) < 0 &&
       (other.far === true || isNeighbour(other, box, zoom) || (section !== undefined && holdsMiddleOf(section, other))),
   );
+}
+
+/** True when the middle of `inner` lies in `outer` and `outer` is the larger both ways. */
+function centeredIn(inner: Box, outer: Box): boolean {
+  return outer.w > inner.w && outer.h > inner.h && holdsMiddleOf(outer, inner);
+}
+
+/** {@link snapBoxToGrid} against the boxes `box` snaps to, nearest first, leaving out those it sits in the middle of. */
+export function gridSnapNear(boxes: readonly SnapBox[], box: Box, view: Rect, zoom: number, held: readonly ('x' | 'y')[] = []): SnapResult {
+  const near = nearbyBoxes(boxes, box, view, zoom)
+    .filter((other) => !centeredIn(box, other))
+    .sort((a, b) => gapBetween(a, box) - gapBetween(b, box));
+  return snapBoxToGrid(box, near, held);
+}
+
+/** Where a new note centered on `center` goes: lined up with the grid and its neighbours while the board snaps. */
+export function snappedNoteCenter(center: Point, snaps: boolean, context: { elements: readonly BoardElement[]; measures: ElementMeasures; view: Rect; zoom: number }): Point {
+  if (!snaps) return center;
+  const half = NOTE_TEMPLATE_SIZE / 2;
+  const box = { x: center.x - half, y: center.y - half, w: NOTE_TEMPLATE_SIZE, h: NOTE_TEMPLATE_SIZE };
+  const snap = gridSnapNear(stillBoxes(context.elements, new Set(), context.measures), box, context.view, context.zoom);
+  return { x: center.x + snap.dx, y: center.y + snap.dy };
 }
 
 /** Snap candidates (edges and centers) of the boxes `box` snaps to. */

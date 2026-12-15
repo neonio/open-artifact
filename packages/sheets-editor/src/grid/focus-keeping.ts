@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { IS_FIREFOX_CSS } from '../editor/text-looks.ts';
 import type { EntryEditorElement } from '../dom/entry-editor.ts';
 import type { EntryBox } from '../editor/entry-boxes.ts';
 import { isNonNullObject } from '../utils/objects.ts';
@@ -24,6 +25,12 @@ export interface WindowFocusCheckSetup {
   isDialogOpen: () => boolean;
   isDialogOwedCaret: () => boolean;
   timesFocusLeft: () => number;
+}
+/** What keeps the caret for the cells while keys are left to a box beside them. */
+export interface FocusKeptOnLeave {
+  leaveCaretToBox: () => void;
+  leaveCaretInFirefox: () => boolean;
+  isCaretLeftToBox: () => boolean;
 }
 /** A press to note, and whether it was by a finger, on a chart, and what had the caret. */
 export interface PressToNote {
@@ -123,20 +130,6 @@ export function createWindowFocusCheck({
     stop: () => clearTimeout(checkTimer),
   };
 }
-export function useCaretAfterComment(restoreCaret: () => void) {
-  let { doCellsTakeNoText: isTypingElsewhere, hasKeyboardLeft } = useKeysOffCells();
-  let ref = React.useRef(false);
-  let restoreCaretEvent = React.useEffectEvent(restoreCaret);
-  React.useEffect(() => {
-    if (isTypingElsewhere || !ref.current) return;
-    ref.current = false;
-    if (!hasKeyboardLeft && document.hasFocus()) restoreCaretEvent();
-  }, [isTypingElsewhere, hasKeyboardLeft]);
-  return {
-    noteCommentChosen: React.useCallback(() => void (ref.current = doCellsTakeNoText()), []),
-    isCaretLeft: React.useCallback(() => ref.current && doCellsTakeNoText(), []),
-  };
-}
 export function createFingerPressTracker() {
   let fingerPress: FingerPress | null = null;
   return {
@@ -158,10 +151,25 @@ export function createFingerPressTracker() {
     },
   };
 }
-export const pickFocusTarget = <Target extends Element>(
-  returnTo: Target | null,
-  caretAfter: Target | false,
-  caretAfterLayer: () => Target | false,
-): Target | false => (caretAfter === false ? false : (returnTo ?? caretAfterLayer()));
+/** Gives the caret back to the cells once the box the keys were left to is no longer awaited, unless the keyboard left the page. */
+export function useFocusKeptOnLeave(giveCaretBack: () => void): FocusKeptOnLeave {
+  let { isBoxAwaited, hasKeyboardLeft } = useKeysOffCells(),
+    isCaretLeftRef = React.useRef(!1),
+    giveCaretBackEvent = React.useEffectEvent(giveCaretBack);
+  return (
+    React.useEffect(() => {
+      if (isBoxAwaited || !isCaretLeftRef.current) return;
+      let timer = setTimeout(() => {
+        if (((isCaretLeftRef.current = !1), !hasKeyboardLeft && document.hasFocus())) giveCaretBackEvent();
+      });
+      return () => clearTimeout(timer);
+    }, [isBoxAwaited, hasKeyboardLeft]),
+    {
+      leaveCaretToBox: React.useCallback(() => void (isCaretLeftRef.current = doCellsTakeNoText()), []),
+      leaveCaretInFirefox: React.useCallback(() => IS_FIREFOX_CSS && doCellsTakeNoText() && (isCaretLeftRef.current = !0), []),
+      isCaretLeftToBox: React.useCallback(() => isCaretLeftRef.current, []),
+    }
+  );
+}
 export const isFocusOutsideSearchOrErrors = (active: Element | null | undefined): boolean =>
   ['search', '[data-errors-offered]'].every((selector) => (active?.closest(selector) ?? null) === null);

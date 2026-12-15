@@ -11,6 +11,7 @@ import {
   ASSETS_COLLECTION,
   FILM_SCRIPT_PATH,
   MODULES_COLLECTION,
+  RECUT_MODULE,
   SCENES_MODULE,
   assetDocumentPath,
   isFilmScriptDocument,
@@ -19,6 +20,7 @@ import {
   removeVideoScene,
   restoreVideoBlock,
   restoreVideoScene,
+  restoredRecutText,
   sceneModuleName,
   videoSceneAsset,
   type RemovedVideoScene,
@@ -74,7 +76,11 @@ function putBack(removed: RemovedVideoScene, asset: DocumentValue | null): UndoD
   if (block === 'scenes' || block === 'length' || block === 'files') return { said: words.noRoomToPutBack(kind, block, agentName()), keep: true };
   const scenes = restoreVideoScene(film, removed);
   if (scenes === null) return { said: words.putBackGone(kind), keep: false };
-  const changes = moduleDocuments(new Map([[SCENES_MODULE, scenes], [sceneModuleName(removed.sceneId), removed.module]]), documents);
+  const back = new Map<string, string | null>([[SCENES_MODULE, scenes], [sceneModuleName(removed.sceneId), removed.module]]);
+  // Its trims, splits and names go back into the recut with it.
+  const recut = restoredRecutText(film, removed);
+  if (recut !== undefined) back.set(RECUT_MODULE, recut);
+  const changes = moduleDocuments(back, documents);
   const assetPath = assetDocumentPath(removed.asset ?? videoSceneAsset(removed.sceneId));
   if (asset !== null && !documents.has(assetPath)) changes.set(assetPath, asset);
   return writeFilmDocuments(changes) ? undefined : { said: words.NOT_WRITTEN, keep: true };

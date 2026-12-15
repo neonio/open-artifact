@@ -1,3 +1,5 @@
+import { uiText } from '../i18n/locale.ts';
+
 /**
  * The comment-mode keyboard targets: one for the slide and one for each
  * element on it. Enter comments on keydown; Space, like a button, on keyup,
@@ -51,8 +53,8 @@ export function targetKeyUp(k: TargetKey, spaceDownHere: boolean): boolean {
 
 /** What a screen reader hears after a target's name: how to comment and where Tab goes. */
 export function targetInstructions(kind: 'slide' | 'element', hasElements: boolean): string {
-  if (kind === 'element') return 'Enter or Space comments on this; Escape leaves comment mode';
+  if (kind === 'element') return uiText('Enter or Space comments on this; Escape leaves comment mode');
   return hasElements
-    ? 'Enter or Space comments on this slide; Tab moves to the things on it; Escape leaves comment mode'
-    : 'Enter or Space comments on this slide; Escape leaves comment mode';
+    ? uiText('Enter or Space comments on this slide; Tab moves to the things on it; Escape leaves comment mode')
+    : uiText('Enter or Space comments on this slide; Escape leaves comment mode');
 }

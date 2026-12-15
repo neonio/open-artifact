@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { alignActionOfKey, alignOffsets, alignShortcut, alignTip, isAligned, parentAlign, type AlignSubject } from '../src/lib/align.ts';
+import { alignActionOfKey, alignOffsets, distributeOffsets, alignShortcut, alignTip, COMPONENT_ALIGN, isAligned, parentAlign, type AlignSubject } from '../src/lib/align.ts';
 
 const boxes = [
   { left: 10, top: 20, width: 100, height: 40 },
@@ -55,6 +55,8 @@ describe('aligning inside the parent', () => {
     assert.equal(parentAlign([subject({ inline: { transform: 'rotate(4deg)' } }), subject()], free).top.reason, 'The selected elements carry different transforms — align them one at a time');
     assert.equal(parentAlign([subject({ translated: true })], free).left.reason, 'This element is shifted with the translate property — remove it (Code) or align it by hand');
     assert.equal(parentAlign([subject({ parentDisplay: 'flex' })], free).left.reason, 'Placed by its parent — select the parent and use its Align');
+    // Positioned, it is out of the flex flow and lines up by its offsets.
+    assert.equal(parentAlign([subject({ parentDisplay: 'flex', position: 'absolute', inline: { position: 'absolute', width: '40px' } })], free).left.reason, null);
     assert.equal(parentAlign([subject({ inline: { width: '100px' } }), subject({ inline: { width: '100px' } })], free).left.reason, 'In-flow elements align one at a time — select one');
     assert.equal(parentAlign([subject()], free).hcenter.reason, 'give it a Fixed width first (an auto width would stretch edge to edge)');
     assert.equal(parentAlign([subject({ inline: { width: '100px' } })], free).top.reason, 'position it first (Absolute or Fixed) to align it vertically');
@@ -69,5 +71,40 @@ describe('aligning inside the parent', () => {
     assert.equal(actions.top.reason, null);
     assert.equal(actions.vcenter.reason, 'give it a Fixed height first (an auto height would stretch edge to edge)');
     assert.deepEqual(actions.right.patch, { left: null, right: '0', 'margin-left': null, 'margin-right': null });
+  });
+
+  it('keeps a component to its offsets: none in the flow, and no centring once positioned', () => {
+    const inFlow = parentAlign([subject({ component: true, inline: { width: '120px' } })], free);
+    for (const action of ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'] as const) assert.equal(inFlow[action].reason, COMPONENT_ALIGN.inFlow, action);
+    assert.equal(COMPONENT_ALIGN.inFlow, 'Set Position to Absolute first. A component ignores margins and aligns only by Offsets.');
+    // Even inside a flex parent, the component's own fix comes first.
+    assert.equal(parentAlign([subject({ component: true, parentDisplay: 'flex' })], free).left.reason, COMPONENT_ALIGN.inFlow);
+    const placed = parentAlign([subject({ component: true, position: 'absolute', inline: { position: 'absolute', width: '120px', height: '40px', left: '8px' } })], free);
+    assert.equal(placed.left.reason, null);
+    assert.equal(placed.bottom.reason, null);
+    assert.equal(placed.hcenter.reason, 'A component ignores margins, so it can’t be centered.');
+    assert.equal(placed.vcenter.reason, COMPONENT_ALIGN.centers);
+    // A read-only selection says so first; an element beside the component keeps the usual reasons.
+    assert.equal(parentAlign([subject({ component: true })], { readOnly: true, blocked: null }).left.reason, 'Read-only selection');
+    assert.equal(parentAlign([subject({ component: true, inline: { width: '9px' } }), subject({ inline: { width: '9px' } })], free).left.reason, 'In-flow elements align one at a time — select one');
+  });
+});
+
+describe('spacing elements evenly', () => {
+  const row = [
+    { left: 200, top: 0, width: 20, height: 10 },
+    { left: 0, top: 30, width: 40, height: 10 },
+    { left: 50, top: 5, width: 10, height: 10 },
+  ];
+  it('keeps the outermost two and moves the ones between to equal gaps, in the order of their centres', () => {
+    // Widths 40 + 10 + 20 over 0–220 leave 150 for two gaps of 75: the middle one starts at 115.
+    assert.deepEqual(distributeOffsets(row, 'x'), [{ dx: 0, dy: 0 }, { dx: 0, dy: 0 }, { dx: 65, dy: 0 }]);
+    // Down: 0–10, 5–15, 30–40 have 30 of height over 40, so gaps of 5: the middle starts at 15.
+    assert.deepEqual(distributeOffsets(row, 'y'), [{ dx: 0, dy: 0 }, { dx: 0, dy: 0 }, { dx: 0, dy: 10 }]);
+  });
+  it('leaves two boxes alone and rounds to a tenth', () => {
+    assert.ok(isAligned(distributeOffsets(row.slice(0, 2), 'x')));
+    const odd = [{ left: 0, top: 0, width: 10, height: 10 }, { left: 12, top: 0, width: 10, height: 10 }, { left: 33.33, top: 0, width: 10, height: 10 }];
+    assert.deepEqual(distributeOffsets(odd, 'x'), [{ dx: 0, dy: 0 }, { dx: 4.7, dy: 0 }, { dx: 0, dy: 0 }]);
   });
 });

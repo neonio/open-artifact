@@ -8,18 +8,21 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { create } from 'zustand';
 import type { StageCaption, StageToHost } from '@openartifactsai/motion-stage';
 import { cn, isComposingKey } from '@openartifactsai/ui';
-import { activeCaptionLine, visibleCaptionIndices } from '@openartifactsai/motion-core';
+import { activeCaptionLine, clearOfSpans, heardTakeAt, takeCaptionsKey, takeHushSpans, visibleCaptionIndices } from '@openartifactsai/motion-core';
+import { useLaidParts, useLaidRecord, useLaidSaid } from '../laid/state.ts';
+import { useVoiceover } from '../voiceover/store.ts';
 import { filmEngine } from '../engine/engine-context.ts';
 import type { StageOverlayContext } from '../player/overlays.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { useComments } from '../comments/comments.ts';
 import { useFilmDocuments } from '../clips/scene-clip.ts';
 import { keepCaptionWords } from './CaptionsSection.tsx';
-import { sceneCaptions } from './scene-captions.ts';
-import { captionWords, inSource } from './timing.ts';
+import { sceneCaptions, takeCaptionList } from './scene-captions.ts';
+import { captionWords, inSource, onTimeline } from './timing.ts';
 import * as words from './words.ts';
+import { playButton } from '../transport/focus-play.ts';
 
 /** Where the stage last drew a caption, in film pixels; `null` when none shows. */
 export const useCaptionBox = create<{ box: StageCaption | null }>()(() => ({ box: null }));
@@ -47,7 +50,7 @@ export function watchCaptionBox(): () => void {
 const percent = (fraction: number): string => `${fraction * 100}%`;
 
 function focusPlay(): void {
-  const play = document.querySelector<HTMLElement>(`[data-video-transport] button[aria-label="Play"], [data-video-transport] button[aria-label="Pause"]`);
+  const play = playButton();
   play?.focus({ preventScroll: true });
 }
 
@@ -58,12 +61,24 @@ export function CaptionOnPicture({ filmWidth, filmHeight, scale }: StageOverlayC
   const parts = useFilm((s) => s.clock?.parts ?? null);
   const partAt = useFilm((s) => s.clock?.partAtPlay(time) ?? -1);
   const documents = useFilmDocuments();
-  const writable = useWorking((s) => s.readOnlyReason === null && s.activity !== 'working');
+  const writable = useWorking((s) => editingShown(s) && s.activity !== 'working');
   const commenting = useComments((s) => s.on);
   const [editing, setEditing] = useState<{ sceneId: string; index: number } | null>(null);
+  const record = useLaidRecord();
+  const laidParts = useLaidParts();
   const part = parts?.[partAt];
-  const scene = sceneCaptions(part?.key ?? null, part, documents);
-  const now = scene === null ? -1 : activeCaptionLine(scene.lines, inSource(scene.clock, time));
+  const laidSaid = useLaidSaid();
+  const voiced = useVoiceover((s) => s.lines);
+  const covers = (line: { at: number; dur: number }): boolean => line.at <= time && time < line.at + line.dur;
+  // A take's line, when one shows, is drawn over the scene's: then it is the take's words that are edited here.
+  const take = laidSaid.some((line) => line.take === true && covers(line)) ? heardTakeAt(record, laidParts, time) : null;
+  const scene = take !== null ? takeCaptionList(takeCaptionsKey(take.item.id), record, laidParts) : sceneCaptions(part?.key ?? null, part, documents);
+  const sceneNow = scene === null ? -1 : activeCaptionLine(scene.lines, inSource(scene.clock, time));
+  const sceneLine = scene?.lines[sceneNow];
+  const laidOver = laidSaid.some((line) => line.laid === true && covers(line) && (sceneLine === undefined || scene === null || line.at >= onTimeline(scene.clock, sceneLine.at)));
+  const agentOver = clearOfSpans(voiced ?? [], takeHushSpans(record, laidParts)).some(covers);
+  // A laid video's line or the agent's narration drawn there is not the scene's own: nothing to change on the picture.
+  const now = take === null && (laidOver || agentOver) ? -1 : sceneNow;
   useEffect(() => {
     if (playing || !writable || commenting) setEditing(null);
   }, [playing, writable, commenting]);

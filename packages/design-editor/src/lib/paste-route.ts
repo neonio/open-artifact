@@ -1,3 +1,4 @@
+import { uiFormat } from '../i18n/locale.ts';
 /**
  * Where a keyboard paste goes: to the control being typed in, or to the
  * canvas. Words go to a field only while one is being edited; anywhere else
@@ -32,8 +33,8 @@ const noun = (media: 'image' | 'video'): string => (media === 'video' ? 'video' 
 
 export function pasteRoute(ctx: PasteContext): PasteRoute {
   if (ctx.media) {
-    if (ctx.popupOpen) return { to: 'none', message: `The ${noun(ctx.media)} wasn’t pasted. Close the open menu or popup, then paste again.` };
-    if (ctx.focus === 'text') return { to: 'none', message: `The ${noun(ctx.media)} wasn’t pasted. Click the design, then paste again.` };
+    if (ctx.popupOpen) return { to: 'none', message: uiFormat`The ${noun(ctx.media)} wasn\u2019t pasted. Close the open menu or popup, then paste again.` };
+    if (ctx.focus === 'text') return { to: 'none', message: uiFormat`The ${noun(ctx.media)} wasn\u2019t pasted. Click the design, then paste again.` };
     return ctx.focus === 'input' && ctx.hasText ? { to: 'control' } : { to: 'canvas' };
   }
   if (ctx.focus !== 'none' && ctx.hasText) return { to: 'control' };

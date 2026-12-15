@@ -24,7 +24,7 @@ function isFormControl(target: EventTarget | null): boolean {
 }
 
 function hasOpenOverlay(): boolean {
-  return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null;
+  return document.querySelector('[role="dialog"]:not([data-toast], [data-link-card]), [role="alertdialog"], [role="menu"]') !== null;
 }
 
 /**

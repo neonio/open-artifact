@@ -257,7 +257,8 @@ pub mod set_cells {
                 match key.as_str() {
                     "sheetId" if sheet_id.is_none() => sheet_id = Some(map.next_value::<String>()?),
                     "cells" if cells.is_none() => cells = Some((map.next_value::<Vec<CellToSet>>()?, CellForm::List)),
-                    "grid" if cells.is_none() => cells = Some((map.next_value::<GridIn>()?.cells, CellForm::Auto)),
+                    // Read as a grid, it stays one, and so does its reverse, however few its cells.
+                    "grid" if cells.is_none() => cells = Some((map.next_value::<GridIn>()?.cells, CellForm::Grid)),
                     "sheetId" => return Err(de::Error::duplicate_field("sheetId")),
                     "cells" | "grid" => return Err(de::Error::custom("cells written twice")),
                     other => {

@@ -29,14 +29,16 @@ import {
   adoptLegacyManifest,
   RESTRICTED_FRAME_SANDBOX,
   declaredCapabilities,
+  readCommentPlace,
   titleInHtml,
+  type CommentPlace,
   type SampleError,
   type FrameSampleState,
   type SampleLimits,
   type TypeApiSampleRequest,
 } from '@openartifactsai/protocol';
 import type { ArtifactRef, ServerAction } from '../serve.ts';
-import { AGENT_AUTHOR, COMMENTS_FILE, CommentStore, agentView, type Author, type Thread } from './comments.ts';
+import { AGENT_AUTHOR, COMMENTS_FILE, CommentStore, agentView, pageAnnotation, type AgentViewOptions, type Author, type Thread } from './comments.ts';
 import { compileDbRules, dbAllows, meets, topicLevel, uploadLevel, userScopes, type DbRules } from './access.ts';
 import { DbStore, checkSpec, docPathsOf, newDocId, splitPath } from './db.ts';
 import type { Declaration } from './declaration.ts';
@@ -174,6 +176,18 @@ export function withoutFrameRuntime(html: string): string {
     .replace(new RegExp(`<script src="(?:${[RUNTIME_SRC, LEGACY_RUNTIME_SRC, PAGE_SRC].map((src) => src.replace(/[.]/g, '\\.')).join('|')})"></script>`, 'g'), '');
 }
 
+/** The origins one request is answered with ({@link FrameCore.originsOf}). */
+interface RequestOrigins {
+  /** The inner shell's origin. */
+  shell: string;
+  /** The origins its requests may come from. */
+  shellOrigins: ReadonlySet<string>;
+  /** The page's origin, or null: each viewer's ({@link FrameEnv.pageOrigin}). */
+  content: string | null;
+  connectSrc: readonly string[];
+  frameSrc: string;
+}
+
 /** One open artifact of an original type. */
 export class FrameCore {
   readonly root: string;
@@ -204,6 +218,8 @@ export class FrameCore {
 
   protected readonly env: FrameEnv;
   private readonly shellOrigins: Set<string>;
+  /** The origins of a request that came by the fixed names ({@link originsOf}). */
+  private readonly fixedOrigins: RequestOrigins;
   private readonly config: Record<string, unknown>;
   private flagKeys: string[] = [];
   private typeVer: string;
@@ -245,6 +261,7 @@ export class FrameCore {
     this.contentOrigin = env.origins.content;
     this.shellOrigin = env.origins.shell;
     this.shellOrigins = new Set([env.origins.shell, ...env.origins.shellOrigins]);
+    this.fixedOrigins = { shell: this.shellOrigin, shellOrigins: this.shellOrigins, content: null, connectSrc: env.origins.connectSrc, frameSrc: env.origins.frameSrc };
     // A sandbox with allow-same-origin keeps the page from the inner shell only while the two origins differ.
     if (this.restricted && [...this.shellOrigins].some((o) => originOf(o) === originOf(this.contentOrigin))) {
       throw new FrameError(
@@ -349,7 +366,12 @@ export class FrameCore {
 
   /** Whether a viewer may put text in front of the owner's agent: an editor who may comment. */
   private static reachesAgent(viewer: FrameViewer): boolean {
-    return FrameCore.edits(viewer) && viewer.canComment;
+    return viewer.canComment && (viewer.level === 'owner' || (FrameCore.edits(viewer) && viewer.canAskAgent === true));
+  }
+
+  /** Sharing changed without necessarily changing any role or closing a connection. */
+  permissionsChanged(): void {
+    this.broadcast({ t: 'permissions' });
   }
 
   protected log(line: string): void {
@@ -587,7 +609,7 @@ export class FrameCore {
     try {
       if (name === 'events' && req.method === 'GET') return { events: true };
       const viewer = this.viewerOf(req);
-      if (name === 'session' && req.method === 'GET') return json(200, this.session(viewer));
+      if (name === 'session' && req.method === 'GET') return json(200, this.session(viewer, req));
       if (p === FRAME_SAMPLE_ROUTES.limits && req.method === 'GET') return json(200, await this.sampleLimits(String(url.searchParams.get('client') ?? ''), viewer));
       if (p === FRAME_SAMPLE_ROUTES.state && req.method === 'GET') return json(200, await this.sampleState(viewer));
       if (p === FRAME_MCP_ROUTES.state && req.method === 'GET') return json(200, await this.mcp.answer(p, {}, url.searchParams, viewer));
@@ -765,10 +787,23 @@ export class FrameCore {
     }
   }
 
+  /**
+   * The origins `req` is answered with: those it came by ({@link FrameEnv.originsFor}), else the fixed ones. One
+   * request never mixes the two: its inner shell is the only one trusted for it.
+   */
+  private originsOf(req?: FrameRequest): RequestOrigins {
+    const named = req ? this.env.originsFor?.(req) : null;
+    if (!named) return this.fixedOrigins;
+    const shellOrigins = new Set([named.shell, ...named.shellOrigins]);
+    // As for the fixed ones (the mount check): a restricted page never shares an origin with its inner shell.
+    if (this.restricted && [...shellOrigins].some((o) => originOf(o) === originOf(named.content))) return this.fixedOrigins;
+    return { shell: named.shell, shellOrigins, content: named.content, connectSrc: named.connectSrc, frameSrc: named.frameSrc };
+  }
+
   /** The inner shell's own requests: from its origin, never from a page elsewhere. */
   private sameOrigin(req: FrameRequest): boolean {
     const origin = req.headers.origin;
-    if (origin !== undefined) return this.shellOrigins.has(origin);
+    if (origin !== undefined) return this.originsOf(req).shellOrigins.has(origin);
     const site = req.headers['sec-fetch-site'];
     return site === undefined || site === 'same-origin' || site === 'none';
   }
@@ -805,8 +840,9 @@ export class FrameCore {
     return out;
   }
 
-  /** What one viewer's inner shell needs to start. */
-  session(viewer: FrameViewer): FrameSession {
+  /** What one viewer's inner shell needs to start, at the origins of the request that asks (`req`). */
+  session(viewer: FrameViewer, req?: FrameRequest): FrameSession {
+    const origins = this.originsOf(req);
     this.capabilitiesChanged();
     const flags: Record<string, boolean> = {};
     const openArtifacts = isObject(this.config.openArtifacts) ? this.config.openArtifacts : {};
@@ -818,8 +854,8 @@ export class FrameCore {
       key: this.declaration.key,
       ver: this.ver,
       contract: CONTRACT,
-      contentOrigin: this.pageOriginFor(viewer),
-      shellOrigin: this.shellOrigin,
+      contentOrigin: this.pageOriginFor(viewer, origins),
+      shellOrigin: origins.shell,
       ...(this.env.origins.outer?.length ? { outerOrigins: [...this.env.origins.outer] } : {}),
       ...(this.env.sampleBy === 'shell' ? { sampleBy: 'shell' as const } : {}),
       brokerGen: this.brokerGen,
@@ -832,6 +868,7 @@ export class FrameCore {
       ...(this.restricted ? { sandbox: RESTRICTED_FRAME_SANDBOX } : {}),
       ...(this.env.outsideLinks === false ? { outsideLinks: false as const } : {}),
       me: wireUser(viewer, this.scopes),
+      canExport: viewer.level === 'owner' || viewer.canExport === true,
       comments: { available: this.grantsFor(viewer).includes('comments'), count: viewer.canComment ? this.comments.openCount() : 0 },
       agent: {
         available: FrameCore.reachesAgent(viewer) && !!this.env.daemon?.available,
@@ -845,8 +882,8 @@ export class FrameCore {
    * The page's origin for one viewer ({@link FrameEnv.pageOrigin}): an origin alone, and, for a restricted page, never
    * one the inner shell runs on (as the mount checks for the instance's).
    */
-  private pageOriginFor(viewer: FrameViewer): string {
-    const raw = this.env.pageOrigin(viewer);
+  private pageOriginFor(viewer: FrameViewer, origins: RequestOrigins = this.fixedOrigins): string {
+    const raw = origins.content ?? this.env.pageOrigin(viewer);
     let origin: string;
     try {
       origin = new URL(raw).origin;
@@ -854,7 +891,7 @@ export class FrameCore {
       throw new FrameError('same_origin', `The page origin ${JSON.stringify(raw)} is not one.`, 500);
     }
     if (origin !== raw.replace(/\/$/, '')) throw new FrameError('same_origin', `The page origin is an origin alone, not ${JSON.stringify(raw)}.`, 500);
-    if (this.restricted && [...this.shellOrigins].some((o) => originOf(o) === origin)) {
+    if (this.restricted && [...origins.shellOrigins].some((o) => originOf(o) === origin)) {
       throw new FrameError('same_origin', `A restricted page needs an origin of its own: ${origin} is the inner shell's.`, 500);
     }
     return origin;
@@ -948,7 +985,12 @@ export class FrameCore {
    * declared, and `mine` on the viewer's own messages either way (so a page's moderation still knows them).
    */
   private threadView(viewer: FrameViewer, forShell: boolean): (t: Thread) => Record<string, unknown> {
-    if (forShell || !this.env.withholdIdentity) return pageThread;
+    if (forShell) return (t) => ({
+      ...pageThread(t),
+      canModerate: this.canModerate(viewer, t),
+      ...(t.delivery?.state === 'failed' || t.delivery?.state === 'unknown' ? { deliveryStatus: t.delivery.state } : {}),
+    });
+    if (!this.env.withholdIdentity) return pageThread;
     const named = this.scopes.profile;
     const vouched = this.vouches;
     return (t) => {
@@ -960,7 +1002,8 @@ export class FrameCore {
           author.kind === 'user'
             ? { kind: author.kind, name: named ? author.name : '', ...(vouched && author.principal !== undefined ? { principal: author.principal } : {}), ...(mine ? { mine: true } : {}) }
             : { kind: author.kind, name: author.name };
-        return { id: m.id, author: shown, text: m.text, at: m.at, ...(named && m.assignee !== undefined ? { assignee: m.assignee } : {}) };
+        const annotation = pageAnnotation(m);
+        return { id: m.id, author: shown, text: m.text, at: m.at, ...(named && m.assignee !== undefined ? { assignee: m.assignee } : {}), ...(annotation ? { annotation } : {}) };
       });
       return out;
     };
@@ -1101,26 +1144,42 @@ export class FrameCore {
       }
       case 'permissions.manage':
         throw new FrameError('unavailable', 'There is no permissions panel here.');
+      case 'downloads.check':
+        if (viewer.level !== 'owner' && viewer.canExport !== true) throw new FrameError('not_writer', 'The owner has turned off exports for viewers.', 403);
+        return true;
       case 'downloads.save':
         // Saved by the page itself; nothing on this side saves for it.
         throw new FrameError('unavailable', 'Downloads are saved by the page.');
-      case 'comments.list':
-        return { threads: this.comments.threads({ all: a.all !== false }).map(this.threadView(viewer, forShell)) };
+      case 'comments.list': {
+        const unconfirmed = await this.refreshDeliveries();
+        const view = this.threadView(viewer, forShell);
+        const threads = this.comments.threads({ all: a.all !== false }).map((thread) => {
+          const shown = view(thread);
+          // Legacy marks without a matching wake are not evidence of a queue. Leave the file intact.
+          if (!thread.delivery && thread.agent?.status === 'pending' && unconfirmed.has(thread.id)) {
+            shown.agent = null;
+            shown.deliveryStatus = 'unknown';
+          }
+          return shown;
+        });
+        return { threads };
+      }
       case 'comments.create': {
         const thread = this.comments.create({
           anchor: a.anchor,
           label: a.label,
           detail: a.detail,
-          location: { custom: a.anchor ?? null, ...(typeof a.file === 'string' ? { file: a.file } : {}) },
+          location: { custom: a.anchor ?? null, ...(typeof a.file === 'string' ? { file: a.file } : {}), ...this.placeFrom(a.place) },
           text: a.text,
           assignee: a.assignee,
           author: this.author(viewer),
+          annotation: a.annotation,
         });
         this.commentsChanged();
         return { threadId: thread.id, commentId: thread.messages[0]!.id, thread: this.threadView(viewer, forShell)(thread) };
       }
       case 'comments.reply': {
-        const { thread, message } = this.comments.addMessage(a.threadId, this.author(viewer), a.text, { assignee: a.assignee });
+        const { thread, message } = this.comments.addMessage(a.threadId, this.author(viewer), a.text, { assignee: a.assignee, annotation: a.annotation });
         this.commentsChanged();
         return { threadId: thread.id, commentId: message.id, thread: this.threadView(viewer, forShell)(thread) };
       }
@@ -1133,7 +1192,9 @@ export class FrameCore {
       case 'comments.move': {
         this.mustModerate(viewer, a.threadId);
         const have = this.comments.load().threads.find((t) => t.id === a.threadId);
-        const thread = this.comments.move(a.threadId, a.anchor, { ...(have?.location ?? {}), custom: a.anchor ?? null });
+        // The place moves with the anchor: what the page says is there now, else nothing (the old one is somewhere else).
+        const { target: _target, space: _space, ...kept } = have?.location ?? {};
+        const thread = this.comments.move(a.threadId, a.anchor, { ...kept, custom: a.anchor ?? null, ...this.placeFrom(a.place) });
         this.commentsChanged();
         return { thread: this.threadView(viewer, forShell)(thread) };
       }
@@ -1143,11 +1204,22 @@ export class FrameCore {
         this.commentsChanged();
         return out;
       }
+      case 'comments.asset': {
+        // The picture of an annotated message, for whoever may read the comments: base64, as a cap answer is JSON.
+        const { bytes, contentType } = this.comments.readPicture(a.threadId, a.messageId ?? a.commentId, a.file);
+        return { contentType, data: bytes.toString('base64') };
+      }
+      case 'comments.submission': {
+        // A lost HTTP response: the shell can recover the saved result without making another comment.
+        if (!forShell) throw new FrameError('invalid_request', 'Only the comment composer checks its submissions.');
+        await this.refreshDeliveries();
+        return this.submission(a.operation, viewer, forShell);
+      }
       case 'comments.sendToAgent':
-        if (!FrameCore.reachesAgent(viewer)) throw new FrameError('forbidden', 'Only people who can edit this artifact send comments to its agent.');
+        if (!FrameCore.reachesAgent(viewer)) throw new FrameError('forbidden', 'Sending comments to the agent is turned off for you. You can still post a comment.', 403);
         return this.sendToAgent(a, viewer, forShell);
       case 'comments.canSendToAgent':
-        return FrameCore.reachesAgent(viewer) ? this.canSendToAgent() : 'writers_only';
+        return FrameCore.reachesAgent(viewer) ? this.canSendToAgent() : FrameCore.edits(viewer) ? 'off' : 'writers_only';
       case 'room.emit': {
         if (JSON.stringify(a.data ?? null).length > ROOM_LIMITS.maxBytes) throw new FrameError('too_large', `A room message is at most ${ROOM_LIMITS.maxBytes} bytes.`);
         const topic = String(a.topic ?? '');
@@ -1170,14 +1242,15 @@ export class FrameCore {
       case 'room.peers':
         return this.peers();
       case 'room.sendToAgentSession': {
-        if (!FrameCore.reachesAgent(viewer)) throw new FrameError('not_permitted', "Only people who can edit this artifact reach its owner's agent.");
+        if (!FrameCore.reachesAgent(viewer)) throw new FrameError('not_permitted', 'Sending to the agent is turned off for you.');
+        if (!(await this.canSendSession())) throw new FrameError('agent_unavailable', 'No agent session is available.');
         const text = typeof a.data === 'string' ? a.data : JSON.stringify(a.data ?? null);
         if (Buffer.byteLength(text) > ROOM_LIMITS.maxBytes) throw new FrameError('too_large', `sendToAgentSession() takes at most ${ROOM_LIMITS.maxBytes} bytes.`);
         const out = await this.env.agentHook.request({ label: this.declaration.key ?? 'page', text });
         return { to: out?.via ?? 'agent' };
       }
       case 'room.canSendToAgentSession':
-        return FrameCore.reachesAgent(viewer) && (await this.canSendToAgent()) === 'available';
+        return FrameCore.reachesAgent(viewer) && this.canSendSession();
       default:
         throw new FrameError('invalid_request', `${cap}.${method} is not supported here.`);
     }
@@ -1230,6 +1303,14 @@ export class FrameCore {
     return out;
   }
 
+  /**
+   * How the agent's view names a comment's picture: its absolute path when this computer keeps the artifact (the agent
+   * works here), else its path under the artifact folder (a site: the owner's computer gets the folder by its Link).
+   */
+  agentViewOptions(): AgentViewOptions {
+    return this.env.withholdIdentity ? {} : { root: this.root };
+  }
+
   /** The comments changed: only viewers who may comment hear of it. */
   commentsChanged(): void {
     const count = this.comments.openCount();
@@ -1239,11 +1320,14 @@ export class FrameCore {
   /** Resolving, moving or deleting a thread (or one message of it): its starter (that message's author) or an editor. */
   private mustModerate(viewer: FrameViewer, threadId: unknown, commentId?: unknown): void {
     if (FrameCore.edits(viewer)) return;
-    const thread = this.comments.load().threads.find((t) => t.id === threadId);
-    if (!thread) return; // the store answers not_found
-    const message = commentId === undefined || commentId === null ? thread.messages[0] : thread.messages.find((m) => m.id === commentId);
-    const by = (message?.author as { principal?: string } | undefined)?.principal;
-    if (by !== viewer.id) throw new FrameError('forbidden', 'Only who started this thread, or an editor, may do that.');
+    const thread = this.comments.find(this.comments.load(), threadId);
+    if (!this.canModerate(viewer, thread, commentId)) throw new FrameError('forbidden', 'Only the author or an editor may do that.', 403);
+  }
+
+  private canModerate(viewer: FrameViewer, thread: Thread, commentId?: unknown): boolean {
+    if (FrameCore.edits(viewer)) return true;
+    const message = commentId == null ? thread.messages[0] : thread.messages.find((m) => m.id === commentId);
+    return message?.author.kind === 'user' && (message.author as { principal?: string }).principal === viewer.id;
   }
 
   /** Whether a viewer uploaded an asset (`uploader`): one with none is the owner's. */
@@ -1255,7 +1339,7 @@ export class FrameCore {
   /** The people `user` answers about: those who can reach the artifact, and the viewer. */
   private async reachable(viewer: FrameViewer): Promise<Map<string, FramePerson>> {
     const out = new Map<string, FramePerson>();
-    for (const p of await this.env.people()) out.set(p.id, p);
+    for (const p of await this.env.people(viewer)) out.set(p.id, p);
     out.set(viewer.id, { id: viewer.id, name: viewer.name, email: viewer.email, avatarUrl: viewer.avatarUrl, color: viewer.color, level: viewer.level });
     return out;
   }
@@ -1275,7 +1359,7 @@ export class FrameCore {
     };
   }
 
-  private async presence(): Promise<{ canSend?: boolean; busy?: boolean } | null> {
+  private async presence(): Promise<{ canSend?: boolean; canSendSession?: boolean; busy?: boolean } | null> {
     const daemon = this.env.daemon;
     if (!daemon?.available) return null;
     if (this.presenceCache && Date.now() - this.presenceCache.at < 3000) return this.presenceCache.value as { canSend?: boolean } | null;
@@ -1289,6 +1373,11 @@ export class FrameCore {
     return value as { canSend?: boolean; busy?: boolean } | null;
   }
 
+  private async canSendSession(): Promise<boolean> {
+    const p = await this.presence();
+    return !!p && (p.canSendSession ?? p.canSend) === true;
+  }
+
   private async canSendToAgent(): Promise<'available' | 'no_session' | 'off'> {
     if (!this.env.daemon?.available) return 'off';
     const p = await this.presence();
@@ -1296,25 +1385,121 @@ export class FrameCore {
     return p.canSend === false ? 'no_session' : 'available';
   }
 
+  /** Already saved by this person, including an attempt whose caller never heard the answer. */
+  private submission(operation: unknown, viewer: FrameViewer, forShell: boolean): unknown {
+    if (typeof operation !== 'string') return null;
+    for (const thread of this.comments.load().threads) {
+      const latest = thread.delivery;
+      const match = latest?.operation === operation && latest.sender === viewer.id;
+      // A more recent send on this thread must not erase the save key of an earlier message.
+      const message = match ? null : thread.messages.find((m) => m.submission === operation && (m.author as { principal?: string }).principal === viewer.id);
+      if (match || message) {
+        return { threadId: thread.id, commentId: match ? latest.commentId : message!.id, status: match ? latest.state : 'unknown', thread: this.threadView(viewer, forShell)(thread) };
+      }
+    }
+    return null;
+  }
+
+  /** Reconcile a site's waiting threads with the host's receipts. A thread id alone is not proof of this send. */
+  private async refreshDeliveries(): Promise<Set<string>> {
+    const unconfirmed = new Set<string>();
+    if (!this.env.threadReceipts) return unconfirmed;
+    const pending = this.comments.load().threads.filter((t) =>
+      t.delivery ? t.delivery.state === 'unknown' || t.delivery.state === 'inbox' : t.agent?.status === 'pending',
+    );
+    if (!pending.length) return unconfirmed;
+    const receipts = await this.env.threadReceipts(pending.map((t) => t.id)).catch(() => null);
+    let changed = false;
+    for (const thread of pending) {
+      const receipt = receipts?.get(thread.id);
+      // Old files have no delivery id. Only a wake written after that pending mark can back it up.
+      const matches = receipt && (thread.delivery
+        ? receipt.operation === thread.delivery.operation
+        : !receipt.operation && !!thread.agent?.sentAt && receipt.at >= thread.agent.sentAt);
+      if (!matches) {
+        if (!thread.delivery) unconfirmed.add(thread.id);
+        continue;
+      }
+      const state = receipt.state === 'waiting' || receipt.state === 'drafted' ? 'inbox'
+        : receipt.state === 'failed' || receipt.state === 'stopped' ? 'failed' : 'delivered';
+      if (state === 'inbox' && thread.agent?.status === 'pending' && thread.delivery?.state !== 'unknown') continue;
+      if (state === 'failed' && !thread.delivery) {
+        unconfirmed.add(thread.id);
+        continue;
+      }
+      this.comments.finishDelivery(thread, state, 'link');
+      changed = true;
+    }
+    if (changed) this.commentsChanged();
+    return unconfirmed;
+  }
+
+  /**
+   * Where a new or moved comment is, as the page said (`place`: the thing it is on and the page's space, for the agent):
+   * kept in the thread's `location` as `target` and `space` when well formed, else left out. The file a space names is
+   * the artifact's own page only in page mode; another type's page is its type's file, which the agent does not edit.
+   */
+  private placeFrom(value: unknown): CommentPlace {
+    const place = readCommentPlace(value);
+    if (place.space?.at && !this.pageMode) {
+      const { file: _file, ...at } = place.space.at;
+      place.space = { ...place.space, ...(Object.keys(at).length ? { at } : {}) };
+      if (!Object.keys(at).length) delete place.space.at;
+    }
+    return place;
+  }
+
+  private readonly posting = new Set<string>();
+
   private async sendToAgent(a: Args, viewer: FrameViewer, forShell = false): Promise<unknown> {
-    let threadId = typeof a.threadId === 'string' ? a.threadId : '';
-    if (!threadId) {
-      threadId = this.comments.create({ anchor: a.anchor, label: a.label, detail: a.detail, location: { custom: a.anchor ?? null }, text: a.text, author: this.author(viewer) }).id;
-    } else if (typeof a.text === 'string' && a.text.trim()) {
-      this.comments.addMessage(threadId, this.author(viewer), a.text);
+    const operation = a.operation ?? randomBytes(16).toString('hex');
+    if (typeof operation !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(operation)) {
+      throw new FrameError('invalid_argument', 'A submission key takes 16 to 64 letters, digits, underscores or hyphens.');
     }
-    this.comments.markSent(threadId);
+    const previous = this.submission(operation, viewer, forShell);
+    if (previous) return previous;
+    const send = { operation, sender: viewer.id };
+    let sent: Thread;
+    if (!a.threadId) {
+      sent = this.comments.create({ anchor: a.anchor, label: a.label, detail: a.detail, location: { custom: a.anchor ?? null, ...this.placeFrom(a.place) }, text: a.text, author: this.author(viewer), send, annotation: a.annotation });
+    } else if ((typeof a.text === 'string' && a.text.trim()) || a.annotation) {
+      sent = this.comments.addMessage(a.threadId, this.author(viewer), a.text, { send, annotation: a.annotation }).thread;
+    } else {
+      let existing = this.comments.find(this.comments.load(), a.threadId);
+      const check = existing.delivery?.state === 'unknown' && this.env.threadReceipts;
+      if (check) {
+        // A lost answer can arrive as a host receipt just before a person clicks retry.
+        await this.refreshDeliveries();
+        existing = this.comments.find(this.comments.load(), existing.id);
+      }
+      const prior = existing.delivery;
+      if (prior && this.posting.has(prior.operation)) throw new FrameError('busy', 'This comment is already being sent.', 409);
+      if (prior && (prior.state === 'inbox' || (check && prior.state === 'delivered')) && prior.commentId === existing.messages.at(-1)?.id) {
+        return { threadId: existing.id, commentId: prior.commentId, status: prior.state, thread: this.threadView(viewer, forShell)(existing) };
+      }
+      sent = this.comments.startDelivery(existing.id, send);
+    }
+    const commentId = sent.delivery!.commentId;
     this.commentsChanged();
-    const thread = this.comments.load().threads.find((t) => t.id === threadId)!;
-    let out;
+    let state: NonNullable<Thread['delivery']>['state'];
+    let via = 'hook';
+    this.posting.add(operation);
     try {
-      out = await this.env.agentHook.thread(agentView(thread) as never);
+      const wake = { ...agentView({ ...sent, agent: undefined }, this.agentViewOptions()), operation };
+      const out = await this.env.agentHook.thread(wake);
+      state = out.status === 'inbox' || out.status === 'failed' ? out.status : 'delivered';
+      if (out.via === 'wait') via = 'wait';
     } catch (error) {
-      throw new FrameError('agent_unavailable', (error as Error)?.message ?? 'The agent could not be reached.', 409);
+      // A denial is final. A lost reply might mean the wake was accepted: leave it unconfirmed.
+      const status = (error as FrameError)?.status;
+      state = status >= 400 && status < 500 && status !== 408 ? 'failed' : 'unknown';
+    } finally {
+      this.posting.delete(operation);
     }
-    const marked = this.comments.markDelivered(threadId, out?.via === 'wait' ? 'wait' : 'hook');
+    const marked = this.comments.finishDelivery(sent, state, via);
     this.commentsChanged();
-    return { threadId, status: out?.status ?? 'delivered', thread: this.threadView(viewer, forShell)(marked) };
+    const status = marked.delivery?.operation === operation ? marked.delivery.state : state;
+    return { threadId: sent.id, commentId, status, thread: this.threadView(viewer, forShell)(marked) };
   }
 
   private async proposeTitle({ title, ifUnnamed }: Args, viewer: FrameViewer): Promise<{ applied: boolean; title?: string }> {
@@ -1335,7 +1520,7 @@ export class FrameCore {
   }
 
   private async askAgent({ text }: Args, viewer: FrameViewer): Promise<{ status: string; via: string | null }> {
-    if (!FrameCore.reachesAgent(viewer)) throw new FrameError('forbidden', "Only people who can edit this artifact reach its owner's agent.", 403);
+    if (!FrameCore.reachesAgent(viewer)) throw new FrameError('forbidden', 'Sending to the agent is turned off for you.', 403);
     const out = await this.env.agentHook.request({ label: this.declaration.key ?? 'page', text: String(text ?? '').slice(0, 20_000) });
     return { status: out?.status ?? 'delivered', via: out?.via ?? null };
   }
@@ -1425,7 +1610,7 @@ export class FrameCore {
     const referer = req.headers.referer;
     if (!referer) return dest === undefined && site === undefined;
     try {
-      return this.shellOrigins.has(new URL(referer).origin);
+      return this.originsOf(req).shellOrigins.has(new URL(referer).origin);
     } catch {
       return false;
     }
@@ -1446,8 +1631,9 @@ export class FrameCore {
       html = own;
     }
     // The page's origin knows its reader only by the read-only token: what it is given is that viewer's grants.
+    const { shell } = this.originsOf(req);
     const boot: FrameBoot = {
-      shellOrigin: this.shellOrigin,
+      shellOrigin: shell,
       id: this.id,
       key: this.declaration.key,
       grants: this.grantsFor(reader),
@@ -1457,7 +1643,7 @@ export class FrameCore {
     };
     const safe = (v: unknown): string => JSON.stringify(v).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
     const inject =
-      `<script>window.__FRAME_PREAMBLE=${safe({ origins: [this.shellOrigin] })};window.__OPEN_ARTIFACTS_FRAME=${safe(boot)};</script>` +
+      `<script>window.__FRAME_PREAMBLE=${safe({ origins: [shell] })};window.__OPEN_ARTIFACTS_FRAME=${safe(boot)};</script>` +
       `<script src="${RUNTIME_SRC}"></script><script src="${PAGE_SRC}"></script>`;
     const head = /<head\b[^>]*>/i.exec(html);
     const out = head ? html.slice(0, head.index + head[0].length) + inject + html.slice(head.index + head[0].length) : inject + html;
@@ -1482,6 +1668,7 @@ export class FrameCore {
       return sendFile(req, this.env.client.file(name), name.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8');
     }
     if (name === 'shell.html') {
+      const { connectSrc, frameSrc } = this.originsOf(req);
       return sendFile(req, this.env.client.file(name), 'text/html; charset=utf-8', false, {
         'Content-Security-Policy': [
           "default-src 'none'",
@@ -1490,9 +1677,9 @@ export class FrameCore {
           "img-src 'self' data: blob:",
           // The comment views' font (Inter) is inlined as data: URLs in comments.css.
           "font-src 'self' data:",
-          ["connect-src 'self'", ...this.env.origins.connectSrc].join(' '),
+          ["connect-src 'self'", ...connectSrc].join(' '),
           // CSP host sources cannot spell an id with '_', so: any artifact origin on this server's port.
-          `frame-src ${this.env.origins.frameSrc}`,
+          `frame-src ${frameSrc}`,
           "base-uri 'none'",
           "form-action 'none'",
         ].join('; '),
@@ -1627,14 +1814,19 @@ function pageThread(t: Thread): Record<string, unknown> {
   }
   return {
     id: t.id,
+    ...(typeof t.n === 'number' ? { n: t.n } : {}),
     anchor,
     label: t.label,
     resolved: t.status === 'resolved',
     status: t.status,
-    agent: t.agent ?? null,
+    // A previous receipt must not be mistaken for the outcome of a new attempt.
+    agent: t.delivery?.state === 'failed' || t.delivery?.state === 'unknown' ? null : t.agent ?? null,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
-    messages: t.messages.map((m) => ({ id: m.id, author: m.author, text: m.text, at: m.at, ...(m.assignee !== undefined ? { assignee: m.assignee } : {}) })),
+    messages: t.messages.map((m) => {
+      const annotation = pageAnnotation(m);
+      return { id: m.id, author: m.author, text: m.text, at: m.at, ...(m.assignee !== undefined ? { assignee: m.assignee } : {}), ...(annotation ? { annotation } : {}) };
+    }),
   };
 }
 
@@ -1700,7 +1892,7 @@ export const frameActions: Record<string, ServerAction> = {
     run: (artifact, a) => ({
       threads: frameOf(artifact)
         .comments.threads({ all: !!a.all })
-        .map((t, i) => agentView(t, i + 1)),
+        .map((t) => agentView(t, frameOf(artifact).agentViewOptions())),
       // A thread without `agent` was not sent to the agent: the daemon keeps the agent's replies off it.
       sent_tracked: true,
     }),
@@ -1711,7 +1903,7 @@ export const frameActions: Record<string, ServerAction> = {
       const site = frameOf(artifact);
       const { thread } = site.comments.addMessage(a.thread_id, { ...AGENT_AUTHOR }, a.text, { resolve: !!a.resolve });
       site.commentsChanged();
-      return { thread: agentView(thread) };
+      return { thread: agentView(thread, site.agentViewOptions()) };
     },
   },
   'open-artifacts.comments.resolve': {
@@ -1720,7 +1912,7 @@ export const frameActions: Record<string, ServerAction> = {
       const site = frameOf(artifact);
       const thread = site.comments.setResolved(a.thread_id, !a.reopen, { ...AGENT_AUTHOR });
       site.commentsChanged();
-      return { thread: agentView(thread) };
+      return { thread: agentView(thread, site.agentViewOptions()) };
     },
   },
 };

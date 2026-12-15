@@ -1,13 +1,16 @@
 import type { ColumnId, IdRun, RowId, SheetId, TableInIds, TableOfASheet, WhyNotRecognized } from '@openartifactsai/sheets-core';
 import { spanCutsOwnRowOrder, coveringRowSpanIn, ownRowOrderOfSheet } from '../model/line-ids.ts';
-import { layoutOfView } from '../grid/layout.ts';
+import { layoutOfView, rowsHiddenByOwnFilters, findSheetById } from '../grid/layout.ts';
 import { isInSpan, isRangeInSight } from '../grid/geometry.ts';
+import { shownRowEdgesCache } from './filtered-rows.ts';
+import { createLineSizes, collapseLineSizes } from '../model/line-sizes.ts';
 import type { SheetRead, WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { CellArea } from '../selection/model.ts';
 import type { PartsOfPlacedTable, TableIndexRun } from '../selection/table-select.ts';
-import type { LineIndex, OwnRowOrder } from '../model/line-ids.ts';
+import type { LineIndex, LineSpan, OwnRowOrder } from '../model/line-ids.ts';
+import type { LineSizes } from '../model/line-sizes.ts';
 import type { PlacedTableOnSheet } from '../grid/sticky-headers.ts';
 import type { TableToFilter } from './own-filters.ts';
 /** The header rows of a table by index, and whether the engine is sure they are its header. */
@@ -282,6 +285,19 @@ export function tablesReadState({ tablesRead }: Pick<PageState, 'tablesRead'>, s
   let read = tablesRead.get(sheetId);
   if (read === undefined) return 'neverRead';
   return read.isLatest ? 'asTheyAre' : 'behind';
+}
+
+/** Where each row of the active sheet starts once the rows filtered out are folded away. */
+export function shownRowEdgesOfSheet(
+  state: Pick<PageState, 'sheetId' | 'ownCollapsing' | 'rowsOutOfViewByOwnFilters'>,
+  reads: WorkbookReads,
+  hiddenRuns: readonly LineSpan[] = rowsHiddenByOwnFilters(state, reads, state.sheetId),
+): LineSizes {
+  let cached = shownRowEdgesCache.get(hiddenRuns);
+  if (cached !== void 0) return cached;
+  let allRowEdges = createLineSizes(findSheetById(reads, state.sheetId)?.rowCount ?? 0, [], 1),
+    shownRowEdges = collapseLineSizes(allRowEdges, hiddenRuns);
+  return (shownRowEdgesCache.set(hiddenRuns, shownRowEdges), shownRowEdges);
 }
 export const rowRangeOfTable = ({ header, body }: Pick<TableBounds, 'header' | 'body'>): TableIndexRun => ({
   first: (header ?? body).first,

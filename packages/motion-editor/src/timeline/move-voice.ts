@@ -32,7 +32,12 @@ function startsOf(scenes: readonly MovedScene[]): Map<string, number> {
  * The scenes `before` and in their new `order` (ids), and the narration's lines as its code has them (`null`: code
  * the page cannot read). With no narration, nothing to carry.
  */
-export function voiceAlongMove(before: readonly MovedScene[], order: readonly string[], lines: readonly NarrationAt[] | null, hasNarration: boolean): VoiceAlong {
+export function voiceAlongMove(
+  before: readonly MovedScene[],
+  order: readonly string[],
+  lines: readonly NarrationAt[] | null,
+  hasNarration: boolean,
+): VoiceAlong {
   if (lines === null) return hasNarration ? { why: 'unread' } : { changes: [] };
   const byId = new Map(before.map((scene) => [scene.id, scene]));
   const after = order.flatMap((id) => {
@@ -43,7 +48,8 @@ export function voiceAlongMove(before: readonly MovedScene[], order: readonly st
   const now = startsOf(after);
   const total = before.reduce((sum, scene) => sum + scene.dur, 0);
   const shiftOf = (id: string): number => (now.get(id) ?? 0) - (was.get(id) ?? 0);
-  const sceneAt = (t: number): MovedScene | undefined => before.find((scene) => t >= was.get(scene.id)! - NEAR && t < was.get(scene.id)! + scene.dur - NEAR);
+  const sceneAt = (t: number): MovedScene | undefined =>
+    before.find((scene) => t >= was.get(scene.id)! - NEAR && t < was.get(scene.id)! + scene.dur - NEAR);
   // Every scene the line plays over shifts by as much as the line does.
   const keeps = (from: number, dur: number, shift: number): boolean =>
     before.every((scene) => {
@@ -72,4 +78,36 @@ export function voiceAlongMove(before: readonly MovedScene[], order: readonly st
     if (!keeps(start + named.by, line.dur, named.scene === END ? 0 : shiftOf(named.scene))) return { why: 'voice' };
   }
   return { changes };
+}
+
+/** An edit that only changes playback order keeps authored timestamps. Every pair
+ * of pictures under one spoken line must still be neighbors, in that order. */
+export function canPlaceWithVoice(
+  parts: readonly { key: string | null; filmStart: number; filmDur: number; playStart: number; playDur: number }[],
+  next: readonly string[],
+  scenes: readonly MovedScene[],
+  lines: readonly NarrationAt[] | null,
+  hasNarration: boolean,
+): 'voice' | 'unread' | null {
+  if (!lines) return hasNarration ? 'unread' : null;
+  const starts = startsOf(scenes);
+  if (!starts.has(END))
+    starts.set(
+      END,
+      scenes.reduce((t, row) => t + row.dur, 0),
+    );
+  for (const line of lines) {
+    if (line.at === undefined) continue;
+    const ref = sceneAtParts(line.at);
+    const base = ref ? starts.get(ref.scene) : undefined;
+    const position = ref && base !== undefined ? base + ref.by : /^\d+(?:\.\d+)?$/.test(line.at) ? Number(line.at) : NaN;
+    if (!Number.isFinite(position)) return 'unread';
+    const owner = parts.find((part) => position >= part.filmStart - NEAR && position < part.filmStart + part.filmDur - 1e-9);
+    if (!owner) continue;
+    const t = owner.playStart + ((position - owner.filmStart) * owner.playDur) / owner.filmDur;
+    const coverage = parts.filter((part) => Math.min(t + line.dur, part.playStart + part.playDur) - Math.max(t, part.playStart) > NEAR);
+    const indices = coverage.map((part) => next.indexOf(part.key ?? ''));
+    if (indices.some((value, i) => value < 0 || (i > 0 && value !== indices[i - 1]! + 1))) return 'voice';
+  }
+  return null;
 }

@@ -29,6 +29,8 @@ const oa = await createHarness({
 
 没有 daemon 在运行时，kit 会在你自己的、已登记的和共享的运行时中，启动 Harness API 版本与你兼容的**最新**一份；人设置了版本锁定时（`open-artifacts runtime pin ^0.14`），只在锁定范围内选。版本相同时优先你自己的。正在运行的 daemon 比你自己的运行时旧时，会被替换。
 
+声明为 `update: 'bundled'` 的运行时，由你应用的包管理器原地替换（比如 `node_modules` 下的插件），所以它不会在原处运行：kit 启动的是它在 `<home>/runtime/<version>/` 里的副本，没有副本时先拷一份（不带它里面的 `node_modules`，先写到旁边再改名放好）。daemon 从你的目录运行，或者它在那里启动了类型服务器，那个目录就没法被替换：Windows 上，正被某个进程当作工作目录的文件夹不能重命名，包管理器的下一次更新会做到一半失败。副本拷不成时，kit 在原处启动你的运行时，并把原因写进 `<home>/logs/daemon.out`。不用 `runtime` 而用 `daemon.own` 时，设 `own.copy: true` 也是一样；`daemon.bin` 指定的入口总是按原样启动。
+
 kit 以 `<你的 Node 或 Electron> <runtime>/scripts/open-artifacts.mjs daemon run` 的方式、在后台、带 `ELECTRON_RUN_AS_NODE=1` 启动它，所以 Electron 应用不需要另外的 Node。它的输出写到 `<home>/logs/daemon.out`；启动失败时抛出 `daemon_failed`，写明这个文件。关掉了 `RunAsNode` fuse 的 Electron 应用要自己启动它（[见下文](#关掉-runasnode-fuse-的-electron-应用)）。
 
 ## 关掉 RunAsNode fuse 的 Electron 应用

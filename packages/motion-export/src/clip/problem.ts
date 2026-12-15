@@ -22,6 +22,7 @@ export interface VideoFileFacts {
   /** Frames a second, when the file says. */
   fps: number | null;
   hasSound: boolean;
+  avc?: boolean;
 }
 
 /** The converted part. */

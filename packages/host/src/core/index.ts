@@ -6,6 +6,7 @@
  * - `crypto.ts`: random ids and tokens, SHA-256, HMAC with key rotation, AES-GCM for small strings (WebCrypto).
  * - `page-token.ts`: signed page tokens and content host names.
  * - `page-host.ts`: a page artifact's page hosts (`<idlabel>--<opaque>`), for both sites' frame engines.
+ * - `frame-people.ts`: a page's named members and the recovery of a missing page host index entry.
  * - `config.ts`: the configuration from environment variables.
  * - `catalog/`: the schema, its migrations and the `Catalog` over a `SqlDriver`.
  * - `authz/`: a principal's role on an artifact (`roles.ts`) and its live lookup (`access.ts`).
@@ -20,10 +21,12 @@
  * Nothing here imports Node: it runs unchanged on Workers. The Node adapter is `@openartifactsai/host/node`.
  */
 export * from './types.ts';
+export * from './titles.ts';
 export * from './http.ts';
 export * from './crypto.ts';
 export * from './page-token.ts';
 export * from './page-host.ts';
+export * from './frame-people.ts';
 export * from './config.ts';
 export * from './catalog/schema.ts';
 export * from './catalog/catalog.ts';

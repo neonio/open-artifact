@@ -11,6 +11,7 @@
  * everyone sees whose request a claimed area answers.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import { ASK_TOO_LONG, agentResultMessage, askTooLong } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
@@ -32,6 +33,7 @@ import {
   asksAfterRequests,
   isAskPending,
   isAskSettled,
+  sendMayHaveArrived,
   type AskStatus,
 } from './ask-status.ts';
 import { askActivity } from './activity-labels.ts';
@@ -76,6 +78,8 @@ export interface LocalAsk {
   thread?: string;
   /** Put in the agent's conversation for the person to send there (a `delivered` that waits on them). */
   drafted?: boolean;
+  /** The send failed without a definite refusal. */
+  uncertain?: boolean;
   /** The id the host follows it by (the send's answer): the agent status says where it stands under this id. */
   requestId?: string;
 }
@@ -120,14 +124,6 @@ function addAsk(ask: LocalAsk): void {
   });
 }
 
-const sentListeners = new Set<(ask: LocalAsk) => void>();
-
-/** Calls `listener` after each request is handed to the host; returns an unsubscribe function. */
-export function onAskSent(listener: (ask: LocalAsk) => void): () => void {
-  sentListeners.add(listener);
-  return () => void sentListeners.delete(listener);
-}
-
 function roundRect(rect: Box): JsonRecord {
   return { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h) };
 }
@@ -165,7 +161,7 @@ export function askScopeContext(target: AskTarget): JsonRecord {
 
 /** Tells the person how the host took a request. */
 function reportResult(result: AgentSendResult): void {
-  toast.add(agentResultMessage(result, 'this board', useAgent.getState()));
+  toast.add(agentResultMessage(result, uiText('this board'), useAgent.getState()));
 }
 
 /** Short titles of requests, by where they were made. */
@@ -226,12 +222,11 @@ export async function askAgent(input: AskInput): Promise<AgentSendResult | undef
   // A claim may already have arrived while the send was in flight.
   if (current && current.status === 'sending') {
     const status = askStatusAfterSend(result);
-    patchAsk(key, { status, ...(result.status === 'delivered' && result.drafted ? { drafted: true } : {}), ...(result.id ? { requestId: result.id } : {}) });
+    patchAsk(key, { status, uncertain: result.uncertain, ...(result.status === 'delivered' && result.drafted ? { drafted: true } : {}), ...(result.id ? { requestId: result.id } : {}) });
     // The host may have said where it stands (a session took it already) before it answered the send.
     followRequests();
   }
   reportResult(result);
-  for (const listener of [...sentListeners]) listener(useAsks.getState().asks.get(key) ?? ask);
   return result;
 }
 
@@ -279,13 +274,11 @@ export async function sendThreadToAgent(thread: CommentThread, target: AskTarget
     noteThreadChanged(sent);
     const drafted = sent.agent?.status === 'delivered' && sent.agent.drafted === true;
     if (useAsks.getState().asks.get(key)?.status === 'sending') patchAsk(key, { status: threadAskStatus(sent) ?? 'queued', ...(drafted ? { drafted: true } : {}) });
-    toast.add(agentResultMessage({ status: sent.agent?.status === 'delivered' ? 'delivered' : 'queued', ...(drafted ? { drafted: true as const } : {}) }, 'this board', useAgent.getState()));
-    const ask = useAsks.getState().asks.get(key);
-    if (ask) for (const listener of [...sentListeners]) listener(ask);
+    toast.add(agentResultMessage({ status: sent.agent?.status === 'delivered' ? 'delivered' : 'queued', ...(drafted ? { drafted: true as const } : {}) }, uiText('this board'), useAgent.getState()));
     return true;
   } catch (error) {
-    patchAsk(key, { status: 'failed' });
-    toast.add({ title: 'Could not reach the agent', description: error instanceof Error ? error.message : String(error) });
+    patchAsk(key, { status: 'failed', uncertain: sendMayHaveArrived(error) });
+    toast.add({ title: uiText('Could not reach the agent'), description: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }

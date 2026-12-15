@@ -2,13 +2,14 @@ import { Avatar } from '../kit/avatar.tsx';
 import { Icon } from '../kit/icon.tsx';
 import type { ReactNode } from 'react';
 import * as React from 'react';
+import { watchChipWordsRoom } from '../view/accessible-grid-rows.ts';
 import type { Mark } from '@openartifactsai/sheets-core';
 import type { WholeCellFormat } from '../model/cell-format.ts';
 import type { FontToMeasure } from '../state/controller.ts';
 import type { CellDensity } from './cell-metrics-values.ts';
 import type { TextInsets, TextOverflow } from './cell-metrics.ts';
 import type { ChipPerson } from './cards-place.ts';
-import type { DrawnCell } from './grid-drawing.tsx';
+import type { DrawnCell, OptionChip } from './grid-drawing.tsx';
 import type { PaneRect } from './geometry.ts';
 import type { DrawnBox } from './view-boxes.ts';
 import type { TableOutline } from '../tables/table-outlines.ts';
@@ -17,16 +18,18 @@ import { githubLinkFace } from '../links/cell-links-view.tsx';
 import { urlForDisplay } from '../links/url-display.ts';
 import { personChipsFittingLines, hasRoomForPersonChipLines } from '../chips/person-chip-lines.ts';
 import { PERSON_AVATAR_LOOK } from '../chips/person-avatar-look.ts';
+import { IS_APPLE_WEBKIT_DESKTOP, IS_FIREFOX_CSS, IS_APPLE_SYSTEM_FONT } from '../editor/text-looks.ts';
 import { wrappingOfWrapText } from './text-overflow.ts';
-import { personChipLinesInRowHeight } from './chip-metrics.ts';
+import { personChipLinesInRowHeight, personChipsWidth, PERSON_CHIP_GAP, PERSON_CHIP_END_PADDING, dropdownChipExtraWidth, type ChipsOf } from './chip-metrics.ts';
 import { morePeopleCountText } from '../i18n/chip-labels.ts';
 import { MENU_CARETS } from '../ui/menu-trigger.tsx';
-import { chipBeyondLine, cellMarkSpacing } from './cell-metrics.ts';
+import { chipBeyondLine, cellMarkSpacing, CELL_TEXT_PADDING_X } from './cell-metrics.ts';
 import { DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
 import { IS_IOS_BROWSER, IS_MAC_SAFARI } from './cell-drawing-values.ts';
 import { IS_APPLE_PLATFORM } from '../ui/dom-events.ts';
 import { toSheetPixels } from '../view/device-pixels.ts';
 import { IS_ANDROID_SHEET_BROWSER } from '../agent/changes-by-agent-marks.tsx';
+import { useInvisibleGridText } from './cell-drawing-values.ts';
 /** A color as it shows on a light page and on a dark one. */
 export interface PaintPair {
   onLight: string;
@@ -81,28 +84,51 @@ interface CellChipProps {
   hasBox?: boolean;
   fillsCell?: boolean;
   isBlank?: boolean;
-  showsPeople?: boolean;
+  /** What the cell's chips are of, when it holds a row of them. */
+  shows?: ChipsOf;
   inCell?: 'last';
   startsCell?: boolean;
   isBold?: boolean;
   before?: ReactNode;
   after?: ReactNode;
+  /** The words are too wide for the chip and fade where they are cut. */
+  fadesWhereCut?: boolean;
   textProps?: React.HTMLAttributes<HTMLSpanElement>;
-  children: ReactNode;
+  children?: ReactNode;
 }
 interface LinkAddressOrGithubChipProps {
   url: string;
   isTypedWithWww: boolean;
+  font: CellFont;
+  /** How wide the cell's line is, for the chip's words to fade when they do not fit. */
+  widthOfLine: number;
+}
+/** A chip of a person or of a dropdown's option: its name, its paints, and what goes before the name (a person's avatar). */
+export interface ChipItem {
+  name: string;
+  optionPaints: ChipPaints | null;
+  face: ReactNode;
+}
+/** A chip after the first one, keyed by its person or option. */
+export interface KeyedChipItem extends ChipItem {
+  key: string;
+}
+interface CellChipFittedProps extends Omit<CellChipProps, 'fillsCell' | 'isBold' | 'fadesWhereCut'> {
+  text: string;
+  font: CellFont;
+  widthOfLine: number;
 }
 interface PersonAvatarProps {
   name: string;
   avatarUrl: string | null;
 }
 interface PeopleChipsProps {
-  first: PersonAvatarProps;
+  chipsOf: ChipsOf;
+  first: ChipItem;
   firstName: ReactNode;
   textDecorationLine: string | undefined;
-  others: readonly ChipPerson[];
+  takenAtRight: number;
+  others: readonly KeyedChipItem[];
   cellWidth: number;
   lineCount: number;
   font: CellFont;
@@ -130,6 +156,8 @@ interface WordsForScreenReaderProps {
   /** Where the words start inside the cell, when part of it is covered by frozen lines. */
   from?: Pick<PaneRect, 'left' | 'top'> | null;
   describedBy?: string;
+  /** The part of the cell the words keep to, clear of what floats over the grid. */
+  within?: PaneRect;
 }
 /** Which corners of a lit box are rounded to match the table under them. */
 export interface RoundedCorners {
@@ -243,64 +271,84 @@ export function CellChip({
   hasBox = true,
   fillsCell = false,
   isBlank = false,
-  showsPeople = false,
+  shows,
   inCell,
   startsCell = false,
   isBold = false,
   before,
   after,
+  fadesWhereCut = false,
   textProps,
   children,
 }: CellChipProps) {
-  return <span className={optionPaints !== null && !isBold ? 'sheet-chip font-medium' : 'sheet-chip'} data-has-box={hasBox || undefined} data-fills-cell={fillsCell || undefined} data-is-blank={isBlank || undefined} data-shows-people={showsPeople || undefined} data-in-cell={inCell} data-starts-cell={startsCell || undefined} data-ends-in-mark={((inCell === 'last' || startsCell) && ChipMark(after) !== null) || undefined} data-is-option={optionPaints !== null || undefined} {...(optionPaints === null ? {} : paintDataAttributes(optionPaints))} style={optionPaints === null
+  return <span className={optionPaints !== null && !isBold ? 'sheet-chip font-medium' : 'sheet-chip'} data-has-box={hasBox || undefined} data-fills-cell={fillsCell || undefined} data-is-blank={isBlank || undefined} data-shows={shows} data-in-cell={inCell} data-starts-cell={startsCell || undefined} data-ends-in-mark={((inCell === 'last' || startsCell) && ChipMark(after) !== null) || undefined} data-is-option={optionPaints !== null || undefined} {...(optionPaints === null ? {} : paintDataAttributes(optionPaints))} style={optionPaints === null
         ? undefined
         : {
             ...fillPaintStyle(optionPaints.fill),
             ...textPaintStyle(optionPaints.text),
           }}>{ChipMark(before)}{children !== false &&
-        <span className="sheet-chip-text" {...textProps}>{children}</span>}{ChipMark(after)}</span>;
+        (<span className="sheet-chip-text" data-fades={fadesWhereCut || undefined} ref={fadesWhereCut ? watchChipWordsRoom : undefined} {...textProps}>{fadesWhereCut
+            ? <span className="sheet-text-that-fades">{children}</span>
+            : children}</span>)}{ChipMark(after)}</span>;
 }
 export function LinkAddressOrGithubChip(props: LinkAddressOrGithubChipProps) {
-  let { url, isTypedWithWww } = props;
+  let { url, isTypedWithWww, font, widthOfLine } = props;
+  let isTooWide = useIsTextTooWideForChip();
   let githubFace = githubLinkFace(url);
+  let roomForWords = widthOfLine - CELL_TEXT_PADDING_X - personChipsWidth('people', 1, false, font.size);
   return githubFace === null
     ? <span className="sheet-link-words sheet-link-address">{urlForDisplay(url, isTypedWithWww)}</span>
-    : <CellChip optionPaints={null} inCell="last" startsCell before={<Icon name={githubFace.icon} size="xs" alt={githubFace.iconInWords} />}>{githubFace.words}</CellChip>;
+    : <CellChip optionPaints={null} inCell="last" startsCell before={<Icon name={githubFace.icon} size="xs" alt={githubFace.iconInWords} />} fadesWhereCut={isTooWide(githubFace.words, font, roomForWords)}>{githubFace.words}</CellChip>;
 }
+/** The chips of a cell's people or of its dropdown's options: as many as fit on its lines, then a count of the rest. */
 export function PeopleChips({
+  chipsOf,
   first,
   firstName,
   textDecorationLine,
   others,
   cellWidth,
+  takenAtRight,
   lineCount,
   font,
   opensList,
 }: PeopleChipsProps) {
   let textWidth = useTextWidth();
+  let isTooWide = useIsTextTooWideForChip();
+  let boldFont = {
+    ...font,
+    bold: true,
+  };
+  let fontOfNames = chipsOf === 'people' ? font : boldFont;
+  let widthOfCount = (count: number) => textWidth(morePeopleCountText(count), boldFont);
   let shownCount =
     others.length === 0
       ? 1
       : personChipsFittingLines({
+          chipsOf,
           cellWidth,
-          nameWidths: [first, ...others].map(({ name }) => textWidth(name, font)),
-          widthOfCount: (count: number) =>
-            textWidth(morePeopleCountText(count), {
-              ...font,
-              bold: true,
-            }),
+          nameWidths: [first, ...others].map(({ name }) => textWidth(name, fontOfNames)),
+          widthOfCount,
           fontSizeInPoints: font.size,
           opensList,
           lineCount,
         });
   let foldedCount = others.length + 1 - shownCount;
-  return <><CellChip optionPaints={null} showsPeople {...lastChipProps(others.length === 0)} startsCell before={<PersonAvatar {...first} />} after={opensList && MENU_CARETS.chipInCell}>{firstName}</CellChip>{others.slice(0, shownCount - 1).map(
-        ({ userId, ...person }, index) =>
-          (<CellChip key={userId} optionPaints={null} showsPeople {...lastChipProps(foldedCount === 0 && index === shownCount - 2)} before={<PersonAvatar {...person} />}>{textDecorationLine === undefined
-                  ? person.name
-                  : (<span style={{
-                        textDecorationLine,
-                      }}>{person.name}</span>)}</CellChip>),
+  let chipWidthBesideName = (withCaret: boolean) => personChipsWidth(chipsOf, 1, withCaret, font.size);
+  let roomInCell = cellWidth - takenAtRight - CELL_TEXT_PADDING_X;
+  let widthOfCountChip = foldedCount > 0 ? PERSON_CHIP_GAP + 2 * PERSON_CHIP_END_PADDING + widthOfCount(foldedCount) : 0;
+  let widthOfOthers = others
+    .slice(0, shownCount - 1)
+    .map(({ name }) => PERSON_CHIP_GAP + chipWidthBesideName(false) + textWidth(name, boldFont))
+    .reduce((total, width) => total + width, widthOfCountChip);
+  let roomForName = (withCaret: boolean) => roomInCell - chipWidthBesideName(withCaret) - widthOfCountChip;
+  let roomForFirstName = lineCount === 1 ? roomInCell - chipWidthBesideName(opensList) - widthOfOthers : roomForName(opensList);
+  return <><CellChip optionPaints={first.optionPaints} shows={chipsOf} isBold={font.bold} {...lastChipProps(others.length === 0)} startsCell before={first.face} after={opensList && MENU_CARETS.chipInCell} fadesWhereCut={isTooWide(first.name, font, roomForFirstName)}>{firstName}</CellChip>{others.slice(0, shownCount - 1).map(({ key, name, optionPaints, face }, index) =>
+        (<CellChip key={key} optionPaints={optionPaints} shows={chipsOf} isBold={font.bold} {...lastChipProps(foldedCount === 0 && index === shownCount - 2)} before={face} fadesWhereCut={isTooWide(name, font, roomForName(false))}>{textDecorationLine === undefined
+                ? name
+                : (<span style={{
+                      textDecorationLine,
+                    }}>{name}</span>)}</CellChip>),
       )}{foldedCount > 0 &&
         <CellChip optionPaints={NO_OPTION_PAINTS} inCell="last" isBold={font.bold}>{morePeopleCountText(foldedCount)}</CellChip>}</>;
 }
@@ -441,6 +489,26 @@ export function groupSpotlightsByViewport(
     };
   });
 }
+
+/** Tells whether words set bold in a chip are too wide for the room given. */
+export function useIsTextTooWideForChip(): (text: string, font: CellFont, room: number) => boolean {
+  let textWidth = useTextWidth();
+  return (text, font, room) =>
+    textWidth(text, {
+      ...font,
+      bold: true,
+    }) *
+      CHIP_TEXT_WIDTH_ALLOWANCE >
+    room;
+}
+
+/** A chip that fills its cell, its words fading where an option's name is too wide for the cell. */
+export function CellChipFitted({ text, font, widthOfLine, ...chipProps }: CellChipFittedProps) {
+  let isTooWide = useIsTextTooWideForChip(),
+    isOption = chipProps.optionPaints !== null,
+    extraWidth = dropdownChipExtraWidth(isOption, ChipMark(chipProps.after) !== null);
+  return <CellChip {...chipProps} fillsCell isBold={font.bold} fadesWhereCut={isOption && isTooWide(text, font, widthOfLine - CELL_TEXT_PADDING_X - extraWidth)} />;
+}
 export const FALLBACK_CHAR_WIDTH_EM = 0.55;
 export const estimateCellTextWidth = (text: string, font: FontToMeasure): number =>
   text.length * FALLBACK_CHAR_WIDTH_EM * fontPointsToPixels(font.size);
@@ -481,7 +549,6 @@ export const clippedTableSpotlights = (litBoxes: readonly PaneRect[], outlines: 
       },
     ];
   });
-export const SELECTION_SUMMARY_ID = 'selection-summary';
 export const whiteOwedStyle = ({ atLeft, atRight }: TextOverflow): StyleWithVariables => ({
   ...(atLeft > 0 && {
     '--sheet-white-owed-at-left': `${atLeft}px`,
@@ -542,9 +609,6 @@ export const fillPaintStyle = (fill: PaintPair | null): StyleWithVariables =>
 export const cutByViewStyle = (cutAt: number): StyleWithVariables => ({
   '--sheet-cut-by-view-at': `${cutAt}px`,
 });
-export const importMarkDelayStyle = (turnMs: number): StyleWithVariables => ({
-  '--sheet-turn-of-mark': `${turnMs}ms`,
-});
 export const textPaintStyle = (textPaint: PaintPair | null): StyleWithVariables =>
   textPaint === null
     ? {}
@@ -560,6 +624,8 @@ export const ChipMark = (mark: ReactNode) =>
   mark === undefined || mark === null || mark === false
     ? null
     : <span className="sheet-chip-mark">{mark}</span>;
+
+export let CHIP_TEXT_WIDTH_ALLOWANCE = 1.1;
 export const PersonAvatar = ({ name, avatarUrl }: PersonAvatarProps) =>
   <Avatar {...PERSON_AVATAR_LOOK} name={name} {...(avatarUrl === null
       ? {}
@@ -574,6 +640,20 @@ export const EMPTY_CELL_PAINT: ChipPaints = {
   fill: null,
   text: null,
 };
+
+export const personChipItem = ({ userId, ...person }: ChipPerson): KeyedChipItem => ({
+  key: userId,
+  name: person.name,
+  optionPaints: null,
+  face: <PersonAvatar {...person} />,
+});
+
+export const optionChipItem = ({ optionId, label, pill }: OptionChip): KeyedChipItem => ({
+  key: optionId,
+  name: label,
+  optionPaints: pill,
+  face: null,
+});
 export const peopleListKeepsToColumn = (lineCount: number, peopleCount: number, linesInRoom: number): boolean =>
   lineCount > 1 && peopleCount <= lineCount && peopleCount < linesInRoom;
 export const lastChipProps = (isLast: boolean): { inCell?: 'last' } =>
@@ -604,6 +684,7 @@ export const ariaColIndexText = (columnText: string) => ({
 });
 export const AnnounceActiveCellContext = React.createContext(false);
 export const ACTIVE_CELL_ADDRESS_ID = 'address-of-active-cell';
+
 export const BlankCellWordsContext = React.createContext<BlankCellWords>('none');
 /** Whether the person likely has a keyboard, so a fix waiting in a cell can be kept or discarded with keys. */
 export const KeyboardLikelyContext = React.createContext(true);
@@ -611,24 +692,27 @@ export const BLANK_CELL_WORDS_BY_PLATFORM: BlankCellWords = IS_IOS_BROWSER
   ? 'all'
   : IS_ANDROID_SHEET_BROWSER
     ? 'allByName'
-    : !IS_APPLE_PLATFORM || typeof CSS === 'undefined' || CSS.supports('-moz-appearance', 'none')
-    ? 'none'
-    : IS_MAC_SAFARI
+    : IS_APPLE_SYSTEM_FONT
       ? 'whereAPressActs'
-      : 'whereAPressActsByCss';
-export const WordsForScreenReader = ({ words, isOnTop = false, from = null, describedBy }: WordsForScreenReaderProps) =>
-  <span role="text" aria-label={words} aria-describedby={describedBy} className="absolute inset-0" style={isOnTop || from !== null
-      ? {
-          ...from,
-          zIndex: 1,
-        }
-      : undefined} />;
+      : useInvisibleGridText
+        ? 'whereAPressActsByCss'
+        : 'none';
+export const WordsForScreenReader = ({ words, isOnTop = false, from = null, describedBy, within }: WordsForScreenReaderProps) =>
+  <span role="text" aria-label={words} aria-describedby={describedBy} className={within === undefined ? 'absolute inset-0' : 'absolute'} style={within === undefined && from === null && !isOnTop
+        ? undefined
+        : {
+            ...from,
+            ...within,
+            ...((isOnTop || from !== null) && {
+              zIndex: 1,
+            }),
+          }} />;
+
+/** Whether a cell is named for screen readers by a stop of its own, as where part of it is covered or kept clear of what floats. */
+export const isCoveredCellNamed = (
+  { coveredAtLeft, coveredAtTop, stopWithin }: Pick<DrawnCell, 'coveredAtLeft' | 'coveredAtTop' | 'stopWithin'>,
+  blankCellWords: BlankCellWords,
+): boolean => blankCellWords === 'allByName' && (coveredAtLeft > 0 || coveredAtTop > 0 || stopWithin !== undefined);
 export const FIX_PILL_ID = 'pill-of-fix';
-/** Whether the grid's text is drawn for screen readers apart from what shows. */
-export const useInvisibleGridText =
-  IS_APPLE_PLATFORM &&
-  !IS_IOS_BROWSER &&
-  typeof CSS !== 'undefined' &&
-  !CSS.supports('-moz-appearance', 'none') &&
-  !CSS.supports('font', '-apple-system-body');
 export { IS_IOS_BROWSER, IS_MAC_SAFARI } from './cell-drawing-values.ts';
+export { useInvisibleGridText } from './cell-drawing-values.ts';

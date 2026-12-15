@@ -9,6 +9,16 @@ export const TOAST_TOP_GAP_PX = 8;
 /** The smallest height a toast's text is held to, px (3rem). */
 export const TOAST_BODY_FLOOR_PX = 48;
 
+/**
+ * The room the column of toasts has, px: `placed` (the column's
+ * `--toast-room`, set by a page that places the column itself) when it is a
+ * length, else from the top of the window down to the column's `bottom`.
+ */
+export function toastRoom(placed: string, bottom: number): number {
+  const room = Number.parseFloat(placed);
+  return Number.isFinite(room) ? room : bottom - TOAST_TOP_GAP_PX;
+}
+
 /** One toast in the column, px. */
 export interface ToastExtent {
   /** The card around the text: padding and border. */

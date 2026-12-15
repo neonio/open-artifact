@@ -2,6 +2,7 @@ import { Surface } from '../kit/surface.tsx';
 import { SelectionFrame, type SelectionFrameProps } from '../kit/selection-frame.tsx';
 import { TooltipGroup } from '../kit/tooltip.tsx';
 import { Button, type ButtonProps } from '../kit/button.tsx';
+import { askAgentOrEditLabel } from '../i18n/find-labels.ts';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import {
@@ -17,18 +18,17 @@ import {
   type ChartProblem,
 } from '../messages/charts.ts';
 import { useChartNotice, NoChartNotice, ChartNoticeScope, ChartNoticeGate, ChartNoticesProvider, CallWhenNoticeDue } from './chart-notices.tsx';
-import { PlacedViewFixOffer, isViewBigEnoughForFix, PlacedViewFixContext, FIX_OF_PLACED_VIEW_CLASS, type PlacedViewFix } from './fix-of-placed-view.tsx';
+import { PlacedViewFixOffer, PlacedViewFixContext, ChartCaretButton, isViewBigEnoughForFix, FIX_OF_PLACED_VIEW_CLASS, type PlacedViewFix } from './fix-of-placed-view.tsx';
 import { ChartCellsProblemNotice, ChartOnItsWay, type StyleWithCustomProperties } from './chart-placeholders.tsx';
 import { canAskChartChange, chartCellsProblem, chartChangeOffers } from './change-offers.ts';
 import { useChartKindOffers } from './chart-kind-offers.ts';
-import { dropLastGrapheme } from '../chips/people-list.ts';
 import { stripFrameTimestampParams } from '../shell/frame-token.ts';
 import { ChartFrame, type ChartFrameTold, type PointerToChartFrame } from './chart-frame.tsx';
-import { whenBlurredToNothingChecked } from '../grid/focus-left.ts';
+import { whenBlurredToNothingChecked } from '../grid/focus-left.tsx';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
 import { useAnyCoarsePointer } from '../app/media-queries.ts';
 import { useFocusFallbackToButton } from '../ui/focus-fallback.ts';
-import { useShutOnWindowBlur } from '../ui/popup-given-up-on-blur.ts';
-import { waitForNextTask } from '../dom/next-task.ts';
+import { usePopupGivenUpOnBlur } from '../ui/popup-given-up-on-blur.ts';
 import {
   shownChartNode,
   shouldAskInChatInstead,
@@ -37,7 +37,6 @@ import {
   chartAskFaultShown,
   chartNodesToDraw,
   isShownChartNodeSettled,
-  shouldHoldEnterOnChange,
   chartChangeStage,
   letGoOfChartChange,
   chartChangeKept,
@@ -48,10 +47,9 @@ import {
   type ChartAsk,
   type ChartCameOut,
   type ChartChange,
-  type KeyInAskBox,
 } from './ask-to-change-chart.ts';
 import { askTooLong } from '@openartifactsai/editor-kit';
-import { cleanAskWords, MAX_ASK_WORDS_LENGTH } from '../agent/chat-with-agent.ts';
+import { cleanAskWords } from '../agent/chat-with-agent.ts';
 import { cycleTabFocusForward } from '../ui/dom-events.ts';
 import { ChartAskMenu } from './chart-ask-menu.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
@@ -86,12 +84,11 @@ export type SendToAgentAboutView = (viewId: string, words: string) => Promise<As
 export type CaretOtherEnd = EventTarget | 'onNothing' | 'outOfWindow';
 /** Where the caret went when it left a placed view: out of the window, onto nothing, or into the placement an element is part of (if any). */
 export type CaretGoneTo = 'outOfWindow' | 'onNothing' | { partOf: string | null };
-/** A key pressed while a placed view has the caret, and when it was made. */
+/** A key pressed while a placed view has the caret. */
 export interface KeyOnPlacedView {
   key: string;
   isCharacter: boolean;
   isOnChartItself: boolean;
-  madeAtMs: number;
 }
 /** What the page can do with the card under a chart that asks for a change of it. */
 export interface CardUnderChart {
@@ -120,30 +117,27 @@ export interface CaretAtCardClose {
   isCaretAtCardOrTools: boolean;
   wasPencilPressedByKey: boolean;
 }
-/** A press: whether the window has focus, when the press was made, the time now and when the window last lost focus. */
-export interface PressInWindow {
-  hasWindowFocus: boolean;
-  madeAtMs: number;
-  nowMs: number;
-  lastBlurAtMs: number;
-}
-/** A press of the edit button of a placed view, and how its card stands. */
+/** How the card under a chart stands when its edit button is pressed. */
 export interface PressOfEditButton {
-  isWindowLeft: boolean;
-  isKeyBeforeCardHasCaret: boolean;
   isCardOpen: boolean;
   isCardOffered: boolean;
 }
 interface ChartCantBeShownNoticeProps {
   why: ChartProblem;
   ofCode?: string | null;
+  onRetry?: () => void;
 }
-export function ChartCantBeShownNotice({ why, ofCode = null }: ChartCantBeShownNoticeProps) {
-  let { title, advice } = chartProblemWords(why);
-  useChartNotice(title, ofCode);
-  let fixButton = PlacedViewFixOffer(chartFixAsk(why));
-  return <div className="flex size-full flex-col items-center justify-center gap-xs p-md text-center"><p className="text-body font-medium text-primary">{title}</p>{fixButton ??
-        <p className="text-footnote text-secondary">{advice}</p>}</div>;
+export function ChartCantBeShownNotice({ why, ofCode = null, onRetry }: ChartCantBeShownNoticeProps) {
+  let { title, advice } = chartProblemWords(why),
+    clearNotice = useChartNotice(title, ofCode),
+    fixButton = PlacedViewFixOffer(chartFixAsk(why)),
+    retry = React.use(PlacedViewFixContext).hasRoomForButton ? onRetry : void 0;
+  return <div className="flex size-full flex-col items-center justify-center gap-sm p-md text-center"><div className="flex flex-col gap-xs"><p className="text-body font-medium text-primary">{title}</p>{retry === void 0 &&
+            advice !== null &&
+            <p className="text-footnote text-secondary">{advice}</p>}</div>{fixButton}{retry !== void 0 &&
+        (<ChartCaretButton onClick={() => {
+            (clearNotice(), retry());
+          }}>{chartMessages.retry()}</ChartCaretButton>)}</div>;
 }
 interface ChartDrawingProps {
   frameDocument: string;
@@ -245,20 +239,10 @@ export function ChartDrawing({
         ? <NoChartNotice />
         : <ChartOnItsWay comesAtOnce={takesOverFromSkeleton} />}</>;
 }
-export function typeIntoAskBox(key: string, isCharacter: boolean, words: string): Pick<ChartAsk, 'words'> | 'shut' | 'nothing' {
-  if (isCharacter)
-    return {
-      words: `${words}${key}`.slice(0, MAX_ASK_WORDS_LENGTH),
-    };
-  if (key === 'Backspace')
-    return {
-      words: dropLastGrapheme(words),
-    };
-  return key === 'Escape' ? 'shut' : 'nothing';
-}
 /** What the page gives every placed view, through the layer. */
 interface PlacedViewsOfPage {
   body: PaneRect;
+  footOfSideCard: number;
   zoom: number;
   runsOn: ChartsRunOn;
   hearPresses: ReturnType<typeof createChartTapTracker>['hear'];
@@ -283,16 +267,12 @@ interface PlacedViewProps extends PlacedViewsOfPage {
   ask: ChartAsk;
   onAskChanged: (viewId: string, update: UpdateOfChartAsk) => void;
   actThatOpenedCard: number | null;
-  isCardOpenedLate: boolean;
-  onCardOpenChange: (placementId: string, isOpen: boolean, isHeardLate?: boolean) => void;
-  onCaretOfCardSettled: () => void;
-  isCaretOfCardOwed: () => boolean;
+  onCardOpenChange: (placementId: string, isOpen: boolean) => void;
   onSteppedBackFromChange: (viewId: string) => void;
   onPageCannotAsk: () => void;
   canAgentWrite: boolean;
   onKeepPressed: (viewId: string, change: ChartChange | null) => boolean;
   onPreviewCameOut: (viewId: string, cameOut: ChartCameOut) => void;
-  lastBlurOfWindowAtMs: () => number;
 }
 export function PlacedView({
   placedView: {
@@ -316,6 +296,7 @@ export function PlacedView({
   isUnderMouse,
   onMouseIsOver,
   body,
+  footOfSideCard,
   zoom,
   runsOn,
   tap,
@@ -331,16 +312,12 @@ export function PlacedView({
   ask,
   onAskChanged,
   actThatOpenedCard,
-  isCardOpenedLate,
   onCardOpenChange,
-  onCaretOfCardSettled,
-  isCaretOfCardOwed,
   onSteppedBackFromChange,
   onPageCannotAsk,
   canAgentWrite = false,
   onKeepPressed,
   onPreviewCameOut,
-  lastBlurOfWindowAtMs,
   onCaret,
   onSidesPressed,
   onCaretTaken,
@@ -360,7 +337,7 @@ export function PlacedView({
     };
     let hasMouseMoved = event.screenX !== firstX || event.screenY !== firstY;
     if (event.pointerType === 'mouse' && hasMouseMoved && !isUnderMouse) onMouseIsOver(placementId, true);
-    if (isInPlacedViewAskBox(event.target)) return pointerOfShownRef.current?.isAt(null);
+    if (isInPlacedViewCardOrTools(event.target)) return pointerOfShownRef.current?.isAt(null);
     let { left, top: topEdge } = event.currentTarget.getBoundingClientRect();
     let pointerAt = {
       x: (event.clientX - left) / zoom,
@@ -387,7 +364,7 @@ export function PlacedView({
   if (!isSelected && isCaretInAskBox) setIsCaretInAskBox(false);
   let onViewFocus = ({ target, relatedTarget }: React.FocusEvent<HTMLDivElement>) => {
     setIsCaretInAskBox(isInPlacedViewAskBox(target));
-    if (actThatOpenedCard !== null && !isInPlacedViewCardOrTools(target) && !isCaretOfCardOwed()) onCardOpenChange(placementId, false);
+    if (actThatOpenedCard !== null && !isInPlacedViewCardOrTools(target)) onCardOpenChange(placementId, false);
     onCaret(placementId, 'come', relatedTarget ?? 'onNothing');
   };
   let onViewBlur = ({ relatedTarget, currentTarget, target }: React.FocusEvent<HTMLDivElement>) => {
@@ -414,9 +391,11 @@ export function PlacedView({
   let isCardOffered = (doesChatTakeWords || canAskChange) && askBoxStands?.isRoomEnough === true;
   let isCardOpen = actThatOpenedCard !== null;
   const isCardShown = askBoxStands !== null && isCardOpen;
+  let asksAboutCells = React.useContext(InFormatMenuContext);
   let showsEditButton = (onAskAgent !== null || isCardOffered || isCardOpen) && box.width >= PLACED_VIEW_TOOLS_WITH_EDIT_PX;
+  let rightOfRoom = box.top >= footOfSideCard ? 1 / 0 : body.width;
   let toolsCutOffRight = clampToolsCutOff(
-    box.left + box.width - showsIn.left - showsIn.width,
+    box.left + box.width - Math.min(showsIn.left + showsIn.width, rightOfRoom),
     box.width,
     showsEditButton ? PLACED_VIEW_TOOLS_WITH_EDIT_PX : PLACED_VIEW_TOOLS_MIN_PX,
   );
@@ -435,7 +414,8 @@ export function PlacedView({
     let ownerDocument = viewRef.current?.ownerDocument;
     if (ownerDocument !== undefined) findPlacedViewCaret(ownerDocument, placementId)?.focus(FOCUS_WITHOUT_SCROLL);
   }, [viewRef, placementId]);
-  let canBeFixed = canBeChanged && isViewBigEnoughForFix(box);
+  let hasRoomForFix = isViewBigEnoughForFix(box);
+  let canBeFixed = canBeChanged && hasRoomForFix;
   let wasNoticeHeardRef = React.useRef(false);
   let fixNoticeContext = React.useMemo<PlacedViewFix>(
     () => ({
@@ -443,20 +423,19 @@ export function PlacedView({
         if (canBeFixed && !wasNoticeHeardRef.current) wasNoticeHeardRef.current = hasFixButton || onNoticeWithFixCame();
       },
       ask: canBeFixed && onFixAsked !== null ? (words: string) => onFixAsked(viewId, words) : null,
+      hasRoomForButton: hasRoomForFix,
       giveChartCaret: focusChart,
     }),
-    [canBeFixed, onNoticeWithFixCame, onFixAsked, viewId, focusChart],
+    [canBeFixed, onNoticeWithFixCame, onFixAsked, viewId, hasRoomForFix, focusChart],
   );
   let keyedEditButtonRef = React.useRef<HTMLElement | null>(null);
   let settledActRef = React.useRef(actThatOpenedCard);
   let shutCard = () => onCardOpenChange(placementId, false);
-  let { isShut: isCardShut, noteFocus: noteCardFocus } = useShutOnWindowBlur(isCardShown, shutCard);
+  let { isGivenUp: isCardShut, holdPopup: holdCard, noteFocus: noteCardFocus } = usePopupGivenUpOnBlur(isCardShown, shutCard);
   let settleCardCaret = React.useEffectEvent(() => {
     settledActRef.current = actThatOpenedCard;
-    onCaretOfCardSettled();
     let ownerDocument = viewRef.current?.ownerDocument;
     if (ownerDocument === undefined) return;
-    if (isCardOpenedLate && !ownerDocument.hasFocus()) return shutCard();
     const activeElement = ownerDocument.activeElement;
     const wasEditKeyed =
       activeElement instanceof HTMLElement &&
@@ -465,18 +444,12 @@ export function PlacedView({
     keyedEditButtonRef.current = wasEditKeyed ? activeElement : null;
     let askInput = findPlacedViewAskInput(ownerDocument, placementId);
     askInput?.focus(FOCUS_WITHOUT_SCROLL);
-    if (askInput instanceof HTMLInputElement) askInput.setSelectionRange(askInput.value.length, askInput.value.length);
-    return;
+    if (askInput instanceof HTMLInputElement && ownerDocument.activeElement === askInput)
+      askInput.setSelectionRange(askInput.value.length, askInput.value.length);
   });
   React.useLayoutEffect(() => {
-    if (!isCardShown || !isNewCardAct(actThatOpenedCard, settledActRef.current)) return;
-    if (!isCardOpenedLate) return settleCardCaret();
-    let isCancelled = false;
-    waitForNextTask().then(() => (isCancelled ? undefined : settleCardCaret()));
-    return () => {
-      isCancelled = true;
-    };
-  }, [isCardShown, actThatOpenedCard, isCardOpenedLate]);
+    if (isCardShown && isNewCardAct(actThatOpenedCard, settledActRef.current)) settleCardCaret();
+  }, [isCardShown, actThatOpenedCard]);
   let closeCard = () => {
     let [view, keyedEditButton] = [viewRef.current, keyedEditButtonRef.current];
     let activeElement = view?.ownerDocument.activeElement ?? null;
@@ -494,29 +467,14 @@ export function PlacedView({
   React.useEffect(() => {
     if (shownNodeId !== null) pointerOfPreviewRef.current?.isAt(null);
   }, [shownNodeId]);
-  let onEditPressed = (event: React.MouseEvent<HTMLButtonElement>) => {
-    let { detail, currentTarget, nativeEvent } = event;
-    let nowMs = performance.now();
-    let hasWindowFocus = currentTarget.ownerDocument.hasFocus();
-    let isByKey = detail === 0;
-    let isWindowLeft = isByKey
-      ? !hasWindowFocus
-      : !isPressFromThisWindow({
-          hasWindowFocus,
-          madeAtMs: nativeEvent.timeStamp,
-          nowMs,
-          lastBlurAtMs: lastBlurOfWindowAtMs(),
-        });
-    if (isWindowLeft) event.stopPropagation();
-    let act = editButtonAct({
-      isWindowLeft,
-      isKeyBeforeCardHasCaret: isByKey && isCaretOfCardOwed(),
+  let onEditPressed = () => {
+    let act = chartCardActOf({
       isCardOpen,
       isCardOffered,
     });
     if (act === 'shutsCard') closeCard();
     if (act === 'attachesChart') onAskAgent?.(viewId);
-    if (act === 'opensCard') onCardOpenChange(placementId, true, isByKey || (hasWindowFocus && isLateEvent(nativeEvent.timeStamp, nowMs)));
+    if (act === 'opensCard') onCardOpenChange(placementId, true);
   };
   let latestAskRef = React.useRef({
     act: actThatOpenedCard,
@@ -608,10 +566,6 @@ export function PlacedView({
       return became === 'taken' && isSameAsk ? closeCard() : undefined;
     });
   };
-  let lastKeyRef = React.useRef<KeyInAskBox>({
-    atMs: Number.NEGATIVE_INFINITY,
-    wasHeld: false,
-  });
   let onPreviewOutcome = React.useCallback((cameOut: ChartCameOut) => onPreviewCameOut(viewId, cameOut), [onPreviewCameOut, viewId]);
   let onChangeKept = () => {
     if (onKeepPressed(viewId, change)) closeCard();
@@ -685,10 +639,8 @@ export function PlacedView({
                   })} />)
           : canBeChanged &&
             <SelectionFrame frame={selectionFrame} scale={zoom} state="hover" style={cornerStyle} className="hidden group-hover:block" />}{showsTools &&
-          (<div className={`${PLACED_VIEW_TOOLS_CLASS} flex gap-0.5 pointer-coarse:gap-2`} data-are-small={hasSmallTools} data-are-shown={areToolsShown} data-is-under-mouse={isUnderMouse} aria-hidden={!isSelected} style={toolsCutOffStyle} onClickCapture={(event) => {
-              if (event.detail > 1) event.stopPropagation();
-            }}><TooltipGroup>{showsEditButton &&
-                  (<Button variant="ghost" iconOnly icon="Edit" {...smallButtonProps} aria-label={chartMessages.editWithAgent()} {...((isCardOffered || isCardOpen) && {
+          (<div className={`${PLACED_VIEW_TOOLS_CLASS} flex gap-0.5 pointer-coarse:gap-2`} data-are-small={hasSmallTools} data-are-shown={areToolsShown} aria-hidden={!isSelected} style={toolsCutOffStyle}><TooltipGroup>{showsEditButton &&
+                  (<Button variant="ghost" iconOnly icon={asksAboutCells ? 'Chats' : 'Edit'} {...smallButtonProps} aria-label={askAgentOrEditLabel(asksAboutCells)} {...((isCardOffered || isCardOpen) && {
                       pressed: isCardOpen,
                     })} {...(isCardShown && {
                       'aria-controls': placedViewCardId(placementId),
@@ -699,43 +651,22 @@ export function PlacedView({
                     })} /></TooltipGroup></div>)}{isSelected &&
           isCardShown &&
           !isCardShut &&
-          (<div id={placedViewCardId(placementId)} role="presentation" className={PLACED_VIEW_ASK_BOX_CLASS} style={{
+          (<div ref={holdCard} id={placedViewCardId(placementId)} role="presentation" className={PLACED_VIEW_ASK_BOX_CLASS} style={{
               left: isInView ? askBoxStands.left : 0,
               top: isInView ? askBoxStands.top : 0,
               width: askBoxStands.width * zoom,
               scale: 1 / zoom,
-            }} data-is-hidden={isHeld} onKeyDownCapture={(event) => {
-              let isHeldKey =
-                event.key === 'Enter' &&
-                change?.stands === 'waits' &&
-                shouldHoldEnterOnChange({
-                  isChartInView: isInView,
-                  pressedAtMs: event.timeStamp,
-                  lastBlurOfWindowAtMs: lastBlurOfWindowAtMs(),
-                  lastAct: lastKeyRef.current,
-                });
-              lastKeyRef.current = {
-                atMs: event.timeStamp,
-                wasHeld: isHeldKey,
-              };
-              if (!isInView && (event.key !== 'Enter' || isHeldKey)) onCaret(placementId, 'come', event.target);
-              if (!isHeldKey) return;
-              event.preventDefault();
-              event.stopPropagation();
+            }} data-is-hidden={isHeld} onKeyDownCapture={({ key, target }) => {
+              if (!isInView && key !== 'Enter') onCaret(placementId, 'come', target);
             }} onKeyDown={(event) => {
               if (chartChangeStage(change) !== null) cycleTabFocusForward(event);
               if (event.key !== 'Escape' || isKeyOfMenu(event)) return;
               if (change?.stands === 'waits') onSteppedBackFromChange(viewId);
               else closeCard();
-            }} onPointerDownCapture={({ timeStamp }) => {
-              lastKeyRef.current = {
-                atMs: timeStamp,
-                wasHeld: false,
-              };
             }} onFocus={noteCardFocus} onBlur={({ relatedTarget, currentTarget }) => {
               if (relatedTarget === null || currentTarget.contains(relatedTarget)) return;
               if (!isInPlacedViewCardOrTools(relatedTarget)) onCardOpenChange(placementId, false);
-            }}><Surface elevation="popover"><div className="overflow-hidden rounded-[inherit]"><ChartAskMenu changesChart onOffer={changeOffers} kindNow={kindsToOffer.kindNow} marksOfMoreKinds={{
+            }}><Surface elevation="popover"><div className="overflow-hidden rounded-[inherit] [--available-width:312px]"><ChartAskMenu changesChart onOffer={changeOffers} kindNow={kindsToOffer.kindNow} marksOfMoreKinds={{
                     ...placementIdAttributes(placementId),
                     [PLACED_VIEW_ASK_BOX_PART_ATTRIBUTE]: true,
                   }} whyNot={ask.isOnItsWay ? 'waiting' : !canAgentWrite && !isChatToBeHad ? 'noChat' : null} canPageMakeChart={changeOffers.some(({ isSwap }) => isSwap)} change={chartChangeStage(change)} askedOfAgent={ask.asked ?? ''} isKindAsked={ask.wasAskedByRow === true} onChangeKept={onChangeKept} onSteppedBackFromChange={() => onSteppedBackFromChange(viewId)} noteOnLastAsk={ask.became === 'taken' ? null : noteOnLastAsk} typed={ask.words} onTyped={(words) =>
@@ -762,11 +693,10 @@ interface PlacedViewsLayerProps extends PlacedViewsOfPage {
   pointChart: AskForEditOfChart;
   onKeepAnswered: (pointing: ChartNodeSwap, pointed: ChartChangeOutcome) => void;
 }
-/** The card under a chart that is open: its placement, the act that opened it, and whether it was opened late. */
+/** The card under a chart that is open: its placement and the act that opened it. */
 interface OpenCardUnderChart {
   placementId: string;
   act: number;
-  isHeardLate: boolean;
 }
 export function PlacedViewsLayer({
   placedViews,
@@ -811,24 +741,7 @@ export function PlacedViewsLayer({
   );
   let [openCard, setOpenCard] = React.useState<OpenCardUnderChart | null>(null);
   let cardActsRef = React.useRef(0);
-  let isCaretOfCardOwedRef = React.useRef(false);
-  let settleCardCaret = React.useCallback(() => {
-    isCaretOfCardOwedRef.current = false;
-  }, []);
-  let isCaretOfCardOwed = React.useCallback(() => isCaretOfCardOwedRef.current, []);
-  let lastBlurAtRef = React.useRef(Number.NEGATIVE_INFINITY);
-  let lastBlurOfWindowAtMs = React.useCallback(() => lastBlurAtRef.current, []);
-  let [layerElement, setLayerElement] = React.useState<HTMLDivElement | null>(null);
-  React.useEffect(() => {
-    const view = layerElement?.ownerDocument.defaultView ?? null;
-    if (view === null) return;
-    let onBlur = () => {
-      lastBlurAtRef.current = view.performance.now();
-    };
-    view.addEventListener('blur', onBlur);
-    return () => view.removeEventListener('blur', onBlur);
-  }, [layerElement]);
-  let setCardOpen = (placementId: string, isOpen: boolean, isHeardLate = true) => {
+  let setCardOpen = (placementId: string, isOpen: boolean) => {
     let viewId = placedViews.find((placedView) => placedView.placementId === placementId)?.viewId;
     if (viewId !== undefined)
       changeAsk(
@@ -840,13 +753,11 @@ export function PlacedViewsLayer({
           }),
         }),
       );
-    if (isOpen || openCard?.placementId === placementId) isCaretOfCardOwedRef.current = isOpen;
     if (!isOpen) return setOpenCard((current) => (current?.placementId === placementId ? null : current));
     cardActsRef.current += 1;
     setOpenCard({
       placementId,
       act: cardActsRef.current,
-      isHeardLate,
     });
     return onCardOpened();
   };
@@ -938,19 +849,10 @@ export function PlacedViewsLayer({
     if (placedView !== undefined) rest.onAskAgent?.(placedView.viewId);
   });
   let takeKey = React.useEffectEvent((placementId: string, keyPress: KeyOnPlacedView) => {
-    let { key, isCharacter, isOnChartItself, madeAtMs } = keyPress;
-    let viewId = placedViews.find((candidate) => candidate.placementId === placementId)?.viewId;
-    if (openCard?.placementId === placementId && viewId !== undefined) {
-      if (!isCaretOfCardOwedRef.current) return false;
-      const typed = typeIntoAskBox(key, isCharacter, asks[viewId]?.words ?? '');
-      if (typed === 'shut') ReactDOM.flushSync(() => setCardOpen(placementId, false));
-      else if (typed !== 'nothing') ReactDOM.flushSync(() => changeAsk(viewId, () => typed));
-      return true;
-    }
-    if (!isCharacter || key === ' ' || !isOnChartItself) return false;
+    let { key, isCharacter, isOnChartItself } = keyPress;
+    if (openCard?.placementId === placementId || !isCharacter || key === ' ' || !isOnChartItself) return false;
     let askableView = askableViewOf(placementId);
     if (askableView === null) return false;
-    if (layerElement?.ownerDocument.hasFocus() !== true) return true;
     ReactDOM.flushSync(() => {
       changeAsk(
         askableView.viewId,
@@ -959,7 +861,7 @@ export function PlacedViewsLayer({
           became: null,
         }),
       );
-      setCardOpen(placementId, true, isLateEvent(madeAtMs, performance.now()));
+      setCardOpen(placementId, true);
     });
     return true;
   });
@@ -1089,9 +991,9 @@ export function PlacedViewsLayer({
     setPreviewsLetGoSaid(previewsLetGo);
   return <ChartNoticesProvider onToldOf={notePlaceToldOf}>{saidAtRest(previewsLetGo > previewsLetGoSaid ? chartMessages.previewDiscarded() : null, String(previewsLetGo))}{previewsLetGo > previewsLetGoSaid &&
         <CallWhenNoticeDue key={previewsLetGo} onDue={() => setPreviewsLetGoSaid(previewsLetGo)} />}{placedViews.length > 0 &&
-        (<div ref={setLayerElement} className="sheet-placed-views"><span id={PLACED_VIEW_KEYS_HINT_ID} hidden>{chartMessages.keys()}</span><span id={PLACED_VIEW_TYPING_HINT_ID} hidden>{chartMessages.typeToAskAgent()}</span>{placedViews.map(
+        (<div className="sheet-placed-views"><span id={PLACED_VIEW_KEYS_HINT_ID} hidden>{chartMessages.keys()}</span><span id={PLACED_VIEW_TYPING_HINT_ID} hidden>{chartMessages.typeToAskAgent()}</span>{placedViews.map(
               (placedView) =>
-                <PlacedView key={placedView.placementId} placedView={placedView} isRun={runIds.includes(placedView.placementId)} isUnderMouse={placementUnderMouse === placedView.placementId} onMouseIsOver={noteMouseIsOver} tap={tap?.placementId === placedView.placementId ? tap : null} ask={asks[placedView.viewId] ?? EMPTY_CHART_ASK} onAskChanged={changeAsk} actThatOpenedCard={openCard?.placementId === placedView.placementId ? openCard.act : null} isCardOpenedLate={openCard?.isHeardLate ?? false} onCardOpenChange={setCardOpen} onCaretOfCardSettled={settleCardCaret} isCaretOfCardOwed={isCaretOfCardOwed} onSteppedBackFromChange={stepBackFromChange} onPageCannotAsk={notePageCannotAsk} onKeepPressed={keepChange} onPreviewCameOut={onPreviewCameOut} lastBlurOfWindowAtMs={lastBlurOfWindowAtMs} {...rest} changes={changesNow} canAgentWrite={canAgentWrite} />,
+                <PlacedView key={placedView.placementId} placedView={placedView} isRun={runIds.includes(placedView.placementId)} isUnderMouse={placementUnderMouse === placedView.placementId} onMouseIsOver={noteMouseIsOver} tap={tap?.placementId === placedView.placementId ? tap : null} ask={asks[placedView.viewId] ?? EMPTY_CHART_ASK} onAskChanged={changeAsk} actThatOpenedCard={openCard?.placementId === placedView.placementId ? openCard.act : null} onCardOpenChange={setCardOpen} onSteppedBackFromChange={stepBackFromChange} onPageCannotAsk={notePageCannotAsk} onKeepPressed={keepChange} onPreviewCameOut={onPreviewCameOut} {...rest} changes={changesNow} canAgentWrite={canAgentWrite} />,
             )}</div>)}<div className="sheet-placed-views"><ChartBeingMade key={sheetOnShow} beingMade={chartBeingMade} body={rest.body} placesToldOf={placesToldOf} onGone={onChartBeingMadeGone} /></div></ChartNoticesProvider>;
 }
 export const AWAITED_CHART_CODE: ChartCode = {
@@ -1101,6 +1003,9 @@ export const CHARTS_RUN_ON_NOTHING: ChartsRunOn = {
   code: {
     of: () => AWAITED_CHART_CODE,
     follow: () => () => {
+      return;
+    },
+    askAgainIfItDidNotCome: () => {
       return;
     },
     tookCaret: () => {
@@ -1227,10 +1132,14 @@ export const PlacedChart = React.memo(function ({
     if (cameOut === 'failed') setLastDrawn(null);
   }, []);
   let pointerNotTold = React.useRef<PointerToChartFrame>(null);
+  let askAgain = () => {
+    codeSource.askAgainIfItDidNotCome();
+    frameDocumentSource.askAgainIfItDidNotCome();
+  };
   if (code.kind === 'none')
-    return <ChartCantBeShownNotice why={CHART_NOTICE_OF_MISSING_CODE[code.why]} />;
+    return <ChartCantBeShownNotice why={CHART_NOTICE_OF_MISSING_CODE[code.why]} onRetry={code.why === 'notFetched' ? askAgain : undefined} />;
   if (frameDocument === 'notFetched')
-    return <ChartCantBeShownNotice why="notLoaded" />;
+    return <ChartCantBeShownNotice why="notLoaded" onRetry={askAgain} />;
   if (isAwaited)
     return <ChartOnItsWay comesAtOnce />;
   let artifacts = chartArtifactsToDraw(code.artifact, lastDrawn);
@@ -1247,7 +1156,6 @@ export const EMPTY_CHART_ASK: ChartAsk = {
 };
 export const canPlacedViewShowAskBox = (placedView: PlacedViewToDraw | undefined) =>
   placedView?.isSelected === true && placedView.askBoxStands !== null;
-export const isNewCardAct = (act: number | null, settledAct: number | null) => act !== null && act !== settledAct;
 export const whereCaretGoesAfterCard = (caret: CaretAtCardClose) =>
   !caret.hasWindowKeyboard || !caret.isCaretAtCardOrTools ? 'stays' : caret.wasPencilPressedByKey ? 'toPencil' : 'toChart';
 export const becameAfterCardChange = (became: AskSentToChat | null, isOpening: boolean) =>
@@ -1257,16 +1165,10 @@ export const askAfterSent = ({ words }: Pick<ChartAsk, 'words'>, sentWords: stri
   isOnItsWay: false,
   became,
 });
-export const LATE_EVENT_MS = 50;
-export const isLateEvent = (madeAtMs: number, nowMs: number) => !(nowMs - madeAtMs >= 0 && nowMs - madeAtMs < LATE_EVENT_MS);
-export const RECENT_PRESS_MS = 300;
-export const isPressFromThisWindow = (press: PressInWindow) =>
-  press.hasWindowFocus ||
-  (press.nowMs - press.madeAtMs >= 0 && press.nowMs - press.madeAtMs < RECENT_PRESS_MS && press.madeAtMs > press.lastBlurAtMs);
-export const editButtonAct = (press: PressOfEditButton) => {
-  if (press.isCardOpen) return press.isKeyBeforeCardHasCaret ? 'nothing' : 'shutsCard';
-  if (!press.isCardOffered) return 'attachesChart';
-  return press.isWindowLeft ? 'nothing' : 'opensCard';
+export const isNewCardAct = (act: number | null, settledAct: number | null): boolean => act !== null && act !== settledAct;
+export const chartCardActOf = (press: PressOfEditButton): 'shutsCard' | 'opensCard' | 'attachesChart' => {
+  if (press.isCardOpen) return 'shutsCard';
+  return press.isCardOffered ? 'opensCard' : 'attachesChart';
 };
 export const MOST_CHARTS_RUN = 12;
 export const KEPT_CHANGE_SHOWN_MS = 3000;

@@ -8,8 +8,24 @@ A person may have edited a slide by hand in the editor since you last saw it; th
 So read right before you edit, then edit the files. Change only the slides named. A shared look is in
 `project/deck.css`: change it there, written like a slide file.
 
+Restyling or rewriting the whole deck? Read it first and set it against the version you last wrote: every
+difference (a word, bold, a colour, a size, something deleted) is a change the person made by hand. Keep or adapt
+each one, go against it only where the request asks for that, never bring back your old words or what they
+removed, and close your reply by listing each of their changes you altered.
+
+Sometimes the deck is one slide the person made in the editor, with a heading they typed (a layout's placeholder,
+like Presentation title, does not count), that no one else has edited since; a request's view record then carries
+`typedFirst: true`. If they ask you for a new title or heading (a better one, a punchier one), put it in that
+heading. If not, making the deck means completing their slide: read it, edit it in place, keep it as the first slide,
+and keep its heading exactly as they typed it, capitals included, comparing it again right before you write. The
+rest of its words (the subtitle as well) are theirs too: keep each word and compare it the same way. What you may
+replace is only a placeholder the layout put there and nobody changed (A one-line subtitle for the presentation.,
+First point, Caption for the image., and so forth); the subject goes on the slides that follow. Either way, restyle
+it along with the others.
+
 If `project/deck.json` has no `format` key, this deck uses inline styles (`format.md`): write inline styles there, as
-its slides do, and don't add the key.
+its slides do, and don't add the key. Translating the deck: give every `<section>` the new language's `lang`
+(`format.md`, Language and direction).
 
 ## What a slide carries
 
@@ -20,9 +36,15 @@ longer following `project/deck.css`: a flat slide (`<section data-flat …>`). A
 
 A slide can carry marks you didn't write. Keep any `data-` attribute you didn't write (`data-crop`, `data-video…`,
 `data-group`; people's crops, groups and comments key on them, and on section and element `id`s), with two
-exceptions: give a picture a new `src` or `poster` and drop its `data-crop` and `data-video-still`; to bring a flat
-slide back to the shared rules, rewrite it in classes and drop its `data-flat`. Otherwise edit it as it stands (a
-flat slide in the inline format). An element with `data-locked` is one the person locked in the editor: there it
+exceptions: when a picture gets a new `src` or `poster`, discard the saved crop (`data-crop`) and frame
+(`data-video-still`). Remove `data-alt`, any cached description in `data-alt-kept` and the previous `alt` (a clip keeps its `alt`, which describes the clip, when only its still changes); to bring a flat slide back to
+the shared rules, rewrite it in classes and drop its `data-flat`. Otherwise edit it as it stands (a flat slide in the
+inline format). The new picture's `alt`, like that of any picture you add, comes only from what you know: what the
+person said it shows, a picture file of theirs you looked at yourself, a chart or drawing you made, or a file name
+that says it plainly, nothing added. Not sure? Write no `alt`, save, tell the person which picture still lacks a
+description and find out from them what it shows. An `<img>` that had no `alt` when you read the deck is one a person added and nobody has
+described: leave it alone (no `alt=""`, no guess) and point out, one time, that it is undescribed; should they want a
+description, ask them what the picture shows. `check` keeps warning about it meanwhile, as expected. An element with `data-locked` is one the person locked in the editor: there it
 can't be moved, resized or deleted until they unlock it. Leave its position, size and existence alone yourself too,
 even to make room, and don't add or remove the mark unless asked.
 
@@ -44,11 +66,28 @@ even to make room, and don't add or remove the mark unless asked.
    before deleting it, and if it changed since you read it, ask before deleting. Reorder or rename the deck = the
    index alone; a slide's own title is the heading in its file. The index ONLY when it changes: read again right
    before you change it, THEN Edit it, never Write it.
-4. Then `open-artifacts check` until it reports no errors, the link, and Creating's step 5 on verifying.
+4. Then `open-artifacts check` until it reports no errors, share the link and follow the preview guidance in `SKILL.md`.
 
 The page writes slides back normalized (its own whitespace, attribute order and canonical values; HTML comments
 dropped), and pins things people dragged out of the flow: keep what you find, compare by meaning, never by bytes.
 "This slide", "these", "the box I selected": read `reference/view-state.md` before acting on the viewer's screen.
+In a comment or a request, "this" or "these" means what it is anchored to (its `selection`): change that and nothing
+else.
+
+Every comment thread has a number (`#12`, on its pin and in lists) and its `location` names the place: `target` (the
+element's `id` as the deck's files know it, its kind, a label and its box) and `space` (`{kind: "slide", unit: "px",
+width, height, at: {slide: <slide id>, index}}`). A comment can carry marks drawn on the slide (boxes, ellipses,
+arrows, lines, pen strokes, text labels, numbered steps), and then may have no words: its first message's
+`annotation` holds the marks in slide pixels, what each covers or points from and to (indexes into its `targets`, by
+element id), and a picture of the marks over the slide. The message you are sent reads `Comment: #n`, `Where:`,
+`Target box`, the marks in words (`Marks (2), same units: 1. red box … around text "Q3 revenue" (<element id>)`) and
+`Picture: <path>`; `ArtifactComments {action: "read", url, thread_id: "#n"}` returns the same, `annotation` included.
+Open the picture to see what they marked: that is the place they mean. A box drawn round an element, or an arrow
+from it, names that element's id; a text label or a step names what it sits near. Read the person's words for what to
+change and the marks for where; marks alone ask you to look at that place. The marks are the comment's, not the
+deck's: never copy them onto a slide. Answer in the thread, by its id or its number (`thread_id: "#n"`). An older
+comment drawn with the earlier pen carries a `detail` instead (`drawing: oval round Q3 revenue; arrow from Chart to
+Total`): that is the place they mean.
 
 ## Requests from the page
 

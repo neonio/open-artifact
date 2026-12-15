@@ -67,7 +67,7 @@ working folder was not measured; when it does not, the agent sends the files thr
 
 - `mcp_config.json`: the `Artifact`, `ArtifactData`, `ArtifactComments` and `ShowArtifact` tools (stdio, through the local daemon),
   namespaced by Antigravity as `open-artifacts_open-artifacts`;
-  - `ShowArtifact` declares Antigravity MCP App entrypoints (`global` and `aux_pane`), so **Open Artifacts** appears in Antigravity's left sidebar (full page) and side pane `+` menu. Launched directly, it shows the same library page as the DSH plugin, Open Artifacts Desktop and the daemon's own address (`http://127.0.0.1:<port>/`): the running runtime's version beside the title (clicking it opens the changelog), "What's new", **Make something new** type tiles, artifact cards with thumbnails, search, filters, a New button (+) listing the types as the tiles do, the runtime update offer, under the title an Artifacts tab (the library) and a Settings tab (Models, Access & limits, Usage, Types, About; see [Settings](../../docs/settings.md#settings-on-the-home-page)). A card opens the artifact in the same view, with a **Library** button back; a type tile makes an untitled artifact of that type and opens it (an editor that starts blank opens ready to edit, any other type opens on its hand-over prompt);
+  - `ShowArtifact` declares Antigravity MCP App entrypoints (`global` and `aux_pane`), so **Open Artifacts** appears in Antigravity's left sidebar (full page) and side pane `+` menu. Launched directly, it shows the same library page as the DSH plugin, Open Artifacts Desktop and the daemon's own address (`http://127.0.0.1:<port>/`): the running runtime's version beside the title (clicking it opens the changelog), "What's new", **Make something new** type tiles, artifact cards with thumbnails, search, filters, a New button (+) listing the types as the tiles do, the runtime update offer, under the title an Artifacts tab (the library) and a Settings tab (Models, Access & limits, Usage, Types, About; see [Settings](../../docs/settings.md#settings-on-the-home-page)). A card opens the artifact in the same view, with no top bar of the view's own: the artifact's bar starts with a home icon back to the library, and its title menu has **Open in browser**; a type tile makes an untitled artifact of that type and opens it (an editor that starts blank opens ready to edit, any other type opens on its hand-over prompt);
 - `skills/open-artifacts/`: the skill, carrying the daemon;
 - `hooks.json`: `SessionStart`, `PreInvocation` and `Stop`.
 
@@ -120,6 +120,14 @@ the artifact's Ask pane shows the session as idle (ready to wake), switches to w
 artifact, and shows Antigravity's final reply in the Ask pane when `Stop` ends the turn (or when the agent calls
 `ArtifactComments {action: "reply", url, thread_id: "ask_…", text}`). When the app is not running, the comments wait for
 the conversation's next turn.
+
+The page says which conversation works on it and with what: the Shell's bar (**Antigravity is working · <title> ·
+Gemini 4 Carbon (High)**), the Ask pane and the comment thread being worked on name the conversation by its title in
+Antigravity, the model of its latest step and its thinking level, as Antigravity's own model picker names them. The
+title comes from the running app, the model from the conversation's log
+(`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`). In a doc, the agent's caret waits at the
+end of the thread's text, with its name, until the agent starts writing; then it follows what it writes. Only you see
+this, on this computer: a page shared to the web never gets it.
 
 ## New session from an artifact's page
 

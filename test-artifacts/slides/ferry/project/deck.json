@@ -1,0 +1,29 @@
+{
+  "v": 5,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-12T12:00:00Z"
+  },
+  "title": "The evening ferry",
+  "lists": "css",
+  "format": {
+    "v": 1,
+    "shared": [
+      "project/deck.css"
+    ]
+  },
+  "cover": "route",
+  "order": [
+    "route",
+    "boarding",
+    "timetable"
+  ],
+  "sections": {
+    "crossing": {
+      "description": "Crossing the bay",
+      "start": "route"
+    }
+  },
+  "faces": {},
+  "designSystems": []
+}

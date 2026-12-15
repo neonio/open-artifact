@@ -11,10 +11,13 @@ export interface EditState {
   dialog: EditDialogKind | null;
 }
 
+/** A shortcut can save without ending the current text visit. */
+type SaveEvent = { type: 'save' | 'failed' } | { type: 'saved'; keepEditing?: boolean };
+
 export type EditEvent =
+  | SaveEvent
   | { type: 'pencil'; editable: boolean }
   | { type: 'leave' | 'cancel' | 'ask'; dirty: boolean }
-  | { type: 'save' | 'saved' | 'failed' }
   | { type: 'answer'; choice: EditAnswer };
 
 export const EDIT_OFF: EditState = { phase: 'off', dialog: null };
@@ -32,7 +35,10 @@ export function reduceEditState(state: EditState, event: EditEvent): EditState {
     if (event.type !== 'pencil') return state;
     return event.editable ? EDIT_ON : { phase: 'off', dialog: 'convert' };
   }
-  if (state.phase === 'saving') return event.type === 'saved' ? EDIT_OFF : event.type === 'failed' ? EDIT_ON : state;
+  if (state.phase === 'saving') {
+    if (event.type === 'saved') return event.keepEditing ? EDIT_ON : EDIT_OFF;
+    return event.type === 'failed' ? EDIT_ON : state;
+  }
   switch (event.type) {
     case 'leave':
       return event.dirty ? state : EDIT_OFF;

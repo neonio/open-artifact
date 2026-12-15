@@ -43,6 +43,7 @@ export function scopedKit(
     clipInScene(video, { lo: start, hi: start + dur, gone: () => me.gone });
     return video;
   };
+  scoped.animFile = (name, options = {}) => kit.animFile(name, { ...options, start: start + (Number(options.start) || 0) });
   scoped.typist = (text, at, cps, seed) => {
     const times = kit.typing.times;
     const before = times.length;

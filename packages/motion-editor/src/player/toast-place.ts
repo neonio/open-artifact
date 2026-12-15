@@ -41,5 +41,8 @@ export function toastFoot(input: { onBar: number; cover: number; toasts: Box | n
     const shift = input.current - rise;
     return { ...input.toasts!, top: input.toasts!.top + shift, bottom: input.toasts!.bottom + shift };
   };
-  return overlaps(at(foot), input.focus) && !overlaps(at(TOAST_GAP_PX), input.focus) ? TOAST_GAP_PX : foot;
+  const focus = input.focus;
+  if (!overlaps(at(foot), focus)) return foot;
+  // Covering the focused control: the gap at the bottom, else the top of the room, else where they were going.
+  return [TOAST_GAP_PX, room].find((spot) => !overlaps(at(spot), focus)) ?? foot;
 }

@@ -35,8 +35,8 @@ export interface SystemsLoaderAdapter<R extends InstalledRecord, S> {
   records(): readonly R[];
   /** Calls `listener` whenever the editor's document changes (the loader checks whether the records did). */
   subscribe(listener: () => void): unknown;
-  /** Reads a copy's normalized tokens into what the editor offers. */
-  read(record: R, tokens: NormalizedTokens): S;
+  /** Reads a copy's normalized tokens (and the file's text, for what normalizing drops) into what the editor offers. */
+  read(record: R, tokens: NormalizedTokens, text: string): S;
   /** Stores a finished read. */
   loaded(result: SystemsRead<S>): void;
 }
@@ -64,7 +64,7 @@ export function createSystemsLoader<R extends InstalledRecord, S>(adapter: Syste
         const text = await artifact.readText(`${DS_DIR}${record.namespace}/tokens.json`).catch(() => null);
         if (text === null) return { record, system: null };
         try {
-          return { record, system: adapter.read(record, normalizeTokens(JSON.parse(text)).tokens) };
+          return { record, system: adapter.read(record, normalizeTokens(JSON.parse(text)).tokens, text) };
         } catch {
           // Not JSON: the system offers nothing until it is fixed.
           return { record, system: null };

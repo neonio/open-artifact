@@ -112,23 +112,18 @@ impl Forgotten {
         forgotten
     }
 
-    /// Adds what the operations delete.
-    fn add(&mut self, ops: &[Op]) {
-        let add = |lines: &mut HashMap<String, HashSet<u32>>, runs: &[crate::ids::IdRun]| {
-            for r in runs {
-                lines.entry(r.base.clone()).or_default().extend(r.first..r.first.saturating_add(r.count));
-            }
+    /// The sheets (shown) with a deleted row or column forgotten.
+    fn sheets_with_lines(&self, workbook: &Workbook) -> HashSet<String> {
+        let forgets = |axis: &crate::ids::Axis, lines: &HashMap<String, HashSet<u32>>| {
+            !lines.is_empty()
+                && axis.deleted().any(|id| lines.get(workbook.bases.name(id.base)).is_some_and(|ns| ns.contains(&id.n)))
         };
-        for op in ops {
-            match op {
-                Op::DeleteSheet { sheet_id } => {
-                    self.sheets.insert(sheet_id.clone());
-                }
-                Op::DeleteRows { rows, .. } => add(&mut self.rows, rows),
-                Op::DeleteColumns { columns, .. } => add(&mut self.columns, columns),
-                _ => {}
-            }
-        }
+        workbook
+            .sheets
+            .iter()
+            .filter(|s| forgets(&s.rows, &self.rows) || forgets(&s.columns, &self.columns))
+            .map(|s| s.id.clone())
+            .collect()
     }
 
     /// Whether the operation undeletes something forgotten.
@@ -265,9 +260,6 @@ pub struct WorkbookSession {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
-    Load {
-        ops: Vec<Op>,
-    },
     Apply {
         ops: Vec<Op>,
     },
@@ -367,11 +359,14 @@ enum Request {
         built_on_revision: u64,
         edits: Vec<Json>,
     },
-    EditsThatTakeBackAllSince {
-        edits: Vec<history_reads::Kept>,
+    /// The whole log, as recorded (`{v, base, ops}`), is read edit by edit.
+    EditsThatRestore {
+        revision: u64,
+        edits: Vec<Json>,
     },
     EditsThatUndo {
-        edits: Vec<history_reads::Kept>,
+        revisions: Vec<u64>,
+        edits: Vec<Json>,
     },
     #[serde(rename_all = "camelCase")]
     HistoryOfACell {
@@ -419,7 +414,7 @@ enum Outcome {
 }
 
 /// The most cells a workbook holds (`limits.mostCells` of the shared description).
-const MOST_CELLS: usize = 500_000;
+const MOST_CELLS: usize = 1_000_000;
 
 /// The cells the workbook keeps, those of deleted sheets, rows and columns among them.
 fn cells_kept(workbook: &Workbook) -> usize {
@@ -804,7 +799,7 @@ fn touches_formulas(before: &Workbook, after: &Workbook, ops: &[Op]) -> (bool, V
                 let Some(s) = workbook.sheet_index(sheet_id) else { continue };
                 let sheet = &workbook.sheets[s];
                 for (&(r, c), cell) in &sheet.cells {
-                    if !matches!(cell.input, Input::DropdownOption { .. }) {
+                    if !matches!(cell.input, Input::DropdownOption { .. } | Input::DropdownOptions { .. }) {
                         continue;
                     }
                     let (row, column) = (workbook.bases.text(r), workbook.bases.text(c));
@@ -995,6 +990,7 @@ fn held_value(workbook: &Workbook, sheet_id: &str, r: &str, c: &str) -> Option<V
         Some(Input::DropdownOption { option_id, label }) => {
             Value::text(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).as_str())
         }
+        Some(Input::DropdownOptions { options }) => Value::text(sheet.picked_text(options).as_str()),
         Some(Input::Formula { .. }) => return None,
         Some(input @ (Input::User { .. } | Input::Users { .. } | Input::RichText { .. })) => {
             Value::text(input.reads_as_text().unwrap_or_default().as_str())
@@ -1226,6 +1222,8 @@ impl WorkbookSession {
         let Ok(json) = serde_json::from_str::<Json>(request) else {
             return refused(Refusal::UnreadableRequest);
         };
+        // Texts ordered in this workbook's locale, whatever another session's was.
+        crate::order_of_texts::order_in(crate::locale::find(&self.workbook.locale).unwrap_or_else(crate::locale::en_us).tag);
         if json.get("kind").and_then(Json::as_str).is_some_and(reads::is_read) {
             // A read that works the formulas out first does what `calculate` does (the page is told of the values
             // changed in the next answer).
@@ -1256,27 +1254,18 @@ impl WorkbookSession {
         };
         self.report = Report::default();
         match request {
-            Request::Load { .. } | Request::Apply { .. } | Request::Undo { .. } | Request::Replay { .. } if self.syncing => {
+            Request::Apply { .. } | Request::Undo { .. } | Request::Replay { .. } if self.syncing => {
                 refused(Refusal::SyncInUse)
             }
             // What a load deleted is not kept: nothing undeletes it.
-            Request::Load { ops } | Request::Apply { ops } if ops.iter().all(Op::is_well_formed) && self.forgets(&ops) => {
+            Request::Apply { ops } if ops.iter().all(Op::is_well_formed) && self.forgets(&ops) => {
                 refused(Refusal::DeletedCellsNotLoaded)
             }
             Request::Undo { ops, reverse } if ops.iter().chain(&reverse).all(Op::is_well_formed) && self.forgets(&reverse) => {
                 let _ = ops;
                 refused(Refusal::DeletedCellsNotLoaded)
             }
-            Request::Load { ops } => match self.workbook.apply(&ops) {
-                Err(refusal) => refused(refusal),
-                Ok(_) => {
-                    self.workbook.revision += 1;
-                    self.is_changed_directly |= !ops.is_empty();
-                    self.forgotten.add(&ops);
-                    json!({"kind": "loaded"}).to_string()
-                }
-            },
-            Request::Apply { ops } => match self.workbook.apply(&ops) {
+            Request::Apply { ops } => match self.workbook.apply_plain(&ops) {
                 Err(refusal) => refused(refusal),
                 Ok(reverse) => {
                     self.workbook.revision += 1;
@@ -1452,6 +1441,7 @@ impl WorkbookSession {
             } => {
                 self.start_syncing();
                 let person = self.person.clone();
+                let not_loaded = self.forgotten.sheets_with_lines(&self.workbook);
                 let context = edits::Context {
                     code: &new_id_code,
                     browser_zone: time_zone_of_the_browser.as_deref(),
@@ -1460,6 +1450,7 @@ impl WorkbookSession {
                     seen: None,
                     person: person.as_ref(),
                     is_among_several: !edits_before.is_empty() || !edits_that_go_along.is_empty(),
+                    sheets_with_lines_not_loaded: Some(&not_loaded),
                 };
                 self.queue_edit(op_id, edit, &context, edits_before, edits_that_go_along, makes_room_for_numbers_in.as_deref())
             }
@@ -1479,16 +1470,11 @@ impl WorkbookSession {
                 self.start_syncing();
                 self.queue_edits_that_take_back(op_id, built_on_revision, &edits)
             }
-            Request::EditsThatTakeBackAllSince { edits } | Request::EditsThatUndo { edits }
-                if !edits.iter().all(history_reads::Kept::is_well_formed) =>
-            {
-                refused(Refusal::UnreadableRequest)
+            Request::EditsThatRestore { revision, edits } => {
+                history_reads::edits_that_take_back_of_log(&edits, history_reads::Asked::Restore(revision))
             }
-            Request::EditsThatTakeBackAllSince { edits } => {
-                history_reads::edits_that_take_back(&self.workbook, &edits, history_reads::Taking::AllSince)
-            }
-            Request::EditsThatUndo { edits } => {
-                history_reads::edits_that_take_back(&self.workbook, &edits, history_reads::Taking::Undo)
+            Request::EditsThatUndo { revisions, edits } => {
+                history_reads::edits_that_take_back_of_log(&edits, history_reads::Asked::Undo(revisions))
             }
             Request::HistoryOfACell { sheet_id, cell, edits } => {
                 history_reads::history_of(&self.workbook, &sheet_id, history_reads::Of::Cell(cell), &edits)
@@ -2807,6 +2793,11 @@ impl WorkbookSession {
                 .map(|(revision, place)| {
                     let place = match place {
                         OthersPlace::Now(json) => self.as_shown(json.clone()),
+                        // Its sheet deleted since, by edits confirmed in the same answer: the sheet, not its cells,
+                        // though a queued undo shows it again.
+                        OthersPlace::Later(place::Place::Sheet { sheet_id, .. }) if self.confirmed.sheet_index(sheet_id).is_none() => {
+                            self.as_shown(place::Place::sheet(sheet_id).to_json(&self.workbook))
+                        }
                         OthersPlace::Later(place) => self.as_shown(place.to_json(&self.workbook)),
                         OthersPlace::Insertion(op) => {
                             place::of_ops(&self.workbook, &self.workbook, std::slice::from_ref(op)).to_json(&self.workbook)

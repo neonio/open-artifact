@@ -1,6 +1,8 @@
 import type { NumberFormatOrControlChoice } from '../../format/number-format-choices.ts';
 import type { SeenKindOfCells, SelectionSeen } from '../../state/selection-seen.ts';
 import type { PageView } from '../../view/page-view.ts';
+import * as React from 'react';
+import { KEPT_TOOL_COUNT } from './fold.tsx';
 /** A tool of the part of the toolbar that changes with what is selected. */
 export type ContextTool =
   | 'sort'
@@ -24,6 +26,20 @@ export type ContextTool =
   | 'asCheckbox'
   | 'mergeCells'
   | 'unmergeCells';
+/** A tool of the bar the cells share with the sheet: a context tool, or a tool of the bar's lines given room there. */
+export type SharedBarTool = ContextTool | 'sortSheet' | 'borders' | 'conditionalFormatting' | 'italic' | 'underline';
+/** The tools put before and after a shape's own tools in the shared bar. */
+export interface ToolsAround {
+  before?: SharedBarTool[];
+  after?: SharedBarTool[];
+}
+/** Whether a press on the page is going on and when a key was last pressed, which hold the rows of the shared bar as they are. */
+interface BarPress {
+  isPressing: boolean;
+  keyAt: number;
+  /** Puts the rows the bar is to show in place, once nothing holds them. */
+  settle: () => void;
+}
 /** What the selection is, as the context tools tell it apart: each has its own tools. */
 export type ContextToolsShape =
   | 'empty'
@@ -114,7 +130,8 @@ export function contextToolsOfShape(shape: ContextToolsShape, { hasSortAndFilter
     (formatsThatFit?.includes('dropdown') ?? true)
       ? CONTEXT_TOOLS_OF_SHAPE[shape]
       : CONTEXT_TOOLS_OF_SHAPE[shape].filter((tool) => tool !== 'asDropdown');
-  return hasSortAndFilter && !tools.includes('sort') ? ['sort', ...tools] : tools;
+  if (!hasSortAndFilter || tools.includes('sort')) return tools;
+  return shape === 'merged' || shape === 'mergedOnly' ? [...tools, 'sort'] : ['sort', ...tools];
 }
 export function contextToolsThatFit(shape: ContextToolsShape, slots: ContextToolSlots, options: ContextToolFitOptions = {}): ContextTool[] {
   let roomLeft = slots === 'all' ? 1 / 0 : slots * (CONTEXT_TOOL_WIDTH + CONTEXT_TOOL_GAP);
@@ -131,10 +148,112 @@ export function contextToolsThatFit(shape: ContextToolsShape, slots: ContextTool
   );
   return CONTEXT_TOOLS_IN_ORDER.filter((tool) => toolsThatFit.has(tool));
 }
-export function contextToolsLeftOver(shape: ContextToolsShape, slots: ContextToolSlots, options: ContextToolFitOptions = {}): ContextTool[] {
-  let shownTools = contextToolsThatFit(shape, slots, options);
-  let allTools = contextToolsOfShape(shape, options);
-  return CONTEXT_TOOLS_IN_ORDER.filter((tool) => allTools.includes(tool) && !shownTools.includes(tool));
+
+export function contextToolsFolded(shape: ContextToolsShape, slots: ContextToolSlots, options: ContextToolFitOptions = {}): ContextTool[] {
+  let thatFit = contextToolsThatFit(shape, slots, options),
+    ofShape = contextToolsOfShape(shape, options),
+    folded = CONTEXT_TOOLS_IN_ORDER.filter((tool) => ofShape.includes(tool) && !thatFit.includes(tool));
+  return folded.includes('sort') ? ['sort', ...folded.filter((tool) => tool !== 'sort')] : folded;
+}
+
+export function useContextBarRows(
+  rows: SharedBarTool[] | null,
+  isHeld: boolean,
+  barRef: React.RefObject<HTMLElement | null>,
+  moreButtonRef: React.RefObject<HTMLElement | null>,
+): SharedBarTool[] | null {
+  let [shownRows, setShownRows] = React.useState(rows);
+  if ((shownRows === null) !== (rows === null)) setShownRows(rows);
+  let isToChange = shownRows !== null && rows !== null && !isHeld && shownRows.join() !== rows.join(),
+    toolWithCaretRef = React.useRef<string | undefined>(void 0),
+    pressRef = React.useRef<BarPress>({
+      isPressing: !1,
+      keyAt: -1 / 0,
+      settle: () => {
+        return;
+      },
+    }),
+    hasRows = rows !== null;
+  return (
+    React.useEffect(() => {
+      let ownerDocument = hasRows ? barRef.current?.ownerDocument : void 0;
+      if (ownerDocument === void 0) return;
+      let aborter = new AbortController(),
+        listenOptions = {
+          capture: !0,
+          signal: aborter.signal,
+        },
+        notePressing = (isPressing: boolean) => {
+          if (isPressing === pressRef.current.isPressing) return;
+          ((pressRef.current.isPressing = isPressing), pressRef.current.settle());
+        };
+      ownerDocument.addEventListener('pointerdown', () => notePressing(!0), listenOptions);
+      for (let type of ['click', 'pointercancel'])
+        ownerDocument.addEventListener(type, () => notePressing(!1), {
+          signal: aborter.signal,
+        });
+      return (
+        ownerDocument.addEventListener(
+          'pointerup',
+          ({ target }: PointerEvent) => void ((target instanceof Element && target.closest('[data-bar-tools]') !== null) || notePressing(!1)),
+          listenOptions,
+        ),
+        ownerDocument.addEventListener('pointermove', ({ buttons }: PointerEvent) => void (buttons === 0 && notePressing(!1)), listenOptions),
+        ownerDocument.addEventListener('keydown', () => void (pressRef.current.keyAt = performance.now()), listenOptions),
+        () => aborter.abort()
+      );
+    }, [hasRows, barRef]),
+    React.useEffect(() => {
+      if (!isToChange) return;
+      let press = pressRef.current,
+        settleTimer: ReturnType<typeof setTimeout> | undefined;
+      return (
+        (press.settle = () => {
+          if ((clearTimeout(settleTimer), press.isPressing)) return;
+          let waitMs = press.keyAt + CONTEXT_TOOLS_KEY_HOLD_MS - performance.now();
+          if (waitMs > 0) {
+            settleTimer = setTimeout(press.settle, waitMs);
+            return;
+          }
+          let { activeElement }: Partial<Pick<Document, 'activeElement'>> = barRef.current?.ownerDocument ?? {};
+          ((toolWithCaretRef.current =
+            barRef.current?.contains(activeElement ?? null) === !0 ? activeElement?.closest<HTMLElement>('[data-tool]')?.dataset.tool : void 0),
+            setShownRows(rows));
+        }),
+        press.settle(),
+        () => {
+          (clearTimeout(settleTimer),
+            (press.settle = () => {
+              return;
+            }));
+        }
+      );
+    }, [isToChange, rows, barRef]),
+    React.useLayoutEffect(() => {
+      let toolWithCaret = toolWithCaretRef.current;
+      if (((toolWithCaretRef.current = void 0), toolWithCaret !== void 0 && shownRows?.some((tool) => tool === toolWithCaret) === !1))
+        moreButtonRef.current?.focus({
+          preventScroll: !0,
+        });
+    }, [shownRows, moreButtonRef]),
+    shownRows === null || rows === null ? rows : shownRows
+  );
+}
+
+export function contextToolsWithRoom(shape: ContextToolsShape, places: number, options: ContextToolFitOptions = {}): SharedBarTool[] {
+  let { before = [], after = [] }: ToolsAround = CONTEXT_TOOLS_AROUND[shape] ?? {},
+    ofShape = contextToolsOfShape(shape, options),
+    wrapTools = ofShape.filter((tool) => tool === 'wrapText'),
+    unitsLeft = places - KEPT_TOOL_COUNT - CONTEXT_TOOLS_SLACK,
+    withRoom = new Set(
+      [...wrapTools, ...before, ...ofShape.filter((tool) => tool !== 'wrapText'), ...after].filter((tool) => {
+        if (tool === 'currency' || tool === 'percent') return !1;
+        let units = CONTEXT_TOOL_WIDTH_UNITS[tool] ?? 1;
+        if (units > unitsLeft) return !1;
+        return ((unitsLeft -= units), !0);
+      }),
+    );
+  return CONTEXT_TOOLS_ORDER.filter((tool) => withRoom.has(tool));
 }
 export const SEVERAL_CELLS_SHAPE_OF_KIND: Partial<Record<SeenKindOfCells, ContextToolsShape>> = {
   number: 'numbers',
@@ -146,7 +265,6 @@ export const SEVERAL_CELLS_SHAPE_OF_KIND: Partial<Record<SeenKindOfCells, Contex
   empty: 'emptyCells',
 };
 export const CONTEXT_TOOLS_IN_ORDER: ContextTool[] = [
-  'sort',
   'insertDropdown',
   'insertPerson',
   'insertDate',
@@ -167,6 +285,7 @@ export const CONTEXT_TOOLS_IN_ORDER: ContextTool[] = [
   'asCheckbox',
   'mergeCells',
   'unmergeCells',
+  'sort',
 ];
 export const CONTEXT_TOOLS_OF_SHAPE: Record<ContextToolsShape, ContextTool[]> = {
   empty: ['insertDropdown', 'insertPerson', 'insertDate', 'insertCheckbox'],
@@ -203,3 +322,62 @@ export const CONTEXT_TOOL_WIDTHS: Partial<Record<ContextTool, number>> = {
 };
 export const CONTEXT_TOOL_WIDTH = 28;
 export const CONTEXT_TOOL_GAP = 4;
+
+export const CONTEXT_TOOLS_KEY_HOLD_MS = 300;
+
+export const TEXT_TOOLS_AROUND: ToolsAround = {
+  before: ['italic', 'underline'],
+  after: ['borders'],
+};
+
+export const CONTEXT_TOOLS_AROUND: Partial<Record<ContextToolsShape, ToolsAround>> = {
+  text: TEXT_TOOLS_AROUND,
+  date: TEXT_TOOLS_AROUND,
+  dates: TEXT_TOOLS_AROUND,
+  neverWraps: TEXT_TOOLS_AROUND,
+  merged: TEXT_TOOLS_AROUND,
+  mergedOnly: TEXT_TOOLS_AROUND,
+  cells: {
+    before: ['italic', 'underline'],
+    after: ['borders'],
+  },
+  number: {
+    after: ['italic', 'underline', 'conditionalFormatting'],
+  },
+  numbers: {
+    after: ['conditionalFormatting', 'borders'],
+  },
+  emptyCells: {
+    after: ['borders'],
+  },
+  columns: {
+    before: ['sortSheet'],
+    after: ['conditionalFormatting'],
+  },
+  rows: {
+    after: ['borders', 'italic'],
+  },
+};
+
+export const CONTEXT_TOOLS_ORDER: SharedBarTool[] = [
+  'sortSheet',
+  ...CONTEXT_TOOLS_IN_ORDER,
+  'borders',
+  'conditionalFormatting',
+  'italic',
+  'underline',
+];
+
+export const CONTEXT_TOOL_WIDTH_UNITS: Partial<Record<SharedBarTool, number>> = {
+  underline: 1.5,
+  fontSize: 1.5,
+  sum: 1.5,
+  insertColumns: 1.5,
+  insertRows: 1.5,
+  optionsOfDropdown: 3,
+};
+
+export const CONTEXT_TOOLS_SLACK = 0.5;
+
+export const contextToolRoomOf = (places: number): number =>
+  places - KEPT_TOOL_COUNT < 1 + CONTEXT_TOOLS_SLACK ? 0 : places - KEPT_TOOL_COUNT;

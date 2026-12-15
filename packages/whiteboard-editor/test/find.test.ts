@@ -13,6 +13,7 @@ import {
   findCountMessage,
   findCountText,
   findOffsets,
+  findPrefill,
   findStepDirection,
   findStepDisabledTip,
   foldForFind,
@@ -28,6 +29,8 @@ import {
   type FindStatus,
   type FindTextRun,
 } from '../src/find/find-text.ts';
+import { countInWords, elementWords } from '../src/find/page-words.ts';
+import type { BoardElement } from '@openartifactsai/whiteboard-core';
 
 const key = (over: Partial<FindKeyPress>): FindKeyPress => ({ key: '', code: '', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...over });
 
@@ -53,6 +56,29 @@ describe('find text', () => {
     assert.equal(foldForFind('οδος'), 'οδοσ');
     const astral = 'a😀B';
     assert.equal(foldForFind(astral).length, astral.length);
+  });
+
+  it('looks past accents, full and half width and the two kana, keeping offsets', () => {
+    // Escapes: Caf\u00e9, \u00c9t\u00e9, \u03ac\u03bb\u03c6\u03b1, \u0401\u0436, full-width ABC1, katakana and half-width katakana.
+    assert.deepEqual(findOffsets('Caf\u00e9 au lait', 'cafe'), [0]);
+    assert.deepEqual(findOffsets('cafe', 'caf\u00e9'), [0]);
+    assert.deepEqual(findOffsets('\u00c9t\u00e9', 'ete'), [0]);
+    assert.deepEqual(findOffsets('\u03ac\u03bb\u03c6\u03b1', '\u03b1\u03bb\u03c6\u03b1'), [0]);
+    assert.deepEqual(findOffsets('\u0401\u0436', '\u0435\u0436'), [0]);
+    assert.deepEqual(findOffsets('x \uff21\uff22\uff23\uff11', 'abc1'), [2]);
+    assert.deepEqual(findOffsets('\u30ab\u30bf\u30ab\u30ca', '\u304b\u305f\u304b\u306a'), [0]);
+    assert.deepEqual(findOffsets('\uff76\uff80', '\u304b\u305f'), [0]);
+    // A half-width kana before a sound mark is left as written.
+    assert.deepEqual(findOffsets('\uff76\uff9e', '\u304b'), []);
+    for (const text of ['Caf\u00e9', '\uff21\uff22', '\u30ab\u30bf', '\uff76\uff9e\uff80', 'a\u{1f600}\u00e9']) assert.equal(foldForFind(text).length, text.length);
+  });
+
+  it('fills the field with short one-line selections only', () => {
+    assert.equal(findPrefill('  red   apple '), 'red apple');
+    assert.equal(findPrefill('two\nlines'), '');
+    assert.equal(findPrefill('x'.repeat(200)), 'x'.repeat(200));
+    assert.equal(findPrefill('x'.repeat(201)), '');
+    assert.equal(findPrefill('   '), '');
   });
 
   it('finds every match, case-blind and not overlapping', () => {
@@ -154,6 +180,8 @@ describe('find counter', () => {
     assert.equal(findCountMessage(3, 12, false), '3 of 12');
     assert.equal(findCountMessage(3, 1000, true), '3 of 1000 or more');
     assert.equal(findCountMessage(0, 0, false), NO_MATCHES_LABEL);
+    assert.equal(findCountMessage(2, 4, false, 'Details'), '2 of 4, Details', 'a match on a page reads out the page');
+    assert.equal(findCountMessage(0, 0, false, 'Details'), NO_MATCHES_LABEL);
   });
 
   it('says why stepping is off', () => {
@@ -238,6 +266,29 @@ describe('find controller', () => {
     find.dispose();
   });
 
+  it('starts a new query where the page says, and keeps the place when the same query searches again', async () => {
+    const page = fakePage({ a: 'red', b: 'red', c: 'red' });
+    let start = 2;
+    const find = createFindController({ ...page.adapter, startAt: () => start }, { debounceMs: 0 });
+    find.setQuery('red');
+    await settle();
+    assert.equal(find.status().current, 3);
+    assert.deepEqual(page.revealed, ['c|0']);
+    start = 0;
+    page.change();
+    await settle();
+    assert.equal(find.status().current, 3, 'a search of the same query keeps the match');
+    start = -1;
+    find.setQuery('re');
+    await settle();
+    assert.equal(find.status().current, 1, 'no place to start: the first match');
+    start = 7;
+    find.setQuery('r');
+    await settle();
+    assert.equal(find.status().current, 1, 'past the matches: the first match');
+    find.dispose();
+  });
+
   it('keeps the current match when the board changes under it', async () => {
     const page = fakePage({ a: 'cat', b: 'cat', c: 'cat' });
     const find = createFindController(page.adapter, { debounceMs: 0 });
@@ -299,5 +350,29 @@ describe('find controller', () => {
     find.dispose();
     find.setQuery('sun');
     assert.equal(find.status(), EMPTY_FIND_STATUS);
+  });
+});
+
+describe('find across pages', () => {
+  it('reads out the page of the current match', async () => {
+    const page = fakePage({ a: 'step', b: 'step' });
+    const pageOf: Record<string, string> = { a: 'Overview', b: 'Details' };
+    page.adapter.describe = (match) => pageOf[match.id];
+    const find = createFindController(page.adapter, { debounceMs: 0 });
+    find.setQuery('step');
+    await settle();
+    assert.equal(find.status().place, 'Overview');
+    find.step(1);
+    await settle();
+    assert.deepEqual(find.status(), { query: 'step', total: 2, current: 2, capped: false, searching: false, place: 'Details' });
+    find.dispose();
+  });
+
+  it('counts the words of items on other pages', () => {
+    const base = { id: 'x', x: 0, y: 0, w: 100, h: 100 } as const;
+    assert.deepEqual(elementWords({ ...base, type: 'note', text: '**Step** one' } as BoardElement), ['Step one']);
+    assert.deepEqual(elementWords({ ...base, type: 'arrow' } as unknown as BoardElement), []);
+    assert.equal(countInWords(['Step one', 'step  two'], 'step two'), 1);
+    assert.equal(countInWords(['Step one', 'step two'], 'step'), 2);
   });
 });

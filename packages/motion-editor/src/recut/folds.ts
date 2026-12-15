@@ -26,7 +26,9 @@ export interface FoldClip {
 
 export interface Fold {
   id: string;
-  kind: 'start' | 'end';
+  kind: 'start' | 'end' | 'hidden';
+  name?: string;
+  drawn?: boolean;
   scene: string;
   index: number;
   /** Where it sits on the strip, in seconds as played. */
@@ -46,17 +48,34 @@ export function trimFolds(clips: readonly FoldClip[]): Fold[] {
     const same = clips.filter((other) => other !== clip && clip.video !== '' && other.video === clip.video);
     const before = Math.max(0, ...same.filter((other) => other.to <= clip.from + NEAR).map((other) => other.to));
     const startCovered =
-      same.some((other) => Math.abs(other.to - before) < NEAR && other.to > NEAR) || same.some((other) => other.from < clip.from - NEAR && other.to > clip.from - MIN_FOLD_SECONDS);
+      same.some((other) => Math.abs(other.to - before) < NEAR && other.to > NEAR) ||
+      same.some((other) => other.from < clip.from - NEAR && other.to > clip.from - MIN_FOLD_SECONDS);
     if (clip.from - before >= MIN_FOLD_SECONDS && !startCovered) {
       const from = Math.max(before, clip.startMin);
-      folds.push({ id: `${clip.scene}:start`, kind: 'start', scene: clip.scene, index: clip.index, at: clip.at, secs: clip.from - before, back: from < clip.from - NEAR ? [from, clip.to] : null });
+      folds.push({
+        id: `${clip.scene}:start`,
+        kind: 'start',
+        scene: clip.scene,
+        index: clip.index,
+        at: clip.at,
+        secs: clip.from - before,
+        back: from < clip.from - NEAR ? [from, clip.to] : null,
+      });
     }
     const afters = same.filter((other) => other.from >= clip.to - NEAR).map((other) => other.from);
     const after = afters.length > 0 ? Math.min(...afters) : clip.length;
     const endCovered = same.some((other) => other.to > clip.to + NEAR && other.from < clip.to + MIN_FOLD_SECONDS);
     if (after !== null && after - clip.to >= MIN_FOLD_SECONDS && !endCovered) {
       const to = Math.min(after, clip.endMax);
-      folds.push({ id: `${clip.scene}:end`, kind: 'end', scene: clip.scene, index: clip.index, at: clip.end, secs: after - clip.to, back: to > clip.to + NEAR ? [clip.from, to] : null });
+      folds.push({
+        id: `${clip.scene}:end`,
+        kind: 'end',
+        scene: clip.scene,
+        index: clip.index,
+        at: clip.end,
+        secs: after - clip.to,
+        back: to > clip.to + NEAR ? [clip.from, to] : null,
+      });
     }
   }
   return folds;
@@ -64,7 +83,7 @@ export function trimFolds(clips: readonly FoldClip[]): Fold[] {
 
 /** The folds in time order (at one place, an end before a start), each with its place among those at the same time. */
 export function stackFolds(folds: readonly Fold[]): { fold: Fold; n: number; of: number }[] {
-  const order = { end: 0, start: 1 } as const;
+  const order = { end: 0, hidden: 1, start: 2 } as const;
   const sorted = [...folds].sort((a, b) => (Math.abs(a.at - b.at) > NEAR ? a.at - b.at : order[a.kind] - order[b.kind]));
   return sorted.map((fold) => {
     const here = sorted.filter((other) => Math.abs(other.at - fold.at) < NEAR);
@@ -87,5 +106,26 @@ export function spreadFoldTabs(boxes: readonly { x: number; w: number }[], width
 export function foldLength(seconds: number): string {
   if (seconds >= 60) return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
   const shown = seconds < 10 ? Math.round(seconds * 10) / 10 : Math.round(seconds);
-  return new Intl.NumberFormat(undefined, { style: 'unit', unit: 'second', unitDisplay: 'narrow', maximumFractionDigits: seconds < 10 ? 1 : 0 }).format(shown);
+  return new Intl.NumberFormat(undefined, {
+    style: 'unit',
+    unit: 'second',
+    unitDisplay: 'narrow',
+    maximumFractionDigits: seconds < 10 ? 1 : 0,
+  }).format(shown);
+}
+
+/** Hidden cards occupy no space. Their handles sit on the join where they can be put back. */
+export function hiddenFolds(
+  parts: readonly { key: string | null; playStart: number; playDur: number }[],
+  gone: readonly { id: string; name: string; before: string | null }[],
+): Fold[] {
+  const end = parts.at(-1);
+  if (!end) return [];
+  return gone.flatMap((row) => {
+    if (parts.some((p) => p.key === row.id)) return [];
+    const index = row.before === null ? parts.length : parts.findIndex((p) => p.key === row.before);
+    if (index < 0) return [];
+    const at = parts[index]?.playStart ?? end.playStart + end.playDur;
+    return [{ id: row.id + ':hidden', kind: 'hidden', scene: row.id, index, at, secs: 0, back: null, name: row.name }];
+  });
 }

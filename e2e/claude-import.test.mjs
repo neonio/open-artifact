@@ -5,7 +5,9 @@
 //
 // The canvas is served the way claude.ai serves one shared publicly: its page names a content origin, whose
 // `/_f/current/` redirects to the live version and whose `_files.json` lists Claude's own editor beside the `project/`
-// files. It has two artboards (one in a folder), an image note, and three uploads named in its files: one whose id is
+// files, with each file's size and sha256; every HTML file (its artboards) comes with claude.ai's runtime right after
+// its `<head>`, which the listing does not count. It has two artboards (one in a folder), an image note, and three
+// uploads named in its files: one whose id is
 // not one of this computer's (`upl_Photo-1`, renamed), one whose id is (32 hex digits, kept), and one the content
 // origin no longer has (`gone_1`).
 //
@@ -55,6 +57,12 @@
 //  (k) The page's copy opens in Chrome: the Shell frames it, its heading and its upload show, `window.claude` is this
 //      computer's runtime (its database, not declared, is null) and nothing of claude.ai's runtime is left (skipped
 //      without a browser).
+//  (l) A page Claude built with its script beside it (`index.html` loading `app.js`), whose listing can be read, with
+//      the Page type (skipped without it): `open-artifacts import <link>` makes a page artifact named from its
+//      `<title>`, whose `index.html` and `app.js` are byte for byte what the listing gives (its `index.html` was served
+//      with claude.ai's runtime in it, which the listing does not count); both were read, with no token or cookie.
+//  (m) That copy opens in Chrome: the Shell frames it, its script fills it in, and nothing of claude.ai's runtime is left
+//      (skipped without a browser).
 //
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -65,7 +73,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createHarness } from '@openartifactsai/harness-kit';
 import { findChrome, launch } from './lib/browser.mjs';
-import { startFakeClaudeServer } from './lib/fake-claude-server.mjs';
+import { CLAUDE_RUNTIME, startFakeClaudeServer } from './lib/fake-claude-server.mjs';
 import { png, until } from './lib/http.mjs';
 import { browserOff, fixtures, removeTmp, repoRoot, skipFor, tmpDir, typePath } from './lib/target.mjs';
 
@@ -240,8 +248,7 @@ const LOGO = png([43, 120, 86], { width: 30, height: 20 });
 const LOGO_ID = sha32(LOGO);
 
 /** What claude.ai injects right after a page's `<head>`: its runtime, which asks for capabilities of its own. */
-const RUNTIME =
-  '<!-- frame-runtime --><script>window.__FRAME_PREAMBLE={"v":1,"capabilities":{"db":"db.js"}};window.__claudeRuntimeE2E=true;window.claude={use:async()=>({claude:true})};</script><script src="/_runtime/frame.e2e.js"></script><!-- /frame-runtime -->';
+const RUNTIME = CLAUDE_RUNTIME;
 
 /** The page's own document, as its author wrote it: a heading, the logo, and its database asked for. */
 const PAGE_AFTER_HEAD =
@@ -250,6 +257,14 @@ const PAGE_AFTER_HEAD =
   '<script>(async () => { const db = await window.claude.use("db"); document.getElementById("db").textContent = db ? "a database" : "no database"; })();</script></body></html>\n';
 const PAGE_DOCUMENT = `<!doctype html><html lang="en"><head>${RUNTIME}${PAGE_AFTER_HEAD}`;
 const PAGE_BLOBS = { 'upl_Logo-1': { bytes: LOGO, type: 'image/png' } };
+
+/** A page Claude built with its script beside it, as its author wrote it: `index.html` loads `app.js`, which fills it in. */
+const BUILT_PAGE = {
+  'index.html':
+    '<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><title>Pop-Up Team Card</title>' +
+    '<style>body{margin:0;font:16px Georgia, serif;background:#fff8ec}</style></head><body><h1 id="team">…</h1><script src="app.js"></script></body></html>\n',
+  'app.js': 'document.getElementById("team").textContent = ["Ada", "Lin", "Sam"].join(" · ");\n',
+};
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -829,6 +844,57 @@ describe('making a local copy of a design canvas, a slide deck, a design system 
       );
       assert.ok(![...page.urls].some(u => u.includes('/_runtime/') || u.includes('upl_Logo')), 'nothing asks for claude.ai\'s runtime or the logo under claude.ai\'s id');
       assert.ok(![...page.urls].some(u => u.startsWith(ctx.claude.origin) || u.startsWith(ctx.page.frame)), 'nothing is read from claude.ai');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('(l) a page Claude built with its script beside it becomes a page, each file as its listing gives it', { ...T, skip: NO_PAGE }, async () => {
+    ctx.built = await ctx.claude.add({ files: BUILT_PAGE, editor: false });
+    const from = ctx.claude.requests.length;
+    const run = await cli(['import', ctx.built.link]);
+    assert.equal(run.code, 0, run.stderr);
+    const made = JSON.parse(run.stdout);
+    assert.equal(made.type, 'page');
+    assert.equal(made.title, 'Pop-Up Team Card');
+    assert.equal(made.copied_from, ctx.built.pageUrl);
+    assert.equal(made.files, 2, 'its index.html and its script');
+    assert.equal(made.bytes, Object.values(BUILT_PAGE).reduce((sum, text) => sum + Buffer.byteLength(text), 0));
+    assert.equal(made.notes, undefined, 'it asks for no capabilities');
+    assert.equal(path.basename(made.root), 'pop-up-team-card');
+    const got = filesOf(made.root);
+    const own = [...got.keys()].filter(rel => !rel.startsWith('_agent/') && !rel.startsWith('history/') && !rel.startsWith('.artifact-server.') && rel !== '.gitignore').sort();
+    assert.deepEqual(own, ['.artifact.json', 'app.js', 'index.html']);
+    // Byte for byte what the listing gives: the runtime index.html was served with is left out, exactly.
+    for (const [file, text] of Object.entries(BUILT_PAGE)) assert.equal(got.get(file).toString('utf8'), text, `${file}, byte for byte`);
+    assert.equal(JSON.parse(got.get('.artifact.json').toString('utf8')).type, 'page');
+
+    const seen = asked(ctx.built, from);
+    const folder = `/_f/${ctx.built.version}`;
+    assert.deepEqual(
+      seen.map(r => `${r.at} ${r.path}`).sort(),
+      [`page /artifact/${ctx.built.id}`, 'content /_f/current/', `content ${folder}/_files.json`, `content ${folder}/app.js`, `content ${folder}/index.html`].sort(),
+      'the page, the listing and each file, once',
+    );
+    assert.deepEqual(seen.filter(r => r.auth || r.cookie || r.method !== 'GET'), [], 'GETs only, with no token and no cookie');
+    assert.ok(daemonLog().includes(`audit: imported ${ctx.built.pageUrl} (version ${ctx.built.version}) as ${made.id} (page)`), 'the daemon log says what was copied');
+    ctx.builtCopy = made;
+  });
+
+  it('(m) that copy opens in the Shell: its script fills it in, and nothing of claude.ai\'s runtime is left', { ...T, skip: NO_PAGE || (browserOff || !findChrome() ? 'no browser (E2E_BROWSER=0 or no Chrome)' : false) }, async () => {
+    assert.ok(ctx.builtCopy, 'a copy of the page was made');
+    ctx.browser ??= await launch({ width: 1400, height: 900 });
+    const page = await ctx.browser.load(ctx.builtCopy.view_url, { ready: "document.querySelector('iframe')", ignore: [/favicon/] });
+    try {
+      assert.ok(await page.waitFor(`document.getElementById('team')?.textContent === 'Ada · Lin · Sam'`, 30000), 'app.js ran in the page');
+      assert.deepEqual(
+        (await page.evaluateAll(`document.getElementById('team') ? [typeof window.__claudeRuntimeE2E, window.claude === window.openArtifacts].join() : undefined`)).filter(Boolean),
+        ['undefined,true'],
+        'window.claude is this computer\'s runtime, and nothing of claude.ai\'s is left',
+      );
+      assert.ok(![...page.urls].some(u => u.includes('/_runtime/')), 'nothing asks for claude.ai\'s runtime');
+      assert.ok(![...page.urls].some(u => u.startsWith(ctx.claude.origin) || u.startsWith(ctx.built.frame)), 'nothing is read from claude.ai');
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();

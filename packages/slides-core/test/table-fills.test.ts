@@ -22,6 +22,34 @@ describe('table column widths', () => {
   });
 });
 
+describe('cell text and fill layers', () => {
+  const html = '<section id="a"><table><thead style="background:#ffffee"><tr><th>Q4</th><th>Rate</th></tr></thead>' +
+    '<tr style="background:#233445;font-weight:800"><td style="background:#ffcc33;font-weight:400;font-style:italic"><a href="https://example.org"><b>Gold</b></a></td>' +
+    '<td><i>Up </i><span style="color:#008877"><u>4%</u></span></td></tr></table></section>';
+  it('keeps the text runs, the row weight and separate header, row and cell colors', () => {
+    for (const result of [compileSlide(html, { id: 'a' }), readSourceSlide(html, createSourceDeck(''), { id: 'a', index: 0 })]) {
+      const table = result.slide.children[0] as TableNode;
+      const row = table.rows[1]!;
+      assert.equal(table.rows[0]!.style.background, '#ffffee');
+      assert.equal(row.style.background, '#233445');
+      assert.equal(row.style['font-weight'], '800');
+      assert.deepEqual(row.cells[0]!.style, { background: '#ffcc33', 'font-style': 'italic', 'font-weight': '400' });
+      assert.equal(row.cells[1]!.style.background, undefined);
+      assert.match(serializeSlide(result.slide), /<a href="https:\/\/example.org"><b>Gold<\/b><\/a>/);
+      assert.match(serializeSlide(result.slide), /#008877/);
+      assert.deepEqual((compileSlide(serializeSlide(result.slide), { id: 'a' }).slide.children[0] as TableNode).rows, table.rows);
+    }
+  });
+
+  it('keeps a row band when refusing an image or gradient in a cell', () => {
+    const result = compileSlide(html.replace('#ffcc33', 'linear-gradient(#fff,#000)'), { id: 'a' });
+    const row = (result.slide.children[0] as TableNode).rows[1]!;
+    assert.equal(row.style.background, '#233445');
+    assert.equal(row.cells[0]!.style.background, undefined);
+    assert.ok(result.diagnostics.some(d => d.level === 'unsupported' && /flat/.test(d.message)));
+  });
+});
+
 describe('row fills in a source deck', () => {
   const deck = createSourceDeck('thead{background:#e8eef7}.dark{background:#223344}.sheen{background:linear-gradient(#fff,#000)}td.hot{background:#ffeeee}');
   const source = [
@@ -46,7 +74,8 @@ describe('row fills in a source deck', () => {
     const result = read();
     const [first, second, third] = result.slide.children as TableNode[];
     assert.deepEqual(first!.rows.map((row) => row.style.background), ['#e8eef7', undefined, '#ffeeee']);
-    assert.ok(result.diagnostics.some((d) => d.level === 'warning' && /<tr>/.test(d.message) && /fill/.test(d.message) && d.line === 4));
+    assert.deepEqual(first!.rows[1]!.cells.map(c => c.style.background), [undefined, '#ffeeee']);
+    assert.ok(!result.diagnostics.some((d) => d.level === 'warning' && /<tr>/.test(d.message) && /fill/.test(d.message)));
     assert.ok(!result.diagnostics.some((d) => /<td>/.test(d.message)));
     assert.deepEqual(second!.rows.map((row) => row.style.background), ['#ffffff', '#223344']);
     assert.equal(third!.rows[0]!.style.background, undefined);

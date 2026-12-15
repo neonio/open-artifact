@@ -19,7 +19,7 @@ import { endEntryOnPointerPress, pointerSelectRequest } from '../editor/commit-e
 import { showSheet } from '../state/sheet-tabs.ts';
 import { withIfQueued } from '../model/edit-effects.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
-import { carryFormulaOfAgentDiscarded } from '../agent/discarded-formula-note.ts';
+import { carryFormulaEnteredIntoSheetShown } from '../agent/discarded-formula-note.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { PageState, SheetShownForDone } from '../state/initial-state.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -240,7 +240,7 @@ export function dropSheetPointedInWhenDone(state: PageState, workbook: WorkbookR
       sheetPointedIn: null,
     };
   if (!(mode.kind === 'editing' && isFormulaText(mode.text)) || firstPlaceInSheet(workbook, sheetPointedIn) === null)
-    return carryFormulaOfAgentDiscarded(state, withSheetPointedIn(state, workbook, null));
+    return carryFormulaEnteredIntoSheetShown(state, withSheetPointedIn(state, workbook, null));
   return state.calendar === null
     ? state
     : {

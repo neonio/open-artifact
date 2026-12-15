@@ -10,10 +10,10 @@
  */
 
 import { followPastedLinks, relinkCopies, type CopiedLinkBoards } from './anchors.ts';
-import { carriedArrowEnds, findStickerHost, gridArrangePositions, type CarriedArrowEnds } from './attachments.ts';
+import { carriedArrowEnds, findRiderHost, findStickerHost, gridArrangePositions, type CarriedArrowEnds } from './attachments.ts';
 import { normalizeElementOrKeep } from './derived.ts';
-import { elementsBounds, rotatedBoundingBox, type Box, type ElementMeasures, type Point } from './geometry.ts';
-import { copiedGroupFate, everyArrowEndId, groupBoundsCells, remapCopiedGroups } from './groups.ts';
+import { elementLayoutBox, elementsBounds, rotatedBoundingBox, type Box, type ElementMeasures, type Point } from './geometry.ts';
+import { copiedGroupFate, everyArrowEndId, groupBoundsCells, remapCopiedGroups, withElementGroups } from './groups.ts';
 import { clampElementText } from './image-source.ts';
 import { escapedJsonByteLength } from './json.ts';
 import { withStrokeWidths } from './stroke-widths.ts';
@@ -44,12 +44,23 @@ import {
   type NoteElement,
   type ShapeElement,
   type StickerElement,
+  type StickerOn,
+  type StrokeElement,
   type TableElement,
+  type TableFills,
   type TextElement,
+  type HexColor,
+  type TextAlign,
+  HEX_COLOR_PATTERN,
+  arrowBow,
 } from './schema.ts';
 import { defaultShapeSize } from './shape-paths.ts';
-import { TABLE_LIMITS, exceedsTableCellLimit, mergeTableEdit, parseTsvGrid, pinColumnWidths, tableFromGrid } from './table.ts';
-import { escapeInlineMarkdown } from './text/inline-markdown.ts';
+import { TABLE_LIMITS, exceedsTableCellLimit, mergeTableEdit, parseTsvGrid, pinColumnWidths, tableColumnIds, tableFromGrid, tableRowIds, tableWidth } from './table.ts';
+import type { PastedGrid } from './pasted-grid.ts';
+import type { PastedPiece } from './pasted-pieces.ts';
+import { measureRichTextBlock } from './text/fit.ts';
+import { formattedPastedWords } from './pasted-text.ts';
+import { plainLineAsMarkup } from './text/markup.ts';
 import { truncateAuthorName } from './text-limits.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -67,14 +78,20 @@ export function arrowNeedsEndsMessage(verb: string): string {
   return 'To ' + verb + ' an arrow, select what it is attached to as well.';
 }
 
-/** The stored size of a table's cells, columns, fills and heat maps (what {@link TABLE_LIMITS}.bytes bounds). */
-export function tableContentBytes(table: Pick<TableElement, 'cols' | 'rows' | 'fills' | 'heat'>): number {
-  return escapedJsonByteLength({ cols: table.cols, rows: table.rows, ...(table.fills !== undefined ? { fills: table.fills } : {}), ...(table.heat !== undefined ? { heat: table.heat } : {}) });
+/** The stored size of a table's cells, columns, fills, heat maps and column alignments (what {@link TABLE_LIMITS}.bytes bounds). */
+export function tableContentBytes(table: Pick<TableElement, 'cols' | 'rows' | 'fills' | 'heat' | 'aligns'>): number {
+  return escapedJsonByteLength({
+    cols: table.cols,
+    rows: table.rows,
+    ...(table.fills !== undefined ? { fills: table.fills } : {}),
+    ...(table.heat !== undefined ? { heat: table.heat } : {}),
+    ...(table.aligns !== undefined ? { aligns: table.aligns } : {}),
+  });
 }
 
 /** A new table (at the origin, header row on, white header) from pasted cell text. */
-export function createPastedTable(grid: readonly (readonly string[])[]): TableElement {
-  return normalizeElementOrKeep<TableElement>({ type: 'table', id: createElementId(), x: 0, y: 0, ...tableFromGrid(grid), head: true, color: 'white' });
+export function createPastedTable(grid: readonly (readonly string[])[], header = true): TableElement {
+  return normalizeElementOrKeep<TableElement>({ type: 'table', id: createElementId(), x: 0, y: 0, ...tableFromGrid(grid), head: header, color: 'white' });
 }
 
 /** True when pasted text reads as a table: tab-separated, at least two rows. */
@@ -351,10 +368,21 @@ export function setArrowEnds(arrow: ArrowElement, ends: { from?: ArrowEndChoice;
   });
 }
 
-/** Sets (or, with `undefined`, clears) an arrow's manual route; the elbow jog goes either way. */
+/**
+ * Sets (or, with `undefined`, clears) an arrow's manual route; the elbow jog
+ * goes either way. Bends replace a bow; clearing them keeps a bow that drew
+ * the arrow.
+ */
 export function setArrowBends(arrow: ArrowElement, bends: ArrowBends | undefined): ArrowElement {
-  const { jog: _jog, bends: _bends, ...rest } = arrow;
-  return normalizeArrow({ ...rest, ...(bends !== undefined ? { bends } : {}) });
+  const bow = arrowBow(arrow);
+  const { jog: _jog, bends: _bends, bow: _bow, bowAt: _bowAt, ...rest } = arrow;
+  return normalizeArrow({ ...rest, ...(bends !== undefined ? { bends } : bow !== undefined ? { bow, ...(bow && arrow.bowAt !== undefined ? { bowAt: arrow.bowAt } : {}) } : {}) });
+}
+
+/** Draws an arrow straight (0) or curved by `bow` instead of by a route; `undefined` goes back to the elbow route. */
+export function setArrowBow(arrow: ArrowElement, bow: number | undefined, bowAt?: number): ArrowElement {
+  const { jog: _jog, bends: _bends, bow: _bow, bowAt: _bowAt, ...rest } = arrow;
+  return normalizeArrow({ ...rest, ...(bow !== undefined ? { bow } : {}), ...(bow && bowAt !== undefined && bowAt !== 0.5 ? { bowAt } : {}) });
 }
 
 /** Sets an arrow's end styles. */
@@ -365,7 +393,7 @@ export function setArrowHeads(arrow: ArrowElement, heads: readonly [ArrowHeadKin
 
 /** The arrow's fields in their stored order, absent optional fields dropped. */
 export function normalizeArrow(arrow: ArrowElement): ArrowElement {
-  const { type, id, from, to, fromSide, toSide, jog, bends, head, heads, dash, flow, color, label, locked, groups } = arrow;
+  const { type, id, from, to, fromSide, toSide, jog, bends, bow, bowAt, head, heads, dash, flow, weight, color, label, locked, groups } = arrow;
   return {
     type,
     id,
@@ -375,10 +403,13 @@ export function normalizeArrow(arrow: ArrowElement): ArrowElement {
     ...(toSide !== undefined ? { toSide } : {}),
     ...(jog !== undefined ? { jog } : {}),
     ...(bends !== undefined ? { bends } : {}),
+    ...(bow !== undefined ? { bow } : {}),
+    ...(bowAt !== undefined ? { bowAt } : {}),
     head,
     ...(heads !== undefined ? { heads } : {}),
     dash,
     ...(dash && flow === true ? { flow } : {}),
+    ...(weight !== undefined ? { weight } : {}),
     color,
     ...(label !== undefined ? { label } : {}),
     ...pickAuthorshipFields(arrow as unknown as Record<string, unknown>),
@@ -488,8 +519,9 @@ export function stickersForPaste(
 }
 
 /**
- * Re-hosts copied stickers on the copies of their hosts (a sticker whose
- * host was not copied, or only sits on an arrow, loses its host record).
+ * Re-hosts copied stickers and highlighters on the copies of their hosts
+ * (one whose host was not copied, or only sits on an arrow, loses its host
+ * record).
  */
 export function reattachCopiedStickers(
   copies: readonly BoardElement[],
@@ -499,12 +531,30 @@ export function reattachCopiedStickers(
 ): BoardElement[] {
   const copyById = new Map(copies.map((copy) => [copy.id, copy]));
   const originalByCopy = new Map(originals.map((original) => [idMap.get(original.id), original]));
-  return copies.map((copy): BoardElement => {
-    if (copy.type !== 'sticker') return copy;
-    const { on: _oldHost, ...unhosted } = copy;
+  const hostRecord = (copy: StickerElement | StrokeElement): { on?: StickerOn } => {
     const original = originalByCopy.get(copy.id);
-    const host = original === undefined ? undefined : copyById.get(idMap.get(findStickerHost(original, originals, measures)?.id ?? '') ?? '');
-    return host === undefined || host.type === 'arrow' ? unhosted : { ...unhosted, on: [host.id, host.x, host.y, copy.x, copy.y] };
+    const host = original === undefined ? undefined : copyById.get(idMap.get(findRiderHost(original, originals, measures)?.id ?? '') ?? '');
+    return host === undefined || host.type === 'arrow' ? {} : { on: [host.id, host.x, host.y, copy.x, copy.y] };
+  };
+  return copies.map((copy): BoardElement => {
+    if (copy.type === 'sticker') {
+      const { on: _oldHost, cell, ...unhosted } = copy;
+      const host = cell && copyById.get(idMap.get(cell[0]) ?? '');
+      if (cell && host?.type === 'table') {
+        const [, row, col, x, y] = cell;
+        return {
+          ...unhosted,
+          on: [host.id, host.x, host.y, copy.x, copy.y],
+          cell: col === undefined ? [host.id, row] : x === undefined || y === undefined ? [host.id, row, col] : [host.id, row, col, x, y],
+        };
+      }
+      return { ...unhosted, ...hostRecord(copy) };
+    }
+    if (copy.type === 'stroke') {
+      const { on: _oldHost, ...unhosted } = copy;
+      return { ...unhosted, ...hostRecord(copy) };
+    }
+    return copy;
   });
 }
 
@@ -600,8 +650,12 @@ export function duplicateSelection<T extends BoardContent>(
  * new group. `boards` says which board the elements were copied from and
  * which they land on, so their links keep pointing where they did
  * ({@link relinkCopies}); pasting what was cut back onto its own board also
- * moves the board's links to it onto the pasted copies. Returns the content
- * and the pasted ids.
+ * moves the board's links to it onto the pasted copies. A pasted embed
+ * keeps its access to the board only when this board already has the same
+ * embed with that access, or when it is the cut being pasted back. Pasting
+ * the cut also joins the arrows it left hanging to the pasted copies
+ * (outside any group), when each of their ends is there. Returns the
+ * content, the pasted ids and the joined arrows' ids.
  */
 export function pasteElements<T extends BoardContent>(
   content: T,
@@ -610,17 +664,74 @@ export function pasteElements<T extends BoardContent>(
   dy: number,
   keepState = false,
   boards: CopiedLinkBoards = {},
-): { content: T; newIds: ElementId[] } {
+  cut: PastedCut = {},
+): { content: T; newIds: ElementId[]; rejoined: ElementId[] } {
   const room = MAX_BOARD_ELEMENTS - content.elements.length;
-  const { copies, idMap } = copyElements(elements, dx, dy, (element) => (keepState ? omitAuthorshipFields(element) : copyableElementFields(element)));
+  const sameBoard = boards.from === undefined || boards.here === undefined || boards.from === boards.here;
+  const granted = embedAccessKeys(content.elements);
+  if (sameBoard && keepState) for (const key of cut.access ?? []) granted.add(key);
+  const access = (element: BoardElement): BoardElement => {
+    const key = embedAccessKey(element);
+    if (key === undefined || granted.has(key)) return element;
+    if (element.type === 'link') {
+      const { preview, ...card } = element;
+      return card;
+    }
+    if (element.type === 'html') {
+      const { board, ...widget } = element;
+      return { ...widget, html: widget.html.normalize('NFC') };
+    }
+    return element;
+  };
+  const { copies, idMap } = copyElements(elements, dx, dy, (element) => access(keepState ? omitAuthorshipFields(element) : copyableElementFields(element)));
   copyArrows(elements, copies, idMap, dx, dy, keepState);
   const complete = keptCopiesRelinked(reattachCopiedStickers(copies, elements, idMap), idMap, room, boards);
   const added = remapCopiedGroups(complete, () => 'new');
-  if (added.length === 0) return { content, newIds: [] };
-  const sameBoard = boards.from === undefined || boards.here === undefined || boards.from === boards.here;
+  if (added.length === 0) return { content, newIds: [], rejoined: [] };
   const kept = new Map([...idMap].filter(([, copy]) => added.some((element) => element.id === copy)));
   const existing = keepState && sameBoard && kept.size > 0 ? followPastedLinks(content.elements, kept) : content.elements;
-  return { content: { ...content, elements: [...existing, ...added] }, newIds: added.map((element) => element.id) };
+  const ends = new Map([...content.elements.map((element): [ElementId, ElementId] => [element.id, element.id]), ...kept]);
+  const joined = (keepState ? (cut.hanging ?? []) : [])
+    .flatMap((arrow) => copyArrowWithEnds(withElementGroups(arrow, []), ends, dx, dy, true) ?? [])
+    .slice(0, Math.max(0, room - added.length));
+  return {
+    content: { ...content, elements: [...existing, ...added, ...joined] },
+    newIds: added.map((element) => element.id),
+    rejoined: joined.map((element) => element.id),
+  };
+}
+
+/** What a cut leaves behind for its paste: the arrows it left hanging and the board access its embeds had. */
+export interface PastedCut {
+  hanging?: readonly ArrowElement[];
+  access?: ReadonlySet<string>;
+}
+
+/**
+ * Clipboard data cannot grant capabilities. Match an embed's saved input
+ * too, since its script can use that data to decide what to change. An
+ * interactive card needs the same target, dimensions and editing mode.
+ */
+function embedAccessKey(element: BoardElement): string | undefined {
+  if (element.type === 'html' && element.board) {
+    return JSON.stringify(['html', element.board, element.html, element.state]);
+  }
+  if (element.type === 'link' && element.preview) {
+    const { w, h, editable } = element.preview;
+    return JSON.stringify(['link', element.href, w, h, editable]);
+  }
+  return undefined;
+}
+
+/** Local grants to compare against a paste or remember with a cut. */
+export function embedAccessKeys(elements: readonly BoardElement[]): Set<string> {
+  return new Set(elements.flatMap((element) => embedAccessKey(element) ?? []));
+}
+
+/** The arrows that cutting `cut` from `elements` leaves hanging: attached to something cut, not cut themselves. */
+export function arrowsLeftHanging(elements: readonly BoardElement[], cut: readonly BoardElement[]): ArrowElement[] {
+  const ids = new Set(cut.map((element) => element.id));
+  return elements.filter((element): element is ArrowElement => element.type === 'arrow' && !ids.has(element.id) && !everyArrowEndId(element, (id) => !ids.has(id)));
 }
 
 /**
@@ -703,7 +814,7 @@ export function reorderElements<T extends BoardContent>(content: T, ids: Readonl
 /**
  * Moves the selection one step forward or backward in the drawing order,
  * past the next element in its layer (sections and other elements are
- * separate layers). Stickers ride with their hosts.
+ * separate layers). Stickers and highlighters ride with their hosts.
  */
 export function stepElementOrder<T extends BoardContent>(
   content: T,
@@ -713,7 +824,7 @@ export function stepElementOrder<T extends BoardContent>(
 ): T {
   const hostOf = new Map(
     content.elements.flatMap((element): Array<[ElementId, ElementId]> => {
-      const hostId = findStickerHost(element, content.elements, measures)?.id;
+      const hostId = findRiderHost(element, content.elements, measures)?.id;
       return hostId === undefined || (ids.has(element.id) && !ids.has(hostId)) ? [] : [[element.id, hostId]];
     }),
   );
@@ -787,18 +898,29 @@ export function linkCardFromPaste(
   return { ...card, x: Math.round(dx), y: Math.round(dy) };
 }
 
-/** Pasted cells with Markdown markers escaped and capped like element text; `cut` when a cell was cut. */
-export function trimPastedTableCells(rows: readonly (readonly string[])[]): { lists: string[][]; cut: boolean } {
-  const cleaned = rows.map((row) => row.map((cell) => cell.split('\n').map(escapeInlineMarkdown).join('\n')));
+/**
+ * Pasted cells as stored text, capped like element text: with their
+ * formatting where the paste gave some (`looks`), else with Markdown
+ * markers escaped; `cut` when a cell was cut.
+ */
+export function trimPastedTableCells(rows: readonly (readonly string[])[], looks?: PastedGrid['looks']): { lists: string[][]; cut: boolean } {
+  const cleaned = rows.map((row, r) =>
+    row.map((cell, c) => {
+      const marks = looks?.[`${r}.${c}`]?.marks;
+      return marks !== undefined ? formattedPastedWords(cell, marks) : cell.split('\n').map(plainLineAsMarkup).join('\n');
+    }),
+  );
   const cells = cleaned.map((row) => row.map(clampElementText));
   return { lists: cells, cut: cells.some((row, rowIndex) => row.some((cell, columnIndex) => cell !== cleaned[rowIndex]?.[columnIndex])) };
 }
 
 /**
- * A table for pasted tab-separated text (two or more rows), placed like a
- * paste. `undefined` when the text is not a table; `'cells'` or `'bytes'`
- * when it is over a {@link TABLE_LIMITS} limit; else the table (`el`) and
- * whether a cell was cut.
+ * A table for a pasted grid (`grid`, read from the paste with its looks)
+ * or, without one, for tab-separated text; two or more rows, placed like a
+ * paste. `undefined` when there is no table; `'cells'` or `'bytes'` when it
+ * is over a {@link TABLE_LIMITS} limit (a grid too big with its looks is
+ * tried again without them); else the table (`el`) and whether a cell was
+ * cut.
  */
 export function tableFromPaste(
   text: string,
@@ -806,13 +928,81 @@ export function tableFromPaste(
   center: Point,
   step: number,
   measures?: ElementMeasures,
+  grid?: PastedGrid,
 ): { el: TableElement; cut: boolean } | 'cells' | 'bytes' | undefined {
-  const rows = parseTsvGrid(text);
-  if (rows === undefined || !isPastedTable(text)) return undefined;
+  const rows = grid?.rows ?? parseTsvGrid(text);
+  if (rows === undefined || rows.length < 2) return undefined;
   if (exceedsTableCellLimit(rows.length, rows[0]?.length ?? 0)) return 'cells';
-  const { lists: cells, cut } = trimPastedTableCells(rows);
-  const table = createPastedTable(cells);
-  if (tableContentBytes(pinColumnWidths(table)) > TABLE_LIMITS.bytes) return 'bytes';
+  const { lists: cells, cut } = trimPastedTableCells(rows, grid?.looks);
+  const plain = createPastedTable(cells, grid?.header);
+  const columnIds = tableColumnIds(plain);
+  const fills: TableFills = {};
+  tableRowIds(plain).forEach((rowId, r) =>
+    columnIds.forEach((columnId, c) => {
+      const fill = grid?.looks?.[`${r}.${c}`]?.fill;
+      if (fill !== undefined && HEX_COLOR_PATTERN.test(fill)) (fills[rowId] ??= {})[columnId] = fill as HexColor;
+    }),
+  );
+  const aligns = columnIds.flatMap((columnId, c): [string, TextAlign][] => {
+    const align = grid?.aligns?.[c];
+    return align !== undefined ? [[columnId, align]] : [];
+  });
+  const table =
+    Object.keys(fills).length > 0 || aligns.length > 0
+      ? normalizeElementOrKeep<TableElement>({ ...plain, ...(Object.keys(fills).length > 0 && { fills }), ...(aligns.length > 0 && { aligns: Object.fromEntries(aligns) }) })
+      : plain;
+  if (tableContentBytes(pinColumnWidths(table)) > TABLE_LIMITS.bytes) {
+    return grid !== undefined && (grid.looks ?? grid.aligns) !== undefined ? tableFromPaste(text, existing, center, step, measures, { rows: grid.rows, header: grid.header }) : 'bytes';
+  }
   const { dx, dy } = pastePlacementOffset([table], existing, center, step, measures);
   return { el: { ...table, x: Math.round(dx), y: Math.round(dy) }, cut };
+}
+
+/** How wide a stack of pasted pieces is: as wide as its widest table, within these. */
+export const PASTED_STACK_WIDTH = { least: 320, most: 960 } as const;
+
+/** The space between pasted pieces stacked one under another. */
+export const PASTED_STACK_GAP = 24;
+
+/**
+ * Pasted pieces as items stacked top to bottom, {@link PASTED_STACK_GAP}
+ * apart, placed together like a paste: each table as a table item, each
+ * run of words as a text item wrapped at the width of the widest table
+ * ({@link PASTED_STACK_WIDTH}) when it is wider. Each item is as tall as
+ * `drawnHeight` says it draws, else as estimated. `'cells'` or `'bytes'`
+ * when a table is over a limit; `cut` when a table cell or the words were
+ * cut.
+ */
+export function stackedPastePieces(
+  pieces: readonly PastedPiece[],
+  existing: readonly BoardElement[],
+  center: Point,
+  step: number,
+  measures?: ElementMeasures,
+  drawnHeight?: (element: TableElement | TextElement) => number | undefined,
+): { els: (TableElement | TextElement)[]; cut: boolean } | 'cells' | 'bytes' {
+  const tables = pieces.map((piece) => ('grid' in piece ? tableFromPaste(piece.source, [], center, step, undefined, piece.grid) : undefined));
+  for (const table of tables) if (typeof table === 'string') return table;
+  const widest = Math.max(PASTED_STACK_WIDTH.least, ...tables.map((table) => (typeof table === 'object' ? tableWidth(table.el) : 0)));
+  const width = Math.min(PASTED_STACK_WIDTH.most, widest);
+  const stacked: (TableElement | TextElement)[] = [];
+  let top = 0;
+  let cut = false;
+  pieces.forEach((piece, at) => {
+    const table = tables[at];
+    let element: TableElement | TextElement;
+    if (typeof table === 'object') {
+      element = { ...table.el, x: 0, y: top };
+      cut ||= table.cut;
+    } else {
+      const words = 'words' in piece ? clampElementText(piece.words) : '';
+      cut ||= 'words' in piece && words !== piece.words;
+      const wraps = measureRichTextBlock(words, 'body').w > width;
+      element = normalizeElementOrKeep<TextElement>({ type: 'text', id: createElementId(), x: 0, y: top, text: words, size: 'body', color: 'ink', ...(wraps && { wrap: width }) });
+    }
+    stacked.push(element);
+    top += Math.ceil(drawnHeight?.(element) ?? elementLayoutBox(element)?.h ?? 0) + PASTED_STACK_GAP;
+  });
+  const { dx, dy } = pastePlacementOffset(stacked, existing, center, step, measures);
+  return { els: stacked.map((element) => ({ ...element, x: Math.round(dx), y: Math.round(element.y + dy) })), cut };
 }

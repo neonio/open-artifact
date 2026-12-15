@@ -4,12 +4,16 @@ import type { CellId } from '../model/workbook.ts';
 import { areaToA1AsStored } from './from-words/where.ts';
 import { rootErrorCells } from './fix/cells-to-fix.ts';
 import { cellKeyOf, explainCellError } from './error-tells.ts';
-import { errorCellsOfSheet, errorsOfferShown } from './fix/errors-offer.ts';
+import { errorCellsOfSheet, errorsOfferShown } from './fix/errors-offer.tsx';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
 import { fixesBarStage, fixesInSelectionStage } from './fix/fixes-on-cells.ts';
 import { selectedArea } from '../selection/model.ts';
+import { layoutOfView } from '../grid/layout.ts';
 import type { ErrorExplained, PageState } from '../state/initial-state.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
+import type { ReadsWithTextMeasurer } from '../state/controller.ts';
+export type LinesOutOfSight = 'rows' | 'columns' | 'rowsAndColumns';
+export type HiddenThing = 'comments' | 'ownFilters';
 /** The cells in error to explain, those whose errors come first listed first; and how many more there are (`null`: too many to count). */
 export interface ErrorCellsToExplain {
   cells: CellId[];
@@ -96,6 +100,19 @@ export function explainErrorCellsAhead(state: PageState, reads: WorkbookReads): 
   ];
   for (let cellId of cellIds) explainCellError(reads, cellId);
 }
+
+export function linesOutOfSightOf(state: PageState, reads: ReadsWithTextMeasurer, sheetId: SheetId): LinesOutOfSight | null {
+  let { rowsOutOfSight, columnsOutOfSight } = layoutOfView(
+    {
+      ...state,
+      sheetId,
+      dragging: null,
+    },
+    reads,
+  );
+  if (rowsOutOfSight.length === 0) return columnsOutOfSight.length === 0 ? null : 'columns';
+  return columnsOutOfSight.length === 0 ? 'rows' : 'rowsAndColumns';
+}
 export const MAX_ERROR_CELLS_EXPLAINED = 8;
 export const explainedErrorCellsCache = new WeakMap<WorkbookReads, Map<string, ErrorCellsToExplain>>();
 export const isPositionInsideArea = (area: CellArea, { rowIndex, columnIndex }: CellPosition): boolean =>
@@ -103,3 +120,8 @@ export const isPositionInsideArea = (area: CellArea, { rowIndex, columnIndex }: 
   rowIndex < area.topRowIndex + area.rowCount &&
   columnIndex >= area.leftColumnIndex &&
   columnIndex < area.leftColumnIndex + area.columnCount;
+
+export const hiddenThingsOfCell = ({ comments, rowsOutOfViewByOwnFilters }: Pick<PageState, 'comments' | 'rowsOutOfViewByOwnFilters'>): HiddenThing[] => [
+  ...((comments?.length ?? 0) > 0 ? ['comments' as const] : []),
+  ...(rowsOutOfViewByOwnFilters.size > 0 ? ['ownFilters' as const] : []),
+];

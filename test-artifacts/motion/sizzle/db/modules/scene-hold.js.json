@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('hold', W.section('hold', (kit) => ({ line: 'Sales this week', hero: '3x', carry: W.coin(kit), items: W.photos.slice(0, 4) })));"}

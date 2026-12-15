@@ -185,6 +185,8 @@ describe('the Shell’s bar in a snapshot view', { skip: skip() }, () => {
     const page = await open();
     await clickOn(page, TRIGGER, 'the title');
     assert.ok(await page.waitFor(`${POPUP} && document.querySelectorAll('[role=menuitem]').length === 3`, 5000), 'the menu opens');
+    // The popup opens before the trigger's background has finished its transition.
+    await page.evaluate(`Promise.all(${TRIGGER}.getAnimations().map(animation => animation.finished))`);
     const menu = await page.evaluate(`(() => {
       const time = ${POPUP}.querySelector('[data-shell-snapshot-updated]');
       const trigger = ${TRIGGER}.getBoundingClientRect();

@@ -25,6 +25,7 @@
     "CLAUDE_CODE_SESSION_ID"
   ],
   "hookDialect": "claude-code",
+  "sessionInfo": "claude-code",
   "generate": {
     "command": [
       "${env:OPEN_ARTIFACTS_CLAUDE_BIN}",

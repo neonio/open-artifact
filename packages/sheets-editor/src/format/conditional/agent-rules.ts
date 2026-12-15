@@ -1,4 +1,4 @@
-import { conditionalRulesOfPane, canOfferAgentForRules } from '../../state/queries.ts';
+import { conditionalRulesOfPane } from '../../state/queries.ts';
 import { cleanTextForAgent, joinPrompts } from '../../agent/prompt-text.ts';
 import {
   MOST_RULE_WORDS_FOR_AGENT,
@@ -19,33 +19,12 @@ import {
   withRuleRangesMapped,
   stretchRangeToAreaEnd,
 } from './selection-target.ts';
-import {
-  conditionalFormatFromWordsPrompt,
-  editConditionalFormatRulePrompt,
-  suggestionsFromAnswer,
-  rulesFromAnswer,
-  isNoRulesAnswer,
-  refusedAnswerPrompt,
-} from './agent-prompts.ts';
+import { conditionalFormatFromWordsPrompt, editConditionalFormatRulePrompt, suggestionsFromAnswer, rulesFromAnswer, isNoRulesAnswer, refusedAnswerPrompt, conditionalFormatSuggestionsOf, conditionalFormatsByAddressOf, conditionalFormatsInIdsOf } from './agent-prompts.ts';
 import { selectedArea } from '../../selection/model.ts';
-import {
-  conditionalFormatRuleById,
-  cornerCellIdsOf,
-  openConditionalFormatsAs,
-  withRulesOfAgentKept,
-  withConditionalFormatsPane,
-  cellRangeKey,
-  cellsToAskAgentAbout,
-  rulesOfAgentToKeep,
-  isPlainRulesMenu,
-  showRulesInPane,
-  isSameRulesJson,
-} from './pane-state.ts';
-import { MAX_COMMAND_WORDS_LENGTH } from '../../ui/commands-from-words.ts';
+import { conditionalFormatRuleById, cornerCellIdsOf, openConditionalFormatsAs, withConditionalFormatsPane, cellRangeKey, cellsToAskAgentAbout, rulesOfAgentToKeep, isPlainRulesMenu, showRulesInPane, isSameRulesJson } from './pane-state.ts';
 import { areasOfRuleRanges } from './descriptions.ts';
 import { isInSpan } from '../../grid/geometry.ts';
 import { NUMBER_OPERAND_FIELDS, numberConditionOperand } from './editor-view.ts';
-import { closeSidePane } from '../../chips/dropdowns.ts';
 import type { ColumnId, ConditionalFormatAsIf, Matches, RangeCorners, RuleInIds, SheetId } from '@openartifactsai/sheets-core';
 import type { PagePoint } from '../../comments/page-comments.ts';
 import type { CellId, WorkbookReads } from '../../model/workbook.ts';
@@ -83,7 +62,7 @@ export function askAgentForRulesFromWords(
   let failWith = (about: AgentAbout) => agentAskFailed(state, pane, about);
   if (pane.editor === null) {
     let cornerCells: [CellId, CellId] = [state.activeCell, state.selectionCorner];
-    let suggestions = reads.conditionalFormatSuggestions(...cornerCells);
+    let suggestions = conditionalFormatSuggestionsOf(reads,...cornerCells);
     let tableInPlace =
       suggestions === null ? null : tableInPlaceOfSelection(reads, pane.sheetId, suggestions, isOneCellSelectedOnly(state, reads));
     let brief = rulesBriefForAgent(reads, ...(tableInPlace ?? cornerCells));
@@ -110,7 +89,7 @@ export function askAgentForRulesFromWords(
   let editedRule = conditionalFormatRuleById(reads, pane.sheetId, pane.editor.conditionalFormatId);
   let editedBrief =
     editedRule === null ? null : rulesBriefForAgent(reads, ...cornerCellIdsOf(pane.sheetId, editedRule.ranges[0]));
-  let [ruleAsTold = null] = editedRule === null ? [] : (reads.conditionalFormatsByAddress(pane.sheetId, [editedRule]) ?? []);
+  let [ruleAsTold = null] = editedRule === null ? [] : (conditionalFormatsByAddressOf(reads,pane.sheetId, [editedRule]) ?? []);
   if (editedBrief === null || ruleAsTold === null) return failWith('change');
   let { told: editedTold, linesAsTold: editedLinesAsTold } = editedBrief;
   let editAsked = editConditionalFormatRulePrompt(editedTold, ruleAsTold, wordsForAgent);
@@ -121,57 +100,6 @@ export function askAgentForRulesFromWords(
     attempt,
     linesAsTold: editedLinesAsTold,
   });
-}
-export function askRulesFromMenuWords(state: PageState, reads: WorkbookReads, words: string, menuAt: PagePoint | null): PageTransition {
-  let pane: ConditionalFormatsPane | null = conditionalRulesOfPane(state);
-  let { menu } = state;
-  if (menu === null || menu.holds !== 'all' || menu.isOfContextBar === true) return withNoEffects(state);
-  if (menu.at !== menuAt) return withNoEffects(state);
-  if (pane === null ? !canOfferAgentForRules(state) : pane.drawnAs !== 'menu') return withNoEffects(state);
-  let menuWords = cleanTextForAgent(words, MAX_COMMAND_WORDS_LENGTH);
-  if (menuWords === '' || pane?.wordsOfMenu === menuWords) return withNoEffects(state);
-  let menuPane: ConditionalFormatsPane | null = pane === null ? conditionalRulesOfPane(openConditionalFormatsAs(state, 'menu')) : withRulesOfAgentKept(state, pane);
-  if (menuPane === null) return withNoEffects(state);
-  let paneWithWords: ConditionalFormatsPane = {
-    ...menuPane,
-    wordsOfMenu: menuWords,
-    offer: null,
-    agent: {
-      kind: 'isIdle',
-    },
-  };
-  let stateNow: PageState =
-    menuPane.offer === null
-      ? state
-      : {
-          ...state,
-          lastDone: {
-            what: 'offerDiscarded',
-          },
-        };
-  let asked = askAgentForRulesFromWords(
-    withConditionalFormatsPane(
-      {
-        ...stateNow,
-        dropdown: null,
-      },
-      paneWithWords,
-    ),
-    reads,
-    menuWords,
-    false,
-  );
-  return menuPane.agent.kind === 'isAsked' && conditionalRulesOfPane(asked.state)?.agent.kind !== 'isAsked'
-    ? {
-        ...asked,
-        effects: [
-          {
-            kind: 'stopAskingAgentAboutConditionalFormats',
-          },
-          ...asked.effects,
-        ],
-      }
-    : asked;
 }
 export function showRulesInMenu(state: PageState, menuAt: PagePoint | null): PageState {
   let { menu } = state;
@@ -381,7 +309,7 @@ export function takeAgentAnswerAboutRules(state: PageState, reads: WorkbookReads
   if (agent.about === 'moreSuggestions') {
     if (answer.kind !== 'answered' || !isSameLines) return withAgent(failed);
     let suggestedRules = suggestionsFromAnswer(answer.answer).flatMap((ids) => {
-      let found = reads.conditionalFormatsInIds(pane.sheetId, ids);
+      let found = conditionalFormatsInIdsOf(reads, pane.sheetId, ids);
       let [firstRule, ...otherRules] = found?.kind === 'rules' ? found.rules : [];
       if (firstRule === undefined) return [];
       let rules = [firstRule, ...otherRules];
@@ -425,7 +353,7 @@ export function takeAgentAnswerAboutRules(state: PageState, reads: WorkbookReads
       isBeyondRules: true,
     });
   if (answer.kind !== 'answered' || answerRules === null) return withAgent(failed);
-  let rulesFound = reads.conditionalFormatsInIds(pane.sheetId, answerRules);
+  let rulesFound = conditionalFormatsInIdsOf(reads, pane.sheetId, answerRules);
   if (rulesFound === null) return withAgent(failed);
   if (rulesFound.kind === 'rules') {
     let [firstRule, ...otherRules] = rulesFound.rules;
@@ -460,8 +388,6 @@ export function takeAgentAnswerAboutRules(state: PageState, reads: WorkbookReads
     attempt: attempt + 1,
   });
 }
-export const closeRulesMenu = (state: PageState): PageState =>
-  conditionalRulesOfPane(state)?.drawnAs === 'menu' ? closeSidePane(state) : state;
 export const asNewRules = (rules: RuleInIds[]): ConditionalFormatAsIf[] =>
   rules.map(
     (rule) => ({

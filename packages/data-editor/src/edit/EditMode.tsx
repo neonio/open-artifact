@@ -9,13 +9,17 @@
  * can be typed in.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 import { createPortal, flushSync } from 'react-dom';
 import { announce, isApplePlatform, writeClipboardText } from '@openartifactsai/editor-kit';
 import { LinkCard, LinkDetailsCard, LINK_COPIED_MESSAGE, LINK_COPY_FAILED_MESSAGE, toast } from '@openartifactsai/ui';
 import { canOpenLink, screenBox, type ScreenBox } from '@openartifactsai/ui/link-card';
-import { describeElementSelection, type ElementSelection } from '../page/selection.ts';
+import { ChromeMenu, ChromeMenuItem } from '@openartifactsai/editor-kit/react';
+import { commentHere, pageComments, useComments } from '../app/comments.ts';
+import { selectionCells } from '../ask/prompt.ts';
+import { describeElementPoint, describeElementSelection, describeRangePoint, describeRangeSelection, type ElementSelection, type SelectionPoint } from '../page/selection.ts';
 import { createCardMover } from './cards.ts';
 import type { PageDraft } from './draft.ts';
 import { CARD_DRAG_THRESHOLD, createHoverIntent, isContextMenuKey, type CardDropMark } from './drops.ts';
@@ -229,15 +233,19 @@ export interface PageEditModeProps {
   adopts?: () => boolean;
   sourceOf?: SourceNameOf;
   onSource?: (target: Element | null) => void;
+  /** Hears where the viewer points (the picked piece), for presence. */
+  onPoint?: ((point: SelectionPoint | null) => void) | undefined;
 }
 
 const never = (): boolean => false;
 const noSourceName: SourceNameOf = () => null;
 const noSource = (): void => undefined;
 
-export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf = noSourceName, onSource = noSource }: PageEditModeProps): ReactNode {
+export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf = noSourceName, onSource = noSource, onPoint }: PageEditModeProps): ReactNode {
   const propsRef = useRef({ sourceOf, onSource });
   propsRef.current = { sourceOf, onSource };
+  const [menu, setMenu] = useState<{ card: Element; x: number; y: number } | null>(null);
+  const hasComments = useComments((state) => state.available && !state.draft);
   const [picked, setPicked] = useState<PagePiece | null>(null);
   const [washes, setWashes] = useState<EditWash[]>([]);
   const washesRef = useRef<HTMLDivElement>(null);
@@ -256,12 +264,32 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
   const pickedRef = useRef(picked);
   pickedRef.current = picked;
   const holding = draft.holding();
+  const restoreNotice = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (restoreNotice.current !== null) toast.close(restoreNotice.current);
+  }, [draft]);
 
   const sourceTip = useCallback((element: Element): string | null => propsRef.current.sourceOf(element), []);
   const host = useMemo(
     (): WordsHost => ({
       draft,
       changed: redraw,
+      replaced(count, available, restore) {
+        if (restoreNotice.current !== null) toast.close(restoreNotice.current);
+        const title = count === 1
+          ? uiText('Removed a live value. Typed text won\u2019t update with the data.')
+          : uiFormat`Removed ${count} live values. Typed text won\u2019t update with the data.`;
+        const id = toast.add({
+          title,
+          actionProps: { children: uiText('Undo'), onMouseDown: event => event.preventDefault(), onClick: restore },
+          onClose() {
+            unsubscribe();
+            if (restoreNotice.current === id) restoreNotice.current = null;
+          },
+        });
+        restoreNotice.current = id;
+        const unsubscribe = draft.subscribe(() => { if (!available()) toast.close(id); });
+      },
       swapped: (at) => isSwappedPiece(at, root),
       refuse(at, words) {
         announce(words);
@@ -281,6 +309,7 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
 
   const pick = useCallback(
     (piece: PagePiece | null, start?: WordsStart) => {
+      setMenu(null);
       const typing = piece?.kind === 'words' && start !== undefined;
       lastPickedRef.current = null;
       pressedRef.current = start != null && 'x' in start ? start : null;
@@ -299,6 +328,15 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
     () => createCardMover({ draft, root, select: (element) => pick(element === null ? null : asDrawingPiece(element)), marks: setDropMarks }),
     [draft, root, pick],
   );
+
+  const openCardMenu = useCallback((card: Element, x: number, y: number) => {
+    const target = asDrawingPiece(card);
+    if (target.kind !== 'block' || !card.isConnected || !draft.storedOf(card)) return;
+    mover.stop();
+    pick(target);
+    propsRef.current.onSource(null);
+    setMenu({ card, x, y });
+  }, [draft, mover, pick]);
 
   useEffect(() => draft.subscribe(redraw), [draft]);
   const linkCardRef = useRef(linkCard);
@@ -443,8 +481,6 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
     let press: EditPress | null = null;
     let linkHold: ReturnType<typeof setTimeout> | undefined;
     let linkPressed: { link: Element; at: number } | null = null;
-    let lastSourceClick = { t: -Infinity, x: 0, y: 0 };
-    let doubleClick = false;
     let swallowing = false;
     let passThrough = false;
     let tabbing = false;
@@ -457,15 +493,6 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
       cellHover.press();
       tipFor(null);
       setTip(null);
-      doubleClick =
-        event.button === 0 &&
-        event.timeStamp - lastSourceClick.t < 500 &&
-        Math.hypot(event.clientX - lastSourceClick.x, event.clientY - lastSourceClick.y) <= CARD_DRAG_THRESHOLD;
-      if (doubleClick) {
-        swallowing = true;
-        event.stopPropagation();
-        return;
-      }
       if (event.button !== 0 || hasOpenOverlay() || !(event.target instanceof Element) || !scroller.contains(event.target) || event.target.closest(CHROME_SELECTOR) !== null) return;
       setLinkCard(null);
       passThrough = isPassThroughClick(event, root);
@@ -530,6 +557,17 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
       selection.setBaseAndExtent(selection.anchorNode, selection.anchorOffset, words, after ? words.childNodes.length : 0);
     };
 
+    const context = (event: MouseEvent): void => {
+      if (event.shiftKey || event.defaultPrevented || draft.holding() || !inRoot(event) || !(event.target instanceof Element)) return;
+      if (draft.visit()?.el.contains(event.target) || isPassThroughClick(event, root) || event.target.closest('a[href]')) return;
+      const card = findBlockBox(event.target, root);
+      if (!card || !draft.storedOf(card) || asDrawingPiece(card).kind !== 'block') return;
+      event.preventDefault();
+      event.stopPropagation();
+      press = null;
+      cellHover.leave();
+      openCardMenu(card, event.clientX, event.clientY);
+    };
     const onPointerUp = (event: PointerEvent): void => {
       keepSelectionInWords();
       const pressed = press;
@@ -573,7 +611,6 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
             : propsRef.current.sourceOf(on) !== null
               ? on
               : piece.el;
-      if (source !== null && propsRef.current.sourceOf(source) !== null) lastSourceClick = { t: event.timeStamp, x: event.clientX, y: event.clientY };
       propsRef.current.onSource(source);
       const select = pressed.select;
       if (select !== undefined && select.isConnected && piece !== null && piece.el === pressed.piece?.el)
@@ -582,7 +619,7 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
 
     const onMouseButton = (event: MouseEvent): void => {
       if (swallowing) event.stopPropagation();
-      if (event.type === 'mousedown' && (doubleClick || (passThrough && draft.visit() !== null) || press?.link !== undefined)) event.preventDefault();
+      if (event.type === 'mousedown' && ((passThrough && draft.visit() !== null) || press?.link !== undefined)) event.preventDefault();
     };
 
     const refuseDrawing = (drawing: Element): void => {
@@ -695,6 +732,11 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
     /** Enter, Alt+Enter and Mod+K on links; true when the key was taken. */
     const onLinkKey = (event: KeyboardEvent, target: Element): boolean => {
       const typing = draft.visit()?.el ?? null;
+      if (event.key === 'Escape' && typing === target && linkCardRef.current?.by === 'caret') {
+        setLinkCard(null);
+        announce(uiText('Link details closed. Still editing text. Escape again when done'));
+        return true;
+      }
       if (isModK(event)) {
         const card = linkCardRef.current;
         if (target.closest('[data-edit-link-card]') !== null) {
@@ -736,7 +778,8 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
         event.stopImmediatePropagation();
         return;
       }
-      if (event.defaultPrevented || isComposingKey(event) || event.altKey || draft.holding() || hasOpenOverlay() || !(event.target instanceof Element)) return;
+      const alternative = event.altKey && !event.metaKey && event.key.length === 1 && (isApplePlatform() ? !event.ctrlKey : event.getModifierState('AltGraph'));
+      if (event.defaultPrevented || isComposingKey(event) || (event.altKey && !alternative) || draft.holding() || hasOpenOverlay() || !(event.target instanceof Element)) return;
       const current = pickedRef.current?.el.isConnected === true ? pickedRef.current : null;
       const typingIn = draft.visit()?.el;
       const inTyping = event.target === typingIn;
@@ -746,9 +789,10 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
       const leavingToolbar =
         toolbarStops.length > 0 &&
         (event.key === 'Escape' ? event.target.matches('button') : event.key === 'Tab' && event.target === toolbarStops.at(event.shiftKey ? 0 : -1));
-      if (!inTyping && !onPage && !leavingToolbar) return;
+      const menuKey = isContextMenuKey(event);
+      if (!inTyping && !onPage && !leavingToolbar && !(toolbarStops.length && menuKey)) return;
       const printable = event.key.length === 1;
-      if (event.metaKey || event.ctrlKey) {
+      if (!alternative && (event.metaKey || event.ctrlKey)) {
         if (current === null || inTyping || event.key !== 'Enter' || (event.ctrlKey && isApplePlatform())) return;
         useControl(findPieceControl(current.el));
       } else if (event.key === 'Tab') {
@@ -756,9 +800,18 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
         const stepped = (from !== null || !event.shiftKey) && stepPiece(from, event.shiftKey ? -1 : 1);
         if (!stepped && event.shiftKey) return;
         if (!stepped) leaveForward();
-      } else if (current === null) return;
-      else if (isContextMenuKey(event)) toolbar?.querySelector('button')?.focus();
-      else if (inTyping) return;
+      } else if (!current) {
+        return;
+      } else if (menuKey) {
+        if (event.repeat) {
+          event.preventDefault();
+          return;
+        }
+        if (current.kind === 'block') {
+          const box = current.el.getBoundingClientRect();
+          openCardMenu(current.el, box.left, Math.max(box.top + 20, 50));
+        } else toolbar?.querySelector('button')?.focus();
+      } else if (inTyping) return;
       else if (leavingToolbar && typingIn instanceof HTMLElement) typingIn.focus({ preventScroll: true });
       else {
         const inactiveTab = getInactiveTab(current.el, root);
@@ -871,6 +924,7 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
     };
     const resizes = new ResizeObserver(onResize);
     resizes.observe(root);
+    if (innerScroller !== null) resizes.observe(innerScroller);
     const groupAttributes = { tabindex: '0', role: 'group', 'aria-label': EDIT_GROUP_LABEL };
     for (const [name, value] of Object.entries(groupAttributes)) root.setAttribute(name, value);
     const unlisten = [
@@ -887,6 +941,7 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
       addTrustedWindowListener('resize', onResize),
       addTrustedWindowListener('pointerdown', onPointerDown),
       addTrustedWindowListener('pointerup', onPointerUp),
+      addTrustedWindowListener('contextmenu', context),
       addTrustedWindowListener('mousedown', onMouseButton),
       addTrustedWindowListener('mouseup', onMouseButton),
       addTrustedWindowListener('click', onClick),
@@ -923,9 +978,30 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
       setTip(null);
       setLinkCard(null);
     };
-  }, [root, draft, off, host, mover, pick, sourceTip]);
+  }, [root, draft, off, host, mover, pick, sourceTip, openCardMenu]);
 
   const shown = picked !== null && picked.el.isConnected ? picked : null;
+  const pointed = off ? null : (shown?.el ?? null);
+  const selectedRange = useCallback((): Range | null => {
+    const selection = document.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed || !pointed) return null;
+    const range = selection.getRangeAt(0);
+    return pointed.contains(range.commonAncestorContainer) && range.toString().trim() ? range : null;
+  }, [pointed]);
+  useEffect(() => {
+    const report = (): void => {
+      const selected = selectedRange();
+      onPoint?.(!pointed ? null : selected ? describeRangePoint(selected, root, pointed) : describeElementPoint(pointed, root));
+    };
+    report();
+    if (!pointed) return;
+    document.addEventListener('selectionchange', report);
+    return () => document.removeEventListener('selectionchange', report);
+  }, [onPoint, pointed, root, selectedRange]);
+  function details(element: Element): ElementSelection {
+    const current = selectedRange();
+    return (current && describeRangeSelection(current, root, element)) ?? describeElementSelection(element, root);
+  }
   const room = getViewportBounds(getScrollContainer(root));
   const toolbarRoom = getViewportRoom(getScrollContainer(root));
   const visit = visitRef.current !== null && draft.visit()?.el === visitRef.current.el ? visitRef.current : null;
@@ -965,7 +1041,22 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
         {hoveredCell?.isConnected === true && !holding && <EditMark piece={{ el: hoveredCell, kind: 'drawing' }} look="over" on room={room} />}
         {shown !== null && !holding && <EditMark piece={shown} look={look} on room={room} />}
         {grips.map((grip) => (
-          <CardGrip key={grip === card ? 'home' : 'under'} card={grip} full={grip === shown?.el} room={room} onPress={(event) => mover.press(event, grip, true)} />
+          <CardGrip
+            key={grip === card ? 'home' : 'under'}
+            card={grip}
+            full={grip === shown?.el || grip === hoveredPiece?.el}
+            room={room}
+            open={menu?.card === grip}
+            onPress={(event) => {
+              if (event.button || (event.ctrlKey && isApplePlatform()) || !(event.currentTarget instanceof Element || event.target instanceof Element)) return;
+              const box = (event.target as Element).getBoundingClientRect();
+              const toggle = menu?.card === grip;
+              mover.press(event, grip, true, () => {
+                if (!toggle) openCardMenu(grip, box.left, box.bottom);
+              });
+            }}
+            onMenu={(x, y) => openCardMenu(grip, x, y)}
+          />
         ))}
         {tipBox !== null && tipSide !== null && (
           <EditTipView box={tipPlace?.anchor ?? tipBox} room={room} side={tipSide} follow={tipPlace?.follow === true}>
@@ -973,7 +1064,31 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
           </EditTipView>
         )}
       </div>
-      {shown !== null && markRect !== null && !holding && (
+      {menu && menu.card === shown?.el && rows.length && !off && !holding ? (
+        <ChromeMenu
+          open
+          label={uiText('Card actions')}
+          mark="data-mc-chrome"
+          sideOffset={2}
+          tabCloses
+          finalFocus={() => root}
+          trigger={<button tabIndex={-1} type="button" aria-label={uiText('Card actions')} className="fixed size-px pointer-events-none opacity-0" style={{ left: menu.x, top: menu.y }} />}
+          onOpenChange={(open) => {
+            if (!open) {
+              setMenu(null);
+              root.focus({ preventScroll: true });
+            }
+          }}
+        >
+          {rows.map((row) => (
+            <ChromeMenuItem key={row.label} disabled={row.disabled} danger={row.danger} onSelect={() => {
+              setMenu(null);
+              row.onPick();
+            }}>{row.label}</ChromeMenuItem>
+          ))}
+        </ChromeMenu>
+      ) : null}
+      {shown !== null && markRect !== null && !holding && !menu && (
         <div ref={toolbarRef} hidden={!isRowInRoom(markRect, toolbarRoom)}>
           <PieceToolbar
             piece={shown}
@@ -981,7 +1096,15 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
             room={toolbarRoom}
             pressed={pressedRef.current}
             visit={visit}
-            onAsk={onAsk === null ? null : () => onAsk(() => describeElementSelection(shown.el, root))}
+            onAsk={onAsk === null ? null : () => {
+              const before = details(shown.el);
+              onAsk(() => before);
+            }}
+            onComment={!hasComments || !pageComments.canComment() ? null : () => {
+              const selection = details(shown.el);
+              const text = selection.within ? [uiFormat`Selected text \u201c${selection.text.slice(0, 600)}\u201d`, selectionCells(selection)].filter(Boolean).join(' \u00b7 ') : undefined;
+              commentHere(shown.el, text);
+            }}
             rows={rows}
           />
         </div>
@@ -999,7 +1122,13 @@ export function PageEditMode({ root, draft, off, onAsk, adopts = never, sourceOf
               const { link, words } = linkCard;
               const range = document.createRange();
               range.selectNodeContents(link);
-              pick(words, range);
+              // Settling the current text would replace a freshly inserted anchor with its stored twin.
+              if (draft.visit()?.el === words.el && words.el instanceof HTMLElement) {
+                words.el.focus({ preventScroll: true });
+                const selection = document.getSelection();
+                selection?.removeAllRanges();
+                selection?.addRange(range);
+              } else pick(words, range);
               const visit = visitRef.current;
               if (visit === null) return false;
               visit.link(href);
@@ -1054,6 +1183,11 @@ function EditLinkCardView({ card, avoid, onEdit, onClose }: EditLinkCardViewProp
       target={target}
       href={link.href}
       normalize={normalizeLinkHref}
+      saveLabel={uiText('Save link')}
+      invalidMessage={uiText('Enter a web address like https://example.com')}
+      onCancelEdit={(changed) => {
+        if (changed) announce(uiText('Address field closed. The address was not saved'));
+      }}
       onCopy={(address) => void copyLink(address)}
       onEdit={(next) => onEdit(next)}
       onRemove={() => void onEdit(null)}

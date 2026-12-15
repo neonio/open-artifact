@@ -18,8 +18,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
-import { SHARES_ROUTES, SITES_ROUTES, type DaemonState, type SharesView, type ShareSiteView, type SiteSignInResult, type SiteSignInStart, type SitesView } from '@openartifactsai/protocol';
+import { LIBRARY_ROUTES, SHARES_ROUTES, SITES_ROUTES, type ArtifactView, type DaemonState, type SharesView, type ShareSiteView, type SiteSignInResult, type SiteSignInStart, type SitesView } from '@openartifactsai/protocol';
 import { api, readDaemon } from '../src/client.ts';
+import { shareCommand } from '../src/cli-share.ts';
 import { startDaemon, type Daemon } from '../src/daemon.ts';
 import { files } from '../src/paths.ts';
 import { FakeHost } from './fake-host.ts';
@@ -62,6 +63,17 @@ async function addSite(host: FakeHost, name: string): Promise<void> {
 
 const card = (view: SharesView, site: string): ShareSiteView => [...view.sites, ...view.lingering].find((c) => c.site.id === site)!;
 
+/** Use the command parser and the daemon under test, with no terminal or browser. */
+async function share(id: string, ...args: string[]): Promise<string> {
+  let text = '';
+  await shareCommand(id, {
+    args: ['--site', 'lab', ...args], interactive: false, ask: async () => assert.fail('unexpected question'),
+    personOnly() {}, say() {}, out: (value) => { text = typeof value === 'string' ? value : JSON.stringify(value); },
+    call: (name, body, query) => api(state, name, body, { query }),
+  });
+  return text;
+}
+
 before(async () => {
   lab = await new FakeHost().start();
   lab.share = true;
@@ -100,11 +112,15 @@ test('where a live share is managed: here, reconnect or on the site', async () =
   assert.deepEqual(Object.keys(here.target?.links ?? {}).sort(), ['commenter', 'editor', 'viewer']);
   assert.equal(here.target?.people, 0);
   assert.equal(here.target?.role, undefined);
+  assert.equal(here.target?.shared, false);
+  assert.equal(daemon.shares.sharedAnywhere(daemon.store.require(onLab)), false);
 
   const site = card(await call<SharesView>(SHARES_ROUTES.get, undefined, { id: onOld }), 'old');
   assert.equal(site.manage, 'site');
   assert.equal(site.sharing, undefined);
   assert.equal(site.target?.links, undefined);
+  assert.equal(site.target?.shared, null);
+  assert.equal(daemon.shares.sharedAnywhere(daemon.store.require(onOld)), null);
 
   const reconnect = card(await call<SharesView>(SHARES_ROUTES.get, undefined, { id: onBefore }), 'before');
   assert.equal(reconnect.manage, 'reconnect');
@@ -118,12 +134,13 @@ test('where a live share is managed: here, reconnect or on the site', async () =
 test('reading and changing access, links and members from here', async () => {
   const id = artifact('Changed here');
   assert.equal((await call(SHARES_ROUTES.start, { id, site: 'lab' })).code, undefined);
-  let view = await call<SharesView>(SHARES_ROUTES.settings, { id, site: 'lab', sharing: { access: 'link', links: { commenter: true } } });
+  let view = await call<SharesView>(SHARES_ROUTES.settings, { id, site: 'lab', sharing: { access: 'link', links: { viewer: false, commenter: true, editor: false } } });
   assert.equal(view.code, undefined, JSON.stringify(view));
   let target = card(view, 'lab').target!;
   assert.equal(target.access, 'link');
   assert.equal(target.role, 'commenter');
-  assert.match(target.url ?? '', /\/s\/[0-9a-f]+$/, 'the link to give people');
+  assert.equal(target.url, card(view, 'lab').live!.view_url, 'no viewer link: the artifact address');
+  assert.equal(target.shared, true);
   assert.equal(lab.sharing.get(id)?.access, 'link');
   assert.equal(lab.sharing.get(id)?.links.commenter?.on, true);
 
@@ -193,7 +210,7 @@ test("the site's refusals are passed on with their code and sentence", async () 
   assert.match(missing.fix ?? '', /open-artifacts site login before/);
 });
 
-test('shares.start with access and role: published, then one change; refused before publishing where it cannot be done', async () => {
+test('shares.start prepares links before opening access and refuses before publishing where it cannot be done', async () => {
   const id = artifact('Start with access');
   const view = await call<SharesView>(SHARES_ROUTES.start, { id, site: 'lab', access: 'link', role: 'editor' });
   assert.equal(view.code, undefined, JSON.stringify(view));
@@ -201,7 +218,10 @@ test('shares.start with access and role: published, then one change; refused bef
   assert.equal(target.access, 'link');
   assert.equal(target.role, 'editor');
   assert.equal(lab.sharing.get(id)?.links.editor?.on, true);
-  assert.equal(lab.shareChanges.filter((c) => c.id === id).length, 1, 'one change');
+  assert.deepEqual(lab.shareChanges.filter((c) => c.id === id), [
+    { id, links: { viewer: false, commenter: false, editor: true } },
+    { id, access: 'link' },
+  ]);
 
   const pub = artifact('Start public');
   assert.equal(card(await call<SharesView>(SHARES_ROUTES.start, { id: pub, site: 'lab', access: 'public' }), 'lab').target?.access, 'public');
@@ -212,6 +232,149 @@ test('shares.start with access and role: published, then one change; refused bef
   const onBefore = artifact('Not on before');
   assert.equal((await call(SHARES_ROUTES.start, { id: onBefore, site: 'before', role: 'viewer' })).code, 'scope_missing');
   assert.equal(daemon.store.require(onBefore).remote ?? null, null, 'not published');
+});
+
+test('a live invitation and status grant the requested role even when all switches default to on', async () => {
+  for (const max of ['viewer', 'commenter', 'editor'] as const) {
+    const id = artifact(`View only on ${max}`);
+    lab.linkMaxRole = max;
+    try {
+      const first = await share(id, '--sync', 'live', '--access', 'link', '--role', 'viewer', '--yes');
+      const target = card(await call<SharesView>(SHARES_ROUTES.get, undefined, { id }), 'lab').target!;
+      assert.deepEqual(Object.entries(target.links!).filter(([, link]) => link.on).map(([role]) => role), ['viewer']);
+      assert.equal(target.url, target.links!.viewer!.url);
+      const status = await share(id, '--status');
+      for (const output of [first, status]) {
+        assert.ok(output.includes(`viewer invitation: ${target.url}`));
+        assert.ok(output.includes(`address: ${daemon.store.require(id).remote!.url}`));
+        assert.equal(output.match(/\/s\//g)?.length, 1);
+      }
+      const json = JSON.parse(await share(id, '--status', '--json')) as SharesView;
+      assert.equal(card(json, 'lab').target!.url, target.url);
+      assert.equal(card(json, 'lab').target!.links!.editor?.url, undefined);
+      assert.equal(card(json, 'lab').sharing!.links.commenter?.url, undefined);
+      assert.equal(lab.shareChanges.filter((change) => change.id === id).length, 2);
+      assert.equal(daemon.shares.sharedAnywhere(daemon.store.require(id)), true);
+    } finally {
+      lab.linkMaxRole = 'editor';
+    }
+  }
+});
+
+test('opening access after publishing privately also prepares only the requested role', async () => {
+  const id = artifact('Shared later');
+  await share(id, '--sync', 'live', '--yes');
+  assert.equal(lab.sharing.get(id)?.access, 'restricted');
+  assert.equal(lab.sharing.get(id)?.links.editor?.on, true);
+  const output = await share(id, '--role', 'viewer', '--yes');
+  assert.match(output, /viewer invitation/);
+  assert.equal(lab.sharing.get(id)?.links.editor?.on, false);
+  assert.equal(lab.sharing.get(id)?.links.commenter?.on, false);
+});
+
+test('the library refreshes cold and expired access in one read per site, without opening any panels', async (t) => {
+  const ids = [artifact('Already shared'), artifact('Just syncing')];
+  const name = daemon.sites.require('lab').remote!;
+  for (const id of ids) await daemon.link.publish(daemon.store.require(id), name);
+  const first = daemon.store.require(ids[0]!);
+  await daemon.link.changeShare(first, { access: 'link', links: { viewer: true } });
+  daemon.shares.accessChanged(first.id);
+  const list = async (sharing?: string) => {
+    const view = await call<{ artifacts: ArtifactView[] }>(LIBRARY_ROUTES.artifacts, undefined, sharing ? { sharing } : {});
+    return view.artifacts.filter((item) => ids.includes(item.id));
+  };
+  const before = lab.summaryReads;
+  const panels = lab.shareReads;
+  const [shared, privateOnly] = await Promise.all([list('shared'), list('private')]);
+  assert.deepEqual(shared.map((a) => a.id), [ids[0]]);
+  assert.deepEqual(privateOnly.map((a) => a.id), [ids[1]]);
+  assert.doesNotMatch(JSON.stringify(shared[0]!.shares), /\/s\//);
+  assert.equal(lab.summaryReads, before + 1);
+  assert.equal(lab.shareReads, panels);
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now + 16_000);
+  try {
+    assert.deepEqual((await list('shared')).map((a) => a.id), [ids[0]]);
+    assert.equal(lab.summaryReads, before + 2);
+    assert.equal(lab.shareReads, panels);
+  } finally {
+    clock.mock.restore();
+    daemon.shares.accessChanged(first.id);
+  }
+});
+
+test('a wider invitation is opt-in, stays valid and never appears in status or a disabled card', async () => {
+  const id = artifact('Separate invitations');
+  const first = await share(id, '--role', 'editor', '--yes');
+  const read = async () => card(await call<SharesView>(SHARES_ROUTES.get, undefined, { id }), 'lab');
+  const editor = (await read()).target!.links!.editor!.url!;
+  assert.ok(first.includes(`editor invitation: ${editor}`));
+  assert.doesNotMatch(await share(id, '--status'), /\/s\//);
+  assert.doesNotMatch(await share(id, '--status', '--json'), /\/s\//);
+  const again = await share(id, '--access', 'link', '--yes');
+  const target = (await read()).target!;
+  assert.equal(target.role, 'editor');
+  assert.equal(target.links!.editor!.on, true);
+  assert.equal(target.links!.editor!.url, editor);
+  for (const output of [again, await share(id, '--status'), await share(id, '--status', '--json')]) {
+    assert.ok(output.includes(target.links!.viewer!.url!));
+    assert.ok(!output.includes(editor));
+  }
+  assert.doesNotMatch(JSON.stringify(daemon.shares.summaries(daemon.store.require(id))), /\/s\//);
+  await call(SITES_ROUTES.settings, { site: 'lab', enabled: false });
+  try {
+    const off = await read();
+    assert.equal(off.target!.url, off.live!.view_url);
+    assert.equal(off.target!.shared, null);
+    assert.equal(off.sharing, undefined);
+    assert.doesNotMatch(await share(id, '--status', '--json'), /\/s\//);
+    assert.equal(daemon.shares.sharedAnywhere(daemon.store.require(id)), null);
+  } finally {
+    await call(SITES_ROUTES.settings, { site: 'lab', enabled: true });
+  }
+});
+
+test('a refused first configuration leaves access restricted and reports the publication', async () => {
+  const id = artifact('Refused invitation');
+  lab.linkMaxRole = 'viewer';
+  try {
+    const answer = await call(SHARES_ROUTES.start, { id, site: 'lab', role: 'editor' });
+    assert.equal(answer.code, 'not_granted');
+    assert.match(answer.message!, /Published to lab, but could not confirm sharing/);
+    assert.equal(lab.sharing.get(id)?.access, 'restricted');
+    assert.doesNotMatch(await share(id, '--status'), /\/s\//);
+  } finally {
+    lab.linkMaxRole = 'editor';
+  }
+});
+
+test('status rechecks a viewer link turned off on the site without changing any switch', async () => {
+  const id = artifact('Changed on the site');
+  const first = await share(id, '--role', 'viewer', '--yes');
+  assert.match(first, /viewer invitation/);
+  lab.sharing.get(id)!.links.viewer!.on = false;
+  const status = await share(id, '--status');
+  assert.match(status, /viewer off/);
+  assert.doesNotMatch(status, /\/s\//);
+  assert.equal(daemon.shares.sharedAnywhere(daemon.store.require(id)), false);
+  assert.equal(lab.shareChanges.filter((c) => c.id === id).length, 2);
+});
+
+test('the network listener stays on when its last link is disabled, but the artifact is private', () => {
+  const record = daemon.store.require(artifact('Network switches'));
+  const toggle = (on: boolean) => {
+    const links = Object.fromEntries(['viewer', 'commenter', 'editor'].map((role) => [role, { token: role.repeat(4), on: on && role === 'editor' }]));
+    writeFileSync(join(record.root, '.sharing.json'), JSON.stringify({ lan: true, links }));
+  };
+  toggle(false);
+  const local = daemon.artifactView(record);
+  assert.equal(local.shared, false);
+  assert.equal(local.shares![0]!.access, 'restricted');
+  assert.equal(daemon.shares.sharedAnywhere(record), false);
+  toggle(true);
+  assert.equal(daemon.artifactView(record).shared, true);
+  assert.equal(daemon.shares.sharedAnywhere(record), true);
+  assert.equal(daemon.shares.summaries(record)[0]!.url, null);
 });
 
 test('a slow site never holds up the Share panel', async () => {
@@ -226,6 +389,7 @@ test('a slow site never holds up the Share panel', async () => {
     assert.equal(slow.manage, 'here');
     assert.equal(slow.sharing, undefined);
     assert.equal(slow.target?.access, 'restricted');
+    assert.equal(slow.target?.shared, null);
     // The read went on: once the site answers, the panel has it.
     await until(async () => card(await call<SharesView>(SHARES_ROUTES.get, undefined, { id }), 'lab').sharing, 12_000);
   } finally {

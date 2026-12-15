@@ -4,6 +4,7 @@
  * else its first visible control), and moving there with a visible ring.
  */
 
+import { focusAnnotateToolbar } from '@openartifactsai/editor-kit';
 import { HOME_REGION, REGION_ATTRIBUTE, REGION_ORDER, nextRegion, type RegionId } from '../lib/focus-regions.ts';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
@@ -52,6 +53,9 @@ function find(id: RegionId, selector: string | undefined): HTMLElement | null {
 
 /** Where the focus lands in a region, or `null` when it is not showing. */
 function entryOf(id: RegionId): HTMLElement | null {
+  // In comment mode the annotation toolbar stands in for the tools at the foot: its seat is the region's way in.
+  const seat = id === 'tools' ? document.querySelector<HTMLElement>('[data-annotate-toolbar]') : null;
+  if (seat && seat.getClientRects().length > 0) return seat;
   const anchor = find(id, ANCHORS[id]);
   if (anchor) return anchor;
   const previous = last.get(id);
@@ -77,6 +81,7 @@ function ringUntilLeft(root: HTMLElement): void {
 function enter(id: RegionId): boolean {
   const target = entryOf(id);
   if (!target) return false;
+  if (target.hasAttribute('data-annotate-toolbar')) return focusAnnotateToolbar(document);
   if (target.hasAttribute(REGION_ATTRIBUTE) && !target.hasAttribute(RING_ATTRIBUTE)) ringUntilLeft(target);
   target.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
   return document.activeElement === target;

@@ -9,6 +9,7 @@
  * the page.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { DashboardFile } from '@openartifactsai/data-core';
 import { announce } from '@openartifactsai/editor-kit';
 import { Button, IconButton, Menu, MenuCheckboxItem, Tooltip, toast } from '@openartifactsai/ui';
@@ -39,16 +40,16 @@ import {
 import { RESTING_READER_STATE, createPageReader, type PageReader, type ReadVoice, type ReaderState } from './reader.ts';
 import { dropSpeech, hasSpeechVoice, openSpeechVoice, useSpeechVoices, watchSpeechVoices } from './speech.ts';
 
-export const LISTEN_LABEL = 'Listen';
-export const READ_UNAVAILABLE_MESSAGE = 'Reading aloud isn’t available here.';
-const FINISHED_MESSAGE = 'Finished reading.';
-const PLACE_IN_READING_LABEL = 'Place in the reading';
+export const LISTEN_LABEL = uiText('Listen');
+export const READ_UNAVAILABLE_MESSAGE = uiText('Reading aloud isn\u2019t available here.');
+const FINISHED_MESSAGE = uiText('Finished reading.');
+const PLACE_IN_READING_LABEL = uiText('Place in the reading');
 export const READ_RATES = [0.8, 1, 1.2, 1.5];
 
 const decimal = new Intl.NumberFormat();
 export const formatReadRate = (rate: number): string => `${decimal.format(rate)}×`;
-const formatReadPart = (nth: number): string => `Part ${decimal.format(nth)}`;
-const formatReadPartOf = (nth: number, count: number): string => `Part ${decimal.format(nth)} of ${decimal.format(count)}`;
+const formatReadPart = (nth: number): string => uiFormat`Part ${decimal.format(nth)}`;
+const formatReadPartOf = (nth: number, count: number): string => uiFormat`Part ${decimal.format(nth)} of ${decimal.format(count)}`;
 
 const READ_HIGHLIGHT_NAME = 'dash-listen';
 const READ_HIGHLIGHT_CSS = `::highlight(${READ_HIGHLIGHT_NAME}) { background-color: rgb(217 119 87 / 0.18); }`;
@@ -233,9 +234,9 @@ function ReadAloudPlayer({ s, reader, toggle, onClose }: ReadAloudPlayerProps): 
       aria-label={LISTEN_LABEL}
       className="dash-listen-player flex items-center gap-1 rounded-lg border border-line bg-surface p-1 text-fg shadow-popup"
     >
-      <IconButton ref={toggle} label={playing ? 'Pause' : 'Play'} icon={playing ? <Pause className="size-4" /> : <Play className="size-4" />} onClick={playing ? reader.pause : reader.play} />
-      <IconButton label="Previous part" icon={<ChevronLeft className="size-4" />} onClick={() => reader.step(-1)} />
-      <IconButton label="Next part" icon={<ChevronRight className="size-4" />} onClick={() => reader.step(1)} />
+      <IconButton ref={toggle} label={playing ? uiText('Pause') : uiText('Play')} icon={playing ? <Pause className="size-4" /> : <Play className="size-4" />} onClick={playing ? reader.pause : reader.play} />
+      <IconButton label={uiText('Previous part')} icon={<ChevronLeft className="size-4" />} onClick={() => reader.step(-1)} />
+      <IconButton label={uiText('Next part')} icon={<ChevronRight className="size-4" />} onClick={() => reader.step(1)} />
       {s.note !== undefined ? (
         <p className="dash-listen-note text-xs text-fg-muted">{s.note}</p>
       ) : (
@@ -273,7 +274,7 @@ function ReadAloudPlayer({ s, reader, toggle, onClose }: ReadAloudPlayerProps): 
         side="top"
         align="end"
         trigger={
-          <Button variant="ghost" aria-label={`Speed, ${formatReadRate(s.rate)}`} className="tabular-nums">
+          <Button variant="ghost" aria-label={uiFormat`Speed, ${formatReadRate(s.rate)}`} className="tabular-nums">
             <span className="relative">
               <span className="invisible">{formatReadRate(1.5)}</span>
               <span className="absolute inset-0 text-center">{formatReadRate(s.rate)}</span>
@@ -287,7 +288,7 @@ function ReadAloudPlayer({ s, reader, toggle, onClose }: ReadAloudPlayerProps): 
           </MenuCheckboxItem>
         ))}
       </Menu>
-      <IconButton label="Close" icon={<X className="size-4" />} onClick={onClose} />
+      <IconButton label={uiText('Close')} icon={<X className="size-4" />} onClick={onClose} />
     </div>
   );
 }

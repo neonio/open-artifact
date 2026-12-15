@@ -294,7 +294,7 @@ function siteStore(options: { artifacts?: PageArtifact[]; folders?: PageFolder[]
     ...(options.share ? { shareFolder: (folder: PageFolder) => void shared.push(folder.id) } : {}),
   };
   const store = createPageStore({ api, host, t, eventDelayMs: 0 });
-  return { store, calls, shared, created, updates, removes };
+  return { store, api, calls, shared, created, updates, removes };
 }
 
 describe('the store on a site’s library', () => {
@@ -368,6 +368,57 @@ describe('the store on a site’s library', () => {
     assert.equal(store.getState().moveConfirm, null);
     assert.equal(store.getState().artifacts[0]!.folderId, null);
     assert.equal(store.getState().toast?.message, 'Couldn’t move a. That folder is full.');
+  });
+
+  it('submits an explicit rename even when only the file needs the name already on the card', async () => {
+    const doc = art('a', { title: 'New name' });
+    const { store, updates } = siteStore({ artifacts: [doc] });
+    await store.getState().reload();
+    await store.getState().rename(doc, ' New name ');
+    await store.getState().rename(doc, '    ');
+    assert.deepEqual(updates, ['a']);
+  });
+
+  it('keeps the saved name while the doc checks its lock, and explains a refusal without changing the card', async () => {
+    const doc = art('a', { title: 'Locked' });
+    const { store, api } = siteStore({ artifacts: [doc] });
+    await store.getState().reload();
+    api.update = async () => { throw new RouteError('Locked', 'not_granted', { status: 423 }); };
+    const refused = store.getState().rename(doc, 'Something else');
+    assert.equal(store.getState().artifacts[0]!.title, 'Locked');
+    await refused;
+    assert.equal(store.getState().artifacts[0]!.title, 'Locked');
+    assert.equal(store.getState().toast?.message, 'This document is locked. Unlock it before renaming it.');
+  });
+
+  it('a list refresh already under way cannot undo a confirmed rename', async () => {
+    const doc = art('a', { title: 'Draft' });
+    const { store, api } = siteStore({ artifacts: [doc] });
+    await store.getState().reload();
+    const first = await api.list();
+    let finish!: (list: typeof first) => void;
+    api.list = () => new Promise((resolve) => { finish = resolve; });
+    const loading = store.getState().reload();
+    api.update = async () => ({ ...doc, title: 'Final' });
+    await store.getState().rename(doc, 'Final');
+    assert.equal(store.getState().artifacts[0]!.title, 'Final');
+    finish(first);
+    await loading;
+    assert.equal(store.getState().artifacts[0]!.title, 'Final');
+  });
+
+  it('an earlier rename answer cannot replace a newer saved name', async () => {
+    const doc = art('a', { title: 'Draft' });
+    const { store, api } = siteStore({ artifacts: [doc] });
+    await store.getState().reload();
+    let finish!: (a: PageArtifact) => void;
+    api.update = async () => new Promise((resolve) => { finish = resolve; });
+    const first = store.getState().rename(doc, 'First');
+    api.update = async () => ({ ...doc, title: 'Second' });
+    await store.getState().rename(doc, 'Second');
+    finish({ ...doc, title: 'First' });
+    await first;
+    assert.equal(store.getState().artifacts[0]!.title, 'Second');
   });
 
   it('what the role does not allow does nothing, and asks the library nothing', async () => {

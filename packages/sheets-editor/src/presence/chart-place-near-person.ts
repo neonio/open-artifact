@@ -3,19 +3,26 @@ import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { LineSizes } from '../model/line-sizes.ts';
 import type { CellArea } from '../selection/model.ts';
 import type { CellsHeld } from '../charts/cells-held.ts';
-import type { TableForChart } from '../charts/chart-code-ask.ts';
+import type { TableForChart, SheetOfTablesForChart } from '../charts/chart-code-ask.ts';
+import type { SheetSummary } from '../model/workbook.ts';
+import type { GridLayout, LayoutView } from '../grid/layout.ts';
+import type { PageEvent } from '../state/event-reducer.ts';
+import type { HeldItem } from '../state/controller.ts';
 import { selectedArea, isSameArea } from '../selection/model.ts';
 import { layoutOfView } from '../grid/layout.ts';
 import { isRangeInSight, cellsAreaHeight, cellsAreaWidth } from '../grid/geometry.ts';
-import { roomForChartIn, placeChartForArea, DEFAULT_CHART_SIZE } from '../charts/placement.ts';
+import { roomForChartIn, DEFAULT_CHART_SIZE, chartSourceOfArea } from '../charts/placement.ts';
 import { heightOfAddedChartCard, scrollToPlacedView } from '../charts/placed-views.ts';
 import { areaToChart, selectableTablesInSight, fullAreaOfTable, isTinyArea, areasByNearness } from '../selection/table-select.ts';
-import { placedTablesOfSheet } from '../tables/finding.ts';
-import { hasFilteredRowsIn } from '../tables/filtered-rows.ts';
+import { placedTablesOfSheet, tablesReadState } from '../tables/finding.ts';
+import { filteredRowRunsIn } from '../tables/filtered-rows.ts';
 import { heldAreaOf, sampleOfAreaForChart } from '../charts/cells-held.ts';
-import { CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS, MAX_TABLES_TOLD_FOR_CHART } from '../charts/chart-code-ask.ts';
+import { CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS } from '../charts/chart-code-ask.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
-import { ownRowOrderOfSheet } from '../model/line-ids.ts';
+import { clampPixelsPast } from '../model/line-sizes.ts';
+import { turnRuleOfEvent } from '../state/drag-events.ts';
+import { isKeyWritingInEntry } from '../keys/key-acts.ts';
+import { isCopyOrCutChosen, isRunEvent } from '../state/controller.ts';
 
 // Where a chart the agent adds goes, near where the person is, and the tables told to the agent for it.
 
@@ -26,18 +33,13 @@ export interface PlaceForChart {
 }
 /** The tables told to the agent for a new chart, and the cells held for each one a chart can be drawn from here. */
 export interface TablesForChartNearPerson {
-  tables: TableForChart[];
+  sheets: SheetOfTablesForChart[];
   heldOf(id: string): CellsHeld | null;
 }
 /** A table in sight: its whole area and its headings. */
 interface TableInSight {
   area: CellArea;
   headings: (string | null)[];
-}
-/** A table told to the agent, with the cells held for it. */
-interface TableTold {
-  held: CellsHeld | null;
-  table: TableForChart;
 }
 export function shownLinesWithin(edges: LineSizes, offset: number, length: number, lineCount: number): number[] {
   let [first, last] = [edges.indexAt(offset), Math.min(edges.indexAt(offset + length), lineCount - 1)];
@@ -131,57 +133,135 @@ export function placeForChartNearPerson(state: PageState, reads: ReadsWithTextMe
         columnIndex: place.columnIndex,
       };
 }
-export function tablesForChartNearPerson(state: PageState, reads: ReadsWithTextMeasurer): TablesForChartNearPerson | null {
-  let { sheetId } = state;
+
+/** The tables of every tab told to the agent for a new chart, the tab on show first, nearest the selection first in it. */
+export function chartPlaceNearSelection(state: PageState, reads: ReadsWithTextMeasurer): TablesForChartNearPerson | null {
   let [selected, charted] = [selectedArea(state, reads), areaToChart(state, reads)];
   if (selected === null) return null;
-  let tablesInSight: TableInSight[] = selectableTablesInSight(state, reads, placedTablesOfSheet(state, reads, sheetId).all)
-    .map((table) => ({
-      area: fullAreaOfTable(table),
-      headings: table.table.columns.map(({ name }) => name),
-    }))
-    .filter(({ area }) => !isTinyArea(area));
-  let ofSelection: TableInSight | null =
-    tablesInSight.find(({ area }) => charted !== null && isSameArea(area, charted)) ??
-    (charted === null
-      ? null
-      : {
-          area: charted,
-          headings: [],
+  let heldById = new Map<string, CellsHeld>(),
+    toldCount = 0,
+    tablesOfSheet = (sheet: SheetSummary): SheetOfTablesForChart => {
+      let { sheetId, name, rowCount, columnCount, ownRowOrder } = sheet,
+        [isOnShow, stateOfSheet] = [sheetId === state.sheetId, { ...state, sheetId }],
+        isConnected = reads.connectedTableIn(sheetId) !== null,
+        { all, lost } = placedTablesOfSheet(stateOfSheet, reads, sheetId),
+        tablesInSight: TableInSight[] = selectableTablesInSight(stateOfSheet, reads, all)
+          .map((table) => ({
+            area: fullAreaOfTable(table),
+            headings: table.table.columns.map((column) => column.name),
+          }))
+          .filter(({ area }) => !isTinyArea(area)),
+        ofSelection: TableInSight | null =
+          !isOnShow || charted === null
+            ? null
+            : (tablesInSight.find(({ area }) => isSameArea(area, charted)) ?? {
+                area: charted,
+                headings: [],
+              }),
+        others = isOnShow
+          ? areasByNearness(selected, tablesInSight, ({ area }) => area).filter((table) => table !== ofSelection)
+          : tablesInSight.toSorted((left, right) => areaSizeOf(right) - areaSizeOf(left)),
+        hasTablesLeftOut =
+          tablesReadState(stateOfSheet, sheetId) === 'behind' ||
+          (all.length === 0 &&
+            reads.areaOnShowIn(sheetId, {
+              topRowIndex: 0,
+              leftColumnIndex: 0,
+              rowCount,
+              columnCount,
+            }) !== null) ||
+          lost.length > 0,
+        tables: TableForChart[] = [];
+      for (let candidate of ofSelection === null ? others : [ofSelection, ...others]) {
+        let { area, headings } = candidate;
+        if (filteredRowRunsIn(stateOfSheet, reads, area).length > 0) {
+          hasTablesLeftOut = !0;
+          continue;
+        }
+        let held = !isConnected && chartSourceOfArea(reads, sheetId, area) !== null ? heldAreaOf(reads, sheetId, area) : null,
+          told =
+            held === null
+              ? {
+                  rowCount: area.rowCount,
+                  headings,
+                }
+              : sampleOfAreaForChart(reads, sheetId, area, [CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS]);
+        if (told === null) continue;
+        toldCount += 1;
+        let id = `T${toldCount}`;
+        if (held !== null) heldById.set(id, held);
+        let range = isConnected ? null : areaToA1AsStored(area, ownRowOrder);
+        tables.push({
+          id,
+          range,
+          isOfSelection: candidate === ofSelection,
+          told,
         });
-  let told: TableTold[] = [];
-  for (let candidate of [
-    ...(ofSelection === null ? [] : [ofSelection]),
-    ...areasByNearness(selected, tablesInSight, ({ area }) => area).filter((table) => table !== ofSelection),
-  ]) {
-    let { area, headings } = candidate;
-    if (hasFilteredRowsIn(state, reads, area)) continue;
-    let held = placeChartForArea(reads, sheetId, area) !== null ? heldAreaOf(reads, sheetId, area) : null;
-    let sample =
-      held === null
-        ? {
-            rowCount: area.rowCount,
-            headings,
-          }
-        : sampleOfAreaForChart(reads, sheetId, area, [CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS]);
-    if (sample === null) continue;
-    let range = areaToA1AsStored(area, ownRowOrderOfSheet(reads, sheetId));
-    told.push({
-      held,
-      table: {
-        id: `T${told.length + 1}`,
-        range,
-        isOfSelection: candidate === ofSelection,
-        told: sample,
-      },
-    });
-    if (told.length === MAX_TABLES_TOLD_FOR_CHART) break;
-  }
-  return told.every(({ held }) => held === null)
+      }
+      return {
+        name,
+        isOnShow,
+        tables,
+        hasTablesLeftOut,
+      };
+    },
+    sheets = reads
+      .listSheets()
+      .toSorted((left, right) => Number(right.sheetId === state.sheetId) - Number(left.sheetId === state.sheetId))
+      .map(tablesOfSheet);
+  return heldById.size === 0
     ? null
     : {
-        tables: told.map(({ table }) => table),
-        heldOf: (id) => told.find(({ table }) => table.id === id)?.held ?? null,
+        sheets,
+        heldOf: (id) => heldById.get(id) ?? null,
       };
 }
+
+/** The end of the columns the sheet fills with values or merged cells. */
+export function sheetFilledArea(
+  { sheetId }: Pick<PageState, 'sheetId'>,
+  reads: ReadsWithTextMeasurer,
+  { rowCount, columnCount }: Pick<GridLayout, 'rowCount' | 'columnCount'>,
+): number {
+  let wholeSheet = {
+      topRowIndex: 0,
+      leftColumnIndex: 0,
+      rowCount,
+      columnCount,
+    },
+    onShow = reads.areaOnShowIn(sheetId, wholeSheet);
+  return (onShow === null ? [] : [onShow, ...reads.mergedAreasIn(sheetId, onShow)]).reduce(
+    (end, area) => Math.max(end, area.leftColumnIndex + area.columnCount),
+    0,
+  );
+}
+
+/** How far right the sheet is in use, in pixels: to the end of its filled columns, or of the views placed on it. */
+export function placedViewEdgesOf(view: LayoutView, reads: ReadsWithTextMeasurer): number {
+  let layout = layoutOfView(view, reads),
+    { columnEdges } = layout,
+    ends = reads.placementsIn(view.sheetId).map(
+      ({ columnIndex, offsetFromAnchorCell: { xInPixels }, widthInPixels }) =>
+        columnEdges.startOf(columnIndex) +
+        clampPixelsPast(columnEdges, {
+          index: columnIndex,
+          pixelsPast: xInPixels,
+        }) +
+        widthInPixels,
+    );
+  return Math.max(columnEdges.startOf(sheetFilledArea(view, reads, layout)), ...ends);
+}
 export const MAX_CHART_PLACES_TRIED = 600;
+
+export const areaSizeOf = ({ area }: Pick<TableInSight, 'area'>): number => area.rowCount * area.columnCount;
+
+/** Whether the event must be applied at once rather than wait behind unanswered work: typing, and copy or cut. */
+export const cannotEventWait = (event: PageEvent, { mode }: Pick<PageState, 'mode'>): boolean =>
+  turnRuleOfEvent(event).turn === 'cannotWait' ||
+  (event.kind === 'editTextChanged' && mode.kind === 'editing') ||
+  (event.kind === 'keyPressed' && isKeyWritingInEntry(mode, event)) ||
+  isCopyOrCutChosen(event);
+
+/** Whether a held item is an event that acts again once what it left first is left. */
+export const hasLeaveStep = (held: HeldItem | undefined): boolean =>
+  held !== void 0 && !isRunEvent(held) && held.onceLeft !== void 0;

@@ -63,6 +63,8 @@ test('only takes the code says once, with a start the page can move, are movable
   const lines = [{ audio: 'line-1.mp3' }, { audio: 'line-2.mp3' }];
   assert.deepEqual([...movableTakes(film(), lines)].sort(), ['line-1.mp3', 'line-2.mp3']);
   assert.equal(movableTakes(film(), [{ audio: 'line-1.mp3' }]).size, 0, 'a count that does not match moves nothing');
+  const split = { id: 'v', kind: 'video' as const, scene: 'v2', at: 0, dur: 1, from: 0, level: 0, layer: 'front' as const, was: 'v1' };
+  assert.deepEqual([...movableTakes(film(), [{ audio: 'line-1.mp3' }], [split])], ['line-1.mp3'], 'more lines in the code are fine once a laid video remembers a split scene');
   assert.equal(narrationAtFor(film(), 'line-2.mp3'), 'T.yard + 0.5');
 });
 

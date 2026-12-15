@@ -8,13 +8,12 @@
  * - `tokens.json`: per token ({@link mergeTokensText}). Objects merge key by
  *   key and lists of named entries (`tokens`, `groups`, `styles`, `fonts`,
  *   `themes`) entry by entry, so a color the agent changed and a usage note
- *   the viewer wrote both survive. Two different edits of the same field are
- *   a conflict.
+ *   the viewer wrote both survive. Where both changed the same field, or one
+ *   changed what the other removed, the version saved first wins: theirs.
  * - Any other text file: line by line (`mergeLines` from
  *   `@openartifactsai/editor-kit`). Changes to different lines merge, even
- *   adjacent ones; changes to the same lines conflict.
- *
- * A conflict is never resolved silently: the caller shows the conflict bar.
+ *   adjacent ones; changes to the same lines conflict, and the caller shows
+ *   the conflict bar.
  */
 
 import { mergeLines } from '@openartifactsai/editor-kit';
@@ -89,8 +88,11 @@ function identityField(...lists: unknown[]): string | null {
   return null;
 }
 
-/** Merges one value; pushes the paths it could not merge onto `conflicts` (and keeps ours there). */
-function merge3(base: unknown, ours: unknown, theirs: unknown, path: string, conflicts: string[]): unknown {
+/** Which side a field both sides changed keeps. */
+export type Side = 'ours' | 'theirs';
+
+/** Merges one value; pushes the paths both sides changed onto `conflicts` and keeps `winner`'s value there. */
+function merge3(base: unknown, ours: unknown, theirs: unknown, path: string, conflicts: string[], winner: Side): unknown {
   if (same(ours, theirs)) return ours;
   if (same(base, ours)) return theirs;
   if (same(base, theirs)) return ours;
@@ -105,6 +107,7 @@ function merge3(base: unknown, ours: unknown, theirs: unknown, path: string, con
         Object.hasOwn(theirs, key) ? theirs[key] : undefined,
         path ? `${path}.${key}` : key,
         conflicts,
+        winner,
       );
       if (value !== undefined) out[key] = value;
     }
@@ -112,14 +115,14 @@ function merge3(base: unknown, ours: unknown, theirs: unknown, path: string, con
   }
   if (Array.isArray(ours) && Array.isArray(theirs) && (Array.isArray(base) || base === undefined)) {
     const field = identityField(base, ours, theirs);
-    if (field) return mergeNamedList((base ?? []) as Json[], ours as Json[], theirs as Json[], field, path, conflicts);
+    if (field) return mergeNamedList((base ?? []) as Json[], ours as Json[], theirs as Json[], field, path, conflicts, winner);
   }
   conflicts.push(path || '(file)');
-  return ours;
+  return winner === 'theirs' ? theirs : ours;
 }
 
 /** Merges lists of entries identified by `field`, entry by entry. */
-function mergeNamedList(base: Json[], ours: Json[], theirs: Json[], field: string, path: string, conflicts: string[]): Json[] {
+function mergeNamedList(base: Json[], ours: Json[], theirs: Json[], field: string, path: string, conflicts: string[], winner: Side): Json[] {
   const id = (item: Json): string => item[field] as string;
   const byId = (list: Json[]): Map<string, Json> => new Map(list.map((item) => [id(item), item]));
   const [b, o, t] = [byId(base), byId(ours), byId(theirs)];
@@ -127,7 +130,7 @@ function mergeNamedList(base: Json[], ours: Json[], theirs: Json[], field: strin
 
   const merged = new Map<string, Json>();
   for (const name of new Set([...o.keys(), ...t.keys(), ...b.keys()])) {
-    const value = merge3(b.get(name), o.get(name), t.get(name), at(name), conflicts);
+    const value = merge3(b.get(name), o.get(name), t.get(name), at(name), conflicts, winner);
     if (value !== undefined) merged.set(name, value as Json);
   }
 
@@ -160,14 +163,14 @@ function mergeNamedList(base: Json[], ours: Json[], theirs: Json[], field: strin
 /** Result of a structural merge. */
 export interface JsonMerge {
   value: unknown;
-  /** Paths both sides changed differently (`color.tokens[name=ink].value`). Empty: merged cleanly. */
+  /** Paths both sides changed differently (`color.tokens[name=ink].value`), holding the winner's value. Empty: merged cleanly. */
   conflicts: string[];
 }
 
-/** Merges three parsed JSON values. */
-export function mergeJsonValues(base: unknown, ours: unknown, theirs: unknown): JsonMerge {
+/** Merges three parsed JSON values; where both sides changed the same place, `winner`'s value is kept. */
+export function mergeJsonValues(base: unknown, ours: unknown, theirs: unknown, winner: Side = 'ours'): JsonMerge {
   const conflicts: string[] = [];
-  const value = merge3(base, ours, theirs, '', conflicts);
+  const value = merge3(base, ours, theirs, '', conflicts, winner);
   return { value, conflicts };
 }
 
@@ -176,34 +179,42 @@ export function mergeJsonValues(base: unknown, ours: unknown, theirs: unknown): 
  * is not valid JSON; otherwise the merged text (written the way the page
  * writes tokens) and the conflicting paths.
  */
-export function mergeTokensText(base: string, ours: string, theirs: string): { text: string; conflicts: string[] } | null {
+export function mergeTokensText(base: string, ours: string, theirs: string, winner: Side = 'ours'): { text: string; conflicts: string[] } | null {
   let parsed: unknown[];
   try {
     parsed = [base.trim() ? JSON.parse(base) : {}, JSON.parse(ours), JSON.parse(theirs)];
   } catch {
     return null;
   }
-  const { value, conflicts } = mergeJsonValues(parsed[0], parsed[1], parsed[2]);
+  const { value, conflicts } = mergeJsonValues(parsed[0], parsed[1], parsed[2], winner);
   return { text: `${JSON.stringify(value, null, 2)}\n`, conflicts };
+}
+
+/** A file both sides changed, merged. */
+export interface AutoMerged {
+  text: string;
+  /** Places in `tokens.json` both sides changed, where theirs was kept. */
+  theirsKept: string[];
 }
 
 /**
  * Merges a file both sides changed, by kind. `null` when it cannot be
- * merged cleanly (the caller raises a conflict).
+ * merged (the caller raises a conflict).
  */
-export function autoMerge(path: string, base: string, ours: string, theirs: string): string | null {
-  if (path === 'design-system.json') return mergeIndexText(base, ours, theirs);
+export function autoMerge(path: string, base: string, ours: string, theirs: string): AutoMerged | null {
+  const merged = (text: string | null): AutoMerged | null => (text === null ? null : { text, theirsKept: [] });
+  if (path === 'design-system.json') return merged(mergeIndexText(base, ours, theirs));
   if (path === 'tokens.json') {
-    const result = mergeTokensText(base, ours, theirs);
-    return result && !result.conflicts.length ? result.text : null;
+    const result = mergeTokensText(base, ours, theirs, 'theirs');
+    return result && { text: result.text, theirsKept: result.conflicts };
   }
   if (/\.(json)$/i.test(path)) {
     try {
       const { value, conflicts } = mergeJsonValues(JSON.parse(base || '{}'), JSON.parse(ours), JSON.parse(theirs));
-      return conflicts.length ? null : `${JSON.stringify(value, null, 2)}\n`;
+      return merged(conflicts.length ? null : `${JSON.stringify(value, null, 2)}\n`);
     } catch {
-      return mergeLines(base, ours, theirs);
+      return merged(mergeLines(base, ours, theirs));
     }
   }
-  return mergeLines(base, ours, theirs);
+  return merged(mergeLines(base, ours, theirs));
 }

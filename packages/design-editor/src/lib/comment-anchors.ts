@@ -20,6 +20,7 @@
  * that page only.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { attributeValue, elementAtPath, elementLabel, elementPath, resolveElement, type TemplateModel } from '@openartifactsai/dc';
 import { unionRect, type BoardEntry, type Canvas, type CanvasNote, type Rect } from '@openartifactsai/design-core';
 import { cornerOf, expand, intersection, noteAreaPlace, type AreaAnchor, type AreaFrame } from './comment-area.ts';
@@ -516,9 +517,9 @@ export function boardName(path: string, entry: BoardEntry | undefined): string {
 
 /** A note's display name. */
 export function noteName(note: CanvasNote | undefined): string {
-  if (!note) return 'Deleted note';
-  const text = note.text?.trim().replace(/\s+/g, ' ');
-  const kind = note.kind === 'title1' ? 'Text' : note.kind === 'rect' ? 'Rectangle' : note.kind === 'oval' ? 'Oval' : note.kind === 'pen' ? 'Drawing' : note.kind === 'line' ? 'Line' : note.kind === 'arrow' ? 'Arrow' : note.kind === 'image' ? 'Image' : note.kind === 'link' ? 'Link' : 'Sticky';
+  if (!note) return uiText('Deleted note');
+  const text = (note.kind === 'section' ? note.name : note.kind === 'image' ? note.alt : note.text)?.trim().replace(/\s+/g, ' ');
+  const kind = note.kind === 'section' ? uiText('Section') : note.video ? uiText('Video') : note.kind === 'title1' ? uiText('Text') : note.kind === 'rect' ? uiText('Rectangle') : note.kind === 'oval' ? uiText('Ellipse') : note.kind === 'pen' ? uiText('Drawing') : note.kind === 'line' ? uiText('Line') : note.kind === 'arrow' ? uiText('Arrow') : note.kind === 'image' ? uiText('Image') : note.kind === 'link' ? uiText('Link') : uiText('Sticky');
   return text ? `${kind} "${text.length > 30 ? `${text.slice(0, 29)}…` : text}"` : kind;
 }
 
@@ -526,20 +527,20 @@ export function noteName(note: CanvasNote | undefined): string {
 export function anchorLabel(anchor: DesignAnchor, canvas: Pick<Canvas, 'boards' | 'notes'>): string {
   switch (anchor.kind) {
     case 'canvas':
-      return 'Whole design';
+      return uiText('Whole design');
     case 'point':
-      return 'Canvas';
+      return uiText('Canvas');
     case 'area':
-      return 'Canvas › Area';
+      return uiText('Canvas \u203a Area');
     case 'note':
       return noteName(canvas.notes[anchor.note]);
     case 'board': {
       const entry = canvas.boards[anchor.board];
-      return entry ? boardName(anchor.board, entry) : `Deleted artboard (${boardName(anchor.board, undefined)})`;
+      return entry ? boardName(anchor.board, entry) : uiFormat`Deleted artboard (${boardName(anchor.board, undefined)})`;
     }
     case 'element': {
       const entry = canvas.boards[anchor.board];
-      const head = entry ? boardName(anchor.board, entry) : `Deleted artboard (${boardName(anchor.board, undefined)})`;
+      const head = entry ? boardName(anchor.board, entry) : uiFormat`Deleted artboard (${boardName(anchor.board, undefined)})`;
       return [head, ...(anchor.row ? rowWords(anchor.row) : []), elementWhat(anchor)].join(' › ');
     }
   }
@@ -547,7 +548,7 @@ export function anchorLabel(anchor: DesignAnchor, canvas: Pick<Canvas, 'boards' 
 
 /** An element anchor's own words: `Button "Sign up"`. */
 function elementWhat(anchor: Extract<DesignAnchor, { kind: 'element' }>): string {
-  return anchor.text ? `${anchor.tag ?? 'Element'} "${anchor.text.length > 30 ? `${anchor.text.slice(0, 29)}…` : anchor.text}"` : (anchor.tag ?? 'Element');
+  return anchor.text ? `${anchor.tag ?? uiText('Element')} "${anchor.text.length > 30 ? `${anchor.text.slice(0, 29)}\u2026` : anchor.text}"` : (anchor.tag ?? uiText('Element'));
 }
 
 /**

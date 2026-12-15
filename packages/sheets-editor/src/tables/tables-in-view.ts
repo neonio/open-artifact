@@ -70,7 +70,8 @@ export function tablesToOutline(state: PageState, reads: ReadsWithTextMeasurer):
   return found;
 }
 export function isRowHeaderOfTables(rowIndex: number, state: PageState, reads: ReadsWithTextMeasurer): boolean {
-  let headedAreas = [...tablesToOutline(state, reads), ...headedAreasOfOwnFilters(ownFiltersOfSheet(state, state.sheetId), reads)].filter(
+  let headedAreas = [...tablesToOutline(state, reads), ...tablesInViewToFormat(state, reads),
+    ...headedAreasOfOwnFilters(ownFiltersOfSheet(state, state.sheetId), reads)].filter(
     ({ area, rowCountOfHeader }) => rowCountOfHeader > 0 && area.topRowIndex === rowIndex,
   );
   return (
@@ -90,6 +91,20 @@ export function makeIsInTableHeader(headedAreas: readonly TableHeaderArea[]): (a
       ({ area, rowCountOfHeader }) =>
         isInSpan(topRowIndex, area.topRowIndex, rowCountOfHeader) && isInSpan(leftColumnIndex, area.leftColumnIndex, area.columnCount),
     );
+}
+
+/** The tables in view the agent wrote and has not formatted yet, but for those marked to stay unformatted. */
+export function tablesInViewToFormat(state: PageState, reads: ReadsWithTextMeasurer): OutlinableTable[] {
+  if (state.tablesNotFormatted.length === 0 || state.sheetPointedIn !== null) return NO_TABLES_IN_VIEW;
+  let tables = tablesInSightOf(state, reads).filter((placed) => isTableCertain(placed.table) && !hasNoUnformattedMark(state, placed, reads));
+  return outlinableTablesOf(
+    tables,
+    {
+      ...state,
+      tablesNotFormatted: [],
+    },
+    reads,
+  );
 }
 export const doAreasIntersect = (area: CellArea, otherArea: CellArea): boolean =>
   area.topRowIndex < otherArea.topRowIndex + otherArea.rowCount &&

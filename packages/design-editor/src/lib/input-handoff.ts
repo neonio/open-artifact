@@ -10,6 +10,7 @@
  * first, then run. ⌘X and ⌘V only write them, and say to press again.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { letterOf } from './physical-keys.ts';
 import { stackOrderOf } from './stacking.ts';
 
@@ -81,8 +82,8 @@ export function textHandoffOf(press: HandoffPress, apple: boolean): TextHandoff 
 
 /** What a held ⌘X / ⌘V says once the words are written. */
 export function textHandoffMessage(press: HandoffPress, apple: boolean, selected: boolean): string {
-  if (!selected) return 'Text updated';
+  if (!selected) return uiText('Text updated');
   const letter = letterOf(press);
   const key = `${apple ? '⌘' : 'Ctrl+'}${letter.toUpperCase()}`;
-  return `Text updated. Press ${key} again to ${letter === 'x' ? 'cut' : 'paste'}`;
+  return letter === 'x' ? uiFormat`Text updated. Press ${key} again to cut` : uiFormat`Text updated. Press ${key} again to paste`;
 }

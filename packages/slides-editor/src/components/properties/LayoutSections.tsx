@@ -11,6 +11,7 @@
  *   padding (one value or per side).
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   AlignCenterHorizontal,
@@ -72,46 +73,46 @@ function PinnedSize({ target }: { target: Target }): ReactNode {
 
   const setRect = (patch: Partial<{ x: number; y: number; w: number; h: number }>): void => {
     if (!rect) return;
-    changeCurrent('Move', (slide) => setNodeRect(slide, path, { ...rect, ...patch }));
+    changeCurrent(uiText('Move'), (slide) => setNodeRect(slide, path, { ...rect, ...patch }));
   };
   const align = (
     [
-      ['left', 'Align left', AlignStartVertical],
-      ['center', 'Align centers', AlignCenterVertical],
-      ['right', 'Align right', AlignEndVertical],
-      ['top', 'Align top', AlignStartHorizontal],
-      ['middle', 'Align middles', AlignCenterHorizontal],
-      ['bottom', 'Align bottom', AlignEndHorizontal],
+      ['left', uiText('Align left'), AlignStartVertical],
+      ['center', uiText('Align centers'), AlignCenterVertical],
+      ['right', uiText('Align right'), AlignEndVertical],
+      ['top', uiText('Align top'), AlignStartHorizontal],
+      ['middle', uiText('Align middles'), AlignCenterHorizontal],
+      ['bottom', uiText('Align bottom'), AlignEndHorizontal],
     ] as const
-  ).map(([edge, label, Icon]) => <IconButton key={edge} size="sm" label={`${target.nodes.length > 1 ? label : `${label} to slide`} (${ALT}${ALIGN_KEYS[edge]})`} icon={<Icon className="size-3.5" />} onClick={() => alignSelection(edge)} />);
+  ).map(([edge, label, Icon]) => <IconButton key={edge} size="sm" label={`${target.nodes.length > 1 ? label : uiFormat`${label} to slide`} (${ALT}${ALIGN_KEYS[edge]})`} icon={<Icon className="size-3.5" />} onClick={() => alignSelection(edge)} />);
 
   return (
-    <Section title="Size">
+    <Section title={uiText('Size')}>
       {rect && single ? (
         <>
-          <Row label="Width">
-            <NumberInput aria-label="Width" value={rect.w} min={1} unit="px" onCommit={(v) => v !== null && setRect({ w: v })} />
+          <Row label={uiText('Width')}>
+            <NumberInput aria-label={uiText('Width')} value={rect.w} min={1} unit="px" onCommit={(v) => v !== null && setRect({ w: v })} />
           </Row>
-          <Row label="Height">
-            <NumberInput aria-label="Height" value={rect.h} min={1} unit="px" onCommit={(v) => v !== null && setRect({ h: v })} />
+          <Row label={uiText('Height')}>
+            <NumberInput aria-label={uiText('Height')} value={rect.h} min={1} unit="px" onCommit={(v) => v !== null && setRect({ h: v })} />
           </Row>
-          <Row label="Position">
+          <Row label={uiText('Position')}>
             <NumberInput aria-label="X" label="X" value={rect.x} onCommit={(v) => v !== null && setRect({ x: v })} />
             <NumberInput aria-label="Y" label="Y" value={rect.y} onCommit={(v) => v !== null && setRect({ y: v })} />
           </Row>
-          <Row label="Rotation">
+          <Row label={uiText('Rotation')}>
             <NumberInput
-              aria-label="Rotation"
+              aria-label={uiText('Rotation')}
               value={rotationOf(single)}
               unit="°"
               min={-180}
               max={180}
-              onCommit={(v) => changeCurrent('Rotate', (slide) => setRotation(slide, path, v ?? 0))}
+              onCommit={(v) => changeCurrent(uiText('Rotate'), (slide) => setRotation(slide, path, v ?? 0))}
             />
           </Row>
         </>
       ) : null}
-      <Row label="Align">
+      <Row label={uiText('Align')}>
         <div className="flex flex-wrap items-center gap-0.5">{align}</div>
       </Row>
     </Section>
@@ -247,15 +248,15 @@ function useMeasured(path: NodePath | null): { w: number; h: number } | null {
   return size;
 }
 
-const SIZE_TIP = (label: string): string => `${label}: Hug sizes to the content, Fixed is an exact size, Fill takes the space the group gives it.`;
+const SIZE_TIP = (label: string): string => uiFormat`${label}: Hug sizes to the content, Fixed is an exact size, Fill takes the space the group gives it.`;
 
 /** The limits "+" can add to Size. */
 type Limit = 'min-width' | 'max-width' | 'min-height' | 'max-height';
 const LIMITS: ReadonlyArray<{ key: Limit; label: string }> = [
-  { key: 'min-width', label: 'Min width' },
-  { key: 'max-width', label: 'Max width' },
-  { key: 'min-height', label: 'Min height' },
-  { key: 'max-height', label: 'Max height' },
+  { key: 'min-width', label: uiText('Min width') },
+  { key: 'max-width', label: uiText('Max width') },
+  { key: 'min-height', label: uiText('Min height') },
+  { key: 'max-height', label: uiText('Max height') },
 ];
 
 /**
@@ -278,7 +279,7 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
   const shown = (key: Limit): boolean => revealed.has(key) || target.nodes.some((n) => n.style[key] !== undefined);
 
   const setMode = (dimension: Dimension, mode: SizeMode, px?: number): void => {
-    changeCurrent('Size', (slide) => {
+    changeCurrent(uiText('Size'), (slide) => {
       let next = slide;
       for (const p of target.paths) {
         const n = nodeAt(next, p);
@@ -294,7 +295,7 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
   const dimensionRow = (dimension: Dimension): ReactNode => {
     const mode = sizeModeOf(node, parent, dimension);
     const property = dimension === 'w' ? 'width' : 'height';
-    const label = dimension === 'w' ? 'Width' : 'Height';
+    const label = dimension === 'w' ? uiText('Width') : uiText('Height');
     const fixed = mode === 'fixed' ? pxOf(node.style[property]) : null;
     const value = fixed ?? (measured ? Math.round(dimension === 'w' ? measured.w : measured.h) : null);
     return (
@@ -302,21 +303,21 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
         <NumberInput
           aria-label={label}
           value={target.nodes.length === 1 ? value : null}
-          placeholder={target.nodes.length === 1 ? 'Auto' : 'Mixed'}
+          placeholder={target.nodes.length === 1 ? uiText('Auto') : uiText('Mixed')}
           min={1}
           max={4096}
           step={8}
           onCommit={(v) => v !== null && setMode(dimension, 'fixed', v)}
         />
         <SelectInput<SizeMode>
-          aria-label={`${label} sizing`}
+          aria-label={uiFormat`${label} sizing`}
           className="w-[76px] shrink-0"
           value={target.nodes.every((n, i) => sizeModeOf(n, parentLayout(target.slide, target.paths[i]!), dimension) === mode) ? mode : null}
-          placeholder="Mixed"
+          placeholder={uiText('Mixed')}
           options={[
-            { value: 'hug', label: 'Hug' },
-            { value: 'fixed', label: 'Fixed' },
-            { value: 'fill', label: 'Fill' },
+            { value: 'hug', label: uiText('Hug') },
+            { value: 'fixed', label: uiText('Fixed') },
+            { value: 'fill', label: uiText('Fill') },
           ]}
           onChange={(value) => setMode(dimension, value)}
         />
@@ -327,9 +328,9 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
   const add = (
     <ChromeMenu
       align="end"
-      tip={{ label: 'Add to Size' }}
+      tip={{ label: uiText('Add to Size') }}
       trigger={
-        <button type="button" aria-label="Add to Size" className="flex size-6 items-center justify-center rounded-[6px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:ring-2 focus-visible:ring-chrome-accent">
+        <button type="button" aria-label={uiText('Add to Size')} className="flex size-6 items-center justify-center rounded-[6px] text-chrome-secondary outline-none hover:bg-chrome-hover hover:text-chrome-fg focus-visible:ring-2 focus-visible:ring-chrome-accent">
           <Plus className="size-4" strokeWidth={1.5} />
         </button>
       }
@@ -344,7 +345,7 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
 
   const columns = parent.kind === 'grid' ? gridColumnCount(target.slide, path) : 0;
   return (
-    <Section title="Size" actions={add}>
+    <Section title={uiText('Size')} actions={add}>
       {dimensionRow('w')}
       {dimensionRow('h')}
       {LIMITS.filter(({ key }) => shown(key)).map(({ key, label }) => {
@@ -359,12 +360,12 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
               next.delete(key);
               setRevealed(next);
             }}
-            resetLabel={`Remove ${label.toLowerCase()}`}
+            resetLabel={uiFormat`Remove ${label.toLowerCase()}`}
           >
             <NumberInput
               aria-label={label}
               value={shared.mixed ? null : pxOf(shared.value)}
-              placeholder={shared.mixed ? 'Mixed' : key.startsWith('min') ? '0' : '—'}
+              placeholder={shared.mixed ? uiText('Mixed') : key.startsWith('min') ? '0' : '\u2014'}
               unit="px"
               min={key.startsWith('min') ? 0 : 1}
               max={4096}
@@ -376,11 +377,11 @@ export function SizeSection({ target }: { target: Target }): ReactNode {
       })}
       {parent.kind === 'grid' ? (
         <>
-          <Row label="Column span" tip="Grid cells this child spans across (row-major auto-flow).">
-            <NumberInput aria-label="Column span" value={spanOf(node.style['grid-column'])} placeholder="1" min={1} max={Math.max(1, columns)} onCommit={(v) => commitCss(target, 'grid-column', !v || v <= 1 ? '' : `span ${Math.round(v)}`, 'Column span')} />
+          <Row label={uiText('Column span')} tip={uiText('Grid cells this child spans across (row-major auto-flow).')}>
+            <NumberInput aria-label={uiText('Column span')} value={spanOf(node.style['grid-column'])} placeholder="1" min={1} max={Math.max(1, columns)} onCommit={(v) => commitCss(target, 'grid-column', !v || v <= 1 ? '' : `span ${Math.round(v)}`, uiText('Column span'))} />
           </Row>
-          <Row label="Row span">
-            <NumberInput aria-label="Row span" value={spanOf(node.style['grid-row'])} placeholder="1" min={1} max={12} onCommit={(v) => commitCss(target, 'grid-row', !v || v <= 1 ? '' : `span ${Math.round(v)}`, 'Row span')} />
+          <Row label={uiText('Row span')}>
+            <NumberInput aria-label={uiText('Row span')} value={spanOf(node.style['grid-row'])} placeholder="1" min={1} max={12} onCommit={(v) => commitCss(target, 'grid-row', !v || v <= 1 ? '' : `span ${Math.round(v)}`, uiText('Row span'))} />
           </Row>
         </>
       ) : null}
@@ -408,19 +409,19 @@ function MarginRow({ target }: { target: Target }): ReactNode {
   const shown: Quad | null = sides ? [sideNumber(sides[0]), sideNumber(sides[1]), sideNumber(sides[2]), sideNumber(sides[3])] : null;
   const commit = (next: Quad): void => {
     const written = next.map((v, i) => (sides?.[i] === 'auto' && v === shown?.[i] ? 'auto' : `${v}px`));
-    commitCss(target, 'margin', written.every((v) => v === '0px') ? '' : written.join(' '), 'Margin', 'margin');
+    commitCss(target, 'margin', written.every((v) => v === '0px') ? '' : written.join(' '), uiText('Margin'), 'margin');
   };
   return (
     <QuadRow
-      label="Margin"
+      label={uiText('Margin')}
       kind="sides"
       values={shown}
       unit="px"
       min={-1920}
       max={1920}
-      title="Space outside the element, between it and its neighbours."
+      title={uiText('Space outside the element, between it and its neighbours.')}
       onCommit={commit}
-      onReset={shared.value && !shared.mixed ? () => commitCss(target, 'margin', '', 'Margin') : undefined}
+      onReset={shared.value && !shared.mixed ? () => commitCss(target, 'margin', '', uiText('Margin')) : undefined}
     />
   );
 }
@@ -449,10 +450,10 @@ type ContainerKind = 'stack' | 'grid' | 'layered';
 type Edge = 'start' | 'center' | 'end';
 
 const GRID_ALIGN_OPTIONS = [
-  { value: 'stretch', label: 'Stretch' },
-  { value: 'start', label: 'Start' },
-  { value: 'center', label: 'Center' },
-  { value: 'end', label: 'End' },
+  { value: 'stretch', label: uiText('Stretch') },
+  { value: 'start', label: uiText('Start') },
+  { value: 'center', label: uiText('Center') },
+  { value: 'end', label: uiText('End') },
 ] as const;
 
 /** A justify / align keyword as start, center or end (null for stretch, baseline, a distribution). */
@@ -479,7 +480,7 @@ function cycleTrack(track: Track): Track {
 }
 
 function trackLabel(track: Track): string {
-  return track.unit === 'auto' ? 'Auto' : `${track.value}${track.unit}`;
+  return track.unit === 'auto' ? uiText('Auto') : `${track.value}${track.unit}`;
 }
 
 /** Justify and align icons along the stack's main and cross axes. */
@@ -499,7 +500,7 @@ export function LayoutSection({ target }: { target: Target }): ReactNode {
   const isSlide = target.nodes.length === 0;
   if (!isSlide && target.nodes.every((n) => n.kind === 'text' || n.kind === 'list' || n.kind === 'textbox')) {
     return (
-      <Section title="Layout">
+      <Section title={uiText('Layout')}>
         <PaddingRow target={target} />
       </Section>
     );
@@ -510,31 +511,31 @@ export function LayoutSection({ target }: { target: Target }): ReactNode {
   const style = isSlide ? target.slide.style : node!.style;
   const kind: ContainerKind = style.display === 'grid' ? 'grid' : style.position === 'relative' ? 'layered' : 'stack';
   return (
-    <Section title="Layout">
+    <Section title={uiText('Layout')}>
       <Row>
         <Segmented<ContainerKind>
-          aria-label="Layout"
+          aria-label={uiText('Layout')}
           value={kind}
           options={[
-            { value: 'stack', label: 'Stack', title: 'Children follow one another' },
-            { value: 'grid', label: 'Grid', title: 'Children fill a grid of columns' },
-            ...(isSlide ? [] : [{ value: 'layered' as const, label: 'Layered', title: 'Children are placed freely on top of each other' }]),
+            { value: 'stack', label: uiText('Stack'), title: uiText('Children follow one another') },
+            { value: 'grid', label: uiText('Grid'), title: uiText('Children fill a grid of columns') },
+            ...(isSlide ? [] : [{ value: 'layered' as const, label: uiText('Layered'), title: uiText('Children are placed freely on top of each other') }]),
           ]}
           onChange={(next) => setContainerKind(target, style, kind, next, isSlide)}
         />
       </Row>
       {kind === 'stack' ? <StackRows target={target} style={style} /> : null}
       {kind === 'grid' ? <GridRows target={target} style={style} /> : null}
-      {kind === 'layered' ? <Note>Children are placed freely. Drag them on the slide to arrange them.</Note> : null}
+      {kind === 'layered' ? <Note>{uiText('Children are placed freely. Drag them on the slide to arrange them.')}</Note> : null}
       {kind !== 'layered' ? (
-        <Row label="Gap">
+        <Row label={uiText('Gap')}>
           <NumberInput
-            aria-label="Gap"
+            aria-label={uiText('Gap')}
             value={sharedStyle(target, 'gap').mixed ? null : (pxOf(style.gap?.split(/\s+/)[0]) ?? 0)}
-            placeholder="Mixed"
+            placeholder={uiText('Mixed')}
             min={0}
             max={512}
-            onCommit={(v) => commitCss(target, 'gap', v ? `${v}px` : '', 'Gap', 'gap')}
+            onCommit={(v) => commitCss(target, 'gap', v ? `${v}px` : '', uiText('Gap'), 'gap')}
           />
         </Row>
       ) : null}
@@ -546,7 +547,7 @@ export function LayoutSection({ target }: { target: Target }): ReactNode {
 function setContainerKind(target: Target, style: StyleMap, kind: ContainerKind, next: ContainerKind, isSlide: boolean): void {
   if (next === kind) return;
   if (next === 'grid') {
-    patchTarget(target, 'Grid layout', {
+    patchTarget(target, uiText('Grid layout'), {
       display: 'grid',
       'grid-template-columns': formatTracks([{ unit: 'fr', value: 1 }, { unit: 'fr', value: 1 }]),
       'flex-direction': undefined,
@@ -555,9 +556,9 @@ function setContainerKind(target: Target, style: StyleMap, kind: ContainerKind, 
       position: isSlide ? undefined : style.position === 'relative' ? undefined : style.position,
     });
   } else if (next === 'stack') {
-    patchTarget(target, 'Stack layout', { display: undefined, 'grid-template-columns': undefined, 'grid-template-rows': undefined, 'justify-items': undefined, position: style.position === 'relative' ? undefined : style.position });
+    patchTarget(target, uiText('Stack layout'), { display: undefined, 'grid-template-columns': undefined, 'grid-template-rows': undefined, 'justify-items': undefined, position: style.position === 'relative' ? undefined : style.position });
   } else {
-    patchTarget(target, 'Layered layout', { position: 'relative', display: undefined, 'grid-template-columns': undefined, 'grid-template-rows': undefined });
+    patchTarget(target, uiText('Layered layout'), { position: 'relative', display: undefined, 'grid-template-columns': undefined, 'grid-template-rows': undefined });
   }
 }
 
@@ -572,43 +573,43 @@ function StackRows({ target, style }: { target: Target; style: StyleMap }): Reac
   const edges = (which: 'justify' | 'align', prefix: string) =>
     (['start', 'center', 'end'] as const).map((edge) => {
       const Icon = icons[which][edge];
-      return { value: edge, label: `${prefix} ${edge}`, title: `${prefix} ${edge}`, icon: <Icon strokeWidth={1.5} />, disabled: which === 'justify' && distributed, reason: 'Distribute decides this axis' };
+      return { value: edge, label: `${prefix} ${edge}`, title: `${prefix} ${edge}`, icon: <Icon strokeWidth={1.5} />, disabled: which === 'justify' && distributed, reason: uiText('Distribute decides this axis') };
     });
   const DistributeIcon = row ? AlignHorizontalSpaceBetween : AlignVerticalSpaceBetween;
   return (
     <>
-      <Row label="Direction">
+      <Row label={uiText('Direction')}>
         <Segmented<'h' | 'v'>
-          aria-label="Direction"
+          aria-label={uiText('Direction')}
           value={row ? 'h' : 'v'}
           options={[
-            { value: 'h', label: 'Horizontal', title: 'Horizontal', icon: <ArrowRight strokeWidth={1.5} /> },
-            { value: 'v', label: 'Vertical', title: 'Vertical', icon: <ArrowDown strokeWidth={1.5} /> },
+            { value: 'h', label: uiText('Horizontal'), title: uiText('Horizontal'), icon: <ArrowRight strokeWidth={1.5} /> },
+            { value: 'v', label: uiText('Vertical'), title: uiText('Vertical'), icon: <ArrowDown strokeWidth={1.5} /> },
           ]}
-          onChange={(dir) => patchTarget(target, 'Direction', dir === 'h' ? { 'flex-direction': 'row' } : { 'flex-direction': undefined, 'flex-wrap': undefined })}
+          onChange={(dir) => patchTarget(target, uiText('Direction'), dir === 'h' ? { 'flex-direction': 'row' } : { 'flex-direction': undefined, 'flex-wrap': undefined })}
         />
         <IconButton
-          label={wrap ? 'Children wrap onto more rows — click for one row' : 'Wrap children onto more rows'}
+          label={wrap ? uiText('Wraps onto new lines') : uiText('No wrap')}
           icon={<CornerDownLeft strokeWidth={1.5} />}
           active={wrap}
           disabled={!row}
-          reason={!row ? 'Wrap applies to a horizontal stack' : undefined}
-          onClick={() => commitCss(target, 'flex-wrap', wrap ? '' : 'wrap', 'Wrap')}
+          reason={!row ? uiText('Wrap applies to a horizontal stack') : undefined}
+          onClick={() => commitCss(target, 'flex-wrap', wrap ? '' : 'wrap', uiText('Wrap'))}
         />
       </Row>
       <Row
-        label="Align"
-        onReset={style['justify-content'] || style['align-items'] ? () => patchTarget(target, 'Align', { 'justify-content': undefined, 'align-items': undefined }) : undefined}
+        label={uiText('Align')}
+        onReset={style['justify-content'] || style['align-items'] ? () => patchTarget(target, uiText('Align'), { 'justify-content': undefined, 'align-items': undefined }) : undefined}
       >
         <div className={cn('flex min-w-0 flex-1 gap-2', row ? 'items-center' : 'items-start')}>
-          <Segmented<Edge> aria-label="Justify" vertical={!row} className={row ? 'min-w-0 flex-1' : undefined} value={justify} options={edges('justify', 'Justify')} onChange={(edge) => commitCss(target, 'justify-content', edge === 'start' ? '' : edge, 'Justify')} />
-          <Segmented<Edge> aria-label="Align" vertical={!row} className={row ? 'min-w-0 flex-1' : undefined} value={align} options={edges('align', 'Align')} onChange={(edge) => commitCss(target, 'align-items', edge, 'Align')} />
+          <Segmented<Edge> aria-label={uiText('Justify')} vertical={!row} className={row ? 'min-w-0 flex-1' : undefined} value={justify} options={edges('justify', uiText('Justify'))} onChange={(edge) => commitCss(target, 'justify-content', edge === 'start' ? '' : edge, uiText('Justify'))} />
+          <Segmented<Edge> aria-label={uiText('Align')} vertical={!row} className={row ? 'min-w-0 flex-1' : undefined} value={align} options={edges('align', uiText('Align'))} onChange={(edge) => commitCss(target, 'align-items', edge, uiText('Align'))} />
         </div>
         <IconButton
-          label={distributed ? 'Distribute: space between — click to pack' : 'Distribute (space between); needs main-axis room to show'}
+          label={distributed ? uiText('Distribute: space between \u2014 click to pack') : uiText('Distribute (space between)')}
           icon={<DistributeIcon strokeWidth={1.5} />}
           active={distributed}
-          onClick={() => commitCss(target, 'justify-content', distributed ? '' : 'space-between', 'Distribute')}
+          onClick={() => commitCss(target, 'justify-content', distributed ? '' : 'space-between', uiText('Distribute'))}
         />
       </Row>
     </>
@@ -620,33 +621,33 @@ function GridRows({ target, style }: { target: Target; style: StyleMap }): React
   const parsed = style['grid-template-columns'] ? parseTracks(style['grid-template-columns']) : null;
   const tracks: Track[] = parsed?.ok ? parsed.value : [];
   const setTracks = (next: Track[]): void => {
-    if (next.length > 0) commitCss(target, 'grid-template-columns', formatTracks(next), 'Grid columns');
+    if (next.length > 0) commitCss(target, 'grid-template-columns', formatTracks(next), uiText('Grid columns'));
   };
   return (
     <>
-      <Row label="Columns">
+      <Row label={uiText('Columns')}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
           {tracks.map((track, i) => (
             <button
               key={i}
               type="button"
-              title="Click to switch between a share, a fixed 240px and the content's size"
+              title={uiText('Click to switch between a share, a fixed 240px and the content\'s size')}
               className="h-6 rounded-[6px] bg-chrome-field px-1.5 text-[12px] tabular-nums text-chrome-fg shadow-[inset_0_0_0_1px_var(--chrome-field-ring)] hover:shadow-[inset_0_0_0_1px_var(--chrome-field-ring-strong)]"
               onClick={() => setTracks(tracks.map((t, j) => (j === i ? cycleTrack(t) : t)))}
             >
               {trackLabel(track)}
             </button>
           ))}
-          <IconButton label="Add column" icon={<Plus strokeWidth={1.5} />} disabled={tracks.length >= 12} reason={tracks.length >= 12 ? '12 columns at most' : undefined} onClick={() => setTracks([...tracks, { unit: 'fr', value: 1 }])} />
-          <IconButton label="Remove column" icon={<Minus strokeWidth={1.5} />} disabled={tracks.length <= 1} reason={tracks.length <= 1 ? 'A grid keeps one column' : undefined} onClick={() => setTracks(tracks.slice(0, -1))} />
+          <IconButton label={uiText('Add column')} icon={<Plus strokeWidth={1.5} />} disabled={tracks.length >= 12} reason={tracks.length >= 12 ? uiText('12 columns at most') : undefined} onClick={() => setTracks([...tracks, { unit: 'fr', value: 1 }])} />
+          <IconButton label={uiText('Remove column')} icon={<Minus strokeWidth={1.5} />} disabled={tracks.length <= 1} reason={tracks.length <= 1 ? uiText('A grid keeps one column') : undefined} onClick={() => setTracks(tracks.slice(0, -1))} />
         </div>
       </Row>
-      <Row label="Rows">
-        <CssField target={target} property="grid-template-rows" label="Grid rows" placeholder="auto" />
+      <Row label={uiText('Rows')}>
+        <CssField target={target} property="grid-template-rows" label={uiText('Grid rows')} placeholder={uiText('auto')} />
       </Row>
-      <Row label="Align">
-        <SelectInput aria-label="Justify items" value={style['justify-items'] ?? 'stretch'} options={GRID_ALIGN_OPTIONS.map((o) => ({ ...o }))} onChange={(value) => commitCss(target, 'justify-items', value === 'stretch' ? '' : value, 'Align columns')} />
-        <SelectInput aria-label="Align items" value={edgeOf(style['align-items']) ?? 'stretch'} options={GRID_ALIGN_OPTIONS.map((o) => ({ ...o }))} onChange={(value) => commitCss(target, 'align-items', value === 'stretch' ? '' : value, 'Align rows')} />
+      <Row label={uiText('Align')}>
+        <SelectInput aria-label={uiText('Justify items')} value={style['justify-items'] ?? 'stretch'} options={GRID_ALIGN_OPTIONS.map((o) => ({ ...o }))} onChange={(value) => commitCss(target, 'justify-items', value === 'stretch' ? '' : value, uiText('Align columns'))} />
+        <SelectInput aria-label={uiText('Align items')} value={edgeOf(style['align-items']) ?? 'stretch'} options={GRID_ALIGN_OPTIONS.map((o) => ({ ...o }))} onChange={(value) => commitCss(target, 'align-items', value === 'stretch' ? '' : value, uiText('Align rows'))} />
       </Row>
     </>
   );
@@ -657,18 +658,18 @@ function PaddingRow({ target }: { target: Target }): ReactNode {
   const shared = sharedStyle(target, 'padding');
   const commit = (next: Quad): void => {
     const all = next.every((v) => v === next[0]);
-    commitCss(target, 'padding', all ? (next[0] ? `${next[0]}px` : '') : next.map((v) => `${v}px`).join(' '), 'Padding', 'padding');
+    commitCss(target, 'padding', all ? (next[0] ? `${next[0]}px` : '') : next.map((v) => `${v}px`).join(' '), uiText('Padding'), 'padding');
   };
   return (
     <QuadRow
-      label="Padding"
+      label={uiText('Padding')}
       kind="sides"
       values={shared.mixed ? null : paddingSides(shared.value)}
       unit="px"
       min={0}
       max={1920}
       onCommit={commit}
-      onReset={shared.value && !shared.mixed ? () => commitCss(target, 'padding', '', 'Padding') : undefined}
+      onReset={shared.value && !shared.mixed ? () => commitCss(target, 'padding', '', uiText('Padding')) : undefined}
     />
   );
 }

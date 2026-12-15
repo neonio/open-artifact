@@ -1,11 +1,9 @@
 import { Menu } from '../kit/menu.tsx';
-import { ShimmerText } from '../kit/shimmer-text.tsx';
+import { likelyHasKeyboard } from '../kit/platform.ts';
 import { WordsWhileAgentWorks } from '../kit/agent-mark.tsx';
-import { enterToGoToChatLabel, goToChatInsteadWords, GoToChatInstead } from './conditional/ask-box.tsx';
-import type { ChatInsteadWords } from './conditional/ask-box.tsx';
-import { useUiWindow } from '../kit/theme.tsx';
 import { parseSingleShortcut } from '../kit/shortcut.tsx';
 import * as React from 'react';
+import { Icon } from '../kit/icon.tsx';
 import type { CustomNumberFormat } from '../state/initial-state.ts';
 import type { HowActBegan } from './answer-holds.ts';
 import type { CustomFormatAgent, WhyAgentCameToNothing } from './custom-number-format.ts';
@@ -15,10 +13,8 @@ import { StopKeyHint, stopKeyHintOf } from '../agent/agent-rows.tsx';
 import { stopWritingFormulaLabel, escapeKeyHint } from '../messages/formula-writing.ts';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import { formatPreviewText, customFormatProblemText } from '../i18n/format-labels.ts';
-import { useActHoldAtAnswer } from '../agent/answer-holds.tsx';
+import { isAddressKeyComposing } from '../ui/address-field.tsx';
 import { customPatternListText } from './custom-number-format.ts';
-import { isSafariLateEnter } from '../ui/menu-with-field.tsx';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
 /** Where the agent stands with a custom pattern, as its row in the list or its line in the dialog shows it. */
 export type CustomFormatStage =
   | { kind: 'offered'; hasCallFailed: boolean }
@@ -46,10 +42,9 @@ export interface ActHoldAtAnswer {
 /** What the list of number formats tells the page of the custom pattern typed in its search field. */
 export interface CustomFormatListTold {
   onTyped: (text: string) => void;
-  onAgentAsked: (howActBegan: HowActBegan) => void;
+  onAgentAsked: () => void;
   onEscaped: () => void;
-  onEntered: (howActBegan: HowActBegan) => void;
-  onActHeld: (howActBegan: HowActBegan) => void;
+  onEntered: () => void;
   onTaken: () => void;
 }
 /** The custom pattern typed in the list of number formats, as the page hands it to the list. */
@@ -60,8 +55,7 @@ export interface CustomFormatInList {
 }
 export interface CustomFormatActs {
   ask: () => void;
-  take: (event?: React.MouseEvent<HTMLElement>) => void;
-  isActTooSoon: () => boolean;
+  take: () => void;
 }
 /** The custom pattern row of the list of number formats, with what its keys and clicks do. */
 export interface CustomFormatList extends CustomFormatActs {
@@ -70,9 +64,6 @@ export interface CustomFormatList extends CustomFormatActs {
   onTyped: (text: string) => void;
   stage: CustomFormatStage | null;
   takesTypedPattern: boolean;
-  handlers: ActHoldHandlers;
-  noteKeyThatTakesNothing: () => void;
-  isLateEnterOfInputMethod: (event: KeyboardEvent) => boolean;
   stepBack: () => void;
 }
 /** A key pressed while the list of number formats is open, and where. */
@@ -83,7 +74,7 @@ export interface CustomFormatKeyPress {
   isWithModifier: boolean;
   isOfInputMethod: boolean;
 }
-export type CustomFormatKeyAction = 'stepBack' | 'ask' | 'take' | 'nothing' | 'listsOnceSeen';
+export type CustomFormatKeyAction = 'stepBack' | 'ask' | 'take' | 'nothing';
 export function formatWritingProblemText(why: WhyAgentCameToNothing): string {
   switch (why) {
     case 'noFormat':
@@ -94,7 +85,7 @@ export function formatWritingProblemText(why: WhyAgentCameToNothing): string {
     case 'beyondFormats':
       return translateMessage({
         defaultMessage: 'This only changes how a cell’s own value looks.',
-        id: 'Garpt5wy3f',
+        id: 'lqg+4d0QAl',
       });
     case 'callFailed':
       return translateMessage({
@@ -151,10 +142,10 @@ export interface CustomFormatAgentRowProps {
   onTakenToChat: (() => void) | null;
 }
 export function CustomFormatAgentRow({ id, stage, onAgentAsked, onStopped, onTakenToChat }: CustomFormatAgentRowProps) {
+  if (stage.kind === 'cameToNothing' && stage.why === 'beyondFormats' && onTakenToChat !== null)
+    return <div id={id} className="flex flex-col"><p className="px-3 py-1 text-footnote text-secondary">{formatWritingProblemText(stage.why)}</p><button type="button" tabIndex={-1} className="sheet-line-under-field sheet-line-under-enter flex w-full cursor-default items-start gap-1.5 text-start text-footnote text-primary *:min-h-[1lh]" onMouseDown={(event) => event.preventDefault()} onClick={onTakenToChat}><span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center"><Icon name="Chats" size="sm" className="text-secondary" /></span><span className="min-w-0 flex-1 truncate">{askInChatLabel()}</span></button></div>;
   if (stage.kind === 'cameToNothing')
-    return <p id={id} className={`sheet-line-under-field box-content min-h-[1lh] text-footnote ${stage.why === 'noFormat' ? 'text-danger' : 'text-secondary'}`}>{stage.why === 'beyondFormats' && onTakenToChat !== null
-        ? <GoToChatInstead {...chatInsteadForFormats()} onTaken={onTakenToChat} />
-        : formatWritingProblemText(stage.why)}</p>;
+    return <p id={id} className={`sheet-line-under-field box-content min-h-[1lh] text-footnote ${stage.why === 'noFormat' ? 'text-danger' : 'text-secondary'}`}>{formatWritingProblemText(stage.why)}</p>;
   let isOffered = stage.kind === 'offered';
   let hasCallFailed = isOffered && stage.hasCallFailed;
   let offerText = hasCallFailed ? formatWritingProblemText('callFailed') : writeThisFormatLabel();
@@ -165,56 +156,20 @@ export function CustomFormatAgentRow({ id, stage, onAgentAsked, onStopped, onTak
 export interface CustomFormatAnnouncerProps {
   entry: Pick<CustomNumberFormat, 'pattern' | 'agent'>;
   isOfferSaid: boolean;
+  /** The words of the button that applies the pattern, when there is one rather than a row in a list. */
+  buttonThatApplies: string | null;
   example: string;
 }
-export function CustomFormatAnnouncer({ entry: { pattern, agent }, isOfferSaid, example }: CustomFormatAnnouncerProps) {
+export function CustomFormatAnnouncer({ entry: { pattern, agent }, isOfferSaid, buttonThatApplies, example }: CustomFormatAnnouncerProps) {
   let doesOfferTakeEnter = useOfferTakesEnter(isOfferSaid && agent === null);
   if (agent === null)
-    return <LiveAnnouncer words={doesOfferTakeEnter && notAFormatAnnouncement()} />;
+    return <LiveAnnouncer words={doesOfferTakeEnter && notAFormatWords()} />;
   if (agent.kind === 'asked')
-    return <LiveAnnouncer words={agentWritingFormatAnnouncement()} />;
+    return <LiveAnnouncer words={formatBeingWrittenWords()} />;
   if (agent.kind !== 'wrote')
     return <LiveAnnouncer words={null} />;
   let exampleText = example === '' ? '' : ` ${formatPreviewText(example)}`;
-  return <LiveAnnouncer words={agentWroteFormatAnnouncement(pattern) + exampleText} />;
-}
-export function useCustomFormatList({ entry, isAgentOffered, told }: CustomFormatInList, takesTypedPattern: boolean): CustomFormatList {
-  let stage = customFormatStage(entry?.agent ?? null, entry !== null && isAgentOffered);
-  let actGate: ActHoldAtAnswer = useActHoldAtAnswer({
-    hold: entry?.hold ?? null,
-    tellOfActHeld: () => told.onActHeld({}),
-    isNoAct: isFieldInput,
-  });
-  let compositionEndRef = React.useRef(Number.NEGATIVE_INFINITY);
-  let ownWindow = useUiWindow();
-  let ownDocument = ownWindow?.document;
-  let hasEntry = entry !== null;
-  React.useEffect(() => {
-    if (!hasEntry) return;
-    let noteCompositionEnd = ({ timeStamp }: CompositionEvent) => {
-      compositionEndRef.current = timeStamp;
-    };
-    ownDocument?.addEventListener('compositionend', noteCompositionEnd, true);
-    return () => ownDocument?.removeEventListener('compositionend', noteCompositionEnd, true);
-  }, [ownDocument, hasEntry]);
-  return {
-    entry,
-    text: customPatternListText({
-      customNumberFormat: entry,
-    }),
-    onTyped: told.onTyped,
-    stage,
-    takesTypedPattern,
-    handlers: actGate.handlers,
-    noteKeyThatTakesNothing: actGate.noteKeyThatTakesNothing,
-    isLateEnterOfInputMethod({ key, timeStamp }: KeyboardEvent) {
-      let msSinceComposition = timeStamp - compositionEndRef.current;
-      compositionEndRef.current = Number.NEGATIVE_INFINITY;
-      return key === 'Enter' && isSafariLateEnter(msSinceComposition, (ownWindow ?? window).navigator.vendor);
-    },
-    stepBack: told.onEscaped,
-    ...customFormatActs(actGate, told),
-  };
+  return <LiveAnnouncer words={formatWrittenWords(pattern, buttonThatApplies) + exampleText} />;
 }
 export function customFormatRowLabel(list: CustomFormatList) {
   let { entry, stage } = list;
@@ -227,13 +182,13 @@ export function customFormatKeyAction(press: CustomFormatKeyPress, list: CustomF
   let isAsked = stage?.kind === 'asked';
   if (press.key === 'Escape') return isAsked || isAgentFormatWritten(entry) ? 'stepBack' : null;
   if (!(press.key === 'Enter' || (press.key === ' ' && press.on === 'thisRow'))) return null;
-  let listsOnceSeen: 'listsOnceSeen' | null = entry.hold !== null && entry.hold.stands !== 'awaited' ? 'listsOnceSeen' : null;
-  if (press.on === 'anotherRow') return listsOnceSeen;
-  if (press.isHeldDown || isAsked) return 'nothing';
+  if (press.on === 'anotherRow') return null;
+  if (press.isHeldDown) return 'nothing';
+  if (isAsked) return press.on === 'thisRow' ? 'stepBack' : 'nothing';
   let canTake = isAgentFormatWritten(entry) || isTypedPatternTaken(list);
   if (press.on === 'thisRow') return null;
   let isOfferLive = canOffer && (stage?.kind === 'offered' || isTypedPatternTaken(list));
-  if (!isAgentBusyOrDone(list) && !isOfferLive) return listsOnceSeen;
+  if (!isAgentBusyOrDone(list) && !isOfferLive) return null;
   return canTake ? 'take' : 'ask';
 }
 export function handleCustomFormatKey(list: CustomFormatList, event: React.KeyboardEvent, canOffer: boolean) {
@@ -247,7 +202,7 @@ export function handleCustomFormatKey(list: CustomFormatList, event: React.Keybo
           : 'anotherRow',
       isHeldDown: event.repeat,
       isWithModifier: event.shiftKey || event.altKey || event.ctrlKey || event.metaKey,
-      isOfInputMethod: list.isLateEnterOfInputMethod(event.nativeEvent) || event.nativeEvent.isComposing || event.keyCode === 229,
+      isOfInputMethod: isAddressKeyComposing(event.nativeEvent),
     },
     list,
     canOffer,
@@ -255,8 +210,7 @@ export function handleCustomFormatKey(list: CustomFormatList, event: React.Keybo
   if (action === 'stepBack') list.stepBack();
   if (action === 'ask') list.ask();
   if (action === 'take') list.take();
-  if (action === 'nothing') list.noteKeyThatTakesNothing();
-  return action === 'listsOnceSeen' ? list.isActTooSoon() : action !== null;
+  return action !== null;
 }
 export function customFormatRowProblemText({ entry, stage }: Pick<CustomFormatList, 'entry' | 'stage'>) {
   if (hasOfferCallFailed(stage)) return formatCallFailedAnnouncement();
@@ -327,7 +281,88 @@ export function CustomFormatListAnnouncer({ list }: CustomFormatListAnnouncerPro
           : {
               pattern: '',
               agent: null,
-            }} isOfferSaid={false} example={isPatternShown ? patternExample(entry!) : ''} /><LiveAnnouncer words={customFormatRowProblemText(list)} /></>;
+            }} isOfferSaid={false} buttonThatApplies={null} example={isPatternShown ? patternExample(entry!) : ''} /><LiveAnnouncer words={customFormatRowProblemText(list)} /></>;
+}
+export function notAFormatWords(hasKeyboard = likelyHasKeyboard()) {
+  if (!hasKeyboard)
+    return translateMessage(
+      {
+        defaultMessage: 'This isn’t a format. To have Agent write one, choose “{write}” under the text box.',
+        id: 'JS0GrOxwIh',
+      },
+      {
+        write: writeThisFormatLabel(),
+      },
+    );
+  return translateMessage({
+    defaultMessage: 'This isn’t a format. Press Enter to have Agent write one.',
+    id: 'o9Pai+4K+d',
+  });
+}
+export function formatBeingWrittenWords(hasKeyboard = likelyHasKeyboard()) {
+  if (!hasKeyboard)
+    return translateMessage(
+      {
+        defaultMessage: 'Agent is writing the format. To stop, choose “{stop}”.',
+        id: '0UzNiN0cvJ',
+      },
+      {
+        stop: stopWritingFormulaLabel(),
+      },
+    );
+  return translateMessage({
+    defaultMessage: 'Agent is writing the format. Press Escape to stop.',
+    id: 'RdODbmvZWg',
+  });
+}
+export function formatWrittenWords(pattern: string, buttonThatApplies: string | null, hasKeyboard = likelyHasKeyboard()) {
+  if (!hasKeyboard)
+    return buttonThatApplies === null
+      ? translateMessage(
+          {
+            defaultMessage: 'Agent wrote {pattern}. To apply it, choose it in the list.',
+            id: 'wvSvqOBxia',
+          },
+          {
+            pattern,
+          },
+        )
+      : translateMessage(
+          {
+            defaultMessage: 'Agent wrote {pattern}. To apply it, choose “{apply}”.',
+            id: 'kPe9x6oBzB',
+          },
+          {
+            pattern,
+            apply: buttonThatApplies,
+          },
+        );
+  return translateMessage(
+    {
+      defaultMessage: 'Agent wrote {pattern}. Press Enter to apply it, or Escape to discard it.',
+      id: '9xGI2TtDFt',
+    },
+    {
+      pattern,
+    },
+  );
+}
+export function customFormatListOf({ entry, isAgentOffered, told }: CustomFormatInList, takesTypedPattern: boolean): CustomFormatList {
+  let stage = customFormatStage(entry?.agent ?? null, entry !== null && isAgentOffered);
+  return {
+    entry,
+    text: customPatternListText({
+      customNumberFormat: entry,
+    }),
+    onTyped: told.onTyped,
+    stage,
+    takesTypedPattern,
+    stepBack: told.onEscaped,
+    ask: told.onAgentAsked,
+    take() {
+      (told.onTaken(), told.onEntered());
+    },
+  };
 }
 export const writeThisFormatLabel = () =>
   translateMessage({
@@ -339,37 +374,25 @@ export const writingFormatLabel = () =>
     defaultMessage: 'Writing a format…',
     id: 'iKv8Su27n8',
   });
-export const notAFormatAnnouncement = () =>
-  translateMessage({
-    defaultMessage: 'This isn’t a format. Press Enter to have Agent write one.',
-    id: 'o9Pai+4K+d',
-  });
-export const formatCallFailedAnnouncement = () =>
-  translateMessage({
+export const formatCallFailedAnnouncement = function formatCallFailedAnnouncement(hasKeyboard = likelyHasKeyboard()) {
+  if (!hasKeyboard) return formatWritingProblemText('callFailed');
+  return translateMessage({
     defaultMessage: 'Couldn’t write a format. Press Enter to try again.',
     id: '+hOHriIqN5',
   });
-export const agentWritingFormatAnnouncement = () =>
+};
+export const askInChatLabel = () =>
   translateMessage({
-    defaultMessage: 'Agent is writing the format. Press Escape to stop.',
-    id: 'RdODbmvZWg',
+    defaultMessage: 'Ask in chat',
+    id: 'u5V2A1st5P',
   });
-export const agentWroteFormatAnnouncement = (pattern: string) =>
-  translateMessage(
-    {
-      defaultMessage: 'Agent wrote {pattern}. Press Enter to apply it, or Escape to discard it.',
-      id: '9xGI2TtDFt',
-    },
-    {
-      pattern,
-    },
-  );
-export const chatInsteadForFormats = (): ChatInsteadWords => ({
-  whyNotHere: formatWritingProblemText('beyondFormats'),
-  goThere: enterToGoToChatLabel(),
-});
+export const withAskInChatPrompt = (words: string) =>
+  `${words} ${translateMessage({
+    defaultMessage: 'Press Enter to ask in chat.',
+    id: 'PgaZH9TA7i',
+  })}`;
 export const formatProblemWordsToSay = (why: Exclude<WhyAgentCameToNothing, 'callFailed'>, canGoToChat: boolean): string =>
-  why === 'beyondFormats' && canGoToChat ? goToChatInsteadWords(chatInsteadForFormats()) : formatWritingProblemText(why);
+  why === 'beyondFormats' && canGoToChat ? withAskInChatPrompt(formatWritingProblemText(why)) : formatWritingProblemText(why);
 export const withoutOfferWhenTyping = (stage: CustomFormatStage | null, isRefusalTold: boolean | undefined) =>
   isRefusalTold && stage?.kind === 'offered' ? null : stage;
 export const OFFER_ENTER_DELAY_MS = 300;
@@ -380,21 +403,6 @@ export const CUSTOM_FORMAT_ROW_PROPS = {
 };
 export const isEnterForOffer = (stage: CustomFormatStage | null, isRowUnderEnter: boolean) =>
   stage?.kind === 'offered' && (isRowUnderEnter || stage.hasCallFailed);
-export const customFormatActs = (actGate: ActHoldAtAnswer, told: CustomFormatListTold): CustomFormatActs => ({
-  ask: () => told.onAgentAsked(actGate.howActBegan()),
-  take(event?: React.MouseEvent<HTMLElement>) {
-    if (!actGate.isActRefused()) {
-      if (event !== undefined) swallowRestOfPress(event);
-      told.onTaken();
-    }
-    told.onEntered(actGate.howActBegan());
-  },
-  isActTooSoon() {
-    if (!actGate.isActRefused()) return false;
-    told.onActHeld(actGate.howActBegan());
-    return true;
-  },
-});
 export const isAgentFormatWritten = (entry: CustomNumberFormat | null) => entry?.agent?.kind === 'wrote' && entry.reading.kind === 'numberFormat';
 export const isTypedPatternTaken = ({ entry, takesTypedPattern }: Pick<CustomFormatList, 'entry' | 'takesTypedPattern'>) =>
   takesTypedPattern && entry?.reading.kind === 'numberFormat' && entry.agent?.kind !== 'wrote';

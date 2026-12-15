@@ -28,15 +28,17 @@ interface Group {
   options: FontOption[];
 }
 
+/** The film's own typeface first, then every font the row offers by name, then the catalog's further matches. */
 function groupsOf(options: readonly FontOption[], more: readonly FontOption[]): Group[] {
   const groups: Group[] = [
     { label: null, options: options.filter((option) => option.value === '') },
-    { label: FONT_PANEL_WORDS.builtinGroup, options: options.filter((option) => option.value !== '' && !option.google) },
-    { label: FONT_PANEL_WORDS.googleGroup, options: options.filter((option) => option.value !== '' && option.google) },
+    { label: FONT_PANEL_WORDS.allGroup, options: byName(options.filter((option) => option.value !== '')) },
     { label: MORE_GOOGLE_FONTS, options: [...more] },
   ];
   return groups.filter((group) => group.options.length > 0);
 }
+
+const byName = (options: FontOption[]): FontOption[] => options.sort((a, b) => a.name.localeCompare(b.name));
 
 function OptionName({ option, originalHint }: { option: FontOption; originalHint: string }): ReactElement {
   const loaded = useFontPreviews((state) => state.loaded);
@@ -50,7 +52,7 @@ function OptionName({ option, originalHint }: { option: FontOption; originalHint
   }
   const family = previewFontFamily(loaded, option);
   return (
-    <span className="min-w-0 flex-1 truncate text-left" style={family === undefined ? undefined : { fontFamily: family, fontWeight: 600 }}>
+    <span className="min-w-0 flex-1 truncate text-left" style={family === undefined ? undefined : { fontFamily: family, fontWeight: 400 }}>
       {option.name}
     </span>
   );

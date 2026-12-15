@@ -8,7 +8,8 @@ import { createRasterHost, type RasterHost } from '@openartifactsai/motion-expor
 let host: Promise<RasterHost> | null = null;
 let reader: HTMLCanvasElement | null = null;
 
-function rasterHost(): Promise<RasterHost> {
+/** The raster frame the page draws snapshots with. */
+export function rasterHost(): Promise<RasterHost> {
   host ??= import('virtual:motion-raster-frame').then((frame) => createRasterHost({ script: frame.default }));
   host.catch(() => {
     host = null;

@@ -211,6 +211,13 @@ Answer with only this JSON, with one item for each chart, in the order given: {"
 export const CHART_INPUT_FIRST_TEXTS = 30;
 export const CHART_INPUT_LAST_TEXTS = 10;
 export const MAX_CHART_INPUT_TEXT_LENGTH = 60;
+
+/**
+ * The line a compiled chart may carry after its opening lines that only wires up how the chart is called; the same for
+ * every chart, so not sent. The opening lines that hand the chart its hooks and components stay.
+ */
+export const CHART_CODE_HEADER_PATTERN = /^(export function init\(.*\n(?: {2}const \{ [\w, ]+ \} = (?:hooks|ds);\n)*) {2}const __bpCall = .*globalThis\);\n/;
+export const stripChartCodeHeader = (code: string): string => code.replace(CHART_CODE_HEADER_PATTERN, '$1');
 export const chartToldForXlsx = ({ name, code, inputs }: ChartWithCode, id: string) => ({
   id,
   name,
@@ -225,7 +232,7 @@ export const chartToldForXlsx = ({ name, code, inputs }: ChartWithCode, id: stri
       ],
     ),
   ),
-  code,
+  code: stripChartCodeHeader(code),
 });
 export const askToDescribeChartsForXlsx = (charts: readonly ChartWithCode[]): AskToDescribeCharts => {
   let named = charts.map(

@@ -12,6 +12,7 @@
  * no nodes and keep the ordinary resize box.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { isLockedObject, type CanvasNote } from '@openartifactsai/design-core';
 import { useDocument } from '../state/document.ts';
@@ -53,7 +54,7 @@ export function NodeEditor() {
     event.preventDefault();
     if (part === 'anchor' && event.altKey && path) {
       writeNodes(id, toggleSmooth(nodes, index, closed));
-      announce(nodes[index]?.in || nodes[index]?.out ? 'Corner point' : 'Smooth point');
+      announce(nodes[index]?.in || nodes[index]?.out ? uiText('Corner point') : uiText('Smooth point'));
       return;
     }
     const doc = useDocument.getState();
@@ -80,7 +81,7 @@ export function NodeEditor() {
   };
 
   return (
-    <svg className="pointer-events-none absolute inset-0 size-full" role="group" aria-label="Path points">
+    <svg className="pointer-events-none absolute inset-0 size-full" role="group" aria-label={uiText("Path points")}>
       <NodePoints
         nodes={nodes}
         closed={closed}
@@ -89,11 +90,11 @@ export function NodeEditor() {
         onGrab={(index, part, event) => begin(index, part)(event)}
         onSplit={(index) => {
           writeNodes(id, splitSegment(nodes, index, closed));
-          announce('Point added');
+          announce(uiText('Point added'));
         }}
         onRemove={(index) => {
           writeNodes(id, removeNode(nodes, index));
-          announce('Point removed');
+          announce(uiText('Point removed'));
         }}
       />
     </svg>
@@ -133,7 +134,7 @@ export function NodePoints({
           <circle
             key={`m${i}`}
             role="button"
-            aria-label="Add a point here"
+            aria-label={uiText("Add a point here")}
             cx={p.x}
             cy={p.y}
             r={3}
@@ -159,13 +160,13 @@ export function NodePoints({
               return (
                 <g key={part}>
                   <line x1={p.x} y1={p.y} x2={h.x} y2={h.y} stroke="var(--color-accent)" strokeWidth={1} />
-                  <circle role="slider" aria-label={`Point ${i + 1} ${part === 'in' ? 'incoming' : 'outgoing'} handle`} aria-valuenow={0} cx={h.x} cy={h.y} r={4} fill="white" stroke="var(--color-accent)" strokeWidth={1.5} className="pointer-events-auto cursor-move" onPointerDown={(event) => onGrab(i, part, event)} />
+                  <circle role="slider" aria-label={part === 'in' ? uiFormat`Point ${i + 1} incoming handle` : uiFormat`Point ${i + 1} outgoing handle`} aria-valuenow={0} cx={h.x} cy={h.y} r={4} fill="white" stroke="var(--color-accent)" strokeWidth={1.5} className="pointer-events-auto cursor-move" onPointerDown={(event) => onGrab(i, part, event)} />
                 </g>
               );
             })}
             <rect
               role="slider"
-              aria-label={`Point ${i + 1}`}
+              aria-label={uiFormat`Point ${i + 1}`}
               aria-valuenow={0}
               x={p.x - 4.5}
               y={p.y - 4.5}

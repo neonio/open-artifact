@@ -4,6 +4,7 @@
  * The page also keeps the suggestions it started, so their cards are the person's before the tab is read again.
  */
 import { announce } from '@openartifactsai/editor-kit';
+import type { DocState } from '@openartifactsai/docs-core';
 import { create } from 'zustand';
 import { getDocs, useDocs } from '../app/store.ts';
 
@@ -14,6 +15,11 @@ export const MODE_WORDS = {
   commentingHint: 'Comment without changing the text',
   suggesting: 'Suggesting',
   suggestingHint: 'Your edits become suggestions',
+  viewing: 'Viewing',
+  viewingHint: 'Hide suggestions and comments',
+  viewingOn: 'Viewing on',
+  viewingOff: 'Viewing off',
+  viewingFailed: 'Can’t show Viewing right now.',
   what: 'mode',
   tip: 'Mode',
   saidOn: 'Suggesting on',
@@ -24,9 +30,11 @@ interface ModeState {
   /** The doc the mode is for. */
   doc: string | null;
   suggesting: boolean;
+  /** Viewing: the tab is read as its text stands, without suggestions or comments, and nothing is edited. */
+  viewing: boolean;
 }
 
-export const useSuggestMode = create<ModeState>(() => ({ doc: null, suggesting: false }));
+export const useSuggestMode = create<ModeState>(() => ({ doc: null, suggesting: false, viewing: false }));
 
 const keyOf = (doc: string) => `open-artifacts.docs.suggesting.${doc}`;
 
@@ -48,22 +56,37 @@ function remember(doc: string, on: boolean): void {
 }
 
 /** Whether the person's edits become suggestions now: Suggesting is on and they may write. */
-export const suggestingNow = (): boolean => useSuggestMode.getState().suggesting && getDocs().writable;
+export const suggestingNow = (): boolean => useSuggestMode.getState().suggesting && !useSuggestMode.getState().viewing && getDocs().writable;
 
-/** Switches the mode (and says so); remembered for the doc. */
+/** Switches the mode (and says so); remembered for the doc. Picking the mode Viewing sat over just leaves Viewing. */
 export function setSuggesting(on: boolean): void {
-  const { doc, suggesting } = useSuggestMode.getState();
-  if (suggesting === on) return;
-  useSuggestMode.setState({ suggesting: on });
+  const { doc, suggesting, viewing } = useSuggestMode.getState();
+  if (suggesting === on) {
+    if (viewing) {
+      useSuggestMode.setState({ viewing: false });
+      announce(MODE_WORDS.viewingOff);
+    }
+    return;
+  }
+  useSuggestMode.setState({ suggesting: on, viewing: false });
   if (doc) remember(doc, on);
   announce(on ? MODE_WORDS.saidOn : MODE_WORDS.saidOff);
 }
+
+/** Turns Viewing on (and says so); it lasts while the page is open. */
+export function setViewing(on: boolean): void {
+  if (useSuggestMode.getState().viewing === on) return;
+  useSuggestMode.setState({ viewing: on });
+  announce(on ? MODE_WORDS.viewingOn : MODE_WORDS.viewingOff);
+}
+
+export const useViewing = (): boolean => useSuggestMode(state => state.viewing);
 
 // The mode follows the doc the page shows.
 function follow(): void {
   const doc = getDocs().project?.id ?? null;
   if (doc === useSuggestMode.getState().doc) return;
-  useSuggestMode.setState({ doc, suggesting: doc ? remembered(doc) : false });
+  useSuggestMode.setState({ doc, suggesting: doc ? remembered(doc) : false, viewing: false });
 }
 follow();
 useDocs.subscribe(follow);
@@ -83,3 +106,10 @@ export function newSuggestionId(): string {
 
 /** Whether this page started the suggestion (its record may not name the person until the tab is read again). */
 export const startedHere = (id: string): boolean => started.has(id);
+
+/** Whether suggestion `id` is the person\u2019s own: started on this page, or theirs and not made by their agent. */
+export function mineIn(shadow: Pick<DocState, 'suggestions'>, me: string | null, id: string): boolean {
+  if (startedHere(id)) return true;
+  const info = shadow.suggestions?.[id];
+  return !!me && !!info && info.by === me && info.via !== 'agent';
+}

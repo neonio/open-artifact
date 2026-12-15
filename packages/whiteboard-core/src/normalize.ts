@@ -9,6 +9,8 @@
  * the sync engine relies on to recognize its own writes coming back.
  */
 
+import { readMeetingState } from './meeting-records.ts';
+import { DRAWN_STICKER_GLYPH, readStickerDrawing, storedDrawing } from './sticker-drawing/index.ts';
 import {
   ARROW_HEAD_KINDS,
   ARROW_HEAD_MODES,
@@ -20,11 +22,18 @@ import {
   ELEMENT_ID_PATTERN,
   FACE_STICKER_ART,
   HEX_COLOR_PATTERN,
+  INK_COLOR_ALIASES,
   INK_COLOR_NAMES,
   isBoxElement,
   isRotatableElement,
   MAX_ARROW_BENDS,
+  MAX_ARROW_BOW,
   MAX_ARROW_JOG,
+  MAX_ARROW_WEIGHT,
+  HIGHLIGHTER_COLOR_ALIASES,
+  brushKeepsReplay,
+  isStrokeBrush,
+  maxStrokeWidth,
   MAX_AUTHOR_ID_CHARS,
   MAX_BARE_CLAIMS,
   MAX_BOARD_ELEMENTS,
@@ -35,6 +44,7 @@ import {
   MAX_ELEMENT_SIZE,
   MAX_HTML_CHARS,
   MAX_HTML_STATE_CHARS,
+  EMBED_BOARD_ACCESS,
   MAX_LABEL_CHARS,
   MAX_NOTE_TILT,
   MAX_PLACEHOLDER_CHARS,
@@ -42,6 +52,7 @@ import {
   MAX_TIMER_MS,
   MIN_ELEMENT_SIZE,
   normalizeTurnDegrees,
+  FILL_COLOR_ALIASES,
   NOTE_COLORS,
   sameArrowEnd,
   SHAPE_KINDS,
@@ -49,7 +60,10 @@ import {
   normalizeBoardTextSize,
   WORDS_PATTERN,
   arrowEndIds,
+  arrowPartSide,
   type ArrowBends,
+  type ArrowElement,
+  type ArrowEndSide,
   type ArrowEnd,
   type ArrowHeadKind,
   type ArrowSide,
@@ -64,16 +78,24 @@ import {
   type HexColor,
   type InkColor,
   type StickerOn,
+  type StickerCell,
   type TextAlign,
   type TextStyle,
   type TimerFields,
+  type ImageElement,
 } from './schema.ts';
-import { clampElementText, isSvgImageSource, isUploadedBlobSource, normalizeImageSource } from './image-source.ts';
+import { isDrawingStyle } from './drawn-svg/looks.ts';
+import { isPageId, normalizePages, normalizePaged } from './pages.ts';
+import { clampElementText, EMPTY_SVG_DATA_URL, isSvgImageSource, isUploadedBlobSource, normalizeImageSource } from './image-source.ts';
+import { SCREEN_SKETCH_REASONS, SCREEN_SKETCH_STYLES, screenSketchForElement, screenSketchSource, withScreenSketchBudget } from './screen-sketch/index.ts';
 import { normalizeImageCrop } from './image-crop.ts';
+import { sanitizeAltText } from './alt-text.ts';
 import { normalizeStrokeWidths } from './stroke-widths.ts';
+import { normalizeStrokeReplay } from './stroke-replay.ts';
+import { normalizeDrawingStrokes, normalizeRecolored } from './drawing-edits.ts';
 import { normalizeImageHref, normalizeLinkFields, sanitizeShortLabel } from './links.ts';
 import { isStickerArt, normalizeStickerGlyph, stickerGlyphForArt } from './stickers.ts';
-import { normalizeTable } from './table.ts';
+import { isTableKey, normalizeTable } from './table.ts';
 import { sliceChars, truncateAuthorName } from './text-limits.ts';
 
 /** Anything read from JSON. */
@@ -94,16 +116,47 @@ export function parseEnumValue<T extends string>(input: unknown, options: readon
   return typeof input === 'string' && (options as readonly string[]).includes(input) ? (input as T) : fallback;
 }
 
-/** A palette name, any `#rrggbb` (lower-cased), or `fallback`. */
-export function normalizePaletteColor<T extends string>(color: unknown, palette: readonly T[], fallback: T): T | HexColor {
-  if (typeof color === 'string' && (palette as readonly string[]).includes(color)) return color as T;
-  if (typeof color === 'string' && HEX_COLOR_PATTERN.test(color)) return color.toLowerCase() as HexColor;
-  return fallback;
+/**
+ * A palette name, any `#rrggbb` (lower-cased), another name the palette is
+ * read by (`grey` as `gray`), or `fallback`.
+ */
+export function normalizePaletteColor<T extends string>(
+  color: unknown,
+  palette: readonly T[],
+  fallback: T,
+  aliases: Readonly<Record<string, string>> = (palette as readonly string[]) === NOTE_COLORS ? FILL_COLOR_ALIASES : INK_COLOR_ALIASES,
+): T | HexColor {
+  if (typeof color !== 'string') return fallback;
+  if ((palette as readonly string[]).includes(color)) return color as T;
+  if (HEX_COLOR_PATTERN.test(color)) return color.toLowerCase() as HexColor;
+  const name = color === 'grey' ? 'gray' : color;
+  return Object.hasOwn(aliases, name) ? (aliases[name] as T | HexColor) : fallback;
 }
 
 /** A side name, or `undefined`. */
 export function normalizeArrowSide(input: unknown): ArrowSide | undefined {
   return typeof input === 'string' && (ARROW_SIDES as readonly string[]).includes(input) ? (input as ArrowSide) : undefined;
+}
+
+/** Longest part name an arrow side keeps. */
+const MAX_ARROW_PART_SIDE_CHARS = 120;
+
+/** An arrow end's side: an edge or, at an element, the name of one of its parts (a screen sketch's). */
+function normalizeArrowEndSide(input: unknown, end: ArrowEnd): ArrowEndSide | undefined {
+  return normalizeArrowSide(input) ?? (typeof end === 'string' ? sanitizeShortLabel(input, MAX_ARROW_PART_SIDE_CHARS) || undefined : undefined);
+}
+
+/** The arrow without part names at ends that are not screen sketches. */
+function withPartSidesOnSketches(arrow: ArrowElement, byId: ReadonlyMap<ElementId, BoardElement>): ArrowElement {
+  const stray = (end: ArrowEnd, side: ArrowEndSide | undefined): boolean => {
+    if (arrowPartSide(side) === undefined) return false;
+    const element = typeof end === 'string' ? byId.get(end) : undefined;
+    return element?.type !== 'image' || element.sketch === undefined;
+  };
+  const [dropFrom, dropTo] = [stray(arrow.from, arrow.fromSide), stray(arrow.to, arrow.toSide)];
+  if (!dropFrom && !dropTo) return arrow;
+  const { fromSide, toSide, ...rest } = arrow;
+  return { ...rest, ...(fromSide !== undefined && !dropFrom ? { fromSide } : {}), ...(toSide !== undefined && !dropTo ? { toSide } : {}) };
 }
 
 /** A `[start, end]` pair of head kinds, or `undefined`. */
@@ -219,7 +272,14 @@ export function normalizeClaimedAreas(claimed: unknown): ClaimedArea[] {
       .slice(0, MAX_CLAIM_IDS);
     byKey.set(
       key,
-      ELEMENT_ID_PATTERN.test(key) ? { key, ...(hasArea ? (Object.fromEntries(geometry) as Partial<ClaimedArea>) : {}), ...(ids.length > 0 ? { ids } : {}) } : { key },
+      ELEMENT_ID_PATTERN.test(key)
+        ? {
+            key,
+            ...(hasArea ? (Object.fromEntries(geometry) as Partial<ClaimedArea>) : {}),
+            ...(ids.length > 0 ? { ids } : {}),
+            ...((hasArea || ids.length > 0) && isPageId(fields.page) ? { page: fields.page } : {}),
+          }
+        : { key },
     );
   }
   let [withArea, bare] = [0, 0];
@@ -248,7 +308,16 @@ const elementText = (value: unknown): string => clampElementText(sliceChars(valu
 const fill = (value: unknown, fallback: (typeof NOTE_COLORS)[number]): FillColor => normalizePaletteColor(value, NOTE_COLORS, fallback);
 const ink = (value: unknown): InkColor => normalizePaletteColor(value, INK_COLOR_NAMES, 'ink');
 
-/** The sticker's host position, when valid. */
+export function stickerCell(value: unknown): StickerCell | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const [host, row, column, x, y] = value;
+  if (typeof host !== 'string' || !ELEMENT_ID_PATTERN.test(host) || !isTableKey(row)) return undefined;
+  if (!isTableKey(column)) return [host, row];
+  const valid = (v: unknown): v is number => typeof v === 'number' && coordinate(v) === v;
+  return valid(x) && valid(y) ? [host, row, column, x, y] : [host, row, column];
+}
+
+/** A sticker's (or highlighter's) host position, when valid. */
 function normalizeStickerOn(on: unknown): { on?: StickerOn } {
   const parts: readonly unknown[] = Array.isArray(on) && (on.length === 5 || on.length === 7) ? on : [];
   const [hostId, hostX, hostY, stickerX, stickerY, offX, offY] = parts;
@@ -270,10 +339,13 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
     const from = normalizeArrowEnd(input.from);
     const to = normalizeArrowEnd(input.to);
     if (from === undefined || to === undefined || sameArrowEnd(from, to)) return undefined;
-    const fromSide = normalizeArrowSide(input.fromSide);
-    const toSide = normalizeArrowSide(input.toSide);
+    const fromSide = normalizeArrowEndSide(input.fromSide, from);
+    const toSide = normalizeArrowEndSide(input.toSide, to);
     const jog = clampFiniteNumber(input.jog, -MAX_ARROW_JOG, MAX_ARROW_JOG);
     const bends = normalizeArrowBends(input.bends);
+    const bow = clampFiniteNumber(input.bow, -MAX_ARROW_BOW, MAX_ARROW_BOW);
+    const bowAt = clampFiniteNumber(input.bowAt, (1 - MAX_ARROW_BOW) / 2, (1 + MAX_ARROW_BOW) / 2);
+    const weight = clampFiniteNumber(input.weight, 1, MAX_ARROW_WEIGHT);
     const heads = normalizeArrowHeadPair(input.heads);
     const label = sliceChars(input.label, MAX_LABEL_CHARS).trim();
     return {
@@ -285,18 +357,22 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
       ...(toSide !== undefined ? { toSide } : {}),
       ...(jog !== undefined ? { jog } : {}),
       ...(bends !== undefined ? { bends } : {}),
+      ...(bow !== undefined ? { bow } : {}),
+      ...(bowAt !== undefined ? { bowAt } : {}),
       head: parseEnumValue(input.head, ARROW_HEAD_MODES, 'end'),
       ...(heads !== undefined ? { heads } : {}),
       dash: input.dash === true,
       ...(input.dash === true && input.flow === true ? { flow: true as const } : {}),
+      ...(weight !== undefined ? { weight } : {}),
       color: ink(input.color),
       ...(label !== '' ? { label } : {}),
       ...pickAuthorshipFields(input),
     };
   }
 
-  const x = coordinate(input.x);
-  const y = coordinate(input.y);
+  const cell = input.type === 'sticker' ? stickerCell(input.cell) : undefined;
+  const x = coordinate(input.x) ?? (cell ? 0 : undefined);
+  const y = coordinate(input.y) ?? (cell ? 0 : undefined);
   if (x === undefined || y === undefined) return undefined;
 
   switch (input.type) {
@@ -329,8 +405,22 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
         points.push(value);
       }
       if (points.length < 2) return undefined;
-      const widths = normalizeStrokeWidths(input.widths, points.length / 2);
-      return { type: 'stroke', id, x, y, points, color: ink(input.color), width: clampFiniteNumber(input.width, 1, 40) ?? 4, ...(widths !== undefined ? { widths } : {}) };
+      const brush = isStrokeBrush(input.brush) ? input.brush : undefined;
+      const widths = brush === undefined ? normalizeStrokeWidths(input.widths, points.length / 2) : undefined;
+      const wet = brushKeepsReplay(brush) ? normalizeStrokeReplay(input.wet) : undefined;
+      return {
+        type: 'stroke',
+        id,
+        x,
+        y,
+        points,
+        color: brush === 'highlighter' ? normalizePaletteColor(input.color, INK_COLOR_NAMES, 'ink', HIGHLIGHTER_COLOR_ALIASES) : ink(input.color),
+        width: clampFiniteNumber(input.width, 1, maxStrokeWidth(brush)) ?? 4,
+        ...(widths !== undefined ? { widths } : {}),
+        ...(brush !== undefined ? { brush } : {}),
+        ...(brush === 'highlighter' ? normalizeStickerOn(input.on) : {}),
+        ...(wet !== undefined ? { wet } : {}),
+      };
     }
     case 'shape': {
       const stroke = typeof input.stroke === 'string' ? ink(input.stroke) : undefined;
@@ -384,12 +474,15 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
       };
     }
     case 'image': {
+      if (typeof input.sketch === 'string') return normalizeScreenSketch(id, x, y, input);
       const src = normalizeImageSource(input.src);
       if (src === undefined) return undefined;
       const crop = normalizeImageCrop(input.crop);
       const video = typeof input.video === 'string' && isUploadedBlobSource(input.video) ? normalizeImageSource(input.video) : undefined;
       const href = video === undefined ? normalizeImageHref(input.href) : undefined;
       const style = isSvgImageSource(src) && typeof input.style === 'string' && DRAWING_STYLE_PATTERN.test(input.style) ? input.style : undefined;
+      const brushed = isSvgImageSource(src) ? normalizeDrawingStrokes(input.brushed) : undefined;
+      const recolored = isSvgImageSource(src) ? normalizeRecolored(input.recolored) : undefined;
       return {
         type: 'image',
         id,
@@ -402,12 +495,20 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
         ...(video !== undefined ? { video } : {}),
         ...(href !== undefined ? { href } : {}),
         ...(style !== undefined ? { style } : {}),
+        ...(typeof input.alt === 'string' ? { alt: sanitizeAltText(input.alt) } : {}),
+        ...(input.sketchWhy === SCREEN_SKETCH_REASONS.picture ? { sketchWhy: SCREEN_SKETCH_REASONS.picture } : {}),
         ...pickBy(input),
+        ...(brushed !== undefined ? { brushed } : {}),
+        ...(recolored !== undefined ? { recolored } : {}),
+        ...(input.brushedOff === true && (brushed ?? recolored) !== undefined ? { brushedOff: true as const } : {}),
       };
     }
     case 'sticker': {
-      const art = isStickerArt(input.art) ? input.art : undefined;
-      const glyph = normalizeStickerGlyph(input.glyph) ?? (art !== undefined ? (stickerGlyphForArt(art) ?? (art === FACE_STICKER_ART ? '🙂' : undefined)) : undefined);
+      const drawing = readStickerDrawing(input);
+      const art = drawing === undefined && isStickerArt(input.art) ? input.art : undefined;
+      const glyph =
+        normalizeStickerGlyph(input.glyph) ??
+        (art !== undefined ? (stickerGlyphForArt(art) ?? (art === FACE_STICKER_ART ? '🙂' : undefined)) : drawing !== undefined ? DRAWN_STICKER_GLYPH : undefined);
       if (glyph === undefined) return undefined;
       const authorId = sliceChars(input.authorId, MAX_AUTHOR_ID_CHARS);
       return {
@@ -419,12 +520,15 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
         h: size(input.h, DEFAULT_STICKER_SIZE),
         glyph,
         ...(art !== undefined ? { art } : {}),
+        ...(drawing !== undefined ? storedDrawing(drawing) : {}),
         ...(authorId !== '' ? { authorId } : {}),
         ...normalizeStickerOn(input.on),
+        ...(cell && { cell }),
       };
     }
     case 'html': {
       const state = typeof input.state === 'string' && input.state !== '' && input.state.length <= MAX_HTML_STATE_CHARS ? input.state : undefined;
+      const access = EMBED_BOARD_ACCESS.find((value) => value === input.board);
       return {
         type: 'html',
         id,
@@ -434,6 +538,7 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
         h: size(input.h, 320),
         html: sliceChars(input.html, MAX_HTML_CHARS),
         ...(state !== undefined ? { state } : {}),
+        ...(access !== undefined ? { board: access } : {}),
         ...pickBy(input),
       };
     }
@@ -458,6 +563,34 @@ function normalizeElementFields(raw: unknown, takenIds: ReadonlySet<ElementId>):
     default:
       return undefined;
   }
+}
+
+/**
+ * A screen sketch: its markup and width are what it is; the drawing, its
+ * height and its words are made from them here. One with no width (or that
+ * had none) is kept, not drawn.
+ */
+function normalizeScreenSketch(id: ElementId, x: number, y: number, input: Loose): ImageElement {
+  const markup = input.sketch as string;
+  const width = typeof input.w === 'number' && input.sketchWhy !== SCREEN_SKETCH_REASONS.noWidth ? size(input.w, 240) : undefined;
+  const style = typeof input.style === 'string' && (SCREEN_SKETCH_STYLES as readonly string[]).includes(input.style) ? input.style : undefined;
+  const sketch = screenSketchForElement(id, markup, width, typeof input.sketchWhy === 'string' && input.sketchAt === undefined ? input.sketchWhy : undefined);
+  return {
+    type: 'image',
+    id,
+    x,
+    y,
+    w: sketch.w,
+    h: sketch.h,
+    src: screenSketchSource(id, sketch) ?? EMPTY_SVG_DATA_URL,
+    sketch: markup,
+    ...(sketch.words.length > 0 ? { sketchWords: sketch.words } : {}),
+    ...(sketch.svg !== undefined ? { sketchAt: { w: sketch.w, h: sketch.h } } : {}),
+    ...(sketch.why !== undefined ? { sketchWhy: sketch.why } : {}),
+    ...(typeof input.alt === 'string' ? { alt: sanitizeAltText(input.alt) } : {}),
+    ...pickBy(input),
+    ...(style !== undefined ? { style } : {}),
+  };
 }
 
 /**
@@ -492,8 +625,9 @@ export function parseBoardContent(raw: unknown): BoardContent {
   const content = (typeof raw === 'object' && raw !== null ? raw : {}) as Loose;
   const elements: BoardElement[] = [];
   const takenIds = new Set<ElementId>();
-  if (Array.isArray(content.elements)) {
-    for (const rawElement of content.elements) {
+  const rawElements: unknown[] = Array.isArray(content.elements) ? content.elements : [];
+  withScreenSketchBudget(() => {
+    for (const rawElement of rawElements) {
       if (elements.length >= MAX_BOARD_ELEMENTS) break;
       const element = normalizeElement(rawElement, takenIds);
       if (element !== undefined) {
@@ -501,12 +635,23 @@ export function parseBoardContent(raw: unknown): BoardContent {
         elements.push(element);
       }
     }
-  }
+  });
   const boxIds = new Set(elements.filter(isBoxElement).map((element) => element.id));
+  const byId = new Map(elements.map((element) => [element.id, element] as const));
+  const meeting = readMeetingState(content.meeting);
+  const kept = elements
+    .filter((element) => element.type !== 'arrow' || arrowEndIds(element).every((id) => boxIds.has(id)))
+    .map((element) => (element.type === 'arrow' ? withPartSidesOnSketches(element, byId) : element));
+  const pages = Array.isArray(content.pages) ? normalizePages(content.pages) : undefined;
   return {
-    elements: elements.filter((element) => element.type !== 'arrow' || arrowEndIds(element).every((id) => boxIds.has(id))),
+    elements: kept,
+    ...(meeting ? { meeting } : {}),
     ...(typeof content.timer === 'object' && content.timer !== null ? { timer: normalizeTimerFields(content.timer as Loose) } : {}),
     ...(Array.isArray(content.inks) ? { inks: normalizeBoardInks(content.inks) } : {}),
     ...(Array.isArray(content.claimed) ? { claimed: normalizeClaimedAreas(content.claimed) } : {}),
+    ...(isDrawingStyle(content.pinnedStyle) || content.pinnedStyle === false ? { pinnedStyle: content.pinnedStyle } : {}),
+    ...(typeof content.snap === 'boolean' ? { snap: content.snap } : {}),
+    ...(pages !== undefined ? { pages } : {}),
+    ...(content.paged !== undefined ? { paged: normalizePaged(content.paged, kept, pages ?? []) } : {}),
   };
 }

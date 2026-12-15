@@ -6,7 +6,6 @@ import * as React from 'react';
 import { filterButtonAtPoint } from './table-drawing.ts';
 import { pointInZoomedElement } from '../grid/zoom.ts';
 import { FILTER_BUTTON_SIZE, FILTER_BUTTON_HIT_MARGIN, filterButtonCellKey, foundTableKeyAtPointer } from './filter-buttons-place.ts';
-import { Fragment } from 'react/jsx-runtime';
 import { isElementFocused } from './own-filter-bar-view.tsx';
 import { ContentsBox } from '../ui/contents-box.tsx';
 import { preventMouseDownDefault } from '../ui/dom-events.ts';
@@ -49,6 +48,11 @@ export interface FilterButtonPointedAt {
   /** The found table the pointer is over or near the button of, if any. */
   tablePointedAt: string | null;
   pointerMovedTo: (pointer: PointerAt | null) => void;
+}
+/** The zoom, and whether an offer is drawn at the selection, which may cover a found table's button. */
+export interface FoundTablesShownWhere {
+  zoom: number;
+  isOfferDrawn: boolean;
 }
 /** What the grid holds that tells which buttons of found tables are shown. */
 export type GridWithFoundTablesShown = Pick<GridView, 'filterButtons' | 'foundTableOutlines' | 'activeCellBox' | 'offersAtSelection'>;
@@ -175,7 +179,7 @@ export function useFilterButtonPointedAt({ drawn, gridRef, zoom }: FilterButtonP
 export function useOfFoundTablesShown(
   { filterButtons, foundTableOutlines, activeCellBox, offersAtSelection }: GridWithFoundTablesShown,
   { pointedAt, tablePointedAt }: Pick<FilterButtonPointedAt, 'pointedAt' | 'tablePointedAt'>,
-  zoom: number,
+  { zoom, isOfferDrawn }: FoundTablesShownWhere,
 ): readonly string[] {
   let [isPressNotByMouse, setIsPressNotByMouse] = React.useState(false);
   React.useEffect(() => {
@@ -183,16 +187,20 @@ export function useOfFoundTablesShown(
     document.addEventListener('pointerdown', notePress, true);
     return () => document.removeEventListener('pointerdown', notePress, true);
   }, []);
-  let tableOfActiveCell = isPressNotByMouse ? foundTableOutlines.find((outline) => isActiveCellInBox(outline, activeCellBox))?.tableKey : undefined;
+  let tableOfActiveCell = isPressNotByMouse
+    ? foundTableOutlines.find((outline) => isActiveCellInBox(outline, activeCellBox))?.tableKey
+    : undefined;
   let shown = filterButtons
-    .flatMap((button): string[] => {
+    .flatMap((button) => {
       if (button.isOfColumnOfFoundTable)
-        return button.isListOpen || isFilterButtonPointedAt(button, pointedAt) || (button.isInActiveCell && isPressNotByMouse)
+        return button.isListOpen ||
+          isFilterButtonPointedAt(button, pointedAt) ||
+          (button.isInActiveCell && isPressNotByMouse)
           ? [filterButtonCellKey(button)]
           : [];
       if (!button.isOfFoundTable) return [];
       return button.tableKey === tableOfActiveCell ||
-        (button.tableKey === tablePointedAt && !isTableButtonCoveredByOffer(button, offersAtSelection, zoom))
+        (button.tableKey === tablePointedAt && !(isOfferDrawn && isTableButtonCoveredByOffer(button, offersAtSelection, zoom)))
         ? [tableButtonKey(button.tableKey)]
         : [];
     })
@@ -257,33 +265,6 @@ export function useComesInPlaceProps(comesInPlace: boolean): ComesInPlaceProps {
       if (target === currentTarget) setIsComingInPlace(false);
     },
   };
-}
-export function useIsClickRightAfterTouch(): (clickEvent: React.MouseEvent) => boolean {
-  let touchRef = React.useRef<TouchPress | null>(null);
-  React.useEffect(() => {
-    let notePress = ({ pointerType, target }: PointerEvent) => {
-      touchRef.current =
-        pointerType === 'mouse'
-          ? null
-          : {
-              on: target,
-              liftedAtMs: 1 / 0,
-            };
-    };
-    let noteLift = ({ timeStamp }: PointerEvent) => {
-      if (touchRef.current !== null) touchRef.current.liftedAtMs = timeStamp;
-    };
-    document.addEventListener('pointerdown', notePress, true);
-    document.addEventListener('pointerup', noteLift, true);
-    return () => {
-      document.removeEventListener('pointerdown', notePress, true);
-      document.removeEventListener('pointerup', noteLift, true);
-    };
-  }, []);
-  return React.useCallback(({ currentTarget, timeStamp }: React.MouseEvent) => {
-    let touch = touchRef.current;
-    return touch !== null && Math.abs(timeStamp - touch.liftedAtMs) < TOUCH_CLICK_AFTER_LIFT_MS && !(touch.on instanceof Node && currentTarget.contains(touch.on));
-  }, []);
 }
 export function ButtonThatComesInPlace({ comesInPlace, ...buttonProps }: ButtonThatComesInPlaceProps) {
   return <Button {...buttonProps} {...useComesInPlaceProps(comesInPlace)} />;
@@ -353,10 +334,10 @@ export const isTableButtonCoveredByOffer = (
   offersAtSelection: GridView['offersAtSelection'],
   zoom: number,
 ): boolean =>
-  offersAtSelection?.isTextCutOff === true &&
-  offersAtSelection.besideIfShort !== null &&
+  offersAtSelection !== null &&
+  offersAtSelection.beside !== null &&
   isSelectionOfferCovered(
-    offersAtSelection.besideIfShort,
+    offersAtSelection.beside,
     [
       filterButtonHitBox({
         left,
@@ -364,7 +345,6 @@ export const isTableButtonCoveredByOffer = (
       }),
     ],
     zoom,
-    'short',
   );
 export const filterButtonHitBox = ({ left, top }: Pick<PlacedFilterButton, 'left' | 'top'>): PaneRect => ({
   left: left - FILTER_BUTTON_HIT_MARGIN,
@@ -396,8 +376,7 @@ export const groundBesideButtonStyle = ({ left, cell }: Pick<PlacedFilterButton,
   '--sheet-ground-before-button': `${Math.max(0, Math.min(8, left - cell.left))}px`,
 });
 export const NO_FILTERED_TABLES_DRAWN: readonly TableDrawnWithKey[] = [];
-export const TOUCH_CLICK_AFTER_LIFT_MS = 700;
-export const FilterButtonsLayer = React.memo(function ({
+export let FilterButtonsLayer = React.memo(function ({
   buttons,
   filteredTablesDrawn,
   pointedAt,
@@ -408,152 +387,91 @@ export const FilterButtonsLayer = React.memo(function ({
 }: FilterButtonsLayerProps) {
   let [tableWithCaret, setTableWithCaret] = React.useState<string | null>(null);
   let caretGoesOnRef = React.useCallback(
-    (button: HTMLElement) =>
-      () => {
-        if (button === button.ownerDocument.activeElement) setTableWithCaret(null);
-        if (isElementFocused(button)) onGoingWithCaret();
-      },
+    (button: HTMLElement) => () => {
+      if (button === button.ownerDocument.activeElement) setTableWithCaret(null);
+      if (isElementFocused(button)) onGoingWithCaret();
+    },
     [onGoingWithCaret],
   );
   let tablesNewlyDrawn = useKeysNewlyDrawn(filteredTablesDrawn);
-  let isClickRightAfterTouch = useIsClickRightAfterTouch();
-  let isTableButtonShown = (tableKey: string, isListOpen: boolean): boolean =>
+  let isClickRightAfterTouch = (tableKey: string, isListOpen: boolean) =>
     !isListOpen && (tableKey === tableWithCaret || ofFoundTablesShown.includes(tableButtonKey(tableKey)));
-  return (
-    <ContentsBox
-      onPointerDown={stopFilterButtonEvent}
-      onMouseDown={(mouseEvent: React.MouseEvent) => {
-        stopFilterButtonEvent(mouseEvent);
-        preventMouseDownDefault(mouseEvent);
-      }}
-      onPointerUp={stopFilterButtonEvent}
-      onClick={stopFilterButtonEvent}
-      onDoubleClick={stopFilterButtonEvent}
-      onContextMenu={stopContextMenuOutsideFoundTable}
-      onKeyDown={stopEnterOrSpacePropagation}
-      onKeyUp={stopEnterOrSpacePropagation}
-    >
-      <TooltipGroup>
-        {buttons.map(
-          ({
-            tableKey,
-            r,
-            isOfFoundTable,
-            isOfColumnOfFoundTable,
-            c,
-            column,
-            left,
-            top,
-            clearAt,
-            cell,
-            isOn,
-            isListOpen,
-            ink,
-            ground,
-            givesWayToText,
-            isInActiveCell,
-            atRest,
-            headerKept,
-            groundsWhereHeld,
-          }) => (
-            <React.Fragment key={isOfFoundTable ? `${r} ${c} table` : `${r} ${c}`}>
-              <TablesButtonGround
-                grounds={groundsWhereHeld}
-                row={cell}
-                body={body}
-                isShown={isTableButtonShown(tableKey, isListOpen)}
-                isOverHeaderKept={headerKept !== null}
-              />
-              {isOfFoundTable && (
-                <Surface
-                  aria-hidden
-                  elevation="popover"
-                  className="sheet-holder-of-tables-button"
-                  data-is-called-for={isTableButtonShown(tableKey, isListOpen) || undefined}
-                  data-is-over-header-kept={headerKept !== null || undefined}
-                  style={{
-                    ...boxInBody(
-                      filterButtonHitBox({
+  return <ContentsBox onPointerDown={stopFilterButtonEvent} onMouseDown={(mouseEvent) => {
+      stopFilterButtonEvent(mouseEvent);
+      preventMouseDownDefault(mouseEvent);
+    }} onPointerUp={stopFilterButtonEvent} onClick={stopFilterButtonEvent} onDoubleClick={stopFilterButtonEvent} onContextMenu={stopContextMenuOutsideFoundTable} onKeyDown={stopEnterOrSpacePropagation} onKeyUp={stopEnterOrSpacePropagation}><TooltipGroup>{buttons.map(
+        ({
+          tableKey,
+          r,
+          isOfFoundTable,
+          isOfColumnOfFoundTable,
+          c,
+          column,
+          left,
+          top,
+          clearAt,
+          cell,
+          isOn,
+          isListOpen,
+          ink,
+          ground,
+          givesWayToText,
+          isInActiveCell,
+          atRest,
+          headerKept,
+          groundsWhereHeld,
+        }) =>
+          (<React.Fragment key={isOfFoundTable ? `${r} ${c} table` : `${r} ${c}`}><TablesButtonGround grounds={groundsWhereHeld} row={cell} body={body} isShown={isClickRightAfterTouch(tableKey, isListOpen)} isOverHeaderKept={headerKept !== null} />{isOfFoundTable &&
+                  (<Surface aria-hidden elevation="popover" className="sheet-holder-of-tables-button" data-is-called-for={isClickRightAfterTouch(tableKey, isListOpen) || undefined} data-is-over-header-kept={headerKept !== null || undefined} style={{
+                      ...boxInBody(
+                        filterButtonHitBox({
+                          left,
+                          top,
+                        }),
+                        body,
+                      ),
+                      clipPath: tableButtonClipPath(clearAt),
+                    }} />)}<ButtonThatComesInPlace ref={caretGoesOnRef} comesInPlace={tablesNewlyDrawn.includes(tableKey)} variant="ghost" size="xxs" iconOnly icon={isOfFoundTable
+                    ? <Icon name="FilterAdd" size="sm" />
+                    : <Icon name="FilterLines" size="xs" />} tabIndex={-1} className="sheet-own-filter-button" aria-label={isOfFoundTable
+                    ? sortAndFilterMessages.sortAndFilter()
+                    : filterByColumnLabel(column, isOn)} aria-haspopup="dialog" aria-expanded={isListOpen} data-is-on={isOn || undefined} data-is-of-found-table={isOfFoundTable || isOfColumnOfFoundTable || undefined} data-is-beside-table={isOfFoundTable || undefined} data-is-of-column-of-found-table={isOfColumnOfFoundTable || undefined} data-gives-way-to-text={givesWayToText || undefined} data-is-called-for={(isOfFoundTable
+                      ? isClickRightAfterTouch(tableKey, isListOpen)
+                      : isOfColumnOfFoundTable
+                        ? ofFoundTablesShown.includes(
+                            filterButtonCellKey({
+                              r: r,
+                              c,
+                            }),
+                          )
+                        : isInActiveCell ||
+                          isFilterButtonPointedAt(
+                            {
+                              tableKey,
+                              c,
+                            },
+                            pointedAt,
+                          )) || undefined} data-has-text-paint={ink !== null || undefined} data-is-over-header-kept={headerKept !== null || undefined} data-ground={ground === null ? undefined : typeof ground === 'string' ? ground : 'fill'} style={{
+                    left: body.left + left + FILTER_BUTTON_SIZE / 2,
+                    top: body.top + top + FILTER_BUTTON_SIZE / 2,
+                    ...filterButtonClearAtStyle(clearAt),
+                    ...(givesWayToText &&
+                      groundBesideButtonStyle({
                         left,
-                        top,
-                      }),
-                      body,
-                    ),
-                    clipPath: tableButtonClipPath(clearAt),
-                  }}
-                />
-              )}
-              <ButtonThatComesInPlace
-                ref={caretGoesOnRef}
-                comesInPlace={tablesNewlyDrawn.includes(tableKey)}
-                variant="ghost"
-                size="xxs"
-                iconOnly
-                icon={isOfFoundTable ? <Icon name="FilterAdd" size="sm" /> : <Icon name="FilterLines" size="xs" />}
-                tabIndex={-1}
-                className="sheet-own-filter-button"
-                aria-label={isOfFoundTable ? sortAndFilterMessages.sortAndFilter() : filterByColumnLabel(column, isOn)}
-                aria-haspopup="dialog"
-                aria-expanded={isListOpen}
-                data-is-on={isOn || undefined}
-                data-is-of-found-table={isOfFoundTable || isOfColumnOfFoundTable || undefined}
-                data-is-beside-table={isOfFoundTable || undefined}
-                data-is-of-column-of-found-table={isOfColumnOfFoundTable || undefined}
-                data-gives-way-to-text={givesWayToText || undefined}
-                data-is-called-for={
-                  (isOfFoundTable
-                    ? isTableButtonShown(tableKey, isListOpen)
-                    : isOfColumnOfFoundTable
-                      ? ofFoundTablesShown.includes(
-                          filterButtonCellKey({
-                            r,
-                            c,
-                          }),
-                        )
-                      : isInActiveCell ||
-                        isFilterButtonPointedAt(
-                          {
-                            tableKey,
-                            c,
-                          },
-                          pointedAt,
-                        )) || undefined
-                }
-                data-has-text-paint={ink !== null || undefined}
-                data-is-over-header-kept={headerKept !== null || undefined}
-                data-ground={ground === null ? undefined : typeof ground === 'string' ? ground : 'fill'}
-                style={{
-                  left: body.left + left + FILTER_BUTTON_SIZE / 2,
-                  top: body.top + top + FILTER_BUTTON_SIZE / 2,
-                  ...filterButtonClearAtStyle(clearAt),
-                  ...(givesWayToText &&
-                    groundBesideButtonStyle({
-                      left,
-                      cell,
-                    })),
-                  ...textPaintStyle(ink),
-                  ...atRestMarkStyle(atRest),
-                  ...fillPaintStyle(typeof ground === 'string' ? null : ground),
-                }}
-                onFocus={isOfFoundTable ? () => setTableWithCaret(tableKey) : undefined}
-                onBlur={isOfFoundTable ? () => setTableWithCaret(null) : undefined}
-                onClick={(clickEvent: React.MouseEvent) => {
-                  if ((isOfFoundTable || isOfColumnOfFoundTable) && isClickRightAfterTouch(clickEvent)) return;
-                  onListAsked({
-                    tableKey,
-                    r,
-                    c,
-                    isOfFoundTable,
-                    isListOpen,
-                  });
-                }}
-              />
-            </React.Fragment>
-          ),
-        )}
-      </TooltipGroup>
-    </ContentsBox>
-  );
+                        cell,
+                      })),
+                    ...textPaintStyle(ink),
+                    ...atRestMarkStyle(atRest),
+                    ...fillPaintStyle(typeof ground === 'string' ? null : ground),
+                  }} onFocus={isOfFoundTable ? () => setTableWithCaret(tableKey) : undefined} onBlur={isOfFoundTable ? () => setTableWithCaret(null) : undefined} onClick={() =>
+                    onListAsked({
+                      tableKey,
+                      r: r,
+                      c,
+                      isOfFoundTable,
+                      isListOpen,
+                    })} /></React.Fragment>),
+      )}</TooltipGroup></ContentsBox>;
 });
 export const FilterTableOutlines = React.memo(function ({
   outlines,

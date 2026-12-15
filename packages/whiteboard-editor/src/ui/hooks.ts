@@ -2,7 +2,7 @@
  * Small React hooks shared by the chrome.
  */
 
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore, type FocusEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type RefObject } from 'react';
 import { shouldRefocus } from '../lib/refocus.ts';
 
 function mediaStore(query: string) {
@@ -25,6 +25,13 @@ export function useCoarsePointer(): boolean {
   return useSyncExternalStore(coarse.subscribe, coarse.get, () => false);
 }
 
+const anyCoarse = mediaStore('(any-pointer: coarse)');
+
+/** True when some pointer is a finger (a touch screen, even one with a mouse beside it). */
+export function useAnyCoarsePointer(): boolean {
+  return useSyncExternalStore(anyCoarse.subscribe, anyCoarse.get, () => false);
+}
+
 const narrowTouch = mediaStore('(pointer: coarse) and (max-width: 599px)');
 
 /**
@@ -40,6 +47,18 @@ export function useNarrowTouch(): boolean {
 export function useMediaQuery(query: string): boolean {
   const store = useMemo(() => mediaStore(query), [query]);
   return useSyncExternalStore(store.subscribe, store.get, () => false);
+}
+
+/** True while `on`, and for `ms` after it turns off (so what it shows can play its way out). */
+export function useLingering(on: boolean, ms: number): boolean {
+  const [kept, setKept] = useState(on);
+  if (on && !kept) setKept(true);
+  useEffect(() => {
+    if (on || !kept) return;
+    const timer = setTimeout(() => setKept(false), ms);
+    return () => clearTimeout(timer);
+  }, [on, kept, ms]);
+  return on || kept;
 }
 
 /** Focus handlers {@link useFocusThroughDisable} needs on its field. */

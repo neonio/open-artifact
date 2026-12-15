@@ -1,7 +1,7 @@
 /**
  * Tests of past board versions (decoding a history version's documents,
- * restoring some elements from it), the store's document hash, the
- * conditional delete of a saved idea, and the sticker categories.
+ * restoring some elements from it), the store's document hash and the
+ * sticker categories.
  */
 
 import assert from 'node:assert/strict';
@@ -9,8 +9,6 @@ import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { ICON_STICKERS, STICKER_CATEGORIES, STICKER_EMOJI, normalizeStickerGlyph } from '../src/stickers.ts';
 import { documentSha256 } from '../src/sync/doc-hash.ts';
-import type { SyncTimers, SyncTransport, SyncWrite } from '../src/sync/transport.ts';
-import { savedIdeaPath, watchSavedIdea } from '../src/ideas.ts';
 import type { BoardContent, NoteElement } from '../src/schema.ts';
 import { boardFromHistoryFiles, boardHistoryPaths, formatBoardHistoryPath, restoreElementsFrom } from '../src/version-board.ts';
 
@@ -19,7 +17,6 @@ const stored = (element: NoteElement): string => {
   const { id: _id, ...rest } = element;
   return JSON.stringify(rest);
 };
-const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe('boardFromHistoryFiles', () => {
   it('decodes element and meta documents in the stored order', () => {
@@ -43,7 +40,7 @@ describe('boardFromHistoryFiles', () => {
       ['db/elements/arr', '[1,2]'],
       ['db/board/claim-x', JSON.stringify({ x: 0, y: 0, w: 10, h: 10 })],
       ['db/board/timer', JSON.stringify({ durationMs: 60000 })],
-      ['db/data/users/u/idea', JSON.stringify({ about: 'x' })],
+      ['db/data/users/u/notes', JSON.stringify({ about: 'x' })],
       ['project/notes.md', '# hi'],
     ]);
     assert.deepEqual(
@@ -55,7 +52,7 @@ describe('boardFromHistoryFiles', () => {
   });
 
   it('keeps only board paths and names them readably', () => {
-    assert.deepEqual(boardHistoryPaths(['db/elements/a', 'db/board/meta', 'db/data/users/u/idea', 'project/x.md']), ['db/elements/a', 'db/board/meta']);
+    assert.deepEqual(boardHistoryPaths(['db/elements/a', 'db/board/meta', 'db/data/users/u/notes', 'project/x.md']), ['db/elements/a', 'db/board/meta']);
     assert.equal(formatBoardHistoryPath('db/elements/a1'), 'Element a1');
     assert.equal(formatBoardHistoryPath('db/board/meta'), 'Board title and order');
     assert.equal(formatBoardHistoryPath('project/x.md'), 'x.md');
@@ -86,52 +83,6 @@ describe('documentSha256', () => {
     for (const value of [{}, { a: 1 }, { text: 'héllo 👋', list: [1, 2, { b: null }] }, { long: 'x'.repeat(1000) }]) {
       assert.equal(documentSha256(value), createHash('sha256').update(JSON.stringify(value)).digest('hex'));
     }
-  });
-});
-
-describe('watchSavedIdea conditional delete', () => {
-  /** Timers that never fire on their own (retries stay pending). */
-  const timers: SyncTimers = { setTimeout: () => 0, clearTimeout: () => {}, now: () => 1_000_000, random: () => 0.5 };
-  /** An idea store that refuses every offer, so the reader drops the idea at once. */
-  const ideas = { now: () => undefined, offer: () => undefined, settle: () => {}, subscribe: () => () => {} };
-
-  function transport(doc: Record<string, unknown>, fail?: { code: string }) {
-    const writes: SyncWrite[][] = [];
-    let gets = 0;
-    const t: SyncTransport = {
-      get: async () => {
-        gets += 1;
-        return doc;
-      },
-      list: async () => [],
-      write: async (batch) => {
-        writes.push(batch);
-        if (fail) throw Object.assign(new Error('moved'), fail);
-      },
-      onChange: () => () => {},
-    };
-    return { t, writes, gets: () => gets };
-  }
-
-  it('deletes the idea only while it is the one read (ifMatch)', async () => {
-    const doc = { about: 'board', versions: 'nonsense' };
-    const { t, writes } = transport(doc);
-    const watch = watchSavedIdea({ transport: t, userId: 'u1', ideas, held: () => false, ready: () => true, seen: () => true, timers });
-    await settle();
-    await settle();
-    assert.deepEqual(writes, [[{ op: 'delete', path: savedIdeaPath('u1'), ifMatch: documentSha256(doc) }]]);
-    watch.dispose();
-  });
-
-  it('on a conflict (a replacement arrived) reads again instead of retrying the delete', async () => {
-    const { t, writes, gets } = transport({ about: 'board' }, { code: 'conflict' });
-    const watch = watchSavedIdea({ transport: t, userId: 'u2', ideas, held: () => false, ready: () => true, seen: () => true, timers });
-    await settle();
-    await settle();
-    await settle();
-    assert.ok(writes.length >= 1);
-    assert.ok(gets() >= 2, 'the idea is read again');
-    watch.dispose();
   });
 });
 

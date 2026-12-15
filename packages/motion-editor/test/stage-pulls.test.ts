@@ -4,10 +4,12 @@ import { filmSeconds, playSeconds } from '@openartifactsai/motion-core';
 import type { HostToStage, StageFilm, StageMeta, StageToHost } from '@openartifactsai/motion-stage';
 import { StageFrameError } from '../src/engine/frame-errors.ts';
 import { STAGE_FRAME_TIMEOUT_MS, StageController } from '../src/engine/stage-controller.ts';
+import { STAGE_PULSE } from '../src/engine/stage-pulse.ts';
 
 /*
  * An export asks for a frame while the one before it is still being drawn, and the stage draws its pulls in turn: the
- * time a pull has to answer counts from when the pull before it was settled, not from when it was asked.
+ * time a pull has to answer counts from when the pull before it was settled, not from when it was asked. A late pull
+ * first asks whether the stage still answers; one asked with more time gets a frame's time more when it does.
  */
 
 const FILM: StageFilm = {
@@ -116,9 +118,55 @@ test('a pull asked behind another has its whole time from when that one is settl
     for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(settled(second), false);
     mock.timers.tick(1000);
+    await until(() => stage.heard.some((message) => message.type === 'ping'));
+    assert.equal(settled(second), false, 'the stage is asked whether it answers first');
+    stage.say({ type: 'pong' });
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(1);
     await until(() => settled(second));
-    assert.ok(second.error instanceof StageFrameError);
+    assert.ok(second.error instanceof StageFrameError, 'it answers at once, so the frame is not just slow: it gives up');
   } finally {
+    mock.timers.reset();
+    controller.dispose();
+    Reflect.set(globalThis, 'document', before);
+  }
+});
+
+test('a late export frame whose stage still answers, if only after a while, gets a frame’s time more', async () => {
+  const frames: FakeFrame[] = [];
+  const realNow = Date.now;
+  const before = Reflect.get(globalThis, 'document');
+  Reflect.set(globalThis, 'document', { createElement: () => new FakeFrame() });
+  const controller = new StageController({ runtime: '', title: 'Film', origin: 'opaque', events: {} });
+  controller.attach({ appendChild: (frame: FakeFrame) => frames.push(frame) } as unknown as HTMLElement);
+  try {
+    controller.load(FILM);
+    const stage = frames[0]!;
+    stage.load();
+    await until(() => stage.heard.length > 0);
+    stage.say(READY);
+    await until(() => controller.live);
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const pull = watch(controller.pullFrame({ t: playSeconds(0), scale: 1, forFile: true, moreMs: 45_000 }));
+    await until(() => pullSeqs(stage).length === 1);
+    mock.timers.tick(STAGE_FRAME_TIMEOUT_MS);
+    await until(() => stage.heard.some((message) => message.type === 'ping'));
+    // Busy: the answer comes later than a ping is given.
+    mock.timers.tick(STAGE_PULSE.answerMs - 1);
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled(pull), false);
+    // The answer comes after the ping's time (the echo it would make is left out: the page clock moves on alone).
+    Date.now = () => realNow() + STAGE_PULSE.answerMs + 1;
+    stage.say({ type: 'pong' });
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(STAGE_FRAME_TIMEOUT_MS - 1);
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled(pull), false, 'a frame’s time more');
+    stage.say({ type: 'frame', seq: pullSeqs(stage)[0]!, t: filmSeconds(0), svg: '<svg/>', pw: 1, ph: 1, ms: 1 });
+    await until(() => settled(pull));
+    assert.ok('frame' in pull);
+  } finally {
+    Date.now = realNow;
     mock.timers.reset();
     controller.dispose();
     Reflect.set(globalThis, 'document', before);

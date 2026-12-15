@@ -234,7 +234,7 @@ Read this BEFORE you design, when you are running on a Gemini model. In it, "thi
   this one for the look: visual direction, color, type, layout, motion. It is not shipped here. Loaded in your
   session: read it with this section and design by both; where the two differ on how an artboard is written, how an
   image gets in (an image you generate is an upload, Creating step 3) or on checking (skip any render or screenshot
-  step it asks for: Creating's NEVER VERIFY rule), these pages win. Not loaded: BEFORE you design (a new canvas, or
+  step it asks for: Creating's step 7 is reading only), these pages win. Not loaded: BEFORE you design (a new canvas, or
   a change to the look), say once per conversation, in a line, that it is recommended with Gemini models and that
   installing it first gives a better result, with its link:
   https://github.com/google-gemini/demolab/blob/main/skills/gemini-frontend-design/SKILL.md. Asking Creating step

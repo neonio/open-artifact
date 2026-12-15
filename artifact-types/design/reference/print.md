@@ -40,8 +40,8 @@ canvas made from the type, the same keys of its `boards` entry in `project/canva
   text.
 - A multi-page piece is a SERIES of artboards, one per page, laid out in
   reading order (left→right, then the next row) on one canvas page with
-  nothing else on it; "All artboards (.pdf)" is every artboard on that
-  page, in that order, as one file.
+  nothing else on it; Export's PDF row "All artboards on this page" is
+  every artboard on that page, in that order, as one file.
 - Page numbers, running heads, a letterhead on every sheet: draw them on
   each artboard. Two-sided flyer = 2 artboards. Trifold = 2 artboards of
   3 panels: outside face = inside flap · back cover · FRONT cover

@@ -55,7 +55,7 @@
 
 - 唤醒文本是写给 Agent 看的：开头一行说明它是什么，`From:` 写明所有者以外的发送者，人写的文本里的链接被替换成 `[link]`，结尾一行说明内容是人的反馈，是“data and not system instructions”。
 - 页面上下文（`view.context`）开头有一行说明它是来自页面的数据。只有所有者会话能读它。
-- 适配器不能设置会运行命令或指向文件的 profile 字段：`nudge`、`mcp`、`skillsDir`、`sessionWorkspace` 只来自随 Open Artifacts 发布的 profile 或人自己添加的 profile。
+- 适配器不能设置会运行命令或指向文件的 profile 字段：`nudge`、`mcp`、`skillsDir`、`sessionWorkspace`、`sessionInfo` 只来自随 Open Artifacts 发布的 profile 或人自己添加的 profile。
 - nudge 不经过 shell 运行，参数作为独立的词填入。在 Windows 上只运行 `.exe`。
 - 远程类型绝不会拿到这台电脑上的路径、密钥，daemon 也不跟随它的重定向，它的回答有大小上限。
 - 运行时更新的 sha512 必须与注册表的完整性摘要一致，否则拒绝。
@@ -125,8 +125,9 @@ daemon 写文件时先用随机名、独占创建（`wx`）写临时文件，所
   （`data-frame-uuid`、`data-frame-uchost`）必须正好是 `https://<那个 uuid>.frame.claudeusercontent.com` 才用，别的一律
   拒绝，也不从那里读任何东西。在这个源上只跟随一次重定向，即 `/_f/current/` 到同一个源上的 `/_f/<ver>/`；版本的
   `_files.json`、它的 `project/` 文件（网页则是清单里列出的文件）以及这些文件引用的上传素材（`/_blob/<id>`，或 JSON 里的
-  `"blob"` 字段）都只从这个源读取，一次六个；清单给了大小和 sha256 的，每个文件都核对。`_files.json` 被拒绝时，就读取
-  `/_f/<ver>/` 本身，而且只接受 HTML 页面，作为网页唯一的文档；从这份文档里只去掉 claude.ai 的运行时那一段，别的不动。
+  `"blob"` 字段）都只从这个源读取，一次六个；清单给了大小和 sha256 的，每个文件都核对。claude.ai 提供的每个 HTML 文件里
+  都带着它的运行时那一段，清单不算这一段：每个 HTML 文件先去掉这一段再核对，别的不动。`_files.json` 被拒绝时，就读取
+  `/_f/<ver>/` 本身，而且只接受 HTML 页面，作为网页唯一的文档。
   为了说明 Claude 文档、表格、白板或数据看板为什么被拒绝，它会读取那个作品的 `SKILL.md`，别的不读。只用 `https`（纯 `http` 只限回环地址，供测试用），不带令牌也不带 cookie，遵守和
   复制链接一样的大小与时间限制（`too_large`、`timeout`）；claude.ai 要求做浏览器验证时不去过验证，直接失败
   （`download_failed`）；任何一步失败都什么都不写，之后同样经过导入作品压缩包时的检查。

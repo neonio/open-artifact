@@ -1,5 +1,6 @@
 import { useUiWindow } from '../kit/theme.tsx';
 import * as React from 'react';
+import { STANDS_IN_FOR_INPUT_ATTRIBUTE } from '../dom/grid-role.ts';
 import { LiveAnnouncer } from './live-announcer.tsx';
 /** The words a search found to be said, or `false` when what is typed found nothing to say. */
 export type FoundWords = string | false | null;
@@ -73,7 +74,10 @@ export function useTextFieldFocusState() {
   );
   let isInField = React.useSyncExternalStore(
     subscribeFocusIn,
-    () => pageWindow !== undefined && pageWindow.document.activeElement instanceof pageWindow.HTMLInputElement,
+    () =>
+      pageWindow !== undefined &&
+      (pageWindow.document.activeElement instanceof pageWindow.HTMLInputElement ||
+        pageWindow.document.activeElement?.hasAttribute(STANDS_IN_FOR_INPUT_ATTRIBUTE) === true),
     () => false,
   );
   let [isComposing, setIsComposing] = React.useState(false);
@@ -95,14 +99,14 @@ export function useTextFieldFocusState() {
     isComposing,
   };
 }
-export function TypedSearchAnnouncer({ typed, found, atOnce = null }: TypedSearchAnnouncerProps) {
+export function TypedSearchAnnouncer({ typed, found }: TypedSearchAnnouncerProps) {
   let [announced, setAnnounced] = React.useState(NO_TYPED_SEARCH_ANNOUNCEMENT);
   let [announcer] = React.useState(() => createTypedSearchAnnouncer(setAnnounced));
   let { isInField, isComposing } = useTextFieldFocusState();
   let foundWords = isInField && found(!isComposing);
   React.useEffect(() => announcer.give(typed, foundWords), [announcer, typed, foundWords]);
   React.useEffect(() => announcer.stop, [announcer]);
-  return <LiveAnnouncer words={atOnce ?? (foundWords !== false && announced.words)} timesSaid={announced.times} />;
+  return <LiveAnnouncer words={foundWords !== false && announced.words} timesSaid={announced.times} />;
 }
 export interface SearchMatchesAnnouncerProps {
   /** What is typed; the words wait until it stops changing. */

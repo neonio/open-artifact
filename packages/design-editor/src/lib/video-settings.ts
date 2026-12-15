@@ -5,6 +5,7 @@
  * video or cover is replaced.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { videoOptions, type CanvasNote } from '@openartifactsai/design-core';
 import { PLAY_SLOTS } from './play-slots.ts';
 
@@ -32,12 +33,12 @@ export function videoSettingPatch(note: CanvasNote, toggle: VideoToggle, on: boo
 }
 
 export const VIDEO_TIPS = {
-  autoplay: 'Automatically starts the video, without sound.',
-  soundUnderAutoplay: 'Turn off Autoplay to play with sound.',
+  autoplay: uiText('Automatically starts the video, without sound.'),
+  soundUnderAutoplay: uiText('Turn off Autoplay to play with sound.'),
 } as const;
 
 /** The Video row's name for a video with no alt text. */
-export const UPLOADED_VIDEO = 'Uploaded video';
+export const UPLOADED_VIDEO = uiText('Uploaded video');
 
 /** The name a video note's Video row shows. */
 export function videoName(note: CanvasNote): string {
@@ -46,7 +47,7 @@ export function videoName(note: CanvasNote): string {
 
 /** The Cover image row's name. */
 export function coverName(note: CanvasNote): string {
-  return note.videoCover === 'custom' ? 'Custom cover image' : 'Video frame';
+  return note.videoCover === 'custom' ? uiText('Custom cover image') : uiText('Video frame');
 }
 
 /** What the scrubber knows about the note's video. */
@@ -62,19 +63,22 @@ export interface ScrubState {
 
 /** Why the scrubber can't move, or null when it can. */
 export function scrubRefusal(state: ScrubState): string | null {
-  if (state.waiting) return `Only ${PLAY_SLOTS} videos play at once on a page. This one starts when another is deleted or leaves view.`;
-  if (!state.mounted) return 'This video isn’t playing here right now. Scroll it into view to play it.';
-  if (!state.loaded) return 'The video hasn’t loaded yet.';
+  if (state.waiting) return uiFormat`Only ${PLAY_SLOTS} videos play at once on a page. This one starts when another is deleted or leaves view.`;
+  if (!state.mounted) return uiText('This video isn\u2019t playing here right now. Scroll it into view to play it.');
+  if (!state.loaded) return uiText('The video hasn\u2019t loaded yet.');
   if (!Number.isFinite(state.duration) || state.duration <= 0) {
-    return 'This video doesn’t say how long it is (a screen recording often doesn’t), so it can be played and paused but not scrubbed.';
+    return uiText('This video doesn\u2019t say how long it is (a screen recording often doesn\u2019t), so it can be played and paused but not scrubbed.');
   }
   return null;
 }
 
-/** A time as m:ss. */
+/** A playback position as m:ss, or h:mm:ss for longer videos. */
 export function clockTime(seconds: number): string {
   const s = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor(s / 60) % 60;
+  const head = hours ? `${hours}:${String(minutes).padStart(2, '0')}` : String(minutes);
+  return `${head}:${String(s % 60).padStart(2, '0')}`;
 }
 
 /** The height a note of width `w` takes for a video of `natural` size, between 16 and 8000; `fallback` when the size is unknown. */
@@ -87,21 +91,21 @@ export function heightForVideo(w: number, natural: { w: number; h: number }, fal
 const clause = (text: string) => text.replace(/\.$/, '');
 
 export const MEDIA_MESSAGES = {
-  videoReplaced: 'Video replaced',
-  notReplaced: (reason: string) => `The video was not replaced: ${clause(reason)}.`,
-  replaceFailed: 'Couldn’t replace the video here. Try again.',
-  pickVideo: 'Pick a video file here. To set a cover image, use Cover image in Properties.',
-  pictureReplaced: 'Picture replaced',
-  coverSet: 'Cover image set',
-  coverReset: 'Cover image reset',
-  coverNotSet: (why: string) => `Couldn’t set the cover image: ${clause(why)}.`,
-  coverNotReset: 'Couldn’t reset the cover image. The video couldn’t be read. Try again.',
+  videoReplaced: uiText('Video replaced'),
+  notReplaced: (reason: string) => uiFormat`The video was not replaced: ${clause(reason)}.`,
+  replaceFailed: uiText('Couldn\u2019t replace the video here. Try again.'),
+  pickVideo: uiText('Pick a video file here. To set a cover image, use Cover image in Properties.'),
+  pictureReplaced: uiText('Image replaced'),
+  coverSet: uiText('Cover image set'),
+  coverReset: uiText('Cover image reset'),
+  coverNotSet: (why: string) => uiFormat`Couldn\u2019t set the cover image: ${clause(why)}.`,
+  coverNotReset: uiText('Couldn\u2019t reset the cover image. The video couldn\u2019t be read. Try again.'),
 } as const;
 
 /** Undo labels ("… undone." / "… redone."). */
 export const MEDIA_UNDO = {
-  settings: 'Video settings',
-  cover: 'Cover image change',
-  video: 'Video replace',
-  picture: 'Picture replace',
+  settings: uiText('Video settings'),
+  cover: uiText('Cover image change'),
+  video: uiText('Video replace'),
+  picture: uiText('Image replace'),
 } as const;

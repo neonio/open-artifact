@@ -31,7 +31,9 @@ import type {
 } from '../protocol.ts';
 import { TextEditor, textNodeAt } from './text-edit.ts';
 import { guardFocus } from './focus-guard.ts';
-import { createLogicBase, evaluateLogic, type DCLogicClass, type TemplateRenderer } from './logic.ts';
+import { createLogicBase, evaluateLogic, type DCLogicClass, type MountHolder, type TemplateRenderer } from './logic.ts';
+import { MountMarker } from './mount-marks.ts';
+import { elementsFor, idsOf, isMount, standsFor, stripMarks } from '../mounts.ts';
 
 /** Deepest chain of nested `<dc-import>`s. */
 const MAX_IMPORT_DEPTH = 8;
@@ -156,6 +158,7 @@ function ErrorPanel({ errors }: { errors: BoardError[] }): ReactNode {
 interface Unit {
   path: string;
   doc: DcDocument;
+  draft: boolean;
   model: TemplateModel;
   Logic: DCLogicClass;
   /** Bumped when the logic class changes: forces a remount. */
@@ -168,13 +171,32 @@ interface Unit {
 
 /** Imported child state. */
 type ChildEntry =
-  | { status: 'loading' }
+  | { status: 'loading' | 'waiting' }
   | { status: 'ready'; unit: Unit; Component: ComponentType<Record<string, unknown>> }
   | { status: 'error'; message: string };
 
 /** Directory part of a path (`sub/A.dc.html` → `sub/`). */
 function dirOf(path: string): string {
   return path.slice(0, path.lastIndexOf('/') + 1);
+}
+
+/** How often a dotted global component that is not there yet is looked for, and for how long. */
+const GLOBAL_POLL_MS = 50;
+const GLOBAL_GIVE_UP_MS = 30_000;
+/** How long a dotted global component may stay missing once its namespace is there. */
+const GLOBAL_MISSING_MS = 10_000;
+
+/** The value at a dotted path on `window`. */
+function globalAt(path: string): unknown {
+  let value: unknown = window;
+  for (const key of path.split('.')) value = value == null ? undefined : (value as Record<string, unknown>)[key];
+  return value;
+}
+
+/** The component at a dotted path on `window`, if what is there can be rendered. */
+function globalComponentAt(path: string): ComponentType<Record<string, unknown>> | null {
+  const value = globalAt(path);
+  return typeof value === 'function' || (value && typeof value === 'object') ? (value as ComponentType<Record<string, unknown>>) : null;
 }
 
 /** Normalizes `a/./b/../c` and strips a leading `/`. */
@@ -202,10 +224,17 @@ class Board implements BoardApi {
   /** Bumped by `restart()`: part of the logic's key, so a restart mounts it fresh. */
   private run = 0;
   private children = new Map<string, ChildEntry>();
+  /** Dotted global components being looked for, and the ones that count as missing with why. */
+  private watchedGlobals = new Map<string, ReturnType<typeof setInterval>>();
+  private missingGlobals = new Map<string, string>();
+  /** Named parts (`dc-slot`) a component has been seen drawing, by their would-be warning. */
+  private takenSlots = new Set<string>();
   private lastSize: BoardSize = { width: 0, height: 0 };
   private booted = false;
   private readonly text = new TextEditor((event) => this.report(event));
   private previews = new Map<number, { element: HTMLElement; style: string | null }[]>();
+  /** Marks the elements of components drawn without a box. */
+  private readonly marks: MountMarker;
 
   constructor(private readonly boot: BoardBoot) {
     this.overrides = { ...(boot.props ?? {}) };
@@ -217,6 +246,7 @@ class Board implements BoardApi {
     this.root = createRoot(container, {
       onUncaughtError: (error) => this.addRenderError('render', error),
     });
+    this.marks = new MountMarker(this.root, { skip: (element) => [...this.previews.values()].some((list) => list.some((entry) => entry.element === element)) });
     this.installEvents();
     this.setSource(boot.source);
   }
@@ -227,29 +257,39 @@ class Board implements BoardApi {
   private buildUnit(path: string, source: string, previous: Unit | null, depth: number): Unit {
     const doc = parseDcDocument(source);
     const errors: BoardError[] = [];
-    if (!doc.template) errors.push({ source: 'template', message: 'No <x-dc> template found.' });
+    // Keep the parser strict for edits and checks. A live preview can paint complete tags
+    // as they arrive, but a partial logic class is never evaluated.
+    const draft = doc.script ? doc.script.end === doc.script.body.end : !/<\/(?:body|html)\s*>/i.test(source);
+    const start = draft && !doc.template ? /<x-dc(?:\s[^>]*)?>/i.exec(source) : null;
+    const fragment = start ? source.slice(start.index + start[0].length, doc.script?.start).replace(/<[^>]*$|\{\{[^}]*$/g, '') : '';
+    if (!doc.template && !start) errors.push({ source: 'template', message: 'No <x-dc> template found.' });
     if (doc.propsError) errors.push({ source: 'props', message: doc.propsError });
 
-    const scriptChanged = !previous || previous.doc.script?.body.text !== doc.script?.body.text;
+    const scriptChanged = !previous || previous.draft !== draft ||
+      (!draft && previous.doc.script?.body.text !== doc.script?.body.text);
     // The logic class reads its renderer through this holder, so a template-only
     // change swaps the renderer under the same class (and keeps state).
     const rendererRef = scriptChanged ? { current: (() => null) as TemplateRenderer } : previous.rendererRef;
     const unit: Unit = {
       path,
       doc,
-      model: parseTemplate(doc.template?.text ?? ''),
+      draft,
+      model: parseTemplate(doc.template?.text ?? fragment),
       Logic: previous?.Logic as DCLogicClass,
       logicVersion: previous?.logicVersion ?? 0,
       rendererRef,
       defaults: defaultProps(doc.props),
       errors,
     };
-    rendererRef.current = (values) => renderTemplate(unit.model, values, this.host(unit, depth));
+    rendererRef.current = (values, logic) => {
+      const inputs = draft ? { ...unit.defaults, ...(depth === 0 && this.overrides), ...values } : values;
+      return renderTemplate(unit.model, inputs, this.host(unit, depth, logic));
+    };
 
     if (scriptChanged) {
-      const Base = createLogicBase(() => rendererRef.current);
+      const Base = createLogicBase(() => rendererRef.current, { remade: previous !== null, onDraw: () => this.marks.afterDraw() });
       try {
-        unit.Logic = doc.script ? evaluateLogic(doc.script.body.text, Base, React, path) : Base;
+        unit.Logic = doc.script && !draft ? evaluateLogic(doc.script.body.text, Base, React, path) : Base;
       } catch (error) {
         errors.push({ source: 'script', message: error instanceof Error ? error.message : String(error) });
         unit.Logic = Base;
@@ -260,18 +300,87 @@ class Board implements BoardApi {
   }
 
   /** The render host of a unit (the board stamps tids; children do not). */
-  private host(unit: Unit, depth: number): RenderHost {
+  private host(unit: Unit, depth: number, holder?: MountHolder): RenderHost {
     return {
+      holder,
       head: document.head,
       stamp: depth === 0,
-      streaming: false,
+      directMounts: this.marks.available,
+      redraw: holder ? () => (holder as unknown as ReactComponent).forceUpdate() : undefined,
+      streaming: unit.draft,
       importComponent: (name) => this.importComponent(unit, name, depth),
-      globalComponent: (path) => {
-        let value: unknown = window;
-        for (const key of path.split('.')) value = value == null ? undefined : (value as Record<string, unknown>)[key];
-        return typeof value === 'function' || (value && typeof value === 'object') ? (value as ComponentType<Record<string, unknown>>) : null;
+      globalComponent: (path) => this.globalComponent(path),
+      globalError: (path) => {
+        const message = this.missingGlobals.get(path) ?? null;
+        if (message) this.noteChildError(`${path}: ${message}`);
+        return message;
+      },
+      owner: unit.path.slice(unit.path.lastIndexOf('/') + 1).replace(/\.dc\.html$/, ''),
+      version: this.renderVersion + unit.logicVersion,
+      importError: (message, failing) => queueMicrotask(() => (failing ? this.addError({ source: 'import', message }) : this.dropError(message))),
+      slotSeen: (message, seen) => {
+        // A part the component has drawn once counts as taken, even if it later hides it.
+        if (seen) this.takenSlots.add(message);
+        if (seen || this.takenSlots.has(message)) queueMicrotask(() => this.dropError(message));
+        else queueMicrotask(() => this.addError({ source: 'import', message }));
       },
     };
+  }
+
+  /**
+   * Resolves `<x-import component-from-global-scope>`. A dotted name that is not there yet is looked for until it
+   * appears (its script may still be loading); after a while it counts as missing and says why.
+   */
+  private globalComponent(path: string): ComponentType<Record<string, unknown>> | null {
+    const found = globalComponentAt(path);
+    if (found) {
+      if (this.missingGlobals.has(path)) queueMicrotask(() => this.foundGlobal(path));
+      return found;
+    }
+    if (path.includes('.')) this.watchGlobal(path);
+    return null;
+  }
+
+  /** A global component that counted as missing is there now: its error goes. */
+  private foundGlobal(path: string): void {
+    const message = this.missingGlobals.get(path);
+    if (message === undefined) return;
+    this.missingGlobals.delete(path);
+    this.renderErrors = this.renderErrors.filter((error) => error.message !== `${path}: ${message}`);
+    this.report({ type: 'errors', errors: this.errors() });
+    this.render();
+  }
+
+  private watchGlobal(path: string): void {
+    if (this.watchedGlobals.has(path)) return;
+    const started = Date.now();
+    const namespace = path.slice(0, path.indexOf('.'));
+    let namespaceSince = Infinity;
+    const timer = setInterval(() => {
+      if (globalComponentAt(path)) {
+        clearInterval(timer);
+        this.watchedGlobals.delete(path);
+        if (this.missingGlobals.has(path)) this.foundGlobal(path);
+        else this.render();
+        return;
+      }
+      const now = Date.now();
+      const namespaceThere = namespace !== '' && globalAt(namespace) != null;
+      if (namespaceThere) namespaceSince = Math.min(namespaceSince, now);
+      const gaveUp = now - started >= GLOBAL_GIVE_UP_MS;
+      if (!this.missingGlobals.has(path) && (gaveUp || now - namespaceSince >= GLOBAL_MISSING_MS)) {
+        this.missingGlobals.set(
+          path,
+          namespaceThere ? `${namespace} has no component with this name. Check the spelling.` : 'not found. Check the spelling, and that the script that defines it loads.',
+        );
+        this.render();
+      }
+      if (gaveUp) {
+        clearInterval(timer);
+        this.watchedGlobals.delete(path);
+      }
+    }, GLOBAL_POLL_MS);
+    this.watchedGlobals.set(path, timer);
   }
 
   /** Resolves `<dc-import name>` to a component, loading the sibling file on first use. */
@@ -295,6 +404,11 @@ class Board implements BoardApi {
         .load(path)
         .then((source) => {
           if (this.children.get(path) !== loading) return; // invalidated while this read was in flight
+          if (source === null) {
+            // Keep the placeholder without counting an idle board as a load in progress.
+            this.children.set(path, { status: 'waiting' });
+            return;
+          }
           const unit = this.buildUnit(path, source, null, depth + 1);
           const Component = (props: Record<string, unknown>): ReactNode => (
             <ErrorBoundary resetKey={unit.logicVersion} onError={(error) => this.addRenderError('import', error, name)}>
@@ -347,6 +461,14 @@ class Board implements BoardApi {
     this.render();
   }
 
+  private dropError(message: string): void {
+    const kept = this.renderErrors.filter((error) => error.message !== message);
+    if (kept.length === this.renderErrors.length) return;
+    this.renderErrors = kept;
+    this.report({ type: 'errors', errors: this.errors() });
+    this.render();
+  }
+
   private report(event: BoardEvent): void {
     try {
       this.boot.report(event);
@@ -361,6 +483,7 @@ class Board implements BoardApi {
     this.endTextEdit(false);
     this.unit = this.buildUnit(this.boot.path, source, this.unit, 0);
     this.renderErrors = [];
+    this.takenSlots.clear();
     this.renderVersion++;
     this.render();
     this.report({ type: 'errors', errors: this.errors() });
@@ -412,9 +535,23 @@ class Board implements BoardApi {
     return { width: Math.ceil(doc.scrollWidth), height: Math.ceil(doc.scrollHeight) };
   }
 
-  /** Instances of a template node in document order. */
+  /** Instances of a template node in document order (a component drawn without a box: its root). */
   private instances(tid: number): HTMLElement[] {
-    return Array.from(document.querySelectorAll<HTMLElement>(`[${TID_ATTRIBUTE}="${tid}"]`));
+    return elementsFor<HTMLElement>(document, tid);
+  }
+
+  /**
+   * What the box around an import would compute, for the root of a component drawn without one: the editor lays out
+   * and moves the import, not the component's own element.
+   */
+  private asImport(element: HTMLElement, tid: number, computed: Record<string, string>): Record<string, string> {
+    if (!isMount(element) || !idsOf(element).includes(tid)) return computed;
+    const box = this.marks.boxOf(element) ?? null;
+    const out = { ...computed };
+    if ('display' in out) out.display = box ? 'block' : 'contents';
+    if ('position' in out) out.position = typeof box?.position === 'string' ? box.position : 'static';
+    for (const side of ['top', 'right', 'bottom', 'left']) if (side in out) out[side] = 'auto';
+    return out;
   }
 
   /**
@@ -426,7 +563,9 @@ class Board implements BoardApi {
    * unstamped, so it resolves to the import as a whole.
    */
   private owner(node: Element | null): HTMLElement | null {
-    return node?.closest<HTMLElement>(`[${TID_ATTRIBUTE}]`) ?? null;
+    // The letters of a word a tweak split are part of their text: a pick on one lands on the text.
+    const word = node?.closest('[data-tool-word]');
+    return (word ? word.parentElement : node)?.closest<HTMLElement>(`[${TID_ATTRIBUTE}]`) ?? null;
   }
 
   private rectOf(element: Element): BoardRect {
@@ -494,14 +633,21 @@ class Board implements BoardApi {
       start = null;
       for (const hit of document.elementsFromPoint(x, y)) {
         const owner = this.owner(hit);
-        if (owner && !skipped.has(Number(owner.getAttribute(TID_ATTRIBUTE)))) {
+        if (owner && !idsOf(owner).every((tid) => skipped.has(tid))) {
           start = owner;
           break;
         }
       }
     }
     for (let element = start; element; element = this.owner(element.parentElement)) {
-      out.push(this.toPick(element));
+      // A component's root stands for each import it is the root of, innermost first, like nested boxes.
+      const ids = idsOf(element);
+      if (ids.length < 2) {
+        out.push(this.toPick(element));
+        continue;
+      }
+      const rect = this.rectOf(element);
+      for (const tid of ids.toReversed()) out.push({ tid, rect, instance: Math.max(0, this.instances(tid).indexOf(element)) });
     }
     return out;
   }
@@ -532,9 +678,11 @@ class Board implements BoardApi {
       const stamp = `[${TID_ATTRIBUTE}="${layer.tid}"]`;
       return `${stamp}:nth-child(${layer.at} of ${stamp})`;
     });
-    if (layers.at(-1)?.tid !== tid) path.push(`[${TID_ATTRIBUTE}="${tid}"]`);
-    const matches = document.querySelectorAll(path.join(' '));
-    return matches.length === 1 ? this.rectOf(matches[0]!) : null;
+    const at = `:is(${standsFor(tid)})`;
+    // The node is in the last row's copy, or is that copy itself (a component's root standing for several imports).
+    const selectors = layers.at(-1)?.tid === tid ? [path.join(' ')] : [[...path, at].join(' '), ...(path.length ? [`${path.join(' ')}${at}`] : [])];
+    const matches = new Set(selectors.flatMap((selector) => Array.from(document.querySelectorAll(selector))));
+    return matches.size === 1 ? this.rectOf([...matches][0]!) : null;
   }
 
   importValues(name: string, props: Record<string, unknown>): Record<string, unknown> | null {
@@ -555,13 +703,21 @@ class Board implements BoardApi {
     const element = this.instances(tid)[0];
     if (!element) return null;
     const style = getComputedStyle(element);
-    const computed: Record<string, string> = {};
+    let computed: Record<string, string> = {};
     for (const name of INSPECTED) computed[name] = style.getPropertyValue(name);
+    computed = this.asImport(element, tid, computed);
+    const vars: Record<string, string> = {};
+    const authored = element.getAttribute('style') ?? '';
+    for (let at = authored.indexOf('var('); at >= 0; at = authored.indexOf('var(', at + 4)) {
+      const name = /^\s*(--[^\s,)]+)/.exec(authored.slice(at + 4))?.[1];
+      if (name) vars[name] = style.getPropertyValue(name).trim();
+    }
     return {
       tid,
-      tag: element.tagName.toLowerCase(),
+      tag: isMount(element) && idsOf(element).includes(tid) ? 'div' : element.tagName.toLowerCase(),
       rect: this.rectOf(element),
       computed,
+      vars,
       parentDisplay: element.parentElement ? getComputedStyle(element.parentElement).display : 'block',
       text: (element.innerText ?? '').slice(0, 200),
     };
@@ -627,7 +783,7 @@ class Board implements BoardApi {
     const parent = there.parent === null ? document.querySelector<HTMLElement>('[data-dc-root]') : (this.instances(there.parent)[0] ?? null);
     if (!parent) return null;
     const copy = element.cloneNode(false) as HTMLElement;
-    copy.removeAttribute(TID_ATTRIBUTE);
+    stripMarks(copy);
     if (element.firstChild) copy.appendChild(document.createTextNode('x'));
     copy.style?.setProperty('transition', 'none', 'important');
     copy.style?.setProperty('animation', 'none', 'important');
@@ -661,7 +817,7 @@ class Board implements BoardApi {
       const element = this.instances(tid)[0];
       if (!element) return null;
       const style = getComputedStyle(element);
-      const computed = readMeasured(style);
+      const computed = this.asImport(element, tid, readMeasured(style));
       let transformed = false;
       for (let up = element.parentElement; up && up !== container; up = up.parentElement) if (turnsOrScales(getComputedStyle(up))) transformed = true;
       // The box before its own transform: its layout size around the centre a
@@ -729,7 +885,11 @@ class Board implements BoardApi {
       }
       this.previews.delete(tid);
     }
-    if (!style) return;
+    if (!style) {
+      // The sizes the previewed elements were given come back.
+      this.marks.mark();
+      return;
+    }
     const elements = this.instances(tid);
     this.previews.set(tid, elements.map((element) => ({ element, style: element.getAttribute('style') })));
     for (const element of elements) for (const [name, value] of Object.entries(style)) element.style.setProperty(name, value);
@@ -802,6 +962,27 @@ class Board implements BoardApi {
       true,
     );
 
+    // Files dropped on a board that plays would open in its place: the drop is kept from the page, and pictures or
+    // videos among them are reported so the editor can say how to place them.
+    const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes('Files') ?? false;
+    window.addEventListener(
+      'dragover',
+      (event) => {
+        if (this.mode !== 'edit' && carriesFiles(event)) event.preventDefault();
+      },
+      true,
+    );
+    window.addEventListener(
+      'drop',
+      (event) => {
+        if (this.mode === 'edit' || !carriesFiles(event)) return;
+        event.preventDefault();
+        const media = [...(event.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith('image/') || file.type.startsWith('video/'));
+        if (media.length) this.report({ type: 'media-drop', video: media[0]!.type.startsWith('video/') });
+      },
+      true,
+    );
+
     document.addEventListener(
       'keydown',
       (event) => {
@@ -813,7 +994,8 @@ class Board implements BoardApi {
         const save = (event.metaKey || event.ctrlKey) && !event.altKey && (event.code === 'KeyS' || event.key.toLowerCase() === 's');
         const always = save || event.key === 'F6';
         if (this.text.active) {
-          if (always) {
+          const tab = event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && event.keyCode !== 229;
+          if (always || tab) {
             event.stopPropagation();
             forward();
           } else if (this.text.keydown(event)) event.stopPropagation();

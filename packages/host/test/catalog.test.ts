@@ -44,6 +44,50 @@ test('migrations are idempotent and recorded', async () => {
   assert.equal(mode?.journal_mode, 'wal');
 });
 
+test('a rename excludes competing reservations and stale content notifications', async () => {
+  const artifact = await catalog.createArtifact({ type: 'docs', title: 'Initial', ownerUser: await owner() });
+  await catalog.renameArtifact(artifact, 'Final', async () => {
+    const pending = (await catalog.getArtifact(artifact.id))!;
+    await assert.rejects(catalog.renameArtifact(pending, 'Race', async () => ({ title: 'Race' })), { status: 409 });
+    assert.equal(await catalog.touchContent(pending, async () => 'Old'), undefined);
+    return { title: 'Final' };
+  });
+  assert.equal(await catalog.touchContent(artifact, async () => 'Final', { title: 'Delayed', proposed: false }), undefined);
+  assert.equal((await catalog.getArtifact(artifact.id))?.title, 'Final');
+});
+
+test('an actual file edit made while the library commits the title wins over that rename', async () => {
+  const artifact = await catalog.createArtifact({ type: 'docs', title: 'Initial', ownerUser: await owner() });
+  const read = async () => 'From the editor';
+  const saved = await catalog.renameArtifact(artifact, 'Library', async () => {
+    const pending = (await catalog.getArtifact(artifact.id))!;
+    assert.equal(await catalog.touchContent(pending, read), undefined);
+    return { title: 'Library' };
+  }, read);
+  assert.equal(saved.title, 'From the editor');
+  assert.equal((await catalog.getArtifact(artifact.id))!.title, 'From the editor');
+  // A linked computer looked up the artifact before that rename, but only wrote the new file afterwards.
+  assert.equal(await catalog.touchContent(artifact, async () => 'From Link'), 'From Link');
+  assert.equal((await catalog.getArtifact(artifact.id))!.title, 'From Link');
+});
+
+test('a file saved before a catalog outage can be adopted after the reservation expires', async () => {
+  const artifact = await catalog.createArtifact({ type: 'docs', title: 'Initial', ownerUser: await owner() });
+  const failing = new Catalog({
+    ...driver,
+    async run(sql, params) {
+      if (sql.includes('SET title = ?')) throw new Error('Catalog unavailable');
+      return driver.run(sql, params);
+    },
+  }, { signingKeys: KEYS, now: () => clock });
+  await assert.rejects(failing.renameArtifact(artifact, 'Saved', async () => ({ title: 'Saved' })), /Catalog unavailable/);
+  const pending = (await catalog.getArtifact(artifact.id))!;
+  assert.equal(pending.title, 'Initial');
+  advance(61_000);
+  assert.equal(await catalog.touchContent(pending, async () => 'Saved'), 'Saved');
+  assert.equal((await catalog.getArtifact(artifact.id))?.titlePending, undefined);
+});
+
 test('a failing batch rolls back every statement', async () => {
   await assert.rejects(driver.batch([{ sql: "INSERT INTO site (key, value) VALUES ('rb', '1')" }, { sql: 'INSERT INTO no_such_table VALUES (1)' }]));
   assert.equal(await catalog.getSite('rb'), undefined);
@@ -415,7 +459,7 @@ test('migration 11 starts outbox ids after the largest one there', async () => {
   try {
     await migrate(old, MIGRATIONS.filter((m) => m.version < 11));
     for (const id of [3, 7]) await old.run("INSERT INTO outbox (id, artifact_id, to_user, kind, payload_json, created_at) VALUES (?, 'art_x', 'usr_x', 'files', 'null', '2026-01-01T00:00:00.000Z')", [id]);
-    assert.deepEqual(await migrate(old), [11, 12, 13, 14, 15, 16, 17]);
+    assert.deepEqual(await migrate(old), [11, 12, 13, 14, 15, 16, 17, 18]);
     const next = await new Catalog(old, { signingKeys: KEYS }).appendOutbox({ artifactId: 'art_x', toUser: 'usr_x', kind: 'files', payload: null });
     assert.equal(next.id, 8);
   } finally {

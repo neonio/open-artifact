@@ -1,19 +1,10 @@
 import * as React from 'react';
 import * as ReactDOMClient from 'react-dom/client';
 import * as ReactDOM from 'react-dom';
-import { createZoomStore } from '../grid/zoom.ts';
+import { createZoomStore, pointInZoomedElement } from '../grid/zoom.ts';
 import { forgetKeptPlace, takePlaceToOpenOn, keepPlaceAcrossReloads } from '../store/kept-place.ts';
 import { clearKeptOwnFilters, keepOwnFiltersAcrossReloads } from '../tables/kept-own-filters.ts';
-import {
-  forgetStoredCaretPlace,
-  takeStoredCaretPlace,
-  doCellsTakeCaretOnOpen,
-  isKeyboardHandedOverOnOpen,
-  shouldFocusEntryOnOpen,
-  isKeyForCellsOnOpen,
-  keepCaretPlaceStored,
-  storeCaretInCells,
-} from '../state/caret-memory.ts';
+import { forgetStoredCaretPlace, takeStoredCaretPlace, doCellsTakeCaretOnOpen, isKeyboardHandedOverOnOpen, keepCaretPlaceStored } from '../state/caret-memory.ts';
 import { prefersReducedMotion } from '../kit/platform.ts';
 import { forgetKeptEntry, takeKeptEntry, bringBackKeptEntry, keepEntryWhilePageIsLeft } from '../editor/kept-entry.ts';
 import { renderInSheetsRoot } from '../shell/ui-root.tsx';
@@ -24,21 +15,24 @@ import { hasStoredStepsToUndo, keepStepsToUndoFlag } from '../history/kept-steps
 import { readStoredDensity } from './density-preference.ts';
 import { readTablesNotFormatted } from '../tables/tables-not-formatted.ts';
 import { importFileChoices } from '../import/csv-file.tsx';
-import { createSheetClipboard } from '../clipboard/page-clipboard.ts';
+import { createSheetClipboard, listenToPagePaste } from '../clipboard/page-clipboard.ts';
 import { sha256Hex } from '../utils/sha256.ts';
 import { afterNextFrameOrTimeout } from '../utils/next-frame.ts';
 import { createPressTracker } from './press-tracker.ts';
 import { createSheetCommentActions, previewCommentCardOnItsPoint, commentCardPlaces } from '../comments/card-places.ts';
-import { createCommentCardOnTap, createMouseAroundComments } from '../comments/mouse-around.ts';
-import { atMenuOffers } from '../i18n/menu-labels.ts';
+import { createCommentCardOnTap, createMouseAroundComments, watchMouseAroundCells } from '../comments/mouse-around.ts';
+import { dropdownOffersInBothLocales } from '../i18n/menu-labels.ts';
 import { isChatBesidePage } from '../agent/chat-or-comment.ts';
 import { agentActivityChangedEvent } from '../agent/turn-of-agent.ts';
 import { AnnounceActiveCellContext } from '../grid/cell-drawing.tsx';
 import { IS_APPLE_PLATFORM } from '../ui/dom-events.ts';
 import { isNeverInStaffTrials, SheetsPage } from './sheet-page.tsx';
+import { isPageHiddenNow } from '../store/sheet-connection.ts';
 import { dropdownOptionsLabel } from '../export/export-ready-dialog.tsx';
 import { syncShownSheetWithLinks, listenForCopySheetLinkShortcut, goToPlace } from '../links/sheet-link-sync.ts';
 import { isGridOrGridPopupTrigger } from '../dom/grid-role.ts';
+import { isOnPhone } from './media-queries.ts';
+import { takePlaceholderPressesOnClick } from '../charts/chart-words.ts';
 import { watchAgentActivity } from '../agent/activity.ts';
 import type { AgentActivity } from '../agent/activity.ts';
 import type { OpenedWorkbook } from '../engine/worker-workbook.ts';
@@ -62,6 +56,14 @@ import type { ChartsRunOn } from '../charts/placed-views-layer.tsx';
 import type { PersonInputWatch } from './input-watch.ts';
 import type { SheetsPageProps, SheetsPageShell } from './sheet-page.tsx';
 import type { ConnectionPage } from '../store/sheet-connection.ts';
+import type { SheetId } from '@openartifactsai/sheets-core';
+import type { awaitBoxThenKeys } from './keys-off-cells.ts';
+import type { makeRefreshesHeard } from '../ui/cell-menu/handyman.tsx';
+import type { watchPlaceholderCellPresses } from '../charts/chart-words.ts';
+/** Refreshes asked for by the agent, heard on its stream. */
+export type RefreshesHeard = ReturnType<typeof makeRefreshesHeard>;
+/** Presses on the cells drawn while the page loads. */
+export type PlaceholderCellPresses = ReturnType<typeof watchPlaceholderCellPresses>;
 /** Who the person viewing is to the workbook: its owner, a named user, or someone unnamed. */
 export type PersonOfPage = NonNullable<ConnectionPage['person']>;
 /** What the frame around the page gives a drawn workbook, and hears from it. */
@@ -70,21 +72,22 @@ export interface WorkbookShell
     Pick<FrameChrome, 'entryIsChanged' | 'offerFollow' | 'followsTab' | 'cellsHoldSomething'>,
     Pick<
       BrowserSide,
-      | 'keepKeysOffCells'
       | 'agentForImport'
       | 'agentForConditionalFormats'
       | 'agentForRowsAskedFor'
       | 'agentForNamesOfColumns'
       | 'agentForFormulas'
       | 'agentForFixes'
-      | 'agentForCommands'
       | 'chartsAreDescribedBy'
       | 'versionHistory'
       | 'refreshes'
       | 'versionSummaries'
       | 'chartNodes'
     >,
-    Pick<SheetsPageProps, 'chartsMadeByPage' | 'interactivesRunOn' | 'changesOfCharts' | 'chartsWrittenByAgent' | 'filesForAgent' | 'commentsLayer' | 'isRefreshOffered'> {
+    Pick<
+      SheetsPageProps,
+      'chartsMadeByPage' | 'interactivesRunOn' | 'changesOfCharts' | 'chartsWrittenByAgent' | 'filesForAgent' | 'commentsLayer' | 'isRefreshOffered' | 'areChartsKept'
+    > {
   /** The person viewing, once known. */
   viewer(): string | null;
   /** Who the person viewing is to the workbook, once known, and word when that may have changed. */
@@ -106,7 +109,20 @@ export interface WorkbookShell
   guideFromAgent: GuideFromStream;
   isSheetJustMade(): boolean;
   changedInTurnOfAgent(): ChangedInTurnOfAgent | null;
-  changesByAgent: Pick<ChangesByAgentTracker, 'onChanged'>;
+  changesByAgent: Pick<ChangesByAgentTracker, 'onChanged' | 'onConnectedTableAdded'>;
+  /**
+   * Hears the sheets the agent changed. The stop it returns takes the sheets the person has still not seen, so the page
+   * drawn next is told of them again.
+   */
+  onSheetsChangedByAgent(listener: (sheetIds: SheetId[]) => void): (unseen: SheetId[]) => void;
+  /** Refreshes of connected tables the agent asked for. */
+  refreshesAskedByAgent: Pick<RefreshesHeard, 'start'>;
+  /** Presses on the cells drawn while the page was loading. */
+  clicksWhileLoading: PlaceholderCellPresses;
+  /** Waits for the agent's box to be shown, then hands the keys back to the cells. */
+  awaitBoxOfAgentAi: ReturnType<typeof awaitBoxThenKeys>;
+  /** The finishing touches of this round of the page, which are always on here. */
+  isPolishOn: { now(): boolean };
   entryIsOpen(isOpen: boolean): void;
   csvFileCanBeWritten: CsvExport['offer'];
   xlsxFileCanBeWritten: XlsxDownload['offer'];
@@ -198,7 +214,12 @@ export function mountSheetsApp(
   let clipboard = createSheetClipboard(mountElement.ownerDocument, sha256Hex(mountElement.ownerDocument.location.host));
   let afterNextPaint = (callback: () => void) =>
     pageWindow === null ? void setTimeout(callback) : afterNextFrameOrTimeout(pageWindow, callback);
+  let onLeftPage = (listener: () => void) => {
+    pageWindow?.addEventListener('blur', listener);
+    return () => pageWindow?.removeEventListener('blur', listener);
+  };
   let pressTracker = pageWindow === null ? null : createPressTracker(pageWindow);
+  let stopWatchingMouseAroundCells = watchMouseAroundCells(mountElement);
   let commentActions = createSheetCommentActions(shell.comments, () => readGridPlace());
   let commentCardOnTap = createCommentCardOnTap({
     cardAskedFor: () => shell.comments.cardAskedFor(),
@@ -215,13 +236,12 @@ export function mountSheetsApp(
     framesToGlideOn: () => (mountElement.ownerDocument.hidden || prefersReducedMotion() ? null : pageWindow),
     keyboard: {
       timesLeft: () => pressTracker?.timesFocusLeft() ?? 0,
-      timesPressed: () => pressTracker?.timesBegun() ?? 0,
       isHere: () => mountElement.ownerDocument.hasFocus() || pressTracker?.hasPersonActedSinceFocusLeft('pressesOnly') === true,
     },
-    keepKeysOffCells: shell.keepKeysOffCells,
+    awaitBoxOfAgentAi: shell.awaitBoxOfAgentAi,
     people,
     offersUnderAt: () =>
-      atMenuOffers(
+      dropdownOffersInBothLocales(
         new Date(),
         isChatBesidePage(() => controller.viewOnceEntryUnderAtIsDropped(), {
           isInStaffTrials: isNeverInStaffTrials,
@@ -243,7 +263,6 @@ export function mountSheetsApp(
     agentForNamesOfColumns: shell.agentForNamesOfColumns,
     agentForFormulas: shell.agentForFormulas,
     agentForFixes: shell.agentForFixes,
-    agentForCommands: shell.agentForCommands,
     chartsAreDescribedBy: shell.chartsAreDescribedBy,
     versionHistory: shell.versionHistory,
     refreshes: shell.refreshes,
@@ -251,6 +270,7 @@ export function mountSheetsApp(
       versionSummaries: shell.versionSummaries,
     }),
     versionLooks: shell.versionLooks,
+    isPolishOn: shell.isPolishOn.now,
     chartNodes: shell.chartNodes,
     copyLinkToSheet(sheetId) {
       if (!mountElement.ownerDocument.hasFocus()) pageWindow?.focus();
@@ -329,8 +349,8 @@ export function mountSheetsApp(
         revision: paneAtFirst.thenRestore,
       },
     });
-  let wasEntryOpenAtFirst = controller.isEntryOpen();
-  let isFirstEntryStillOpen = () => wasEntryOpenAtFirst && controller.isEntryOpen();
+  let isPlaceholderOff = false;
+  let stopWaitingForPlaceholder = shell.oncePlaceholderIsOff(() => void (isPlaceholderOff = true));
   let hasPersonActed = () => shell.actsHeard.hasAnyCome() || storedCaretPlace === 'inCells' || storedCaretPlace === 'inEntry';
   let isPersonAtWorkInPage = () => mountElement.ownerDocument.hasFocus() && hasPersonActed();
   let personAtWorkInPage = (): { isPersonAtWorkInPage: true } | undefined =>
@@ -354,18 +374,15 @@ export function mountSheetsApp(
   };
   let pageTree: React.ReactNode;
   try {
-    pageTree = (<><AnnounceActiveCellContext value={IS_APPLE_PLATFORM}><SheetsPage store={controller} people={people} clipboard={clipboard} reloadPage={null} shell={shell} oncePlaceholderIsOff={shell.oncePlaceholderIsOff} connectionNews={shell.connectionNews} isRefreshOffered={shell.isRefreshOffered} wordsOfLoad={shell.wordsOfLoad} caretAtFirst={{
+    pageTree = (<><AnnounceActiveCellContext value={IS_APPLE_PLATFORM}><SheetsPage store={controller} people={people} clipboard={clipboard} reloadPage={null} shell={shell} oncePlaceholderIsOff={shell.oncePlaceholderIsOff} connectionNews={shell.connectionNews} isRefreshOffered={shell.isRefreshOffered} areChartsKept={shell.areChartsKept} wordsOfLoad={shell.wordsOfLoad} caretAtFirst={{
               // A page here is never swapped in for an older one, so it is never the first mount after a restart.
-              mayCellsTake: () => pageWindow !== null && doCellsTakeCaretOnOpen(caretAtFirst, false, false),
+              mayCellsTake: () =>
+                pageWindow !== null &&
+                (isPlaceholderOff || !shell.actsHeard.hasAnyCome()) &&
+                doCellsTakeCaretOnOpen(caretAtFirst, false, false),
               doRulesStillHold: (rules) => isKeyboardHandedOverOnOpen(storedCaretPlace, false, rules),
-              mustCellsWait: () => shouldFocusEntryOnOpen(caretAtFirst, shell.actsHeard.hasAnyCome(), isFirstEntryStillOpen()),
-              wasActForCellsLost: () => false,
-              waitAfterLossHasBegun: () => {
-                if (storedCaretPlace === 'inCells') storeCaretInCells(findTabStorage);
-              },
-              doCellsTakeOncePainted: () => caretAtFirst === 'inSpreadsheetTakenOff',
+              areCellsDrawnInThisStep: () => caretAtFirst === 'inSpreadsheetTakenOff',
               wasPointerPressedLast: paneAtFirst !== null && shell.actsHeard.wasPointerPressedLast(),
-              mayKeyEndWait: (key, isHandedOver) => isKeyForCellsOnOpen(caretAtFirst, key, isFirstEntryStillOpen(), isHandedOver),
               actsHeard: shell.actsHeard,
             }} isEarlierVersionLeft={paneAtFirst !== null && (paneAtFirst.pane?.look ?? null) === null && paneAtFirst.thenRestore === null} chatWithAgent={shell.chatWithAgent} {...(!isEarlierVersionShown && {
               guide: {
@@ -384,7 +401,7 @@ export function mountSheetsApp(
               chartsWrittenByAgent: shell.chartsWrittenByAgent,
             })} {...(shell.filesForAgent !== undefined && {
               filesForAgent: shell.filesForAgent,
-            })} gridZoom={zoom} isAgentWorkingNow={() => shell.agentActivity.isWorking()} /></AnnounceActiveCellContext><AgentActivityListener activity={shell.agentActivity} afterNextPaint={afterNextPaint} hear={hearAgentActivity} /></>);
+            })} gridZoom={zoom} isAgentWorkingNow={() => shell.agentActivity.isWorking()} waitOnPerson={shell.agentActivity.waitOnPerson} /></AnnounceActiveCellContext><AgentActivityListener activity={shell.agentActivity} afterNextPaint={afterNextPaint} hear={hearAgentActivity} /></>);
     if (paneAtFirst === null) renderPage(pageTree);
   } catch (reloadOrError) {
     throw (controller.stop(), pressTracker?.stop(), reloadOrError);
@@ -402,6 +419,31 @@ export function mountSheetsApp(
         changes,
         ...personAtWorkInPage(),
       }),
+  );
+  let stopHearingSheetsChanged = shell.onSheetsChangedByAgent((sheetIds) =>
+    controller.dispatch({
+      kind: 'sheetsChangedByAgent',
+      sheetIds,
+      isPageHidden: mountElement.ownerDocument.hidden || isPageHiddenNow(),
+    }),
+  );
+  /** The sheets the agent changed that the person has not looked at yet, handed back for the page drawn next. */
+  let sheetsChangedUnseen = (): SheetId[] => {
+    try {
+      return controller.getView().listedSheets.flatMap((sheet) => (sheet.isChangedSinceSeen ? [sheet.sheetId] : []));
+    } catch {
+      return [];
+    }
+  };
+  let stopHearingTablesAdded = shell.changesByAgent.onConnectedTableAdded((sheetId) =>
+    controller.onceEventsAreFinished(() =>
+      controller.dispatch({
+        kind: 'connectedTableAddedByAgent',
+        sheetId,
+        isOnPhone: isOnPhone(),
+        ...personAtWorkInPage(),
+      }),
+    ),
   );
   shell.xlsxFileCanBeWritten(
     (withCharts, fileTitle) => controller.writeXlsxFile(dropdownOptionsLabel(), withCharts, fileTitle),
@@ -423,6 +465,29 @@ export function mountSheetsApp(
         ...personAtWorkInPage(),
       }),
   );
+  // A refresh the agent asked for waits until the person is at rest.
+  let refreshDueTimer: ReturnType<typeof setInterval> | undefined;
+  let stopRefreshDueTimer = () => {
+    clearInterval(refreshDueTimer);
+    refreshDueTimer = undefined;
+  };
+  let stopWatchingRefreshAsked = controller.subscribe(() => {
+    if (!controller.getView().isRefreshAskedByAgent) return stopRefreshDueTimer();
+    refreshDueTimer ??= setInterval(() => {
+      if (shell.actsHeard.isAtRest())
+        controller.dispatch({
+          kind: 'refreshAskedByAgentIsDue',
+        });
+    }, DRAW_WORKBOOK_WAIT_MS);
+  });
+  let stopHearingRefreshesAsked = isEarlierVersionShown
+    ? null
+    : shell.refreshesAskedByAgent.start((asked) =>
+        controller.dispatch({
+          kind: 'refreshAskedByAgent',
+          ...asked,
+        }),
+      );
   let stopComments = shell.comments.start({
     told: (told) =>
       controller.dispatch({
@@ -466,6 +531,7 @@ export function mountSheetsApp(
           has: (cell) => workbook.reads().positionOfCell(cell) !== null,
         }
       : null,
+    onLeftPage,
   );
   let stopKeepingOwnFilters = isEarlierVersionShown
     ? null
@@ -482,10 +548,7 @@ export function mountSheetsApp(
     );
   let stopKeepingEntry = keepEntryWhilePageIsLeft(findTabStorage, controller, afterNextPaint, {
     hasCaret: () => mountElement.ownerDocument.hasFocus(),
-    onLeftPage(listener) {
-      pageWindow?.addEventListener('blur', listener);
-      return () => pageWindow?.removeEventListener('blur', listener);
-    },
+    onLeftPage,
     onCameBackToPage(listener) {
       pageWindow?.addEventListener('focus', listener);
       return () => pageWindow?.removeEventListener('focus', listener);
@@ -557,7 +620,16 @@ export function mountSheetsApp(
   let tellWhetherCellsHoldSomething = () => shell.cellsHoldSomething(!workbook.reads().isEveryCellBlank);
   tellWhetherCellsHoldSomething();
   let stopWatchingWorkbook = workbook.onChanged(tellWhetherCellsHoldSomething);
+  // A press on the cells drawn while loading goes to the cell under it once the cells are here.
+  let stopTakingPlaceholderPresses = takePlaceholderPressesOnClick(shell.clicksWhileLoading, shell.oncePlaceholderIsOff, (press) => {
+    let gridPlace = readGridPlace();
+    if (gridPlace !== null) controller.goToCellAtPoint(pointInZoomedElement(gridPlace.gridElement, gridPlace.zoom, press));
+  });
+  let stopListeningToPaste = pageWindow === null || isEarlierVersionShown ? null : listenToPagePaste(pageWindow, controller, clipboard);
   let stopApp = () => {
+    stopListeningToPaste?.();
+    stopTakingPlaceholderPresses();
+    stopWaitingForPlaceholder();
     stopKeepingCaretPlace();
     stopKeepingEntry();
     stopCopyLinkShortcut?.();
@@ -565,6 +637,9 @@ export function mountSheetsApp(
     stopKeepingPlace();
     stopKeepingOwnFilters?.();
     stopViewShownByAgent();
+    stopHearingRefreshesAsked?.();
+    stopWatchingRefreshAsked();
+    stopRefreshDueTimer();
     stopComments();
     stopHearingPerson();
     stopHearingPreviewMouse();
@@ -572,9 +647,12 @@ export function mountSheetsApp(
     mouseAroundComments.stop();
     stopTellingShellOfEntry();
     stopFollowingChangesByAgent();
+    stopHearingSheetsChanged(sheetsChangedUnseen());
+    stopHearingTablesAdded();
     shell.entryIsOpen(false);
     stopWatchingWorkbook();
     pressTracker?.stop();
+    stopWatchingMouseAroundCells();
     shell.cellsHoldSomething(null);
     shell.csvFileCanBeWritten(null);
     shell.xlsxFileCanBeWritten(null);
@@ -604,6 +682,9 @@ export function AgentActivityListener({ activity, afterNextPaint, hear }: AgentA
   return null;
 }
 export const wallClockAtTimeOrigin = Date.now() - performance.now();
+
+/** How often a refresh the agent asked for looks whether the person is at rest. */
+export const DRAW_WORKBOOK_WAIT_MS = 300;
 export const findTabStorage = () => sessionStorage;
 export const storagesForViewer = (viewer: () => string | null): KeptOwnFiltersStorages => ({
   findTabs: findTabStorage,

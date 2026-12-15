@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   MAX_ADDED_VIDEO_SECONDS,
+  MAX_PAGE_VIDEO_BYTES,
   MAX_ASSETS,
   MAX_FILM_SECONDS,
   MAX_SCENES,
@@ -325,7 +326,7 @@ describe('video clips: adding a video', () => {
     const first = videoEncodePlan({ width: 3840, height: 2160, fps: 60 }, MAX_ADDED_VIDEO_SECONDS, 0)!;
     assert.equal(first.fps, 30);
     assert.ok(Math.min(first.width, first.height) <= 1080);
-    assert.ok(((first.bitrate + first.audioBitrate) * MAX_ADDED_VIDEO_SECONDS) / 8 < 20 * 1024 * 1024);
+    assert.ok(((first.bitrate + first.audioBitrate) * MAX_ADDED_VIDEO_SECONDS) / 8 < MAX_PAGE_VIDEO_BYTES);
     const second = videoEncodePlan({ width: 3840, height: 2160, fps: 60 }, MAX_ADDED_VIDEO_SECONDS, 1)!;
     assert.ok(second.bitrate <= first.bitrate && second.height <= first.height);
     const small = videoEncodePlan({ width: 320, height: 240, fps: 25 }, 5, 0)!;

@@ -68,9 +68,14 @@ describe('counting a tab', () => {
   it('leaves out proposed insertions but keeps proposed deletions, which are still in the text', () => {
     const inserted = schema.text('new words', [marks.suggestIns!.create({ suggestId: 's1' })]);
     const deleted = schema.text('old', [marks.suggestDel!.create({ suggestId: 's2' })]);
-    const block = nodes.paragraph!.create({ suggestId: 's3', suggestOp: 'ins' }, schema.text('a whole proposed paragraph'));
+    const block = nodes.paragraph!.create({ suggestId: 's3', suggestOp: 'ins' }, schema.text('a whole proposed paragraph', [marks.suggestIns!.create({ suggestId: 's3' })]));
     const count = countDoc(doc(para('keep ', inserted, ' ', deleted), block), [], chips);
     assert.equal(count.tab.words, 2);
+  });
+
+  it('counts the words a proposed paragraph break moved: they were in the text already', () => {
+    const tail = nodes.paragraph!.create({ suggestId: 's4', suggestOp: 'ins' }, schema.text('moved on'));
+    assert.equal(countDoc(doc(para('stays'), tail), [], chips).tab.words, 3);
   });
 
   it('counts a table cell by cell', () => {

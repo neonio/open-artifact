@@ -7,7 +7,7 @@
  * ({@link TextResizeFitting}), because it depends on text measurement.
  */
 
-import { carriedArrowEnds, containmentAnchor, findStickerHost, moveStickersWithHosts, stickersOnHosts, type CarriedArrowEnds } from './attachments.ts';
+import { carriedArrowEnds, containmentAnchor, findRiderHost, moveStickersWithHosts, ridesHost, stickersOnHosts, type CarriedArrowEnds } from './attachments.ts';
 import { mapArrowEnds, offsetArrowEnds, patchElement, translateElements, type ArrowEndMoves } from './edits.ts';
 import {
   boxCenter,
@@ -24,11 +24,16 @@ import {
   type Point,
 } from './geometry.ts';
 import { collectMovingSet, everyArrowEndId, selectionGroupCells } from './groups.ts';
+import { isSvgBase64DataUrl } from './image-source.ts';
 import {
+  IMAGE_FRAME_PADDING,
+  MAX_PEN_WIDTH,
   MIN_ELEMENT_SIZE,
   arrowEndIds,
   elementTurn,
+  isElementLocked,
   isRotatableElement,
+  maxStrokeWidth,
   normalizeTurnDegrees,
   withElementTurn,
   type BoardContent,
@@ -54,6 +59,7 @@ const isContainerElement = (element: BoardElement): element is ContainerElement 
  * content of moving sections, and whole groups when `withGroups`), plus
  * arrows whose ends all move and at least one end is held by a moving
  * section or group (a free end counts when a moving section carries it).
+ * Nothing in `leaving` joins, except an arrow attached to what moves.
  */
 export function collectMoveIds(
   elements: readonly BoardElement[],
@@ -61,12 +67,13 @@ export function collectMoveIds(
   measures?: ElementMeasures,
   withGroups = false,
   hosts: Map<ElementId, ElementId | undefined> = new Map(),
+  leaving: ReadonlySet<ElementId> = new Set(),
 ): Set<ElementId> {
-  const { ids: moveIds, frames, held } = collectMovingSet(elements, ids, measures, { stickers: false, groups: withGroups, hosts });
+  const { ids: moveIds, frames, held } = collectMovingSet(elements, ids, measures, { stickers: false, groups: withGroups, hosts, among: (id) => !leaving.has(id) });
   for (const cell of withGroups ? selectionGroupCells(elements, moveIds) : []) if (cell.group !== undefined) for (const id of cell.ids) held.add(id);
   const attachedEnds = carriedArrowEnds(elements, new Set(), frames);
   for (const element of elements) {
-    if (element.type !== 'arrow' || moveIds.has(element.id)) continue;
+    if (element.type !== 'arrow' || moveIds.has(element.id) || (leaving.has(element.id) && !arrowEndIds(element).some((id) => moveIds.has(id)))) continue;
     const ends = [
       [element.from, attachedEnds.get(element.id)?.from !== undefined],
       [element.to, attachedEnds.get(element.id)?.to !== undefined],
@@ -86,6 +93,33 @@ export function collectMoveIdsWithAttached(elements: readonly BoardElement[], id
   return new Set([...moveIds, ...stickersOnHosts(moveIds, elements, measures)]);
 }
 
+/**
+ * The ids that copying, cutting, duplicating or deleting `ids` takes along:
+ * what moves with them (whole groups, section content) and the stickers on
+ * it. `leaveLocked` leaves every locked item behind, with the stickers on it.
+ */
+export function idsTakenAlong(elements: readonly BoardElement[], ids: ReadonlySet<ElementId>, measures?: ElementMeasures, leaveLocked = false): Set<ElementId> {
+  const locked = new Set(leaveLocked ? elements.filter(isElementLocked).map((element) => element.id) : []);
+  const staying = new Set([...locked, ...(locked.size > 0 ? stickersOnHosts(locked, elements, measures) : [])]);
+  const taken = collectMoveIds(elements, ids, measures, true, new Map(), staying);
+  for (const id of stickersOnHosts(taken, elements, measures)) if (!staying.has(id)) taken.add(id);
+  return taken;
+}
+
+/**
+ * What a copy or a duplicate of `ids` holds: {@link idsTakenAlong}, plus
+ * every arrow running between two different items in it. Arrows come only
+ * with all the items they are attached to.
+ */
+export function elementsToCopy(elements: readonly BoardElement[], ids: ReadonlySet<ElementId>, measures?: ElementMeasures, leaveLocked = false): BoardElement[] {
+  const taken = idsTakenAlong(elements, ids, measures, leaveLocked);
+  const between = elements.filter(
+    (element) => element.type === 'arrow' && typeof element.from === 'string' && typeof element.to === 'string' && element.from !== element.to && taken.has(element.from) && taken.has(element.to),
+  );
+  for (const arrow of between) taken.add(arrow.id);
+  return elements.filter((element) => taken.has(element.id) && (element.type !== 'arrow' || everyArrowEndId(element, (id) => taken.has(id))));
+}
+
 /** The elements that move with `ids` (arrows only when both attached ends move). */
 export function elementsMovingTogether(elements: readonly BoardElement[], ids: ReadonlySet<ElementId>, measures?: ElementMeasures): BoardElement[] {
   const moveIds = collectMoveIdsWithAttached(elements, ids, measures);
@@ -93,16 +127,16 @@ export function elementsMovingTogether(elements: readonly BoardElement[], ids: R
 }
 
 /**
- * The selected ids that are not riding on a selected host: a sticker whose
- * host is also selected drops out, unless it shares a group with another
- * selected element.
+ * The selected ids that are not riding on a selected host: a sticker (or
+ * highlighter) whose host is also selected drops out, unless it shares a
+ * group with another selected element.
  */
 export function topLevelSelectedIds(elements: readonly BoardElement[], ids: ReadonlySet<ElementId>, measures?: ElementMeasures): Set<ElementId> {
   const sharesSelectedGroup = (element: BoardElement): boolean =>
     elements.some((other) => other.id !== element.id && ids.has(other.id) && other.groups?.some((group) => element.groups?.includes(group)) === true);
   return new Set(
     elements.flatMap((element) =>
-      ids.has(element.id) && (!ids.has(findStickerHost(element, elements, measures)?.id ?? '') || sharesSelectedGroup(element)) ? [element.id] : [],
+      ids.has(element.id) && (!ids.has(findRiderHost(element, elements, measures)?.id ?? '') || sharesSelectedGroup(element)) ? [element.id] : [],
     ),
   );
 }
@@ -196,7 +230,7 @@ export function alignmentUnits(elements: readonly BoardElement[], selectedIds: R
   const byId = new Map(elements.map((element) => [element.id, element]));
   const stickerHosts = new Map(
     elements.flatMap((element): Array<[ElementId, ElementId | undefined]> =>
-      element.type === 'sticker' ? [[element.id, findStickerHost(element, elements, measures)?.id]] : [],
+      ridesHost(element) ? [[element.id, findRiderHost(element, elements, measures)?.id]] : [],
     ),
   );
   const hostIds = new Set(stickerHosts.values());
@@ -225,6 +259,78 @@ export function alignmentUnits(elements: readonly BoardElement[], selectedIds: R
     });
 }
 
+/** The axis a selection spreads along. */
+export type DistributeAxis = 'x' | 'y';
+
+/**
+ * How far each box moves so the boxes sit at equal gaps along `axis`: the
+ * two outermost by center keep their place, those between are laid out in
+ * center order. No moves with fewer than three boxes.
+ */
+export function distributeOffsets(axis: DistributeAxis, boxes: readonly Box[]): Array<readonly [number, number]> {
+  const moves: Array<readonly [number, number]> = boxes.map(() => [0, 0]);
+  const near = (box: Box): number => (axis === 'x' ? box.x : box.y);
+  const span = (box: Box): number => (axis === 'x' ? box.w : box.h);
+  const order = [...boxes.keys()].sort((a, b) => near(boxes[a]!) + span(boxes[a]!) / 2 - (near(boxes[b]!) + span(boxes[b]!) / 2));
+  const first = boxes[order[0] ?? -1];
+  const last = boxes[order[order.length - 1] ?? -1];
+  if (boxes.length < 3 || first === undefined || last === undefined) return moves;
+  const filled = boxes.reduce((sum, box) => sum + span(box), 0);
+  const gap = (near(last) + span(last) - near(first) - filled) / (boxes.length - 1);
+  let edge = near(first) + span(first) + gap;
+  for (const index of order.slice(1, -1)) {
+    const box = boxes[index]!;
+    const shift = edge - near(box);
+    moves[index] = axis === 'x' ? [shift, 0] : [0, shift];
+    edge += span(box) + gap;
+  }
+  return moves;
+}
+
+/**
+ * Moves each unit by its offset (a lone tilted note is straightened, free
+ * arrow ends ride along once). `undefined` when nothing changes; otherwise
+ * the content and the ids touched.
+ */
+function shiftUnits<T extends BoardContent>(
+  content: T,
+  units: readonly AlignmentUnit[],
+  offsets: ReadonlyArray<readonly [number, number]>,
+): { after: T; scope: Set<ElementId> } | undefined {
+  const movedEnds = new Set<string>();
+  const scope = new Set<ElementId>();
+  const freeEnds = (arrowId: ElementId, ends: ArrowEndMoves): ArrowEndMoves => {
+    const free: ArrowEndMoves = {};
+    for (const side of ['from', 'to'] as const) {
+      const end = ends[side];
+      if (end === undefined || movedEnds.has(arrowId + ' ' + side)) continue;
+      free[side] = end;
+      movedEnds.add(arrowId + ' ' + side);
+    }
+    return free;
+  };
+  let next = content;
+  units.forEach(({ own, ids, frames }, index) => {
+    const onlyId = own.length === 1 ? own[0] : undefined;
+    const single = content.elements.find((element) => element.id === onlyId);
+    if (single?.type === 'note' && single.tilt !== 0) {
+      next = patchElement(next, single.id, { tilt: 0 });
+      scope.add(single.id);
+    }
+    const carriedEnds: CarriedArrowEnds = new Map(
+      [...carriedArrowEnds(content.elements, ids, frames)].flatMap(([arrowId, ends]) => {
+        const free = freeEnds(arrowId, ends);
+        return (free.from ?? free.to) ? [[arrowId, free] as const] : [];
+      }),
+    );
+    const [dx, dy] = offsets[index] ?? [0, 0];
+    if (Math.abs(dx) < ALIGN_EPSILON && Math.abs(dy) < ALIGN_EPSILON) return;
+    next = translateElements(next, ids, carriedEnds, dx, dy);
+    for (const id of [...ids, ...carriedEnds.keys()]) scope.add(id);
+  });
+  return scope.size === 0 ? undefined : { after: next, scope };
+}
+
 /**
  * Aligns the selection's units to an edge or center line of their bounds
  * (a lone tilted note is straightened). `undefined` when fewer than two
@@ -239,38 +345,23 @@ export function alignSelection<T extends BoardContent>(
   const units = alignmentUnits(content.elements, selectedIds, measures);
   const bounds = unionBounds(units.map((unit) => unit.box));
   if (units.length < 2 || bounds === undefined) return undefined;
-  const movedEnds = new Set<string>();
-  const scope = new Set<ElementId>();
-  const freeEnds = (arrowId: ElementId, ends: ArrowEndMoves): ArrowEndMoves => {
-    const free: ArrowEndMoves = {};
-    for (const side of ['from', 'to'] as const) {
-      const end = ends[side];
-      if (end === undefined || movedEnds.has(arrowId + ' ' + side)) continue;
-      free[side] = end;
-      movedEnds.add(arrowId + ' ' + side);
-    }
-    return free;
-  };
-  let next = content;
-  for (const { box, own, ids, frames } of units) {
-    const onlyId = own.length === 1 ? own[0] : undefined;
-    const single = content.elements.find((element) => element.id === onlyId);
-    if (single?.type === 'note' && single.tilt !== 0) {
-      next = patchElement(next, single.id, { tilt: 0 });
-      scope.add(single.id);
-    }
-    const carriedEnds: CarriedArrowEnds = new Map(
-      [...carriedArrowEnds(content.elements, ids, frames)].flatMap(([arrowId, ends]) => {
-        const free = freeEnds(arrowId, ends);
-        return (free.from ?? free.to) ? [[arrowId, free] as const] : [];
-      }),
-    );
-    const [dx, dy] = ALIGN_OFFSETS[edge](box, bounds);
-    if (Math.abs(dx) < ALIGN_EPSILON && Math.abs(dy) < ALIGN_EPSILON) continue;
-    next = translateElements(next, ids, carriedEnds, dx, dy);
-    for (const id of [...ids, ...carriedEnds.keys()]) scope.add(id);
-  }
-  return scope.size === 0 ? undefined : { after: next, scope };
+  return shiftUnits(content, units, units.map((unit) => ALIGN_OFFSETS[edge](unit.box, bounds)));
+}
+
+/**
+ * Spreads the selection's units at equal gaps along `axis`, the outermost
+ * two staying put ({@link distributeOffsets}). `undefined` when fewer than
+ * two units or nothing changes; otherwise the content and the ids touched.
+ */
+export function distributeSelection<T extends BoardContent>(
+  content: T,
+  selectedIds: ReadonlySet<ElementId>,
+  axis: DistributeAxis,
+  measures?: ElementMeasures,
+): { after: T; scope: Set<ElementId> } | undefined {
+  const units = alignmentUnits(content.elements, selectedIds, measures);
+  if (units.length < 2) return undefined;
+  return shiftUnits(content, units, distributeOffsets(axis, units.map((unit) => unit.box)));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -510,9 +601,9 @@ export function shrinkingSoloContainer(drag: ResizeDrag): ContainerElement | und
 const resizeStickerHostsCache = new WeakMap<object, Map<ElementId, ElementId>>();
 
 /**
- * Sticker id → resized host id for stickers (not resized themselves) that
- * sit on a resized element, found against the starting boxes (cached per
- * drag; `extraMembers` add boxes for host lookup).
+ * Sticker (or highlighter) id → resized host id for those (not resized
+ * themselves) that sit on a resized element, found against the starting
+ * boxes (cached per drag; `extraMembers` add boxes for host lookup).
  */
 export function resizeStickerHosts(drag: ResizeDrag, extraMembers?: ReadonlyMap<ElementId, Box>): Map<ElementId, ElementId> {
   const cached = resizeStickerHostsCache.get(drag.members);
@@ -521,13 +612,16 @@ export function resizeStickerHosts(drag: ResizeDrag, extraMembers?: ReadonlyMap<
     const member = drag.members.get(element.id);
     return member === undefined ? [] : [rotatedBoundingBox(member, elementTurn(element))];
   });
-  const overlapsMember = (box: Box): boolean =>
+  const overlapsMember = (box: Box | undefined): boolean =>
+    box !== undefined &&
     memberBoxes.some((member) => box.x <= member.x + member.w && member.x <= box.x + box.w && box.y <= member.y + member.h && member.y <= box.y + box.h);
   const members = extraMembers === undefined ? drag.members : new Map([...extraMembers, ...drag.members]);
   const hosts = new Map(
     drag.before.elements.flatMap((element): Array<[ElementId, ElementId]> => {
       const hostId =
-        element.type === 'sticker' && !drag.members.has(element.id) && overlapsMember(element) ? findStickerHost(element, drag.before.elements, members)?.id : undefined;
+        ridesHost(element) && !drag.members.has(element.id) && overlapsMember(element.type === 'sticker' ? element : elementBounds(element))
+          ? findRiderHost(element, drag.before.elements, members)?.id
+          : undefined;
       return hostId !== undefined && drag.members.has(hostId) ? [[element.id, hostId]] : [];
     }),
   );
@@ -553,6 +647,8 @@ export function applyResizeDrag(elements: readonly BoardElement[], drag: ResizeD
   const scaleY = toH / start.h;
   const anchorX = drag.edge.x ?? undefined;
   const anchorY = drag.edge.y ?? undefined;
+  // A drawing grows past the pen's widest only when it is resized with a picture.
+  const withPicture = drag.before.elements.some((other) => other.type === 'image' && drag.members.has(other.id));
   const resized = elements.map((element): BoardElement => {
     if (element.type === 'arrow') {
       const ends = drag.freeEnds.get(element.id);
@@ -571,6 +667,10 @@ export function applyResizeDrag(elements: readonly BoardElement[], drag: ResizeD
       if (solo) return drag.edge.x === null ? element : fitting.fitTextToWidth(element, member, drag.edge.x, Math.max(MIN_DRAG_TEXT_WIDTH, Math.round(member.w * scaleX)));
       return { ...element, x, y, ...(element.wrap !== undefined ? { wrap: Math.max(MIN_ELEMENT_SIZE, member.w * scaleX) } : {}) };
     }
+    if (element.type === 'link' && element.preview) {
+      const preview = { ...element.preview, w: Math.max(120, member.w * scaleX), h: Math.max(120, member.h * scaleY) };
+      return { ...element, x, y, preview };
+    }
     if (element.type === 'timer' || element.type === 'link') return { ...element, x, y };
     if (element.type === 'table') {
       const prior = drag.before.elements.find((other) => other.id === element.id);
@@ -582,7 +682,8 @@ export function applyResizeDrag(elements: readonly BoardElement[], drag: ResizeD
       const prior = drag.before.elements.find((other) => other.id === element.id);
       const points = (prior?.type === 'stroke' ? prior.points : element.points).map((coord, index) => coord * (index % 2 === 0 ? scaleX : scaleY));
       const strokeWidth = prior?.type === 'stroke' ? prior.width : element.width;
-      const next = { ...element, x, y, points, width: Math.min(40, Math.max(1, (strokeWidth * (scaleX + scaleY)) / 2)) };
+      const widest = withPicture ? maxStrokeWidth(element.brush) : Math.max(MAX_PEN_WIDTH, strokeWidth);
+      const next = { ...element, x, y, points, width: Math.min(widest, Math.max(1, (strokeWidth * (scaleX + scaleY)) / 2)) };
       // A stroke's box reaches half a line past its points, so `x, y` (where the box goes) is not where its points start:
       // line the drawn box up with the target on the side that stays, or every resize nudges the stroke by half its width.
       const drawn = elementLayoutBox(next);
@@ -610,7 +711,40 @@ export function applyResizeDrag(elements: readonly BoardElement[], drag: ResizeD
       ...fitted,
     };
   });
-  return moveStickersWithHosts(drag.before.elements, resized, drag.members, { stretch: true, hosts: resizeStickerHosts(drag), only: true });
+  const hosts = resizeStickerHosts(drag);
+  return scaleHighlightersOnPictures(moveStickersWithHosts(drag.before.elements, resized, drag.members, { stretch: true, hosts, only: true }), drag, hosts, solo);
+}
+
+/**
+ * Highlighters riding a resized picture (not a screen sketch) grow and
+ * shrink with it, about their own middle: points and line width scale by
+ * how much the picture's longer side changed (less its frame margins when
+ * it is resized alone), the width up to the brush's widest.
+ */
+function scaleHighlightersOnPictures(elements: BoardElement[], drag: ResizeDrag, hosts: ReadonlyMap<ElementId, ElementId>, solo: boolean): BoardElement[] {
+  if (hosts.size === 0) return elements;
+  const after = new Map(elements.map((element) => [element.id, element]));
+  const before = new Map(drag.before.elements.map((element) => [element.id, element]));
+  return elements.map((element) => {
+    const hostId = element.type === 'stroke' && ridesHost(element) ? hosts.get(element.id) : undefined;
+    if (element.type !== 'stroke' || hostId === undefined) return element;
+    const stroke = before.get(element.id);
+    const start = drag.members.get(hostId);
+    const picture = after.get(hostId) ?? before.get(hostId);
+    if (stroke?.type !== 'stroke' || picture?.type !== 'image' || picture.sketch !== undefined || start === undefined) return element;
+    const frame = solo && !isSvgBase64DataUrl(picture.src) && Math.min(start.w, start.h) > 2 * IMAGE_FRAME_PADDING ? 2 * IMAGE_FRAME_PADDING : 0;
+    const scale = (Math.max(picture.w, picture.h) - frame) / (Math.max(start.w, start.h) - frame);
+    const box = elementLayoutBox({ ...stroke, x: 0, y: 0 });
+    if (box === undefined) return element;
+    const middle = boxCenter(box);
+    return {
+      ...element,
+      x: element.x + middle.x * (1 - scale),
+      y: element.y + middle.y * (1 - scale),
+      points: scale === 1 ? stroke.points : stroke.points.map((value) => value * scale),
+      width: Math.min(maxStrokeWidth(element.brush), Math.max(1, stroke.width * scale)),
+    };
+  });
 }
 
 /* -------------------------------------------------------------------------- */

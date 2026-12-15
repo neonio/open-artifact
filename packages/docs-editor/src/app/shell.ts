@@ -5,6 +5,7 @@ import type { DocExportFormat } from '@openartifactsai/runtime/doc-api';
 import { docComments } from '../comments/store.ts';
 import { selectionCommentable } from '../comments/actions.ts';
 import { closeCommentList } from '../comments/list-view.ts';
+import { setCommentMode } from '../comments/marks.ts';
 import { tabNews, useReads } from '../comments/reads.ts';
 import { useEditor } from '../editor/format.ts';
 import { shellPeers } from '../presence/people.ts';
@@ -21,12 +22,13 @@ import { defaultPaper } from '../topbar/words.ts';
 import { editorActions } from './actions.ts';
 import { maybeSession } from './session.ts';
 import { getDocs, setDocs, useDocs } from './store.ts';
+import { useVersionHistory } from '../history/store.ts';
 
 const bridge = createShellBridge(() => maybeSession()?.shell);
 export const useDocShell = bridge.useShellDraws;
 
 const labels: Record<DocExportFormat, string> = {
-  docx: 'Word (.docx)', pdf: 'PDF (.pdf)', markdown: 'Markdown (.md)', html: 'HTML (.html)',
+  docx: 'Word (.docx)', pdf: 'PDF (.pdf)', markdown: 'Markdown (.md)', html: 'HTML (.html)', text: 'Text (.txt)',
 };
 
 /** Formats whose Shell row asks which tabs to export, in a doc of several; the others export the open tab. */
@@ -49,13 +51,14 @@ export function startDocShell(): void {
   if (!shell) return;
   const report = () => {
     const { project, writable, comments, saving, activeTab } = getDocs();
-    const { available, threads } = docComments.store.getState();
+    const { available, threads, on } = docComments.store.getState();
     const states = Object.values(saving);
     const dirty = states.includes('unsaved') || states.includes('stopped');
     const presence = usePresence.getState();
     bridge.setShellReport({
       title: project?.name,
-      comments: { available, on: comments !== 'hidden', open: comments === 'all', count: openCount(threads), pageButton: false, unread: comments !== 'all' && tabNews(activeTab), listOnly: true },
+      // The button turns comment mode on and off (comment, or draw marks to comment with); the list is in its menu.
+      comments: { available, on, open: comments === 'all', count: openCount(threads), pageButton: false, unread: comments !== 'all' && tabNews(activeTab), annotate: true, ...(useVersionHistory.getState().preview ? { blocked: 'older_version' as const } : {}) },
       share: true, history: true, exports: !!maybeSession() && mayExportDoc(), formats: formats(), hasContent: !!project?.files.length,
       saved: dirty ? 'unsaved' : states.includes('reconnecting') ? 'reconnecting' : states.includes('saving') || states.includes('syncing') ? 'saving' : !writable ? 'readonly' : 'saved',
       leaveLosesWork: dirty || states.includes('saving'),
@@ -73,7 +76,7 @@ export function startDocShell(): void {
   bridge.onShellCommand(command => {
     switch (command.cmd) {
       case 'history': setDocs({ history: !getDocs().history }); break;
-      case 'comments_mode': setDocs({ comments: command.on ? 'margin' : 'hidden' }); break;
+      case 'comments_mode': setCommentMode(command.on ?? !docComments.store.getState().on, command.tool); break;
       case 'comments_list':
         if (command.open === false) closeCommentList();
         else setDocs({ comments: 'all' });
@@ -123,4 +126,5 @@ export function startDocShell(): void {
   useEditor.subscribe(report);
   useTopBar.subscribe(report);
   usePresence.subscribe(report);
+  useVersionHistory.subscribe(report);
 }

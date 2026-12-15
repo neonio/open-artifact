@@ -1,4 +1,4 @@
-import { MAX_VIDEO_UPLOAD_BYTES } from '../clip-sound.ts';
+import { MAX_PAGE_VIDEO_BYTES } from '../clip-sound.ts';
 
 /** What a video added on the page is converted to before it is stored. */
 export interface VideoEncodePlan {
@@ -11,7 +11,7 @@ export interface VideoEncodePlan {
 }
 
 /** The size a conversion aims at, under the upload limit with room for the container. */
-export const VIDEO_ENCODE_TARGET_BYTES = Math.floor(MAX_VIDEO_UPLOAD_BYTES * 0.92);
+export const VIDEO_ENCODE_TARGET_BYTES = Math.floor(MAX_PAGE_VIDEO_BYTES * 0.92);
 export const VIDEO_ENCODE_AUDIO_BITRATE = 128_000;
 export const VIDEO_ENCODE_MAX_FPS = 30;
 /** Tries before a part is called too long to store. */

@@ -5,6 +5,7 @@
 import type { ChangelogReader, FolderApi, PageApi, SettingsApi } from '@openartifactsai/library-page';
 import { RouteError, type ChangelogAnswer, type FolderList, type PageFolder } from '@openartifactsai/library-page/library';
 import { PATHS, type ArtifactList, type DeleteAnswer, type ImportedArtifact, type OpenAnswer, type PageArtifact } from '../shared/routes.ts';
+import { followEvents } from './events.ts';
 
 /** A route path as the page fetches it. */
 export const routeUrl = (path: string, params?: Record<string, string>): string =>
@@ -80,19 +81,21 @@ export const httpApi: PageApi = {
   folders: httpFolders,
   events(onEvent, onError) {
     if (typeof EventSource === 'undefined') return null;
-    const source = new EventSource(routeUrl(PATHS.events));
-    // Each event's data goes with it (a folder's share progress is read from it); one that is not JSON goes as nothing.
-    source.onmessage = (message: MessageEvent) => {
-      let event: unknown;
-      try {
-        event = typeof message.data === 'string' && message.data ? JSON.parse(message.data) : undefined;
-      } catch {
-        event = undefined;
-      }
-      onEvent(event);
-    };
-    source.onerror = () => onError();
-    return () => source.close();
+    return followEvents(routeUrl(PATHS.events), (source, resumed) => {
+      // The daemon does not replay changes from the time the installation dialog was open.
+      if (resumed) source.addEventListener('open', () => onEvent(), { once: true });
+      // Each event's data goes with it (a folder's share progress is read from it); one that is not JSON goes as nothing.
+      source.onmessage = (message: MessageEvent) => {
+        let event: unknown;
+        try {
+          event = typeof message.data === 'string' && message.data ? JSON.parse(message.data) : undefined;
+        } catch {
+          event = undefined;
+        }
+        onEvent(event);
+      };
+      source.onerror = () => onError();
+    });
   },
 };
 

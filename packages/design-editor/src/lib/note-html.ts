@@ -12,6 +12,7 @@
 import { escapeAttribute, escapeText } from '@openartifactsai/dc';
 import { cropApplies, videoOptions, type CanvasNote, type Rect } from '@openartifactsai/design-core';
 import { bezierPathData, readNodes } from './bezier.ts';
+import { handleOf, shaftData, shaftFor } from './line-route.ts';
 import { DEFAULT_STICKY, NOTE_LINE_HEIGHT, inlineRuns, isPathNote, markdownBlocks, noteBounds, noteFontSize, noteStroke, penViewBox, type MarkdownBlock } from './notes.ts';
 import { imageLook, safeNoteColor, shapeFill, shapeLook } from './note-look.ts';
 import { cropPictureStyle } from './note-crop.ts';
@@ -162,11 +163,13 @@ function lineHtml(note: CanvasNote, box: Rect, options: NoteHtmlOptions): string
     end: (note.headEnd ?? (note.kind === 'arrow' ? 'filled' : 'none')) as string,
   };
   const end = heads.end === 'open' || heads.end === 'filled' ? heads.end : null;
+  const shaft = shaftFor(note, points);
+  const control = shaft && handleOf(shaft);
   const line = points.map(([x, y]) => [x, y] as [number, number]);
   // A filled head draws from the end back: the line stops where the head starts.
   const pull = (at: number, toward: number): void => {
     const [x, y] = line[at]!;
-    const [a, b] = line[toward]!;
+    const [a, b] = control ?? line[toward]!;
     const length = Math.hypot(x - a, y - b);
     if (length < 1e-6) return;
     const by = Math.min(length, 10.8);
@@ -186,7 +189,7 @@ function lineHtml(note: CanvasNote, box: Rect, options: NoteHtmlOptions): string
     defs.push(markerHtml(id, end, color, width));
     markers += ` marker-end="url(#${id})"`;
   }
-  const d = line.map(([x, y], i) => `${i ? 'L' : 'M'}${num(x)} ${num(y)}`).join(' ');
+  const d = shaft ? shaftData({ ...shaft, from: line[0]!, to: line[1]! }) : line.map(([x, y], i) => `${i ? 'L' : 'M'}${num(x)} ${num(y)}`).join(' ');
   return `${svgOpen(box, [minX, minY, box.w, box.h], color, width, dash, noteTransformCss(note))}${defs.length ? `<defs>${defs.join('')}</defs>` : ''}<path d="${d}"${markers}></path></svg>`;
 }
 
@@ -250,6 +253,7 @@ export function noteHtml(note: CanvasNote, options: NoteHtmlOptions): NoteLayer 
   const box = noteLayerBox(note, options.measured);
   let html: string | null;
   switch (note.kind) {
+    case 'section': // A page region stays on the canvas when pasted, together with its contents.
     case 'link':
       return null;
     case 'line':

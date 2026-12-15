@@ -2,7 +2,7 @@ import { pivotTableCellsOfSheet, pivotTableOfSidePane, isCellInTableOfPivot } fr
 import { isSameCell } from '../selection/model.ts';
 import { withNoEffects } from './transitions.ts';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
-import { cellRefOf } from '../model/workbook.ts';
+import { cellRefOf, cellPlaceOf } from '../model/workbook.ts';
 import type { PivotTable, PivotTableAtAnswer, Refused, SheetId, TableOfASheet } from '@openartifactsai/sheets-core';
 import type { PageState } from './initial-state.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
@@ -17,7 +17,10 @@ export interface PivotTableOutOfDate {
  * A pivot table over a table is out of date and clear; one over records summed in part is not clear.
  */
 export function pivotTableOutOfDateOf(reads: WorkbookReads, cell: CellId): PivotTableOutOfDate[] | null {
-  let answer = reads.pivotTableAt(cell);
+  let answer = reads.ask({
+    kind: 'readPivotTableAt',
+    ...cellPlaceOf(cell),
+  });
   if (answer === null) return null;
   let read = answer.kind === 'pivotTableAt' ? answer.read : null;
   if (read === null || read.pivotTable === null || read.readsJustTheRecords) return [];
@@ -29,7 +32,10 @@ export function pivotTableOutOfDateOf(reads: WorkbookReads, cell: CellId): Pivot
       },
     ];
   let { source, values } = read.pivotTable;
-  let tables = reads.tablesOfSheet(source.sheetId);
+  let tables = reads.ask({
+    kind: 'readTablesOfSheet',
+    sheetId: source.sheetId,
+  });
   if (tables === null) return null;
   let headerCells: CellId[] = values.map(({ column }) => ({
     sheetId: source.sheetId,
@@ -75,7 +81,10 @@ export function pivotTableOutOfDateOnBar(state: PageState): PivotTableOutOfDate 
   return shown.find((outOfDate) => outOfDate.isTableClear) ?? shown[0] ?? null;
 }
 export function updatePivotTable(state: PageState, reads: WorkbookReads, cell: CellId): PageTransition {
-  let answer: PivotTableAtAnswer | Refused | null = reads.pivotTableAt(cell);
+  let answer: PivotTableAtAnswer | Refused | null = reads.ask({
+    kind: 'readPivotTableAt',
+    ...cellPlaceOf(cell),
+  });
   let pivotTable: PivotTable | null = answer?.kind === 'pivotTableAt' ? (answer.read?.pivotTable ?? null) : null;
   if (pivotTable === null) return withNoEffects(state);
   return queueEdit(

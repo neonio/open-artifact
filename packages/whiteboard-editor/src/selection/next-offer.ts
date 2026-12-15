@@ -18,6 +18,7 @@
  * draws the offer and runs {@link watchNextOffer} while it is shown.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 import {
@@ -37,7 +38,7 @@ import {
 } from '@openartifactsai/whiteboard-core';
 import { cancelBoardGesture, surfaceRef } from '../canvas/surface.ts';
 import { screenToBoard } from '../lib/camera.ts';
-import { isApplePlatform } from '../lib/tools.ts';
+import { isApplePlatform, shownShapeKind } from '../lib/tools.ts';
 import { canEditBoard, editContent, viewerAuthor } from '../services/actions.ts';
 import { addedMessage, announce, freeEndAddHint } from '../services/announce.ts';
 import { isChromePopupTarget, isChromeTarget, isTypingTarget } from '../services/keyboard.ts';
@@ -48,7 +49,7 @@ import { useSelection } from '../state/selection.ts';
 import { useTool } from '../state/tool.ts';
 import { DRAG_THRESHOLD_PX } from '../tools/gesture.ts';
 import { hitContext, hitElementAt } from '../tools/hit.ts';
-import { createShape, ensureRoom, randomNoteTilt } from '../tools/place.ts';
+import { createShape, ensureRoom, newNoteTilt } from '../tools/place.ts';
 import { movedPastTouchSlop } from '../tools/touch.ts';
 
 /** The offer on show, if any. */
@@ -74,10 +75,13 @@ export function coarsePointer(): boolean {
   return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 }
 
-/** The item to offer after an arrow from `source`: one like it, or a shape of the Shape tool's kind. */
+/** The item to offer after an arrow from `source`: one like it (a rounded rectangle gives a rectangle), or a shape of the Shape tool's kind. */
 function nextItemFor(source: BoardElement): NextItem {
-  if (source.type === 'note') return nextNoteBeside(source, viewerAuthor(), randomNoteTilt());
-  if (source.type === 'shape') return nextShapeBeside(source);
+  if (source.type === 'note') return nextNoteBeside(source, viewerAuthor(), newNoteTilt());
+  if (source.type === 'shape') {
+    const kind = shownShapeKind(source.kind);
+    return { ...nextShapeBeside(source), kind, ...defaultShapeSize(kind) };
+  }
   const kind = useTool.getState().shapeKind;
   return createShape(kind, { x: 0, y: 0, ...defaultShapeSize(kind) });
 }
@@ -90,18 +94,22 @@ function onScreen(next: NextItem): boolean {
 
 /**
  * Offers an item at the free end of `arrow` (as stored now), when it has
- * one, the spot is clear and on screen, and the board has room.
+ * one, the spot is clear and on screen, and the board has room, and says
+ * how to add it after `said` (what just happened to the arrow). Returns
+ * whether it offered one; when it did not, nothing is said.
  */
-export function offerNextItem(arrow: ArrowElement): void {
+export function offerNextItem(arrow: ArrowElement, said?: string): boolean {
   clearNextOffer();
-  if (!canEditBoard() || useTool.getState().commentMode) return;
+  if (!canEditBoard() || useTool.getState().commentMode) return false;
   const { board, byId } = useBoard.getState();
   const source = board.content.elements.find((element) => element.id === arrow.from || element.id === arrow.to);
-  if (!source || wouldExceedElementLimit(board.content)) return;
+  if (!source || wouldExceedElementLimit(useBoard.getState().whole.content)) return false;
   const offer = arrowEndNextOffer(arrow, nextItemFor(source), board.content.elements, currentMeasures(), byId);
-  if (!offer || !onScreen(offer.next)) return;
+  if (!offer || !onScreen(offer.next)) return false;
   useNextOffer.setState({ offer });
-  announce(freeEndAddHint(offer.next.type, coarsePointer() ? undefined : enterKeyLabel()));
+  const hint = freeEndAddHint(offer.next.type, coarsePointer() ? undefined : enterKeyLabel());
+  announce(said === undefined ? hint : `${said}. ${hint}`);
+  return true;
 }
 
 /**
@@ -115,7 +123,7 @@ export function acceptNextOffer(offer: ArrowEndOffer): boolean {
   if (arrow?.type !== 'arrow') return false;
   const joined = setArrowEnd(arrow, offer.end, { end: offer.next.id, side: offer.side });
   if (!joined || !ensureRoom()) return false;
-  const label = offer.next.type === 'note' ? 'Add note' : 'Add shape';
+  const label = offer.next.type === 'note' ? uiText('Add note') : uiText('Add shape');
   const added = editContent(
     (content) => appendElement({ ...content, elements: content.elements.map((element) => (element.id === joined.id ? joined : element)) }, offer.next),
     { label },
@@ -234,7 +242,8 @@ export function watchNextOffer(offer: ArrowEndOffer): () => void {
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (MODIFIER_KEYS.has(event.key) || event.defaultPrevented || isChromePopupTarget(event.target)) return;
+    // A held Return that placed the arrow does not also take the offer.
+    if (MODIFIER_KEYS.has(event.key) || event.defaultPrevented || isChromePopupTarget(event.target) || (event.repeat && event.key === 'Enter')) return;
     const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !isComposingKey(event) && !isTypingTarget(event.target);
     const ours = plain && (event.key === 'Enter' || event.key === 'Escape');
     if (ours && press !== null) cancelBoardGesture();

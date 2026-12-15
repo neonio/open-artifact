@@ -4,37 +4,42 @@
  * contrast of text/background pairs checked in every theme.
  */
 
-import { AlertTriangle, Bot, Check, FolderPlus, Plus } from 'lucide-react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { AlertTriangle, Bot, Check, FolderPlus, Plus, Undo2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   CONTRAST,
+  cleanName,
   clearThemeOverride,
   addEntry,
   aliasTarget,
   familyEntries,
+  literalColor,
   freeTokenName,
   moveEntry,
   colorStem,
   colorGroups,
-  cleanName,
-  removeEntry,
-  renameEntry,
+  normalizeTokens,
   contrastGrade,
   contrastPairs,
   contrastRatio,
   setThemedValue,
   updateEntry,
-  type RawTokens,
   type ThemedToken,
 } from '@openartifactsai/design-system-core';
 import { Button, ColorPicker, CommitInput, ConfirmDialog, Dialog, TextInput, cn, toast, type ColorSwatch, isComposingKey } from '@openartifactsai/ui';
+import { finishEdit } from '../state/files.ts';
 import { useModel } from '../state/model.ts';
 import { anchorId, useView } from '../state/view.ts';
 import { parseCssColor } from '../lib/color.ts';
 import { CommentBadge } from '../components/Comments.tsx';
 import { askToFixContrast, type ContrastIssue } from '../services/agent.ts';
 import { editTokens } from '../services/edit.ts';
-import { AddTokenButton, InlineText, PageHeader, TokenMenu, TokenNotes, useEditable, useFocusProps } from './common.tsx';
+import { tokenNameProblem } from '../lib/token-edits.ts';
+import { changeTokens } from '../services/token-actions.ts';
+import { announceAdded } from '../services/announce.ts';
+import { AddTokenButton, InlineText, PageHeader, counted, TokenNotes, useEditable, useFocusProps } from './common.tsx';
+import { goToColor, useTokenRow } from './token-row.tsx';
 import { titleWhenCut } from '../lib/cut-title.ts';
 
 /** A checkerboard behind swatches, so translucent colors read as such. */
@@ -62,13 +67,14 @@ function useSwatches(theme: string): ColorSwatch[] {
 interface SwatchProps {
   token: ThemedToken;
   theme: string;
+  themeName: string;
   first: string;
   editable: boolean;
   /** The resolved background this color is read against, when it is a foreground. */
   against: { color: string; name: string; large: boolean } | null;
 }
 
-function Swatch({ token, theme, first, editable, against }: SwatchProps) {
+function Swatch({ token, theme, themeName, first, editable, against }: SwatchProps) {
   const resolved = token.resolved[theme] ?? '';
   // A theme without its own value uses the first theme's.
   const own = token.declared[theme];
@@ -79,10 +85,12 @@ function Swatch({ token, theme, first, editable, against }: SwatchProps) {
   const bg = against ? parseCssColor(against.color) : null;
   const ratio = fg && bg ? contrastRatio(fg, bg) : null;
   const required = against?.large ? CONTRAST.large : CONTRAST.text;
+  const caption = alias ? uiFormat`alias of ${alias}` : declared;
+  const hint = own === undefined ? uiFormat`${caption} (inherited)` : caption;
   const box = (
     <button
       type="button"
-      aria-label={`${token.name} in ${theme}: ${declared}`}
+      aria-label={uiFormat`${token.name} in ${theme}: ${hint}`}
       title={resolved}
       disabled={!editable}
       className={cn('relative block h-10 w-full overflow-hidden rounded-md border border-line disabled:cursor-default', editable && 'cursor-pointer hover:ring-2 hover:ring-accent/40')}
@@ -91,16 +99,33 @@ function Swatch({ token, theme, first, editable, against }: SwatchProps) {
       <span className="absolute inset-0" style={{ background: resolved }} />
     </button>
   );
-  const write = (value: string, key?: string): void => {
+  const write = (value: string, key?: string): boolean => {
     const text = value.trim();
-    if (!text && theme !== first) editTokens((raw) => clearThemeOverride(raw, 'color', token.name, theme));
-    if (text) editTokens((raw) => setThemedValue(raw, 'color', token.name, text, theme), key);
+    if (!text && theme !== first) return editTokens((raw) => clearThemeOverride(raw, 'color', token.name, theme));
+    const target = aliasTarget(text);
+    const color = literalColor(text) ?? literalColor(`#${text}`);
+    if (!target && !color) {
+      toast.add({ title: uiText('Enter a color or a reference to a color.') });
+      return false;
+    }
+    return editTokens((raw) => {
+      const next = setThemedValue(raw, 'color', token.name, color ?? text, theme);
+      if (target) {
+        const edited = normalizeTokens(next).tokens.colors.find((item) => item.name === token.name);
+        if (aliasTarget(edited?.declared[theme] ?? edited?.declared[first]) !== target || !edited?.resolved[theme]) {
+          toast.add({ title: uiFormat`Cannot use ${target} here. Check for a missing color or a circular reference.` });
+          return raw;
+        }
+      }
+      return next;
+    }, key);
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div data-token-cell={theme} className="flex min-w-0 flex-col gap-1">
+      <span className="ds-theme-label hidden text-[11px] font-medium text-fg-muted">{themeName}</span>
       {editable ? (
         <ColorPicker
-          aria-label={`${token.name} in ${theme}`}
+          aria-label={uiFormat`${token.name} in ${theme}`}
           value={alias ? null : declared || null}
           fallback={resolved || null}
           trigger={box}
@@ -108,31 +133,52 @@ function Swatch({ token, theme, first, editable, against }: SwatchProps) {
           contrastAgainst={against?.color ?? null}
           largeText={against?.large ?? false}
           onChange={(value) => write(value, `color:${token.name}:${theme}`)}
-          onCommit={(value) => write(value, `color:${token.name}:${theme}`)}
+          onCommit={(value) => {
+            const key = `color:${token.name}:${theme}`;
+            write(value, key);
+            finishEdit(key);
+          }}
         />
       ) : (
         box
       )}
       {editable ? (
-        <CommitInput
-          value={own ?? ''}
-          placeholder={own === undefined ? declared : undefined}
-          title={own === undefined ? `Same as ${first}` : undefined}
-          aria-label={`${token.name} value in ${theme}`}
-          onCommit={(value) => write(value)}
-          className="h-6 font-mono text-[11px]"
-        />
+        <div className="flex min-w-0 items-center gap-0.5">
+          <CommitInput
+            keepDraft
+            dir="ltr"
+            spellCheck={false}
+            value={own ?? ''}
+            placeholder={own === undefined ? declared : undefined}
+            title={own === undefined ? uiFormat`Same as ${first}` : undefined}
+            aria-label={uiFormat`${token.name} value in ${theme}`}
+            onCommit={(value) => write(value)}
+            className="h-6 min-w-0 flex-1 font-mono text-[11px]"
+          />
+          {theme !== first && own !== undefined && <button type="button"
+            aria-label={uiFormat`Clear ${alias ?? own} in ${theme}`}
+            title={uiFormat`Same as ${first}`}
+            className="flex size-6 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-hover hover:text-fg"
+            onClick={(event) => {
+              event.currentTarget.parentElement?.querySelector('input')?.focus({ preventScroll: true });
+              write('');
+            }}><Undo2 size={13} /></button>}
+        </div>
       ) : (
         <span className={cn('font-mono text-[11px] wrap-anywhere', own === undefined ? 'text-fg-subtle' : 'text-fg-muted')}>{declared}</span>
       )}
-      {alias ? <span className="text-[11px] text-fg-subtle wrap-anywhere">alias of {`{${alias}}`}</span> : null}
+      {alias && <button type="button" className="w-fit text-start text-[11px] text-fg-subtle underline-offset-2 hover:underline wrap-anywhere"
+        onClick={(event) => {
+          event.stopPropagation();
+          goToColor(alias);
+        }}>{uiFormat`alias of ${`{${alias}}`}`}</button>}
       {against && ratio !== null ? (
         <span
-          className={cn('flex items-center gap-1 truncate text-[11px] tabular-nums', ratio >= required ? 'text-fg-subtle' : 'text-danger')}
-          title={`On ${against.name}: needs ${required}:1`}
+          className={cn('ds-contrast flex items-center gap-1 truncate text-[11px] tabular-nums', ratio >= required ? 'text-fg-subtle' : 'text-danger')}
+          title={uiFormat`On ${against.name}: needs ${required}:1`}
         >
           {ratio >= required ? <Check className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
-          {ratio.toFixed(2)}:1 on {against.name}
+          {uiFormat`${ratio.toFixed(2)}:1 on ${against.name}`}
         </span>
       ) : null}
     </div>
@@ -141,6 +187,11 @@ function Swatch({ token, theme, first, editable, against }: SwatchProps) {
 
 function ColorRow({ token, themes, editable }: { token: ThemedToken; themes: { id: string; name: string }[]; editable: boolean }) {
   const focus = useFocusProps({ kind: 'token', family: 'color', name: token.name });
+  const primary = themes[0]?.id ?? '';
+  const { row, menu } = useTokenRow('color', token.name, editable, (theme = primary) => ({
+    value: token.resolved[theme] ?? '',
+    alias: aliasTarget(token.declared[theme] ?? token.declared[primary]),
+  }));
   const pairs = usePairs();
   const { tokens } = useModel();
   const pair = pairs.get(token.name);
@@ -149,25 +200,28 @@ function ColorRow({ token, themes, editable }: { token: ThemedToken; themes: { i
     <div
       id={anchorId('token', token.name)}
       {...focus}
-      className="group grid items-start gap-3 rounded-lg px-2 py-2 hover:bg-hover/50 data-[focused]:bg-accent-soft"
+      {...row}
+      data-many-themes={themes.length > 3 || undefined}
+      className="ds-color-row group grid items-start gap-3 rounded-lg px-2 py-2 hover:bg-hover/50 data-[focused]:bg-accent-soft"
       style={{ gridTemplateColumns: `minmax(160px, 1.2fr) repeat(${themes.length}, minmax(96px, 1fr)) 28px` }}
     >
-      <div className="min-w-0 pt-0.5">
+      <div data-row-words="" className="min-w-0 pt-0.5">
         <div className="flex items-center gap-1">
-          <span onPointerEnter={(event) => titleWhenCut(event.currentTarget)} className="truncate font-mono text-[13px] text-fg">--{token.name}</span>
+          <span onPointerEnter={(event) => titleWhenCut(event.currentTarget)} className="truncate font-mono text-[13px] text-fg" dir="ltr">--{token.name}</span>
           <CommentBadge focus={{ kind: 'token', family: 'color', name: token.name }} />
         </div>
         <InlineText
           value={token.usage ?? ''}
-          placeholder="Add usage…"
+          placeholder={uiText('Add usage\u2026')}
           readOnly={!editable}
-          onCommit={(usage) => editTokens((raw) => updateEntry(raw, 'color', token.name, { usage: usage || undefined }))}
+          onCommit={(usage) => editTokens((raw) => updateEntry(raw, 'color', token.name, { usage: usage || undefined }), `usage:color:${token.name}`)}
         />
       </div>
       {themes.map((theme) => {
         const bg = background?.resolved[theme.id];
         return (
           <Swatch
+            themeName={theme.name}
             key={theme.id}
             token={token}
             theme={theme.id}
@@ -177,7 +231,7 @@ function ColorRow({ token, themes, editable }: { token: ThemedToken; themes: { i
           />
         );
       })}
-      <TokenMenu family="color" name={token.name} />
+      <div className="ds-row-actions">{menu}</div>
     </div>
   );
 }
@@ -187,73 +241,90 @@ export function groupStem(text: string): string {
   return text
     .trim()
     .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Mark}/gu, '')
+    .replaceAll('\u00df', 'ss')
     .replace(/[^a-z0-9_.-]+/g, '-')
-    .replace(/^[^a-z0-9]+|-+$/g, '')
-    .slice(0, 48);
+    .replace(/^[^a-z0-9]+|-+$/g, '');
 }
 
 /** "Add color group": a new stem with its first color. */
 function AddColorGroup() {
   const editable = useEditable();
-  const { raw } = useModel();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   if (!editable) return null;
+  const changeOpen = (next: boolean, reason?: string) => {
+    setOpen(next);
+    if (!next && reason !== 'outside-press') {
+      setName('');
+    }
+  };
   const create = (): void => {
     const stem = groupStem(name);
     if (!stem) return;
-    const first = freeTokenName(raw, 'color', `${stem}-base`);
-    editTokens((current) => addEntry(current, 'color', { name: first, value: '#888888' }));
+    let first = '';
+    if (!editTokens((current) => {
+      first = freeTokenName(current, 'color', `${stem}-base`);
+      const problem = tokenNameProblem(first);
+      if (problem) {
+        toast.add({ title: problem });
+        return current;
+      }
+      return addEntry(current, 'color', { name: first, value: '#888888' });
+    })) return;
+    announceAdded(first);
     useView.getState().setFocus({ kind: 'token', family: 'color', name: first });
     useView.getState().go('colors', anchorId('token', first));
-    setOpen(false);
-    setName('');
+    changeOpen(false);
   };
   return (
     <>
       <Button icon={<FolderPlus className="size-3.5" />} onClick={() => setOpen(true)}>
-        Add color group
+        {uiText('Add color group')}
       </Button>
       <Dialog
         open={open}
-        onOpenChange={setOpen}
-        title="Add a color group"
-        description="Colors are grouped by the first part of their name (brand-500, brand-600 are the brand group). The group starts with one color."
+        onOpenChange={changeOpen}
+        title={uiText('Add a color group')}
+        description={uiText('Colors are grouped by the first part of their name (brand-500, brand-600 are the brand group). The group starts with one color.')}
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={() => changeOpen(false)}>{uiText('Cancel')}</Button>
             <Button variant="primary" onClick={create} disabled={!groupStem(name)}>
-              Add
+              {uiText('Add')}
             </Button>
           </>
         }
       >
-        <TextInput autoFocus placeholder="Name, e.g. brand" value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && !isComposingKey(event.nativeEvent) && create()} />
+        <TextInput autoFocus placeholder={uiText('Name, e.g. brand')} value={name} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && !event.repeat && !isComposingKey(event.nativeEvent) && create()} />
       </Dialog>
     </>
   );
 }
 
 /** "Add color" within a group: the next name of the stem, placed after the group's last color. */
-function addToGroup(prefix: string, stem: string, list: readonly ThemedToken[], raw: RawTokens): void {
-  const last = list[list.length - 1];
-  let name: string;
-  if (stem) {
-    name = freeTokenName(raw, 'color', `${prefix}${stem}-${list.length + 1}`);
-  } else {
-    let n = 1;
-    do {
-      name = prefix + 'color' + (n === 1 ? '' : n);
-      n++;
-    } while (freeTokenName(raw, 'color', name) !== name);
-  }
-  const value = last ? (last.declared[Object.keys(last.declared)[0]!] ?? '#888888') : '#888888';
-  editTokens((current) => {
+function addToGroup(stem: string): void {
+  let name = '';
+  const added = editTokens((current) => {
+    const { prefix, groups } = colorGroups(normalizeTokens(current).tokens.colors);
+    const list = groups.get(stem);
+    if (!list) return current;
+    const last = list.at(-1);
+    name = freeTokenName(current, 'color', prefix + (stem ? `${stem}-${list.length + 1}` : 'color'));
+    const problem = tokenNameProblem(name);
+    if (problem) {
+      toast.add({ title: problem });
+      return current;
+    }
+    const value = last ? Object.values(last.declared)[0] ?? '#888888' : '#888888';
     const next = addEntry(current, 'color', { name, value: aliasTarget(value) ? '#888888' : value });
     const entries = familyEntries(next, 'color');
     const index = last ? entries.findIndex((entry) => entry.name === last.name) + 1 : entries.length;
     return moveEntry(next, 'color', name, index);
   });
+  if (!added) return;
+  announceAdded(name);
   useView.getState().setFocus({ kind: 'token', family: 'color', name });
   useView.getState().go('colors', anchorId('token', name));
 }
@@ -287,14 +358,14 @@ function ContrastTable() {
     <section className="mt-10">
       <div className="mb-3 flex items-end gap-3">
         <div className="flex-1">
-          <h2 className="text-[16px] font-semibold text-fg">Contrast</h2>
+          <h2 className="text-[16px] font-semibold text-fg">{uiText('Contrast')}</h2>
           <p className="text-[12px] text-fg-muted">
-            Text pairs need {CONTRAST.text}:1; large text, icons and borders {CONTRAST.large}:1. Pairs are read from token names.
+            {uiFormat`Text pairs need ${CONTRAST.text}:1. Large text, icons and borders need ${CONTRAST.large}:1. Pairs are read from token names.`}
           </p>
         </div>
         {failing.length ? (
           <Button icon={<Bot className="size-3.5" />} onClick={() => void askToFixContrast(failing)}>
-            Ask agent to fix {failing.length}
+            {uiText('Ask agent to fix')} {failing.length}
           </Button>
         ) : null}
       </div>
@@ -313,13 +384,13 @@ function ContrastTable() {
                       </div>
                       <div className="min-w-0 flex-1 text-[12px]">
                         <div className="truncate font-mono text-fg">{row.foreground}</div>
-                        <div className="truncate font-mono text-fg-subtle">on {row.background}</div>
+                        <div className="truncate font-mono text-fg-subtle">{uiFormat`on ${row.background}`}</div>
                       </div>
                       <div className="text-right text-[12px]">
                         <div className="font-semibold tabular-nums text-fg">{row.ratio.toFixed(2)}</div>
                         <div className={cn('flex items-center justify-end gap-0.5', pass ? 'text-success' : 'text-danger')}>
                           {pass ? <Check className="size-3" /> : <AlertTriangle className="size-3" />}
-                          {row.large && pass ? 'large' : contrastGrade(row.ratio)}
+                          {row.large && pass ? uiText('large') : contrastGrade(row.ratio)}
                         </div>
                       </div>
                     </div>
@@ -337,27 +408,50 @@ function ContrastTable() {
 export function Colors() {
   const { tokens, raw } = useModel();
   const editable = useEditable();
-  const { prefix, groups } = useMemo(() => colorGroups(tokens.colors), [tokens.colors]);
+  const { prefix, groups } = useMemo(() => {
+    // Normalization can drop an unresolved alias and use a different theme's
+    // color. Keep the authored reference in the editable field so it can be fixed.
+    const entries = new Map(familyEntries(raw, 'color').map((item) => [cleanName(item.name), item.value]));
+    return colorGroups(tokens.colors.map((token) => {
+      const stored = entries.get(token.name);
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return token;
+      const declared = { ...token.declared };
+      const resolved = { ...token.resolved };
+      for (const [key, text] of Object.entries(stored)) {
+        const theme = key.toLowerCase();
+        const alias = aliasTarget(text);
+        if (alias && alias !== aliasTarget(declared[theme])) {
+          declared[theme] = `{${alias}}`;
+          delete resolved[theme];
+        }
+      }
+      return { ...token, declared, resolved };
+    }));
+  }, [tokens.colors, raw]);
   const [removing, setRemoving] = useState<string | null>(null);
   const renameGroup = (stem: string, list: ThemedToken[], label: string) => {
     const next = groupStem(label);
-    if (!next || next === stem || (!stem && label === 'Palette')) return;
-    const changes = list.map(({ name }) => {
-      const suffix = name.slice(prefix.length + stem.length);
-      return [name, prefix + next + (stem ? '' : '-') + suffix] as const;
-    });
-    if (changes.some(([, name]) => !cleanName(name) || Object.keys(raw).some((key) => familyEntries(raw, key).some((entry) => cleanName(entry.name) === name)))) {
-      toast.add({ title: 'Choose a group name that leaves each token name unique and valid.' });
-      return;
+    if (next && next !== stem && (stem || label !== uiText('Palette'))) {
+      const changes = list.map(({ name }) => {
+        const suffix = name.slice(prefix.length + stem.length);
+        return { name, rename: prefix + next + (stem ? '' : '-') + suffix };
+      });
+      void changeTokens('color', changes);
+    } else if (!next) {
+      toast.add({ title: uiText('A token needs a name.') });
     }
-    editTokens((current) => changes.reduce((doc, [from, to]) => renameEntry(doc, 'color', from, to), current));
+    // Show the original stem until all references are loaded and the rename succeeds.
+    return false;
   };
 
   return (
     <div>
       <PageHeader
-        title="Colors"
-        description={tokens.colorNote ?? `${tokens.colors.length} tokens${tokens.themes.length > 1 ? ` in ${tokens.themes.length} themes` : ''}. Each is a CSS variable: var(--name).`}
+        title={uiText('Colors')}
+        coverage={{ family: 'color', shown: tokens.colors.length }}
+        description={tokens.colorNote ?? (tokens.themes.length > 1
+          ? uiFormat`${counted(tokens.colors.length, 'token')} in ${tokens.themes.length} themes. Use var(--name) to reference a color in CSS.`
+          : uiFormat`${counted(tokens.colors.length, 'token')}. Use var(--name) to reference a color in CSS.`)}
         actions={
           <>
             <AddColorGroup />
@@ -369,10 +463,11 @@ export function Colors() {
       {tokens.colors.length ? (
         <>
           <div
-            className="sticky top-0 z-10 grid gap-3 border-b border-line bg-canvas px-2 py-2 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle"
+            data-many-themes={tokens.themes.length > 3 || undefined}
+            className="ds-theme-head sticky top-0 z-10 grid gap-3 border-b border-line bg-canvas px-2 py-2 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle"
             style={{ gridTemplateColumns: `minmax(160px, 1.2fr) repeat(${tokens.themes.length}, minmax(96px, 1fr)) 28px` }}
           >
-            <span>Token</span>
+            <span>{uiText('Token')}</span>
             {tokens.themes.map((theme) => (
               <span key={theme.id}>{theme.name}</span>
             ))}
@@ -381,17 +476,17 @@ export function Colors() {
           {[...groups].map(([stem, list]) => (
             <section key={stem} className="group/stem mt-3">
               {groups.size > 1 || editable ? (
-                <h2 className="flex items-center gap-2 px-2 pb-1 text-[12px] font-semibold text-fg-muted">
-                  <span className="flex-1">{editable ? <CommitInput aria-label={`Rename ${stem || 'Palette'} group`} value={stem || 'Palette'}
-                    onCommit={(label) => renameGroup(stem, list, label)} /> : stem || 'Palette'}</span>
-                  {editable ? <button className="text-xs font-normal text-fg-muted" onClick={() => setRemoving(stem)}>Delete group</button> : null}
+                <h2 className="ds-palette-tools flex flex-wrap items-center gap-2 px-2 pb-1 text-[12px] font-semibold text-fg-muted">
+                  <span className="min-w-24 flex-1">{editable ? <CommitInput keepDraft aria-label={uiFormat`Rename ${stem || uiText('Palette')} group`} value={stem || uiText('Palette')}
+                    onCommit={(label) => renameGroup(stem, list, label)} /> : stem || uiText('Palette')}</span>
+                  {editable ? <button className="text-xs font-normal text-fg-muted" onClick={() => setRemoving(stem)}>{uiText('Delete group')}</button> : null}
                   {editable ? (
                     <button
                       type="button"
-                      className="flex items-center gap-1 rounded px-1 font-normal text-fg-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover/stem:opacity-100"
-                      onClick={() => addToGroup(prefix, stem, list, raw)}
+                      className="flex items-center gap-1 rounded px-1 font-normal text-fg-subtle opacity-0 pointer-coarse:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-hover/stem:opacity-100"
+                      onClick={() => addToGroup(stem)}
                     >
-                      <Plus className="size-3" /> Add color
+                      <Plus className="size-3" /> {uiText('Add color')}
                     </button>
                   ) : null}
                 </h2>
@@ -402,16 +497,16 @@ export function Colors() {
             </section>
           ))}
           <ConfirmDialog open={removing !== null} onOpenChange={(open) => { if (!open) setRemoving(null); }}
-            title={`Delete ${removing || 'Palette'}?`} description="Remove this group’s color tokens from the system." confirmLabel="Delete" danger
+            title={uiFormat`Delete ${removing || uiText('Palette')}?`} description={uiText('Remove this group\u2019s color tokens from the system.')} confirmLabel={uiText('Delete')} danger
             onConfirm={() => {
               const list = groups.get(removing ?? '') ?? [];
-              editTokens((current) => list.reduce((doc, color) => removeEntry(doc, 'color', color.name), current));
+              void changeTokens('color', list.map(({ name }) => ({ name })), removing || uiText('Palette'));
               setRemoving(null);
             }} />
           <ContrastTable />
         </>
       ) : (
-        <p className="text-[13px] text-fg-subtle">No colors yet.</p>
+        <p className="text-[13px] text-fg-subtle">{uiText('No colors yet.')}</p>
       )}
     </div>
   );

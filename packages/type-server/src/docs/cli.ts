@@ -8,7 +8,7 @@
  *     update <dir> <call> [--tab t] [--compact]
  *     batch  <dir> <call> [--compact]
  *     delete <dir> <call>
- *     export <dir> [--tab t] [--format markdown|docx|pdf|html] [--paper a4|letter] [--out file]
+ *     export <dir> [--tab t] [--format markdown|docx|pdf|html|text] [--paper a4|letter] [--out file]
  *     import <dir> <file> [--name n]
  */
 import fs from 'node:fs';
@@ -92,6 +92,7 @@ function formatOfFile(file: string): string | undefined {
   if (ext === '.docx') return 'docx';
   if (ext === '.pdf') return 'pdf';
   if (ext === '.html' || ext === '.htm') return 'html';
+  if (ext === '.txt') return 'text';
   return undefined;
 }
 

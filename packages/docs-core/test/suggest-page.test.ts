@@ -3,9 +3,13 @@ import { test } from "node:test";
 import {
   applyOps,
   blocksToMarkdown,
+  blockXml,
+  committed,
   type DocState,
+  isBreak,
   parseMarkdown,
   proposalIds,
+  readFormatChanges,
   Refusal,
   type Session,
 } from "../src/index.ts";
@@ -244,11 +248,11 @@ test("a page adds only to suggestions of its author", () => {
   );
 });
 
-test("a page suggestion takes no formatting, a bad id, or an agent’s guards", () => {
+test("a page suggestion takes no font size, a bad id, or an agent’s guards", () => {
   const { doc, session } = start("Hello world");
   const ids = charIds(doc);
   const target = { kind: "chars", range: [ids[0], ids[4]] };
-  assert.notEqual(
+  assert.equal(
     refusalCode(() =>
       applyOps(
         doc,
@@ -256,7 +260,7 @@ test("a page suggestion takes no formatting, a bad id, or an agent’s guards", 
           {
             op: "format",
             target,
-            marks: { add: [{ type: "bold" }] },
+            add: [{ type: "fontSize", size: "14" }],
             suggest: "sg_f",
           },
         ],
@@ -264,7 +268,7 @@ test("a page suggestion takes no formatting, a bad id, or an agent’s guards", 
         { author: "u1" },
       ),
     ),
-    undefined,
+    "op_not_proposable",
   );
   assert.equal(
     refusalCode(() =>
@@ -313,4 +317,169 @@ test("an agent’s suggestion is recorded as before", () => {
   );
   assert.deepEqual(after.suggestions?.sg_ag, info);
   assert.equal(firstBlock(after).inline![0]!.suggest?.op, "del");
+});
+
+// ---- the person's format changes, paragraph breaks and joins -----------------------------------------------------
+
+const textOf = (doc: DocState, index: number) =>
+  (doc.blocks[index]!.inline ?? []).map((item) => ("ch" in item ? item.ch : "")).join("");
+const texts = (doc: DocState) => doc.blocks.map((_block, index) => textOf(doc, index));
+const decide = (doc: DocState, session: Session, suggestId: string, verdict: string, author = "u1") =>
+  applyOps(doc, [{ op: "decide", suggestId, verdict }], session, { author });
+
+test("a format change waits on the words until it is accepted", () => {
+  const { doc, session } = start("Hello world");
+  const ids = charIds(doc);
+  const { doc: proposed } = applyOps(
+    doc,
+    [
+      {
+        op: "format",
+        target: { kind: "chars", range: [ids[0], ids[4]] },
+        add: [{ type: "bold" }, { type: "highlight", color: "green" }],
+        suggest: "sg_b",
+      },
+    ],
+    session,
+    { author: "u1" },
+  );
+  const words = firstBlock(proposed).inline!;
+  assert.deepEqual(words[0]!.suggest, { id: "sg_b", op: "fmt:+bold +highlight=green" });
+  assert.equal(words[0]!.marks, undefined, "the look waits");
+  assert.equal(words[5]!.suggest, undefined);
+  assert.deepEqual(readFormatChanges(words[0]!.suggest!.op), [
+    { mark: "bold", on: true },
+    { mark: "highlight", on: true, value: "green" },
+  ]);
+  assert.equal(proposed.suggestions?.sg_b?.by, "u1");
+  assert.match(blockXml(firstBlock(proposed), { form: "agent" }), /<fmt s='sg_b' change='\+bold \+highlight=green'><t [^>]*>Hello<\/t><\/fmt>/);
+  assert.equal(blocksToMarkdown(committed(proposed).blocks).trim(), "Hello world");
+  // Adding to it: taking the bold back off leaves the highlight.
+  const { doc: again } = applyOps(
+    proposed,
+    [{ op: "format", target: { kind: "chars", range: [ids[0], ids[4]] }, remove: [{ type: "bold" }], suggest: "sg_b" }],
+    session,
+    { author: "u1" },
+  );
+  assert.equal(firstBlock(again).inline![0]!.suggest?.op, "fmt:+highlight=green");
+  // Struck by the same suggestion, the words drop the change and are struck; accepted, they go.
+  const { doc: struck } = applyOps(
+    proposed,
+    [{ op: "delete", target: { kind: "chars", range: [ids[0], ids[1]] }, suggest: "sg_b" }],
+    session,
+    { author: "u1" },
+  );
+  assert.deepEqual(firstBlock(struck).inline!.slice(0, 3).map((word) => word.suggest?.op), ["del", "del", "fmt:+bold +highlight=green"]);
+  assert.equal(textOf(decide(struck, session, "sg_b", "accept").doc, 0), "llo world");
+  const accepted = decide(proposed, session, "sg_b", "accept").doc;
+  assert.deepEqual(firstBlock(accepted).inline![0]!.marks, { bold: true, highlight: "green" });
+  assert.equal(firstBlock(accepted).inline![0]!.suggest, undefined);
+  const rejected = decide(proposed, session, "sg_b", "reject").doc;
+  assert.equal(firstBlock(rejected).inline![0]!.marks, undefined);
+  assert.deepEqual(proposalIds(rejected.blocks), []);
+});
+
+test("Enter inside a paragraph suggests a paragraph break; rejected, the words go back", () => {
+  const { doc, session } = start("Hello world\n\nNext");
+  const ids = charIds(doc);
+  const { doc: broken } = applyOps(
+    doc,
+    [
+      {
+        op: "split",
+        target: { kind: "chars", range: [ids[5], ids[5]] },
+        side: "before",
+        ids: { from: "s1.80", count: 1 },
+        suggest: "sg_br",
+      },
+    ],
+    session,
+    { author: "u1" },
+  );
+  assert.deepEqual(texts(broken), ["Hello", " world", "Next"]);
+  assert.deepEqual(broken.blocks[1]!.suggest, { id: "sg_br", op: "ins" });
+  assert.equal(broken.blocks[1]!.inline![0]!.suggest, undefined, "the words are not added");
+  assert.ok(isBreak(broken.blocks[1]!));
+  assert.deepEqual(texts(committed(broken)), ["Hello world", "Next"]);
+  assert.deepEqual(texts(decide(broken, session, "sg_br", "reject").doc), ["Hello world", "Next"]);
+  const accepted = decide(broken, session, "sg_br", "accept").doc;
+  assert.deepEqual(texts(accepted), ["Hello", " world", "Next"]);
+  assert.equal(accepted.blocks[1]!.suggest, undefined);
+  // Not in a code block, nor in words someone else added.
+  const code = start("```\nlet a\n```");
+  const codeIds = charIds(code.doc);
+  assert.equal(
+    refusalCode(() =>
+      applyOps(code.doc, [{ op: "split", target: { kind: "chars", range: [codeIds[1], codeIds[1]] }, suggest: "sg_c" }], code.session, { author: "u1" }),
+    ),
+    "op_not_proposable",
+  );
+});
+
+test("Backspace at a paragraph’s start suggests joining it to the one before", () => {
+  const { doc, session } = start("# Title\n\nOne\n\nTwo\n\n- a\n- b");
+  const [title, one, two] = doc.blocks.map((block) => block.id);
+  const join = (a: string, b: string, id: string, from = doc) =>
+    applyOps(from, [{ op: "join", target: { kind: "blocks", ids: [a, b] }, suggest: id }], session, { author: "u1" });
+  const { doc: joining } = join(one!, two!, "sg_j");
+  assert.deepEqual(joining.blocks[2]!.suggest, { id: "sg_j", op: "join" });
+  assert.match(blockXml(joining.blocks[2]!, { form: "agent" }), /suggest='join' s='sg_j'/);
+  assert.deepEqual(texts(committed(joining)).slice(1, 3), ["One", "Two"]);
+  assert.deepEqual(texts(decide(joining, session, "sg_j", "accept").doc).slice(1, 2), ["OneTwo"]);
+  assert.deepEqual(texts(decide(joining, session, "sg_j", "reject").doc).slice(1, 3), ["One", "Two"]);
+  // A heading and a paragraph are not joined as a suggestion; nor blocks apart.
+  assert.equal(refusalCode(() => join(title!, one!, "sg_h")), "op_not_proposable");
+  assert.equal(refusalCode(() => join(title!, two!, "sg_x")), "op_not_proposable");
+  // Two list items: accepting joins the second into the first, as a plain join would.
+  const list = doc.blocks[3]!;
+  const [a, b] = list.children!.map((item) => item.children![0]!.id);
+  const items = decide(join(a!, b!, "sg_l").doc, session, "sg_l", "accept").doc;
+  assert.equal(items.blocks[3]!.children!.length, 1);
+  assert.equal(items.blocks[3]!.children![0]!.children![0]!.inline!.map((item) => ("ch" in item ? item.ch : "")).join(""), "ab");
+});
+
+test("words struck across two paragraphs and the break between them are one suggestion", () => {
+  const { doc, session } = start("Hello world\n\nThe end");
+  const a = doc.blocks[0]!.inline!.map((item) => item.id);
+  const b = doc.blocks[1]!.inline!.map((item) => item.id);
+  const { doc: struck } = applyOps(
+    doc,
+    [
+      { op: "delete", target: { kind: "chars", range: [a[5], a[10]] }, suggest: "sg_x" },
+      { op: "delete", target: { kind: "chars", range: [b[0], b[3]] }, suggest: "sg_x" },
+      { op: "join", target: { kind: "blocks", ids: [doc.blocks[0]!.id, doc.blocks[1]!.id] }, suggest: "sg_x" },
+    ],
+    session,
+    { author: "u1" },
+  );
+  assert.deepEqual(proposalIds(struck.blocks), ["sg_x"]);
+  assert.deepEqual(texts(decide(struck, session, "sg_x", "accept").doc), ["Helloend"]);
+  assert.deepEqual(texts(decide(struck, session, "sg_x", "reject").doc), ["Hello world", "The end"]);
+});
+
+test("only whoever made a suggestion withdraws it", () => {
+  const { doc, session } = start("Hello world");
+  const ids = charIds(doc);
+  const { doc: proposed } = applyOps(doc, [{ op: "delete", target: { kind: "chars", range: [ids[0], ids[0]] }, suggest: "sg_w" }], session, { author: "u1" });
+  assert.equal(refusalCode(() => decide(proposed, session, "sg_w", "withdraw", "u2")), "not_yours");
+  assert.deepEqual(proposalIds(decide(proposed, session, "sg_w", "withdraw", "u1").doc.blocks), []);
+  assert.deepEqual(proposalIds(decide(proposed, session, "sg_w", "reject", "u2").doc.blocks), []);
+});
+
+test("undoing an accepted join puts both paragraphs back and reopens it", () => {
+  const { doc, session } = start("One\n\nTwo");
+  const { doc: joining } = applyOps(
+    doc,
+    [{ op: "join", target: { kind: "blocks", ids: [doc.blocks[0]!.id, doc.blocks[1]!.id] }, suggest: "sg_u" }],
+    session,
+    { author: "u1" },
+  );
+  const accepted = decide(joining, session, "sg_u", "accept");
+  assert.deepEqual(texts(accepted.doc), ["OneTwo"]);
+  const decision = accepted.decisions[0]!;
+  assert.deepEqual(decision.tops.map((top) => top.id).sort(), [doc.blocks[0]!.id, doc.blocks[1]!.id].sort());
+  const undone = applyOps(accepted.doc, [{ op: "undecide", suggestId: "sg_u" }], session, { author: "u1", decisions: () => decision });
+  assert.deepEqual(texts(undone.doc), ["One", "Two"]);
+  assert.deepEqual(undone.doc.blocks[1]!.suggest, { id: "sg_u", op: "join" });
+  assert.equal(undone.doc.suggestions?.sg_u?.by, "u1");
 });

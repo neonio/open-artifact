@@ -11,6 +11,8 @@ import {
   FILM_SCRIPT_PATH,
   LAYER_MODULE_PREFIX,
   LOOK_PATHS,
+  SOURCE_LIST_PATH,
+  SOURCE_SELECTION_PATH,
   MODULES_COLLECTION,
   PIECES_COLLECTION,
   VERSION_COLLECTIONS,
@@ -58,8 +60,11 @@ const READ_COLLECTIONS: readonly string[] = [...FILM_COLLECTIONS, ...VERSION_COL
 
 /** Shared modules that run after `shared.js`, in number order: `shared-<n>-<thing>.js`. */
 export const SHARED_PART_PATTERN = /^shared-\d+-.+\.js$/;
-/** A module calling for a drawn person or animal, which this player does not draw. */
+/** Drawing people or animals can make a speculative palette preview costly. */
 const PEOPLE_CALL_PATTERN = /\bkit\s*\.\s*(person|animal)\s*\(/;
+
+/** Whether any of these scripts calls for a drawn person or animal. */
+export const callsForFigures = (texts: readonly string[]): boolean => texts.some((text) => PEOPLE_CALL_PATTERN.test(text));
 
 interface Reporter {
   error(path: string, message: string, line?: number): void;
@@ -86,7 +91,7 @@ export function checkFilm(files: ReadonlyMap<string, string>, context: FilmCheck
     const segments = path.split('/');
     const collection = segments.slice(0, -1).join('/');
     totals.set(collection, (totals.get(collection) ?? 0) + storeBytes(data));
-    const unread = !READ_COLLECTIONS.includes(collection) && !LOOK_PATHS.includes(path);
+    const unread = !READ_COLLECTIONS.includes(collection) && !LOOK_PATHS.includes(path) && path !== SOURCE_LIST_PATH && path !== SOURCE_SELECTION_PATH;
     if (unread) report.warn(path, 'is in a collection the player does not read.');
     const problem = documentProblem(segments, data, context.blobExists !== undefined ? { blobExists: context.blobExists } : {});
     if (problem !== null) report.error(path, problem.startsWith(path) ? problem.slice(path.length).replace(/^:\s*/, '') : problem);
@@ -208,9 +213,6 @@ function checkModules(docs: ReadonlyMap<string, JsonObject>, report: Reporter, c
     }
     if (/\.js$/i.test(name) && found.kind !== 'js') report.warn(label, `kind is ${JSON.stringify(found.kind)}; a module the cut runs is kind "js".`);
     if (/\.js$/i.test(name)) {
-      const people = PEOPLE_CALL_PATTERN.exec(found.text);
-      if (people !== null)
-        report.warn(label, `calls kit.${people[1]}(), but this player has no ready-made people or animals, so that figure is not drawn; draw it with SVG or CSS.`);
       if (name.startsWith('shared') && name !== 'shared.js' && !SHARED_PART_PATTERN.test(name))
         report.warn(label, 'never runs: after shared.js, only modules named shared-<n>-<thing>.js run, in number order.');
     }

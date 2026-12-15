@@ -297,6 +297,10 @@ describe('a collapsed card’s line', () => {
     assert.equal(cardSummary(card(site('official'), { target: snapshotTarget('official', { state: 'working' }) })).key, 'shareCardWorking');
     assert.equal(cardSummary(card(site('official'), { target: snapshotTarget('official', { state: 'failed' }) })).key, 'shareCardFailed');
     assert.equal(cardSummary(card(site('team'), { target: liveTarget('team') })).key, 'shareCardLive');
+    assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { shared: false }) })).key, 'syncOnly');
+    assert.equal(cardSummary(card(site('team'), { target: liveTarget('team', { shared: null }) })).key, 'shareUnknown');
+    const closed = network({ lan: true, links: { viewer: { on: false } }, guests: [{ id: 'g', active: false }] as ShareView['guests'] });
+    assert.deepEqual(cardSummary(card(site('local'), { local: closed })), { key: 'shareCardLinks', vars: { count: 0 } });
     assert.equal(cardSummary(card(site('team', { state: 'offline' }))).key, 'shareCardOffline');
     assert.equal(cardSummary(card(site('team', { state: 'unsupported' }))).key, 'shareCardUnsupported');
     assert.equal(cardSummary(card(site('team', { state: 'signed_out' }))).key, 'shareCardSignedOut');
@@ -337,6 +341,7 @@ describe('opening a card', () => {
 });
 
 describe('sites turned off', () => {
+  const live = { view_url: 'https://team.example/a/board', syncedAt: null, lastSyncAt: null, pending: [], lastError: null, code: null, dataPublish: null };
   it('a share on one is a line under the cards; the site has no card', () => {
     const view: Pick<SharesView, 'lingering'> = {
       lingering: [card(site('official', { enabled: false }), { target: snapshotTarget('official') }), card(site('gone', { enabled: false }))],
@@ -346,7 +351,7 @@ describe('sites turned off', () => {
 
   it('the Share button counts the cards shared and the lingering ones, in order', () => {
     const view = {
-      sites: [card(site('local'), { target: liveTarget('local') }), card(site('team'), { target: liveTarget('team') }), card(site('other'))],
+      sites: [card(site('local'), { target: liveTarget('local') }), card(site('team'), { target: liveTarget('team', { url: 'https://team.example/s/secret' }), live }), card(site('other'))],
       lingering: [card(site('official', { enabled: false }), { target: snapshotTarget('official') })],
     };
     assert.deepEqual(sharePlaces({ view }).map((p) => [p.site, p.name, p.url]), [
@@ -357,6 +362,18 @@ describe('sites turned off', () => {
     // Before the panel reads them: the library's summaries, else the older marks.
     assert.deepEqual(sharePlaces({ summaries: [{ site: 'local', sync: 'live', url: null, access: 'link', state: 'on' }] }).map((p) => p.site), ['local']);
     assert.deepEqual(sharePlaces({ network: true, webShareUrl: 'https://open-artifacts.ai/s/x' }).map((p) => p.site), ['local', 'official']);
+  });
+
+  it('leaves out sync-only and unknown targets, and never offers an invitation for a disabled site', () => {
+    const sync = liveTarget('private', { shared: false });
+    const offline = liveTarget('team', { shared: null, url: 'https://team.example/s/secret' });
+    const view = {
+      sites: [card(site('private'), { target: sync })],
+      lingering: [card(site('team', { enabled: false }), { target: offline, live })],
+    };
+    assert.deepEqual(sharePlaces({ view }), []);
+    assert.deepEqual(sharePlaces({ summaries: [sync, offline] }), []);
+    assert.equal(lingeringLines(view)[0]!.url, live.view_url);
   });
 });
 

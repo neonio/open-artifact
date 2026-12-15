@@ -1,6 +1,7 @@
 import type { FunctionFamily } from '@openartifactsai/sheets-core';
 import { translateMessage } from '../i18n/messages.ts';
 import { describeFunction } from '../formulas/function-help.ts';
+import { functionDescriptionOf } from '../shell/bottom-insets.ts';
 
 /** A column offered by formula autocomplete: its heading and its cells as an address. */
 export interface AutocompleteColumn {
@@ -71,7 +72,7 @@ export function functionNameWithDescription(functionName: string): string {
     },
     {
       name: functionName,
-      description,
+      description: functionDescriptionOf(description),
     },
   );
 }
@@ -160,8 +161,8 @@ export const autocompleteColumnsHeading = () =>
   });
 export const autocompleteFunctionsHeading = () =>
   translateMessage({
-    defaultMessage: 'Functions',
-    id: '4Tle03spNC',
+    defaultMessage: 'Connected tables',
+    id: 'elbG5vWXMk',
   });
 export const autocompleteColumnWords = (row: AutocompleteRow): string =>
   typeof row === 'string'
@@ -197,3 +198,9 @@ export const functionWithoutArgumentsWords = (functionName: string): string =>
       functionName,
     },
   );
+
+export let functionsLabel = () =>
+  translateMessage({
+    defaultMessage: 'Functions',
+    id: '4Tle03spNC',
+  });

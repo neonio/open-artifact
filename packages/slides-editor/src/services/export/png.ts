@@ -3,6 +3,7 @@
  * the export Worker.
  */
 
+import { uiText } from '../../i18n/locale.ts';
 import { optimizePng } from '@openartifactsai/wasm-export';
 import { mountSlide, slidePicture } from '../capture.ts';
 import { noteStills, type ExportJob } from './job.ts';
@@ -10,7 +11,7 @@ import { noteStills, type ExportJob } from './job.ts';
 /** Draws the job's (single) slide as a PNG. */
 export async function exportPng(job: ExportJob): Promise<Blob> {
   const entry = job.slides[0];
-  if (!entry) throw new Error('There is no slide to export.');
+  if (!entry) throw new Error(uiText('There is no slide to export.'));
   job.begin(entry.number);
   noteStills(job, entry);
   const mounted = await mountSlide(entry.slide, job.capture);

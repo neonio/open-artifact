@@ -6,7 +6,10 @@
  * draft is in services/note-crop.ts, which writes it on confirm.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useStillPicture } from '@openartifactsai/editor-kit/react';
+import { svgPicture } from '../lib/note-look.ts';
 import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
 import { useLiveCamera } from '../services/camera-frame.ts';
@@ -28,6 +31,7 @@ const SHORT_EDGE = 44;
 export function NoteCropOverlay() {
   const draft = useNoteCrop((s) => s.draft);
   const note = useDocument((s) => (draft ? s.canvas.notes[draft.note] : undefined));
+  const src = useStillPicture(draft?.src ?? null, svgPicture(draft?.src, note?.alt ?? note?.title));
   const camera = useLiveCamera(draft !== null);
   const root = useRef<HTMLDivElement>(null);
   const grabbing = useRef(false);
@@ -156,16 +160,16 @@ export function NoteCropOverlay() {
       <div
         ref={root}
         role="group"
-        aria-label="Crop"
+        aria-label={uiText("Crop")}
         data-note-crop={draft.note}
         className="pointer-events-auto absolute left-0 top-0 touch-none"
         style={{ width: w * z, height: h * z, transform: note.rotate ? `rotate(${note.rotate}deg)` : undefined, cursor: 'grab' }}
         onPointerDown={pan}
       >
         {/* The whole picture, dimmed; the frame shows its part at full strength. */}
-        <img src={draft.src} alt="" draggable={false} className="pointer-events-none absolute max-w-none select-none" style={{ ...s(picture), opacity: 0.35 }} />
+        <img src={src ?? undefined} alt="" draggable={false} className="pointer-events-none absolute max-w-none select-none" style={{ ...s(picture), opacity: 0.35 }} />
         <div className="pointer-events-none absolute overflow-hidden" style={s(frame)}>
-          <img src={draft.src} alt="" draggable={false} className="absolute max-w-none select-none" style={s({ ...picture, x: picture.x - frame.x, y: picture.y - frame.y })} />
+          <img src={src ?? undefined} alt="" draggable={false} className="absolute max-w-none select-none" style={s({ ...picture, x: picture.x - frame.x, y: picture.y - frame.y })} />
         </div>
         {draft.zoomHandles ? <div className="pointer-events-none absolute outline outline-1 outline-accent" style={s(picture)} /> : null}
         <div className="pointer-events-none absolute outline outline-2 outline-accent" style={s(frame)} />
@@ -182,7 +186,7 @@ export function NoteCropOverlay() {
               key={edge}
               role="img"
               aria-label={EDGE_LABELS[edge]}
-              title="Drag to crop."
+              title={uiText("Drag to crop.")}
               data-crop-edge={edge}
               className="absolute"
               style={{ left: p.x - HIT / 2, top: p.y - HIT / 2, width: HIT, height: HIT, cursor: CURSOR[edge] }}
@@ -211,7 +215,7 @@ export function NoteCropOverlay() {
                   key={corner}
                   role="img"
                   aria-label={ZOOM_LABELS[corner]}
-                  title="Drag to zoom."
+                  title={uiText("Drag to zoom.")}
                   data-crop-zoom={corner}
                   className="absolute flex items-center justify-center"
                   style={{ left: x - HIT / 2, top: y - HIT / 2, width: HIT, height: HIT, cursor: CURSOR[corner] }}

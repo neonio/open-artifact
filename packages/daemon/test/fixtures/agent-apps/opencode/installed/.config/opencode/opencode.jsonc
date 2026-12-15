@@ -1,0 +1,8 @@
+{
+  // OpenCode's own settings stay as they are.
+  "theme": "opencode",
+  "plugins": [
+    "./local-notes.ts", // a local file plugin of the person's
+    "opencode-open-artifacts@0.25.0",
+  ],
+}

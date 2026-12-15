@@ -15,8 +15,9 @@ const movEstimate = (bytesPerSecond: number): ExportEstimate => ({
 });
 
 test('MOV is offered next to MP4 and GIF only while its flag is on', () => {
-  assert.deepEqual(offeredFormats({ movExport: true }), ['video', 'gif', 'mov', 'zip', 'html']);
-  assert.deepEqual(offeredFormats({ movExport: false }), ['video', 'gif', 'zip', 'html']);
+  assert.deepEqual(offeredFormats(), ['video', 'gif']);
+  assert.deepEqual(offeredFormats({ movExport: true, sourceExport: true }), ['video', 'gif', 'mov', 'zip', 'html']);
+  assert.deepEqual(offeredFormats({ movExport: false, sourceExport: true }), ['video', 'gif', 'zip', 'html']);
   assert.equal(words.FORMAT_LABELS.mov, 'MOV');
 });
 

@@ -24,6 +24,7 @@ export interface DropdownEditTarget {
 }
 /** The dropdown being edited in the side pane: whether its options are being typed over from none, and its options as they were last colored. */
 export interface DropdownEditor extends DropdownEditorInPane, DropdownEditTarget {
+  allowsSeveral: boolean;
   isCustom?: boolean;
   lastInColor?: OptionOfDropdownInPane[];
 }

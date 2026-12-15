@@ -35,10 +35,10 @@ describe('the GIF of a flowing board', () => {
     assert.equal(frames.reduce((sum, { delayCs }) => sum + delayCs, 0) / 100, ARROW_FLOW.seconds);
   });
 
-  it('moves the dashes 1.1 board units a frame, and starts where a still dashed line is', () => {
+  it('moves the dashes 1.6 board units a frame, and starts where a still dashed line is', () => {
     const offsets = flowGifFrames().map(({ phase }) => arrowFlowDashOffset(phase));
     assert.equal(offsets[0], 0);
-    offsets.forEach((offset, k) => assert.ok(Math.abs(offset + k * 1.1) < 1e-9, `frame ${k}: ${offset}`));
+    offsets.forEach((offset, k) => assert.ok(Math.abs(offset + k * 1.6) < 1e-9, `frame ${k}: ${offset}`));
     // The frame after the last is the first again: the loop has no seam.
     assert.equal(arrowFlowDashOffset(FLOW_LOOP_FRAMES / FLOW_LOOP_FRAMES), 0);
   });

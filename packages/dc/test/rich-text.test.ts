@@ -97,6 +97,9 @@ describe('words of a component instance', () => {
 });
 
 describe('sanitizeTextHtml', () => {
+  it('writes an inline image back without the name the renderer gave it', () => {
+    assert.equal(sanitizeTextHtml('Our <img src="/_blob/a" aria-label="Image" data-dc-no-alt=""> team'), 'Our <img src="/_blob/a"> team');
+  });
   it('keeps words and formatting', () => {
     assert.equal(sanitizeTextHtml('Read <b>more</b> &amp; <a href="https://x.dev/?a=1&amp;b=2">this</a><br>now'), 'Read <b>more</b> &amp; <a href="https://x.dev/?a=1&amp;b=2">this</a><br>now');
     assert.equal(sanitizeTextHtml('a&nbsp;b &lt;tag&gt;'), 'a&nbsp;b &lt;tag&gt;');

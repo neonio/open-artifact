@@ -33,12 +33,25 @@ export const isHeld = (node: Node): boolean => node instanceof Element && node.h
  * The film's own elements under `el`: a thing is known by its place among them. A caption is passed over: the stage's
  * own goes to the end only after a frame is drawn, so it can stand ahead of what the film added meanwhile.
  */
-export function kidsOf(el: Element | Node): Element[] {
+export function kidsOf(el: Element | Node, copies = false): Element[] {
   const out: Element[] = [];
   if (!(el instanceof Element)) return out;
-  for (let child = el.firstElementChild; child; child = child.nextElementSibling) if (!isPen(child) && !isHeld(child) && !SKIP.test(child.tagName) && !child.classList.contains('film-caption') && !child.hasAttribute('data-film-title') && !child.hasAttribute('data-film-placed')) out.push(child);
+  for (let child = el.firstElementChild; child; child = child.nextElementSibling)
+    if (
+      (copies || !child.hasAttribute(COPY_ATTRIBUTE)) &&
+      !isPen(child) &&
+      !isHeld(child) &&
+      !SKIP.test(child.tagName) &&
+      !child.classList.contains('film-caption') &&
+      !child.hasAttribute('data-film-title') &&
+      !child.hasAttribute('data-film-placed')
+    )
+      out.push(child);
   return out;
 }
+
+/** Marks a duplicate a person made, which the stage draws after each frame. */
+export const COPY_ATTRIBUTE = 'data-film-copy';
 
 export function alphaOf(colour: string): number {
   if (!colour || colour === 'transparent') return 0;
@@ -160,3 +173,31 @@ export function drawnValue(text: string): string | null {
 /** What of a person's change is laid on the element (the retouch marks). */
 export const laidOn = (el: Element, what: string): boolean => (el.getAttribute('data-film-laid') ?? '').split(' ').includes(what);
 export const hiddenByHand = (el: Element): boolean => laidOn(el, 'hidden');
+
+const PICTURE_TAGS = new Set(['img', 'video', 'canvas', 'image', 'object', 'embed', 'iframe']);
+const isPictureTag = (el: Element): boolean => PICTURE_TAGS.has(el.tagName.toLowerCase());
+/** A background, a border image or generated content that draws a picture from a file. */
+const paintsPicture = (el: Element, pseudo?: string): boolean => {
+  const style = getComputedStyle(el, pseudo);
+  return [style.backgroundImage, style.borderImageSource, style.content].some((value) => {
+    const lower = value.toLowerCase();
+    return lower.includes('url(') || lower.includes('image-set(');
+  });
+};
+
+/**
+ * Whether an element, or the svg that holds it, is, holds or paints a photo or a video (a stretch or a pulled point
+ * would change a face or a body). Many elements, or any picture inside an svg on the stage, count as one.
+ */
+export function pictured(el: Element, memo: Map<Element, boolean>): boolean {
+  const top = (el as SVGElement).ownerSVGElement ?? el;
+  const known = memo.get(top);
+  if (known !== undefined) return known;
+  const all = Array.from(top.querySelectorAll('*'));
+  const out =
+    all.length > 400 ||
+    (!!top.closest('svg') && !!document.querySelector('svg image, svg feImage')) ||
+    [top, ...all].some((x) => isPictureTag(x) || x.hasAttribute('data-film-picture') || paintsPicture(x) || paintsPicture(x, '::before') || paintsPicture(x, '::after'));
+  memo.set(top, out);
+  return out;
+}

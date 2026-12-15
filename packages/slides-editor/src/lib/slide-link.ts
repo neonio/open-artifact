@@ -45,3 +45,27 @@ export function isCopySlideLinkKey(event: { altKey: boolean; metaKey: boolean; c
   if (!event.metaKey && !event.ctrlKey) return false;
   return event.code === 'KeyL' || event.key.toLowerCase() === 'l';
 }
+
+/** A jump within the open deck must name this page or its enclosing shell.
+ * The same host can serve many decks and historical snapshots. */
+export function deckLink(href: string, page: string, order: readonly string[]): string | null {
+  if (!href || !href.includes('#')) return null;
+  try {
+    const editor = new URL(page);
+    const link = new URL(href, editor);
+    if (!/^https?:$/.test(link.protocol) || link.username || link.password) return null;
+    for (const key of ['draft', 'ver', 'past', 'version', 'revision']) {
+      if (link.searchParams.has(key)) return null;
+    }
+    const shell = editor.searchParams.get('slide_link_base');
+    const targets = shell ? [editor, new URL(shell)] : [editor];
+    if (!targets.some((base) => base.origin === link.origin && base.pathname === link.pathname)) return null;
+    for (const [key, value] of link.searchParams) {
+      if ((key === 'id' || key.endsWith('_id')) && value !== editor.searchParams.get(key)) return null;
+    }
+    const fragment = readSlideLink(link.hash);
+    return fragment ? linkedSlide(fragment, order) : null;
+  } catch {
+    return null;
+  }
+}

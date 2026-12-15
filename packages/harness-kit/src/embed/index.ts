@@ -139,10 +139,22 @@ export interface EmbedArtifactOptions {
    * and "All artifacts", which would navigate this view to another page. Sets caps `switcher`.
    */
   switcher?: boolean;
+  /**
+   * The host has a home to go back to (its library): the Shell's bar starts with a home button, which calls `onClose`,
+   * in place of its close button at the right. Sets caps `home`; ignored with `toolbar`.
+   */
+  home?: boolean;
   /** The host's colour scheme and accent (`#rrggbb`). */
   theme?: HostTheme;
   /** Places the host sends exports to; the Shell lists at most {@link MAX_HOST_DESTINATIONS} in its Export tab. */
   destinations?: HostDestination[];
+  /**
+   * The host has a sidebar beside the view: shown (`true`) or hidden (`false`). Tell its changes with
+   * {@link EmbeddedArtifact.setSidebar}; the page may ask to show or hide it ({@link EmbedArtifactOptions.onSidebar}).
+   */
+  sidebar?: boolean;
+  /** The page asked to show (`true`) or hide the host's sidebar (a motion film's ⌘\). Only with `sidebar` set. */
+  onSidebar?(show: boolean): void;
   /** The Shell said hello and took the host's answer. */
   onReady?(info: EmbedReadyInfo): void;
   /** Show the session that owns the artifact (`session` is `null` when none does). Sets caps `sessions`. */
@@ -157,6 +169,11 @@ export interface EmbedArtifactOptions {
   onClose?(): void;
   /** The person followed a link out of the Shell. Without this, the kit opens it with `window.open`. */
   onOpenExternal?(url: string): void;
+  /**
+   * "Open in browser" in the Shell's title menu: open `url` (the Shell's address with its place, no view ticket) in the
+   * computer's browser. Sets caps `browser`, which puts that item in place of "Open in new tab".
+   */
+  onOpenBrowser?(url: string): void;
   /** An export was saved to this file (absolute path on the computer that runs the type's server). */
   onSavedFile?(path: string): void;
   /** The page's save state changed (and once when the Shell is ready). A Shell older than this kit never sends it. */
@@ -189,6 +206,8 @@ export interface EmbeddedArtifact {
   goto(hash: string): void;
   /** Follows a new colour scheme or accent (sends `host_hello` again). */
   setTheme(theme: HostTheme): void;
+  /** The host's sidebar opened (`true`) or closed (sends `host_hello` again when it changed). */
+  setSidebar(shown: boolean): void;
   /** The Shell's address with the place last reported (without a view ticket), or `null` when unknown. */
   url(): string | null;
   /** Stops listening (and leaves the iframe as it is). */
@@ -245,6 +264,7 @@ export function embedArtifact(target: EmbedFrame | EmbedTransport, options: Embe
   if (frame && !win) throw new Error('embedArtifact: no window to listen on.');
 
   let theme = options.theme;
+  let sidebar = options.sidebar;
   let info: EmbedReadyInfo | null = null;
   let place: string | null = null;
   let saved: EmbedSavedState | null = null;
@@ -283,6 +303,8 @@ export function embedArtifact(target: EmbedFrame | EmbedTransport, options: Embe
     if (options.onOpenSession || options.onNewSession) caps.sessions = true;
     if (options.toolbar) caps.toolbar = true;
     if (options.switcher) caps.switcher = true;
+    if (options.home) caps.home = true;
+    if (options.onOpenBrowser) caps.browser = true;
     return {
       openArtifacts: 'host_hello',
       caps,
@@ -291,6 +313,7 @@ export function embedArtifact(target: EmbedFrame | EmbedTransport, options: Embe
       ...(options.harness ? { harness: options.harness } : {}),
       ...(theme ? { theme } : {}),
       ...(options.destinations?.length ? { destinations: options.destinations.slice(0, MAX_HOST_DESTINATIONS).map((d) => ({ id: d.id, label: d.label })) } : {}),
+      ...(typeof sidebar === 'boolean' ? { sidebar } : {}),
     };
   };
 
@@ -346,11 +369,17 @@ export function embedArtifact(target: EmbedFrame | EmbedTransport, options: Embe
       case 'close':
         safely(() => options.onClose?.());
         break;
+      case 'sidebar':
+        if (typeof sidebar === 'boolean') safely(() => options.onSidebar?.(message.show));
+        break;
       case 'open_external':
         safely(() => {
           if (options.onOpenExternal) options.onOpenExternal(message.url);
           else win?.open?.(message.url, '_blank', 'noopener');
         });
+        break;
+      case 'open_browser':
+        safely(() => options.onOpenBrowser?.(message.url));
         break;
       case 'saved_file':
         safely(() => options.onSavedFile?.(message.path));
@@ -406,6 +435,11 @@ export function embedArtifact(target: EmbedFrame | EmbedTransport, options: Embe
     },
     setTheme(next) {
       theme = next;
+      if (helloed) send(hello());
+    },
+    setSidebar(shown) {
+      if (sidebar === shown) return;
+      sidebar = shown;
       if (helloed) send(hello());
     },
     url: () => addressOf(shellUrl, place),

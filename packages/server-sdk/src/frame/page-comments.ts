@@ -33,6 +33,8 @@ export interface PageCommentThread extends Pick<Thread, 'id' | 'label' | 'create
 
 export interface PageCommentSend {
   threadId?: string;
+  /** Reuse this key after a lost answer to recover the same submission. */
+  operation?: string;
   anchor?: unknown;
   text?: string;
   label?: string;
@@ -78,7 +80,7 @@ export interface FrameComments {
   resolve(threadId: string, resolved?: boolean): Promise<void>;
   delete(threadId: string, commentId?: string): Promise<void>;
   list(): Promise<PageCommentThread[]>;
-  sendToAgent(options: PageCommentSend): Promise<{ status: 'handled'; reply?: string } | { status: WakeStatus; threadId: string; thread: PageCommentThread; reply?: string }>;
+  sendToAgent(options: PageCommentSend): Promise<{ status: 'handled'; reply?: string } | { status: WakeStatus | 'unknown'; threadId: string; commentId: string; thread: PageCommentThread; reply?: string }>;
   canSendToAgent(): Promise<'available' | 'no_session' | 'off' | 'writers_only'>;
   onSendToAgent(listener: PageCommentListener): () => void;
   customAnchors(callbacks?: FrameAnchorCallbacks): Promise<PageAnchorController>;

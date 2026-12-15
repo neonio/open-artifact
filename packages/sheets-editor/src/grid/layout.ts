@@ -527,7 +527,7 @@ export function keepScrollAnchoredAcrossChange<V extends AnchoredView>(
     placesLeft: view.placesLeft.map(reanchor),
   };
 }
-export function clampScrollOfView<V extends LayoutView & Pick<PageState, 'scrollTop' | 'scrollLeft' | 'heightUnderWhatFloats'>>(view: V, book: ReadsWithTextMeasurer): V {
+export function clampScrollOfView<V extends LayoutView & Pick<PageState, 'scrollTop' | 'scrollLeft' | 'heightUnderWhatFloats' | 'footOfSideCard'>>(view: V, book: ReadsWithTextMeasurer): V {
   return {
     ...view,
     ...clampScrollWithFloats(view, layoutOfView(view, book), view),
@@ -575,7 +575,7 @@ export const sheetOfViewOrEmpty = (view: Pick<PageState, 'sheetId'>, book: Workb
 export const draggingOrHeld = ({ dragging, heldUntilAnswered }: Pick<PageState, 'dragging' | 'heldUntilAnswered'>): Dragging | null =>
   dragging ?? heldUntilAnswered?.held ?? null;
 export const reachOfFloatsCache = new WeakMap<readonly PlacementOnGrid[], ReachOfFloatsCacheEntry>();
-export const viewWithDensity = <V extends AnchoredView & Pick<PageState, 'heightUnderWhatFloats'>>(view: V, book: ReadsWithTextMeasurer, density: CellDensity): V =>
+export const viewWithDensity = <V extends AnchoredView & Pick<PageState, 'heightUnderWhatFloats' | 'footOfSideCard'>>(view: V, book: ReadsWithTextMeasurer, density: CellDensity): V =>
   clampScrollOfView(
     keepScrollAnchoredAcrossChange(
       {

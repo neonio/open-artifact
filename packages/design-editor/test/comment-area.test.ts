@@ -64,6 +64,13 @@ describe('dragged comment areas', () => {
     assert.deepEqual(coveredBoards({ x: -100, y: -100, w: 101, h: 101 }, { A: board }, ['A']), []);
   });
 
+  it('does not let a section obscure a note or bind a comment on unoccupied space', () => {
+    const section = { id: 's', note: { ...board, kind: 'section' as const }, rect: board };
+    const area = areaAnchor(null, { x: 20, y: 20 }, { x: 60, y: 50 });
+    assert.equal(coveredNote(area, [section], false), null);
+    assert.equal(coveredNote(area, [{ id: 'paper', note: board, rect: board }, section], false)?.frame.note, 'paper');
+  });
+
   it('keeps the release corner on the note through a quarter turn and resizing', () => {
     const note = { ...origin, w: 200, h: 100 };
     const area = areaAnchor(null, { x: 20, y: 20 }, { x: 60, y: 50 });

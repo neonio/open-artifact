@@ -80,7 +80,7 @@ describe('what Enter or F2 does to an item', () => {
     assert.equal(itemKeyAction(link, true, false), 'open');
     assert.equal(itemKeyAction(note('n9'), false, true), 'edit');
     assert.equal(itemKeyAction(note('n9'), true, false), undefined);
-    assert.equal(itemKeyAction({ ...note('n9'), locked: true }, true, true), undefined);
+    assert.equal(itemKeyAction({ ...note('n9'), locked: true }, true, true), 'locked');
   });
 
   it('uses an embed on Enter (even read-only) and edits its HTML on F2', () => {

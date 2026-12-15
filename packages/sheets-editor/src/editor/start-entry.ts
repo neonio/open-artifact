@@ -1,15 +1,4 @@
-import {
-  activeAnchorCell,
-  isPeopleListOnActiveCell,
-  keyMoveOriginOf,
-  scrollToShowEnlargedEditor,
-  moveActiveCellTo,
-  isSameCell,
-  selectedArea,
-  selectionOfArea,
-  mergedAreaOrCellOf,
-  isSameArea,
-} from '../selection/model.ts';
+import { activeAnchorCell, isPeopleListOnActiveCell, keyMoveOriginOf, scrollToShowEnlargedEditor, moveActiveCellTo, isSameCell, selectedArea, selectionOfArea, mergedAreaOrCellOf, isSameArea, isSearchingSeveralOptions } from '../selection/model.ts';
 import { dropdownAtCell } from '../chips/dropdown-options.ts';
 import { usersOfCell, cellInputText, cellPlainText } from '../model/cell-values.ts';
 import { isCheckboxCell } from '../chips/checkboxes.ts';
@@ -18,7 +7,7 @@ import { looksOfEntry, isFormulaTypedAfterText, looksOfRichCellText } from './en
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
 import { doesCellTakeCalendar, emptyCalendar } from '../chips/calendar.ts';
 import { openTimeList, isTimeCell } from './time-list.ts';
-import { openDropdownList, closeDropdownList } from '../chips/dropdowns.ts';
+import { openDropdownList, closeDropdownList, isOnlySearchingOptions } from '../chips/dropdowns.ts';
 import { cellBlockOfSelection } from '../model/cell-blocks.ts';
 import { withNoEffects, isOneLineEditor } from '../state/transitions.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
@@ -82,6 +71,8 @@ export function startEntryEditing(
   let entryText = holdsOneLine || isInBoxOfOneLine ? flattenEnteredText(typedText) : typedText;
   let isTypedOverCell =
     state.mode.kind === 'editing' ? state.mode.isTypedOverCell === true : typingIn === 'cell' && entryText !== textAtStart;
+  let onlySearchesOptions =
+    typingIn === 'cell' && (isSearchingSeveralOptions(state, reads) || isOnlySearchingOptions(state));
   let mayHoldTextOfOthers =
     (state.mode.kind === 'editing'
       ? state.mode.typingIn !== typingIn && state.mode.text !== entryText
@@ -133,6 +124,11 @@ export function startEntryEditing(
     ...(isTypedOverCell
       ? {
           isTypedOverCell,
+        }
+      : {}),
+    ...(onlySearchesOptions
+      ? {
+          onlySearchesOptions,
         }
       : {}),
     ...(wasEmptied

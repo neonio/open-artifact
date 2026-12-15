@@ -14,7 +14,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,
-    // One self-contained editor page; splitting buys nothing on localhost.
+    // The editor, its loading screen and the font decoder are served locally.
     chunkSizeWarningLimit: 3000,
     rollupOptions: {
       onwarn(warning, warn) {

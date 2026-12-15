@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { arrowEndClearances, arrowLegHandles, bendsForDraggedSegment } from '../src/arrows/bend-drag.ts';
+import { arrowEndClearances, arrowLegHandles, bendsForDraggedSegment, bowForDraggedHandle } from '../src/arrows/bend-drag.ts';
 import { arrowGeometry, indexElementsById, type ElementLayoutBoxResolver } from '../src/arrows/layout.ts';
 import type { RouteBox } from '../src/arrows/routing.ts';
 import { setArrowBends } from '../src/edits.ts';
@@ -65,5 +65,50 @@ describe('dragging an arrow leg', () => {
       assert.ok(onLeg, 'each handle sits on its leg');
       assert.equal(handle.level, Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]));
     }
+  });
+});
+
+describe('dragging the middle of a bowed arrow', () => {
+  const bowed = (bow: number, to: [number, number] = [400, 0]): { arrow: ArrowElement; board: ReturnType<typeof indexElementsById> } => {
+    const arrow: ArrowElement = { type: 'arrow', id: 'b', from: [0, 0], to, head: 'end', dash: false, color: 'ink', bow };
+    return { arrow, board: indexElementsById([arrow]) };
+  };
+
+  it('puts one handle on the middle of a straight or curved line', () => {
+    for (const bow of [0, 0.3]) {
+      const { arrow, board } = bowed(bow);
+      const line = arrowGeometry(arrow, board, layoutBox)!;
+      const handles = arrowLegHandles(arrow, line, board, layoutBox, undefined, 1, false);
+      assert.equal(handles.length, 1);
+      assert.ok(Math.abs(handles[0]!.x - 200) < 1e-6);
+      assert.ok(Math.abs(handles[0]!.y - bow * 200) < 1e-6);
+      assert.equal(handles[0]!.level, true);
+    }
+  });
+
+  it('slides the handle off a label on the line, and drops it near an end', () => {
+    const { arrow, board } = bowed(0);
+    const line = arrowGeometry(arrow, board, layoutBox)!;
+    const [handle] = arrowLegHandles(arrow, line, board, layoutBox, { x: 180, y: -8, w: 40, h: 16, onLine: true }, 1, false);
+    assert.ok(Math.abs(handle!.x - (200 - (20 + 18))) < 1e-6);
+    const short = bowed(0, [40, 0]);
+    assert.deepEqual(arrowLegHandles(short.arrow, arrowGeometry(short.arrow, short.board, layoutBox)!, short.board, layoutBox, undefined, 1, false), []);
+    const elbow: ArrowElement = { ...arrow, bow: undefined };
+    assert.equal(bowForDraggedHandle(elbow, 0, 50, 8, board, layoutBox), undefined);
+  });
+
+  it('bows the line so its middle follows the handle across', () => {
+    const { arrow, board } = bowed(0);
+    assert.equal(bowForDraggedHandle(arrow, 0, 60, 8, board, layoutBox), 0.3);
+    assert.equal(bowForDraggedHandle(arrow, 0, -60, 8, board, layoutBox), -0.3);
+    assert.equal(bowForDraggedHandle({ ...arrow, bow: 0.3 }, 0, -20, 8, board, layoutBox), 0.2);
+  });
+
+  it('snaps straight near the line, and keeps the bow for a drag along it', () => {
+    const { arrow, board } = bowed(0.3);
+    assert.equal(bowForDraggedHandle(arrow, 0, -55, 8, board, layoutBox), 0);
+    assert.equal(bowForDraggedHandle(arrow, 0, -59.6, 0.5, board, layoutBox), 0);
+    assert.equal(bowForDraggedHandle(arrow, 80, 0.5, 8, board, layoutBox), 0.3);
+    assert.equal(bowForDraggedHandle(bowed(1.4).arrow, 0, 500, 8, board, layoutBox), 1.5);
   });
 });

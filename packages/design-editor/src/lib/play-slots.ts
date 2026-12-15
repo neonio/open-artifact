@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 /**
  * Video notes share a few play slots per page. A note that wants to play
  * takes a free slot, or waits in line; when a playing note lets go of its
@@ -35,11 +36,11 @@ export function releaseSlot(slots: PlaySlots, id: string, limit = PLAY_SLOTS): P
 /** Why a video waits for a slot. */
 export function slotLimitMessage(limit = PLAY_SLOTS): string {
   return limit === 1
-    ? 'Only 1 video plays at once on a page. This one starts when another is deleted or leaves view.'
-    : `Only ${limit} videos play at once on a page. This one starts when another is deleted or leaves view.`;
+    ? uiText('Only 1 video plays at once on a page. This one starts when another is deleted or leaves view.')
+    : uiFormat`Only ${limit} videos play at once on a page. This one starts when another is deleted or leaves view.`;
 }
 
 /** What a screen reader hears when a video starts, pauses or stops. */
 export function playAnnouncement(change: 'Playing' | 'Paused' | 'Stopped', name: string | undefined): string {
-  return name?.trim() ? `${change} ${name.trim()}.` : `${change} video.`;
+  return name?.trim() ? `${uiText(change)} ${name.trim()}.` : `${uiText(change)} ${uiText('Video').toLocaleLowerCase()}.`;
 }

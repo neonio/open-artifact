@@ -8,4 +8,5 @@ export * from './json.ts';
 export * from './limits.ts';
 export * from './names.ts';
 export * from './documents.ts';
+export { fileInterval } from './local-footage.ts';
 export * from './film/split.ts';

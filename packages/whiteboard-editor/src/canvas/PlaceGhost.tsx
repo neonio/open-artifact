@@ -1,8 +1,8 @@
 /**
  * The place ghost: what a placing tool would drop, drawn faintly under the
- * pointer. The Note, Shape and Text tools show the new item
- * at its real size and zoom; the Sticker tool shows its sticker in place of
- * the pointer. The Note and Sticker tools hide the system cursor while the
+ * pointer. The Note, Shape, Text and Table tools show the new item
+ * at its real size and zoom; the Sticker tool shows its sticker (or the
+ * copy of a picture it places) in place of the pointer. The Note and Sticker tools hide the system cursor while the
  * ghost shows, so the pointer becomes the note or sticker; the others keep
  * their crosshair (or text caret) in the ghost's middle.
  *
@@ -10,26 +10,35 @@
  * board, over chrome and while a press runs.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { ShapeFace } from '../elements/ShapeFace.tsx';
 import { useEffect, useRef, type ReactNode } from 'react';
 import {
   DEFAULT_STICKER_SIZE,
   FACE_STICKER_ART,
   NOTE_SHADOWS,
-  blockColorHex,
+  noteFillColor,
   boxShadowCss,
   defaultShapeSize,
-  inkColorOnFill,
+  inkTextColor,
   noteColorForAuthor,
+  tableColumnIds,
+  tableRowHeights,
+  tableWidth,
+  type ImageElement,
   type ShapeElement,
   type ShapeKind,
 } from '@openartifactsai/whiteboard-core';
+import { TABLE_LINE_COLORS, TABLE_RADIUS, tableHeadColors } from '../export/look.ts';
 import { FACE_STICKER_SIZE } from '../lib/votes.ts';
+import { pictureCopySize, pictureShownSrc } from '../lib/sticker-pictures.ts';
+import { resolveAssetUrl } from '../elements/links.ts';
 import { canEditBoard, viewerAuthor } from '../services/actions.ts';
+import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { useColorScheme } from '../state/theme.ts';
 import { effectiveTool, useTool, type StickerChoice } from '../state/tool.ts';
-import { NOTE_TEMPLATE_SIZE, TEXT_TEMPLATE_Y } from '../tools/place.ts';
+import { NOTE_TEMPLATE_SIZE, TEXT_TEMPLATE_Y, createTableAt } from '../tools/place.ts';
 import { StickerGlyph } from '../ui/StickerGlyph.tsx';
 
 /** What the ghost shows. */
@@ -37,6 +46,7 @@ type Ghost =
   | { kind: 'note'; tilt: number }
   | { kind: 'shape'; shape: ShapeKind }
   | { kind: 'text' }
+  | { kind: 'table' }
   | { kind: 'sticker'; choice: StickerChoice };
 
 /** The ghost of the active tool, if it has one. */
@@ -44,7 +54,9 @@ function useGhost(): Ghost | undefined {
   const tool = useTool((state) => effectiveTool(state));
   const commenting = useTool((state) => state.commentMode);
   const shape = useTool((state) => state.shapeKind);
-  const tilt = useTool((state) => state.noteTilt);
+  const leaning = useTool((state) => state.noteTilt);
+  // While the board snaps to its grid, notes go down straight.
+  const tilt = useBoard((state) => state.board.content.snap === true) ? 0 : leaning;
   const sticker = useTool((state) => state.sticker);
   if (commenting || !canEditBoard()) return undefined;
   switch (tool) {
@@ -54,6 +66,8 @@ function useGhost(): Ghost | undefined {
       return { kind: 'shape', shape };
     case 'text':
       return { kind: 'text' };
+    case 'table':
+      return { kind: 'table' };
     case 'sticker':
       return sticker ? { kind: 'sticker', choice: sticker } : undefined;
     default:
@@ -132,19 +146,41 @@ export function PlaceGhost({ surface }: { surface: React.RefObject<HTMLDivElemen
   );
 }
 
-/** A note, shape or text centered on the pointer, in board units. */
+/** A note, shape or text centered on the pointer (a table where a click puts it), in board units. */
 function BlockGhost({ ghost }: { ghost: Exclude<Ghost, { kind: 'sticker' }> }): ReactNode {
   const scheme = useColorScheme();
+  if (ghost.kind === 'table') {
+    const table = createTableAt({ x: 0, y: 0 });
+    const head = table.head ? tableHeadColors(table, scheme).fill : undefined;
+    const style = { left: table.x, top: table.y, width: tableWidth(table), borderRadius: TABLE_RADIUS, '--wb-table-line': TABLE_LINE_COLORS[scheme] } as React.CSSProperties;
+    return (
+      <div className="wb-el wb-table" data-boxed="" style={style}>
+        <div className="wb-table-frame">
+          <table>
+            <tbody>
+              {tableRowHeights(table).map((height, row) => (
+                <tr key={row} style={{ height }}>
+                  {tableColumnIds(table).map((col) => (
+                    <td key={col} style={row === 0 && head !== undefined ? { background: head } : undefined} />
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
   if (ghost.kind === 'text') {
     return (
-      <div className="wb-el wb-text wb-text-body" style={{ left: 0, top: TEXT_TEMPLATE_Y, '--wb-ink': inkColorOnFill('ink', undefined, scheme) } as React.CSSProperties}>
-        Text
+      <div className="wb-el wb-text wb-text-body" style={{ left: 0, top: TEXT_TEMPLATE_Y, '--wb-ink': inkTextColor('ink', scheme) } as React.CSSProperties}>
+        {uiText("Text")}
       </div>
     );
   }
   if (ghost.kind === 'note') {
     const author = viewerAuthor().id;
-    const fill = blockColorHex(author !== null ? noteColorForAuthor(author) : useTool.getState().noteColor);
+    const fill = noteFillColor(author !== null ? noteColorForAuthor(author) : useTool.getState().noteColor);
     const half = NOTE_TEMPLATE_SIZE / 2;
     return (
       <div className="wb-el wb-note" style={{ left: -half, top: -half, width: NOTE_TEMPLATE_SIZE, '--wb-note-fill': fill, '--wb-note-shadow': boxShadowCss(NOTE_SHADOWS[scheme]) } as React.CSSProperties}>
@@ -161,15 +197,24 @@ function BlockGhost({ ghost }: { ghost: Exclude<Ghost, { kind: 'sticker' }> }): 
   );
 }
 
+/** The copy of a picture the Sticker tool places, centered on the pointer, as it shows on the board. */
+function PictureGhost({ picture, zoom }: { picture: ImageElement; zoom: number }): ReactNode {
+  const scheme = useColorScheme();
+  const shown = useBoard((state) => pictureShownSrc(picture, state.board.content.elements, scheme));
+  const { w, h } = pictureCopySize(picture);
+  return <img src={resolveAssetUrl(shown)} alt="" draggable={false} style={{ position: 'absolute', left: (-w * zoom) / 2, top: (-h * zoom) / 2, width: w * zoom, height: h * zoom }} />;
+}
+
 /** The armed sticker centered on the pointer, at the size it lands at. */
 function StickerGhost({ choice, zoom }: { choice: StickerChoice; zoom: number }): ReactNode {
+  if (choice.picture !== undefined) return <PictureGhost picture={choice.picture} zoom={zoom} />;
   const face = choice.art === FACE_STICKER_ART;
   const side = (face ? FACE_STICKER_SIZE : DEFAULT_STICKER_SIZE) * zoom;
   const viewer = viewerAuthor();
   const who = face ? { id: viewer.id ?? '', name: viewer.name ?? '?' } : undefined;
   return (
     <div style={{ position: 'absolute', left: -side / 2, top: -side / 2, width: side, height: side, display: 'grid', placeItems: 'center' }}>
-      <StickerGlyph {...(choice.art !== undefined ? { art: choice.art } : {})} {...(choice.glyph !== undefined ? { glyph: choice.glyph } : {})} {...(who ? { who } : {})} size={side * 0.78} />
+      <StickerGlyph {...(choice.art !== undefined ? { art: choice.art } : {})} glyph={choice.glyph} drawing={choice.drawing} {...(who ? { who } : {})} size={side * 0.78} />
     </div>
   );
 }

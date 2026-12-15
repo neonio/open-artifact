@@ -3,11 +3,12 @@ import { create } from 'zustand';
 import { SCENE_DURATION_STEP, SCENE_SETTINGS, sceneStickPx } from '@openartifactsai/motion-core';
 import { cn } from '@openartifactsai/ui';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import type { LaneContext } from '../timeline/lanes.ts';
 import type { PartSpan } from '../timeline/timeline-math.ts';
 import { clockParts, setSceneLength } from './actions.ts';
-import { STOP_HOME_REACH, clampSceneLength, roundTenths, sceneLengthBounds, snapToSpeedStop, speedStops, type LengthBounds } from './bounds.ts';
+import { STOP_HOME_REACH, clampSceneLength, roundTenths, sceneLengthBounds, snapToSpeedStop, speedAtLength, speedStops, type LengthBounds } from './bounds.ts';
+import { useFilm } from '../stores/film.ts';
 import * as words from './words.ts';
 
 interface Drag {
@@ -78,17 +79,20 @@ function step(event: KeyboardEvent<HTMLDivElement>, span: PartSpan): void {
 /** The handle on a scene card's right edge: drag it, or use the arrow keys, to make the scene play longer or shorter. */
 export function SceneEdge({ span, context }: { span: PartSpan; context: LaneContext }): ReactElement | null {
   const playing = usePlayback((s) => s.playing);
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   const drag = useDrag((s) => (s.drag?.index === span.index ? s.drag : null));
+  const filmDur = useFilm((s) => s.clock?.parts[span.index]?.filmDur ?? null);
   if (readOnly || span.width < 12) return null;
   const bounds = drag?.bounds ?? null;
+  const shownLength = drag?.length ?? span.dur;
+  const speed = filmDur === null ? null : speedAtLength(filmDur, shownLength);
   return (
     <>
       {drag !== null ? (
         <div className="pointer-events-none absolute top-0 bottom-0 z-10" style={{ left: drag.length * drag.pxPerSecond }}>
           <div className="absolute top-0 bottom-0 -left-px w-0.5 rounded-full bg-chrome-accent" />
           <div className="absolute -top-6 left-0 -translate-x-1/2 rounded-md bg-[var(--vid-tip)] px-1.5 py-0.5 text-[11px] tabular-nums whitespace-nowrap text-[var(--vid-tip-fg)]">
-            {words.sceneLengthHint(drag.length)}
+            {words.lengthAtSpeed(words.sceneLengthHint(drag.length), speed)}
           </div>
         </div>
       ) : null}
@@ -98,7 +102,7 @@ export function SceneEdge({ span, context }: { span: PartSpan; context: LaneCont
         aria-label={words.sceneLength(span.index + 1)}
         aria-description={words.DRAG_LENGTH}
         aria-valuenow={roundTenths(drag?.length ?? span.dur)}
-        aria-valuetext={words.sceneLengthHint(drag?.length ?? span.dur)}
+        aria-valuetext={words.lengthAtSpeed(words.sceneLengthHint(shownLength), speed)}
         {...(bounds !== null ? { 'aria-valuemin': bounds.min, 'aria-valuemax': bounds.max } : {})}
         aria-disabled={playing || undefined}
         title={words.DRAG_LENGTH}

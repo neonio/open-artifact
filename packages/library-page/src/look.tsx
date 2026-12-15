@@ -3,6 +3,7 @@
  * behind its tile, and the drawing a card shows until it has a thumbnail. Keyed by the daemon's type id; a type the page
  * has no entry for gets a neutral look.
  */
+import { OFFICIAL_SITE, type SiteProbe, type SiteView } from '@openartifactsai/protocol';
 import type { CSSProperties, ReactNode } from 'react';
 
 /** The types in the order the tiles and the Type filter show them, with design system after design. */
@@ -45,15 +46,28 @@ export const BETA: readonly string[] = ['whiteboard', 'data', 'sheets', 'motion'
 
 export const svg = (size: number): CSSProperties => ({ display: 'block', width: size, height: size, flex: 'none' });
 
-/** The Open Artifacts mark (as in `plugins/codex/assets/icon.svg`): two rounded squares in line, the front one over half of the one behind, a dot in the front one. */
+/** The Open Artifacts mark (as in `plugins/codex/assets/icon.svg`): two rounded sheets, each a little turned, the front one over part of the one behind, a dot in the front one. */
 export function ArtifactsIcon({ size = 16 }: { size?: number }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={svg(size)}>
-      <path d="M15 9V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h3" />
-      <rect x="9" y="9" width="12" height="12" rx="3" />
-      <circle cx="15" cy="15" r="2" fill="currentColor" stroke="none" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={svg(size)}>
+      <path d="M8.51 17.57L8.46 17.58A2.75 2.75 0 0 1 5.27 15.35L3.89 7.47A2.75 2.75 0 0 1 6.12 4.29L11.04 3.42A2.75 2.75 0 0 1 14.23 5.65L14.41 6.71" />
+      <path d="M12.71 6.47L17.67 7.16A2.75 2.75 0 0 1 20.01 10.27L18.89 18.19A2.75 2.75 0 0 1 15.79 20.53L10.83 19.84A2.75 2.75 0 0 1 8.49 16.73L9.61 8.81A2.75 2.75 0 0 1 12.71 6.47Z" />
+      <circle cx="14.25" cy="13.5" r="1.5" fill="currentColor" stroke="none" />
     </svg>
   );
+}
+
+/** The built-in site uses the library's mark even when discovery points to a cached icon. */
+export function SiteIcon({ site, size, className, fallback = null }: { site: SiteView | SiteProbe; size: number; className: string; fallback?: ReactNode }) {
+  const id = 'id' in site ? site.id : site.known;
+  if (id === OFFICIAL_SITE) {
+    return (
+      <span className={className}>
+        <ArtifactsIcon size={size} />
+      </span>
+    );
+  }
+  return site.icon ? <img className={className} src={site.icon} width={size} height={size} alt="" referrerPolicy="no-referrer" /> : fallback;
 }
 
 export function TypeIcon({ type, size = 18 }: { type: string; size?: number }) {

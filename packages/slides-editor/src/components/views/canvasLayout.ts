@@ -182,3 +182,14 @@ export function tilesIn(layout: CanvasLayout, view: Box): TileBox[] {
 export function grow(box: Box, fraction: number): Box {
   return { x: box.x - box.w * fraction, y: box.y - box.h * fraction, w: box.w * (1 + fraction * 2), h: box.h * (1 + fraction * 2) };
 }
+
+/** Extents of the selected tiles, ignoring slides that have left since selection. */
+export function tileBounds(layout: CanvasLayout, selected: readonly string[]): Box | null {
+  const tiles = selected.flatMap((id) => layout.byId.get(id) ?? []);
+  if (!tiles.length) return null;
+  const x = Math.min(...tiles.map((t) => t.x));
+  const y = Math.min(...tiles.map((t) => t.y));
+  const w = Math.max(...tiles.map((t) => t.x + t.w)) - x;
+  const h = Math.max(...tiles.map((t) => t.y + t.h)) - y;
+  return { x, y, w, h };
+}

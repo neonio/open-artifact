@@ -1,4 +1,4 @@
-import type { ColumnId, Edit } from '@openartifactsai/sheets-core';
+import type { ColumnId, DropdownOption, Edit } from '@openartifactsai/sheets-core';
 import type { WholeCellFormat } from '../model/cell-format.ts';
 import type { CellId } from '../model/workbook.ts';
 import type { IfQueued, PageContext, PointerPressedTwice } from '../state/event-reducer.ts';
@@ -14,6 +14,8 @@ import { readCellLink } from '../links/cell-links.ts';
 import { githubReferenceOf, urlForDisplay } from '../links/url-display.ts';
 import { shownCellText } from '../format/shown-text.ts';
 import { dropdownAtCell } from '../chips/dropdown-options.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
+import { doesDropdownTakeSeveral } from '../format/conditional/descriptions.ts';
 import { wrappedTextOfCell } from './wrapped-rows.ts';
 import { flattenLineBreaks } from './text-overflow.ts';
 import { sheetOfView } from './layout.ts';
@@ -23,7 +25,7 @@ import { selectedArea, selectionOfArea } from '../selection/model.ts';
 import { withNoEffects, withFormulasLeftToWorkOut } from '../state/transitions.ts';
 import { IF_QUEUED_DEFAULTS, queueEdit } from '../model/edit-effects.ts';
 import { selectAfterEdit } from '../state/edit-answers.ts';
-import { resizeLineUnderPointer, columnsToResizeForLine, queueResizeEdit } from './resize-lines.ts';
+import { resizeLineUnderPointer, queueResizeEdit, columnRunsOfResize } from './resize-lines.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
@@ -60,13 +62,27 @@ export function textToFitOfCell(
   let users = usersOfCell(cell);
   if (users.length > 0) {
     let names = users.map((userId) => profileOfUser(state.profilesById, userId).name);
-    let chipsWidth = personChipsWidth(users.length, isPeopleCell(workbook, cellId), format.font.size);
+    let chipsWidth = personChipsWidth('people', users.length, isPeopleCell(workbook, cellId), format.font.size);
     let besideText = CELL_TEXT_PADDING_X + chipsWidth;
     return {
       text: names.join(''),
       wrapsInColumnAt: null,
       font: format.font,
       besideText,
+    };
+  }
+  let hasDropdown = format.cellControl.kind === 'dropdown' && dropdownAtCell(workbook, cellId) !== null;
+  let options: readonly DropdownOption[] = dropdownOptionsOfCell(cell);
+  if (doesDropdownTakeSeveral(workbook, cellId, options)) {
+    let chipsWidth = personChipsWidth('options', options.length, hasDropdown, format.font.size);
+    return {
+      text: options.map(({ label }: DropdownOption) => label).join(''),
+      wrapsInColumnAt: null,
+      font: {
+        ...format.font,
+        bold: true,
+      },
+      besideText: CELL_TEXT_PADDING_X + chipsWidth,
     };
   }
   let shown = shownCell?.shown;
@@ -84,7 +100,6 @@ export function textToFitOfCell(
     bold: format.font.bold || isDropdownOption || boldItalic.bold,
     italic: format.font.italic || boldItalic.italic,
   };
-  let hasDropdown = format.cellControl.kind === 'dropdown' && dropdownAtCell(workbook, cellId) !== null;
   let wrapped = isDropdownOption ? null : wrappedTextOfCell(cellId, mergeAnchorOf(cellId), workbook);
   if (wrapped !== null) {
     let wrapsInColumnAt = wrapped.areLinesCut === true ? null : workbook.columnIndexOf(state.sheetId, cellId.columnId);
@@ -243,13 +258,15 @@ export function fitSelectedColumnsToText(state: PageState, reads: ReadsWithTextM
 export function fitColumnToTextOnDoublePress(
   state: PageState,
   action: PointerPressedTwice,
-  context: Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'areFormulasLeft'>,
+  context: Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'areFormulasLeft' | 'isPolishOn'>,
 ): PageTransition | null {
   let resizeLine = action.isByFinger ? null : resizeLineUnderPointer(state, action, context)?.line;
   if (resizeLine?.isA !== 'column') return null;
   let { reads, areFormulasLeft } = context;
   if (areFormulasLeft) return withFormulasLeftToWorkOut(state, action);
-  let fitEdit = fitColumnsEdit(state, reads, ...columnsToResizeForLine(state, reads, resizeLine));
-  return fitEdit === null ? withNoEffects(state) : queueResizeEdit(state, fitEdit);
+  return queueResizeEdit(
+    state,
+    columnRunsOfResize(state, context, resizeLine).flatMap((columns: [ColumnId, ColumnId]) => fitColumnsEdit(state, reads, ...columns) ?? []),
+  );
 }
 export const MOST_CELLS_MEASURED_TO_FIT = 1e5;

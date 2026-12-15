@@ -1,21 +1,25 @@
 //! The server's reads of a workbook's history, on a direct session at the newest revision (the server's history
 //! session: every edit kept applied with `apply`, in order).
 //!
-//! - `editsThatTakeBackAllSince {edits}` takes back every edit since a revision (restoring it), `editsThatUndo
-//!   {edits}` the edits picked (in revision order). Each edit is given with the reverse applying it answered. The
-//!   answer is the edits the page then queues (`queueEditsThatTakeBack`): the reverses, last edit first, in edits of
-//!   their own of at most 64 operations and 120 KiB, built on the revision now.
+//! - `editsThatRestore {revision, edits}` takes back every edit since a revision (restoring it), `editsThatUndo
+//!   {revisions, edits}` the edits of the revisions picked (in revision order, whatever order they are given in).
+//!   The edits are the whole log, as recorded (`{v, base, ops}`, one for each revision from 1):
+//!   the engine applies them in order on a workbook of its own and keeps the reverse of each. An edit not readable as
+//!   recorded refuses as `replay` does (`unreadableEdit`, `formatVersionNoLongerTaken`, `unknownFormatVersion`,
+//!   `formatVersionDoesNotFitOperations`), one that does not apply with its refusal; a revision not in the log, 0 or
+//!   picked twice: `unknownRevision`. Restoring the revision now, or undoing no revision, is no edits.
 //!   - All since: an edit and the next that takes it back exactly (its operations the other's reverse) cancel out, an
-//!     undo and its redo nested inside another pair too; what is left is taken back as it is, whatever changed since.
+//!     undo and its redo nested inside another pair too; what is left is taken back as it is, whatever changed since
+//!     (a reverse that does not apply, or leaves groups that do not nest: `reverseNotAccepted`).
 //!   - Undo: each edit is taken back as `undo {ops, reverse}` would, last first: what its operations did must still
 //!     be so (`changedSince`, looked at for the whole edit as the page's undo does), and its reverse one
 //!     (`notAReverse`).
-//!   - An edit taken back whose reverse names an id not well formed or is over 64 operations, or that or its own
-//!     reverse over 240 KiB, or (all since) whose reverse would leave lines in the way of others or a second cell
-//!     table on a sheet: `reverseNotAccepted`. So is a workbook left without a sheet, a sheet without a row or a
-//!     column (unless it had none before, or was not there), or two sheets of one name: each edit queued is looked
-//!     at so, with what it shows, and a run of them that fails is split until the edit that fails is found. Over 512
-//!     edits to queue: `tooMuchToTakeBack`.
+//!   - The answer is not the reverses but the operations that take the workbook now to the one they
+//!     leave, found by comparing the two (`history_reads/diff.rs`), as the edits the page then queues
+//!     (`queueEditsThatTakeBack`), built on the revision now, cut into edits of at most 64 operations and 120 KiB.
+//!     One that names an id not well formed, does not apply, or leaves a workbook without a sheet, a sheet without a
+//!     row or a column (unless it had none before, or was not there), or two sheets of one name:
+//!     `reverseNotAccepted`. Over 512 edits to queue: `tooMuchToTakeBack`.
 //! - `historyOfACell {sheetId, cell, edits}` and `historyOfARow {sheetId, r, edits}`: the edits (all of them, as
 //!   recorded) that changed what a cell holds, or a cell of the row (in a column not deleted), newest first, with what
 //!   it held after (nothing when emptied), at most 50 (`areEarlierLeftOut` when there are more). The edits are read
@@ -24,12 +28,10 @@
 //!   sets a cell must set what it holds now (and a cell no edit sets must hold nothing): `historyDoesNotMatch`
 //!   otherwise.
 
-mod compact;
-mod objects;
+pub(super) mod diff;
 
 use std::collections::BTreeMap;
 use hashbrown::HashMap;
-use std::ops::Range;
 
 use serde::Deserialize;
 use serde_json::{json, Value as Json};
@@ -44,25 +46,16 @@ use crate::workbook::{version, Cell, Input, Sheet, Workbook};
 const OPS_IN_AN_EDIT: usize = 64;
 /// The most bytes of operations an edit to queue holds.
 const BYTES_IN_AN_EDIT: usize = 120 * 1024;
-/// The most bytes of an edit's reverse taken back, and of that one's own reverse.
-const BYTES_TAKEN_BACK: usize = 240 * 1024;
 /// The most edits a take-back queues.
 const EDITS_TO_QUEUE: usize = 512;
 /// The most changes a history tells.
 const CHANGES_TOLD: usize = 50;
 
-/// An edit as the server keeps it: its operations, and the reverse applying them answered.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// An edit of the log: its operations, and the reverse applying them answered.
+#[derive(Clone, Debug)]
 pub struct Kept {
     pub ops: Vec<Op>,
     pub reverse: Vec<Op>,
-}
-
-impl Kept {
-    pub fn is_well_formed(&self) -> bool {
-        self.ops.iter().chain(&self.reverse).all(Op::is_well_formed)
-    }
 }
 
 /// Which edits a take-back takes back.
@@ -81,52 +74,6 @@ fn size(ops: &[Op]) -> usize {
     serde_json::to_string(ops).map_or(usize::MAX, |s| s.len())
 }
 
-/// Whether an edit's reverse taken back (`taken`), whose own reverse is `again`, can be queued: the ids it names well
-/// formed (as `queueEditsThatTakeBack` will have them), and not too large.
-fn fits(taken: &[Op], again: &[Op]) -> bool {
-    taken.len() <= OPS_IN_AN_EDIT
-        && size(taken) <= BYTES_TAKEN_BACK
-        && size(again) <= BYTES_TAKEN_BACK
-        && super::new_ids::are_well_formed(taken)
-}
-
-/// Whether the reverses taken back leave nothing hidden under a merged range, once all are taken back: no cell but the
-/// top-left of a range they merge (still merged then) holds something, and no cell they give something is under a
-/// merged range but its top-left. (A range merged so and unmerged again by an earlier edit's reverse is no matter,
-/// nor one that hid something all along.)
-fn hides_nothing(after: &Workbook, taken: &[Vec<Op>]) -> bool {
-    let sheet_of = |sheet_id: &String| after.sheet_index(sheet_id).map(|i| &after.sheets[i]);
-    let at = |sheet: &Sheet, row: LineId, column: LineId| {
-        Some((sheet.rows.position(row)?, sheet.columns.position(column)?))
-    };
-    let hidden = |(r, c): (usize, usize), (top, bottom, left, right): (usize, usize, usize, usize)| {
-        (r, c) != (top, left) && (top..=bottom).contains(&r) && (left..=right).contains(&c)
-    };
-    taken.iter().flatten().all(|op| match op {
-        Op::MergeCells { sheet_id, ranges } => {
-            let Some(sheet) = sheet_of(sheet_id) else { return true };
-            ranges.iter().filter(|range| sheet.merged_ranges.contains(range)).all(|range| {
-                let Some(merged) = sheet.live_box(&after.bases, range) else { return true };
-                sheet.cells.keys().all(|&(row, column)| at(sheet, row, column).is_none_or(|cell| !hidden(cell, merged)))
-            })
-        }
-        Op::SetCells { sheet_id, cells, .. } => {
-            let Some(sheet) = sheet_of(sheet_id) else { return true };
-            let merged = crate::workbook::layout::merged_boxes(&after.bases, sheet);
-            cells.iter().filter(|set| set.input.is_some()).all(|set| {
-                let (Some(row), Some(column)) = (after.bases.parse(&set.r), after.bases.parse(&set.c)) else {
-                    return true;
-                };
-                if !sheet.cells.contains_key(&(row, column)) {
-                    return true;
-                }
-                at(sheet, row, column).is_none_or(|cell| merged.iter().all(|&m| !hidden(cell, m)))
-            })
-        }
-        _ => true,
-    })
-}
-
 /// Whether a workbook is one the edits taken back (from `before`) may leave: a sheet at least, each with a row and a
 /// column (unless it had none before, or was not there), and no two sheets of one name, whatever its case.
 fn is_whole(before: &Workbook, workbook: &Workbook) -> bool {
@@ -137,13 +84,71 @@ fn is_whole(before: &Workbook, workbook: &Workbook) -> bool {
         && workbook.sheets.iter().all(|s| (has_lines(s) || !had_lines(s)) && names.insert(s.name.to_lowercase()))
 }
 
-/// The edits that take back `edits` (`editsThatTakeBackAllSince`, `editsThatUndo`), as answered.
-pub fn edits_that_take_back(workbook: &Workbook, edits: &[Kept], taking: Taking) -> String {
+/// What a take-back of the log takes back: every edit since a revision, or the edits of some revisions.
+pub enum Asked {
+    Restore(u64),
+    Undo(Vec<u64>),
+}
+
+/// `editsThatRestore` and `editsThatUndo`: the log applied in order on a workbook of its own, each edit kept with its
+/// reverse, then the edits asked for taken back.
+pub fn edits_that_take_back_of_log(log: &[Json], asked: Asked) -> String {
+    let mut recorded = Vec::with_capacity(log.len());
+    for edit in log {
+        match history::replayed(edit) {
+            Ok(ops) => recorded.push(ops),
+            Err(refusal) => return refused(refusal),
+        }
+    }
+    let n = recorded.len() as u64;
+    let picked: Vec<usize> = match &asked {
+        Asked::Restore(revision) if *revision == 0 || *revision > n => return refused("unknownRevision"),
+        Asked::Restore(revision) => (*revision as usize..recorded.len()).collect(),
+        Asked::Undo(revisions) => {
+            let mut sorted = revisions.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            if sorted.len() != revisions.len() || sorted.iter().any(|&r| r == 0 || r > n) {
+                return refused("unknownRevision");
+            }
+            sorted.into_iter().map(|r| r as usize - 1).collect()
+        }
+    };
+    let mut workbook = Workbook::default();
+    let mut kept = Vec::with_capacity(recorded.len());
+    // A restore takes the workbook to the one the log leaves at the revision.
+    let mut at_revision = None;
+    for ops in recorded {
+        match workbook.apply(&ops) {
+            Ok(reverse) => kept.push(Kept { ops, reverse }),
+            Err(refusal) => return json!({"kind": "refused", "refusal": refusal}).to_string(),
+        }
+        if matches!(asked, Asked::Restore(revision) if revision == kept.len() as u64) {
+            at_revision = Some(workbook.clone());
+        }
+    }
+    workbook.revision = n;
+    if picked.is_empty() {
+        return json!({"kind": "editsThatTakeBack", "edits": []}).to_string();
+    }
+    let edits: Vec<Kept> = picked.into_iter().map(|k| kept[k].clone()).collect();
+    let taking = match asked {
+        Asked::Restore(_) => Taking::AllSince,
+        Asked::Undo(_) => Taking::Undo,
+    };
+    let target = at_revision.map(|mut target| {
+        // The ids of its lines read as they do now: what was interned since is only added.
+        target.bases = workbook.bases.clone();
+        target
+    });
+    edits_that_take_back(&workbook, &edits, taking, target)
+}
+
+/// The edits that take back `edits` (`editsThatRestore`, `editsThatUndo`), as answered.
+pub fn edits_that_take_back(workbook: &Workbook, edits: &[Kept], taking: Taking, target: Option<Workbook>) -> String {
     let mut after = workbook.clone();
-    // Each edit's reverse taken back, last edit first.
-    let mut taken: Vec<Vec<Op>> = Vec::new();
-    let mut fit = true;
     match taking {
+        Taking::AllSince if target.is_some() => after = target.unwrap_or_default(),
         Taking::AllSince => {
             let mut left: Vec<&Kept> = Vec::new();
             for edit in edits {
@@ -170,18 +175,15 @@ pub fn edits_that_take_back(workbook: &Workbook, edits: &[Kept], taking: Taking)
                 if edit.ops.is_empty() || edit.reverse.is_empty() {
                     continue;
                 }
-                if history::lines_in_the_way(&after, &edit.reverse) {
-                    return refused("reverseNotAccepted");
-                }
                 let sets_groups = |op: &Op| matches!(op, Op::SetRowGroups { .. } | Op::SetColumnGroups { .. });
                 let before = edit.reverse.iter().any(sets_groups).then(|| after.clone());
-                let Ok(again) = after.apply(&edit.reverse) else { return refused("reverseNotAccepted") };
+                if after.apply(&edit.reverse).is_err() {
+                    return refused("reverseNotAccepted");
+                }
                 let nest = before.is_none_or(|before| history::groups_still_nest(&before, &after, &edit.reverse));
-                fit &= fits(&edit.reverse, &again);
                 if !nest {
                     return refused("reverseNotAccepted");
                 }
-                taken.push(edit.reverse.clone());
             }
         }
         Taking::Undo => {
@@ -191,98 +193,67 @@ pub fn edits_that_take_back(workbook: &Workbook, edits: &[Kept], taking: Taking)
                 if !history::edit_holds(&after, &edit.ops) {
                     return refused("changedSince");
                 }
-                let (mut back, mut again) = (Vec::new(), Vec::new());
-                // The browser's zone adopted stays: the reverse paired with adopting it is left out.
-                for (op, reverse) in edit.ops.iter().rev().zip(&edit.reverse) {
-                    if matches!(op, Op::AdoptTimeZone { .. }) {
-                        continue;
-                    }
+                // The browser's zone adopted stays: the reverse paired with adopting it is left out. (A sheet removed
+                // is put back by every operation that makes it again: no reverse is paired then.)
+                let paired = edit.ops.len() == edit.reverse.len();
+                let reverses = edit.reverse.iter().enumerate().filter(|(k, _)| {
+                    !paired || !matches!(edit.ops[edit.ops.len() - 1 - k], Op::AdoptTimeZone { .. })
+                });
+                for (_, reverse) in reverses {
                     match history::put_back(&mut after, std::slice::from_ref(reverse)) {
-                        Ok(made) => again.extend(made),
+                        Ok(_) => {}
                         Err(NotTaken::NotAReverse) => return refused("notAReverse"),
                         Err(_) => return refused("changedSince"),
                     }
-                    back.push(reverse.clone());
                 }
-                if back.is_empty() {
-                    continue;
-                }
-                fit &= fits(&back, &again);
-                taken.push(back);
             }
         }
     }
-    if let Some(reduced) = compact::compact(workbook, &after.bases, &taken) {
+    // What takes the workbook to the one the edits taken back leave, found by comparing the two.
+    let taken_ops: Vec<&[Op]> = edits.iter().map(|e| e.ops.as_slice()).collect();
+    if let Some(diffed) = diff::take_back(workbook, &after, &taken_ops) {
+        if !diffed.iter().all(|ops| super::new_ids::are_well_formed(ops)) {
+            return refused("reverseNotAccepted");
+        }
+        // Each edit must leave the workbook whole once the ones before it are applied, its groups nesting as they did.
         let mut state = workbook.clone();
-        for ops in &reduced {
-            let Ok(reverse) = state.apply_in_place(ops) else { return refused("reverseNotAccepted") };
-            if !fits(ops, &reverse) { return refused("reverseNotAccepted"); }
-        }
-        taken = reduced;
-    } else if !fit {
-        return refused("reverseNotAccepted");
-    }
-    // Into edits to queue: whole reverses, as many as fit.
-    let mut groups: Vec<Range<usize>> = Vec::new();
-    let (mut ops_in_last, mut bytes_in_last) = (0, 0);
-    for (i, ops) in taken.iter().enumerate() {
-        let bytes = size(ops);
-        let joins = ops_in_last + ops.len() <= OPS_IN_AN_EDIT && bytes_in_last + bytes - 1 <= BYTES_IN_AN_EDIT;
-        match groups.last_mut() {
-            Some(last) if joins => {
-                last.end = i + 1;
-                ops_in_last += ops.len();
-                bytes_in_last += bytes - 1;
-            }
-            _ => {
-                groups.push(i..i + 1);
-                (ops_in_last, bytes_in_last) = (ops.len(), bytes);
+        for ops in &diffed {
+            let before = state.clone();
+            if state.apply_in_place(ops).is_err()
+                || !is_whole(workbook, &state)
+                || !history::all_groups_still_nest(&before, &state)
+            {
+                return refused("reverseNotAccepted");
             }
         }
-        if groups.len() > EDITS_TO_QUEUE {
+        let mut queued: Vec<Vec<Op>> = Vec::new();
+        for ops in diffed {
+            let mut part: Vec<Op> = Vec::new();
+            let mut bytes = 0;
+            for op in ops {
+                let b = size(std::slice::from_ref(&op));
+                if !part.is_empty() && (part.len() + 1 > OPS_IN_AN_EDIT || bytes + b > BYTES_IN_AN_EDIT) {
+                    queued.push(std::mem::take(&mut part));
+                    bytes = 0;
+                }
+                bytes += b;
+                part.push(op);
+            }
+            if !part.is_empty() {
+                queued.push(part);
+            }
+        }
+        if queued.len() > EDITS_TO_QUEUE {
             return refused("tooMuchToTakeBack");
         }
+        let edits: Vec<Json> = (workbook.revision..)
+            .zip(queued)
+            .map(|(base, ops)| json!({"v": version::of_ops(&ops), "base": base, "ops": ops}))
+            .collect();
+        return json!({"kind": "editsThatTakeBack", "edits": edits}).to_string();
     }
-    // Each must leave the workbook whole and hide nothing under what it merges, once the ones before it are applied;
-    // one that does not is split in two (the first half the smaller), down to single edits, which are refused. (Nothing
-    // to take back is answered as it is, whatever the workbook.)
-    let mut queued: Vec<Vec<Op>> = Vec::new();
-    let leaves_well =
-        |next: &Workbook, range: &Range<usize>| is_whole(workbook, next) && hides_nothing(next, &taken[range.clone()]);
-    if let [only] = groups.as_slice() {
-        // One edit to queue leaves the workbook as taking back left it.
-        if leaves_well(&after, only) {
-            queued.push(taken.concat());
-            groups.clear();
-        }
-    }
-    let mut state = workbook.clone();
-    for group in groups {
-        let mut ranges = vec![group];
-        while let Some(range) = ranges.pop() {
-            let ops = taken[range.clone()].concat();
-            let mut next = state.clone();
-            if next.apply(&ops).is_ok() && leaves_well(&next, &range) {
-                queued.push(ops);
-                state = next;
-            } else if range.len() == 1 {
-                return refused("reverseNotAccepted");
-            } else {
-                let middle = range.start + range.len() / 2;
-                ranges.push(middle..range.end);
-                ranges.push(range.start..middle);
-            }
-        }
-    }
-    if queued.len() > EDITS_TO_QUEUE {
-        return refused("tooMuchToTakeBack");
-    }
-    // Each built on the revision the ones before it make.
-    let edits: Vec<Json> = (workbook.revision..)
-        .zip(queued)
-        .map(|(base, ops)| json!({"v": version::of_ops(&ops), "base": base, "ops": ops}))
-        .collect();
-    json!({"kind": "editsThatTakeBack", "edits": edits}).to_string()
+    // What cannot be taken there is not taken back.
+    refused("reverseNotAccepted")
 }
 
 /// What a history is of: a cell, or a row.

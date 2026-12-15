@@ -2,24 +2,8 @@
 
 // First: values kept under the names from before the rename move to their new keys before any module reads them.
 import '@openartifactsai/runtime/legacy-storage';
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import { Toaster, TooltipProvider } from '@openartifactsai/ui';
-import { App } from './App.tsx';
-import { guardComposingKeys } from './lib/composing-keys.ts';
-import { holdShellCover } from './services/boot.ts';
-import { prepareBoardLoad } from './services/load-recovery.ts';
-import { dropLegacyKeys } from './services/storage-scope.ts';
-import './styles.css';
+import { loadLanguage } from './i18n/locale.ts';
 
-holdShellCover();
-guardComposingKeys(window, (target) => target instanceof Element && target.closest('.wb-edit') !== null);
-dropLegacyKeys();
-void prepareBoardLoad().then(() => createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <TooltipProvider>
-      <App />
-      <Toaster />
-    </TooltipProvider>
-  </StrictMode>,
-));
+// Controls include static menu and accessibility labels. Load them after the dictionary.
+await loadLanguage();
+await import('./mount.tsx');

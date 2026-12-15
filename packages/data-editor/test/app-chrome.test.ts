@@ -4,6 +4,8 @@ import type { Dataset } from '@openartifactsai/data-core';
 import {
   clampPanelWidth,
   nextPanelStop,
+  sheetStops,
+  clampSheetHeight,
   ownPanelWidth,
   PAGE_MIN_WIDTH,
   PANEL_DEFAULT_WIDTH,
@@ -137,10 +139,18 @@ describe('panel resize handle', () => {
     assert.equal(nextPanelStop(280, stops), 380);
     assert.equal(nextPanelStop(280, { ...stops, own: 500 }), 500);
     assert.equal(nextPanelStop(500, { ...stops, own: 500 }), 380);
-    // A width that is no stop starts from home.
-    assert.equal(nextPanelStop(431, stops), 380);
+    // A width that is no stop goes to the widest.
+    assert.equal(nextPanelStop(431, stops), 720);
     // Stops that meet (a narrow window) count once.
     assert.equal(nextPanelStop(380, { home: 380, max: 380, min: 280, own: null }), 280);
+  });
+
+  it('gives a sheet its stops from the window height', () => {
+    assert.deepEqual(sheetStops(1000), { home: 384, min: 160, max: 850 });
+    // A short window: home and the shortest stop hold at half of it.
+    assert.deepEqual(sheetStops(300), { home: 150, min: 150, max: 255 });
+    assert.equal(clampSheetHeight(900, sheetStops(1000)), 850);
+    assert.equal(clampSheetHeight(120.4, sheetStops(1000)), 160);
   });
 
   it('takes a press as a drag past 3px along, a click otherwise unless it wandered across', () => {

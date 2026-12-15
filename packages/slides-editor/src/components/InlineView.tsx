@@ -5,32 +5,35 @@
  * Skipped slides are left out unless every slide is skipped.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ChevronLeft, ChevronRight, Loader2, Presentation, TriangleAlert } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Presentation, TriangleAlert } from 'lucide-react';
 import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide } from '@openartifactsai/slides-core';
-import { CrashBoundary, EmptyState, IconButton } from '@openartifactsai/ui';
+import { Button, CrashBoundary, EmptyState, IconButton } from '@openartifactsai/ui';
 import { useDeck } from '../state/deck.ts';
 import { useInlineView } from '../state/inline.ts';
 import { pagerStep, pagerText, slideAfterChange, takesTyping } from '../lib/inline-view.ts';
+import { openWithRetry } from '../services/open-retry.ts';
 import { startInlineView, viewedSlides, viewedTitle } from '../services/inline.ts';
 import { buildPhases, buildSteps } from '../services/present.ts';
 import { resolveSrc } from '../services/session.ts';
 import { syncDeckFonts } from '../render/fonts.ts';
 import { SlideView, useElementSize, type RenderOptions } from '../render/SlideView.tsx';
+import { OpeningView } from './OpeningView.tsx';
 import { CrashCard } from './CrashCard.tsx';
 
-let started = false;
+const openInline = openWithRetry(startInlineView);
 
 /** A slide as it looks once all its builds have played, scaled to `scale`. */
-function ViewedSlide({ slide, scale }: { slide: Slide; scale: number }): ReactNode {
+export function ViewedSlide({ slide, scale, capture = false }: { slide: Slide; scale: number; capture?: boolean }): ReactNode {
   const builds = useMemo(() => {
     const steps = buildSteps(slide);
     return buildPhases(slide, steps, steps.length, false);
   }, [slide]);
   const [startedClips, setStartedClips] = useState<ReadonlySet<string>>(() => new Set());
   const onStartClip = useCallback((key: string) => setStartedClips((keys) => new Set(keys).add(key)), []);
-  const options = useMemo<RenderOptions>(() => ({ mode: 'present', resolveSrc, builds, startedClips, onStartClip }), [builds, startedClips, onStartClip]);
+  const options = useMemo<RenderOptions>(() => ({ mode: capture ? 'thumb' : 'present', resolveSrc, builds, startedClips, onStartClip }), [capture, builds, startedClips, onStartClip]);
   return (
     <div className="absolute left-1/2 top-1/2 overflow-hidden" style={{ width: SLIDE_WIDTH * scale, height: SLIDE_HEIGHT * scale, translate: '-50% -50%' }}>
       <div className="origin-top-left" style={{ width: SLIDE_WIDTH, height: SLIDE_HEIGHT, transform: `scale(${scale})` }}>
@@ -61,9 +64,9 @@ function Pager({ index, count, title, go }: { index: number; count: number; titl
 
   const button = '!size-10';
   return (
-    <nav aria-label="Slides" className="flex h-12 shrink-0 items-center justify-center gap-2 border-t border-chrome-sep bg-chrome text-chrome-fg">
+    <nav aria-label={uiText('Slide navigation')} className="flex h-12 shrink-0 items-center justify-center gap-2 border-t border-chrome-sep bg-chrome text-chrome-fg">
       <IconButton
-        label="Previous slide"
+        label={uiText('Previous slide')}
         noTooltip
         aria-keyshortcuts="ArrowLeft"
         className={button}
@@ -73,7 +76,7 @@ function Pager({ index, count, title, go }: { index: number; count: number; titl
       />
       <span className="min-w-14 text-center text-xs tabular-nums text-chrome-muted">{counter}</span>
       <IconButton
-        label="Next slide"
+        label={uiText('Next slide')}
         noTooltip
         aria-keyshortcuts="ArrowRight"
         className={button}
@@ -101,9 +104,7 @@ export function InlineView(): ReactNode {
   const lastIndex = useRef(0);
 
   useEffect(() => {
-    if (started) return;
-    started = true;
-    void startInlineView();
+    openInline();
   }, []);
 
   useEffect(() => {
@@ -123,18 +124,13 @@ export function InlineView(): ReactNode {
     if (id) useInlineView.getState().show(id);
   }, [slides]);
 
-  if (status === 'loading') {
-    return (
-      <div className="flex h-full items-center justify-center bg-canvas">
-        <Loader2 className="size-5 animate-spin text-fg-subtle" aria-label="Loading" />
-      </div>
-    );
-  }
+  if (status === 'loading') return <OpeningView compact />;
   if (status === 'error') {
     return (
       <div className="h-full bg-canvas">
-        <EmptyState icon={<TriangleAlert className="size-6" />} title="This presentation could not be opened">
-          {error}
+        <EmptyState icon={<TriangleAlert className="size-6" />} title={uiText('This presentation could not be opened')}>
+          <p role="alert">{error}</p>
+          <Button className="mt-3" onClick={openInline}>{uiText('Try again')}</Button>
         </EmptyState>
       </div>
     );
@@ -142,8 +138,8 @@ export function InlineView(): ReactNode {
   if (slides.length === 0) {
     return (
       <div className="h-full bg-canvas">
-        <EmptyState icon={<Presentation className="size-6" />} title="This presentation has no slides yet">
-          <p>Slides will show here once they are added.</p>
+        <EmptyState icon={<Presentation className="size-6" />} title={uiText('This presentation has no slides yet')}>
+          <p>{uiText('Slides will show here once they are added.')}</p>
         </EmptyState>
       </div>
     );
@@ -160,7 +156,7 @@ export function InlineView(): ReactNode {
         {held ? (
           <p role="note" className="flex shrink-0 items-center gap-1.5 border-t border-chrome-sep bg-chrome px-3 py-1.5 text-xs text-chrome-muted">
             <TriangleAlert className="size-3.5 shrink-0" />
-            This slide's file has errors, so it may not show as written: {held}
+            {uiText('This slide\'s file has errors, so it may not show as written:')} {held}
           </p>
         ) : null}
         {slides.length > 1 ? <Pager index={index} count={slides.length} title={current ? viewedTitle(current) : undefined} go={go} /> : null}

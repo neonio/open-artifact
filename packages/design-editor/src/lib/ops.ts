@@ -10,7 +10,9 @@
  * path disagree) is dropped instead of landing on the wrong element.
  */
 
-import { lookSplices, type ThemeLook } from './theme-look.ts';
+import { attributeBlock, linkBlock } from './link-edit.ts';
+import { writeChange, type ThemeChange } from './theme/apply.ts';
+import type { Look } from './theme/look.ts';
 import {
   applySplices,
   duplicateElements,
@@ -49,8 +51,11 @@ import {
   type TemplateModel,
 } from '@openartifactsai/dc';
 import { knownWords } from './text-edit.ts';
+import { blockedText, protectedFields, textField } from './find-source.ts';
 import { lockSplices, withoutLocks } from './locks.ts';
 import { pageFillSplices, type PageFillEdit } from './page-fill.ts';
+import { PICTURE_SLOT_ATTRIBUTE, slotTakenBy } from './picture-slot.ts';
+import { toolSplices, type ToolsPlan } from './tweaks/apply.ts';
 
 /** Where an element sits in a template: both must agree for it to resolve. */
 export interface Address {
@@ -58,19 +63,39 @@ export interface Address {
   path: number[];
 }
 
+export interface TextDefault {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface TextChange {
+  target: Address;
+  child: number;
+  before: string;
+  after: string;
+}
+
 /** One recorded edit. */
 export type BoardOp =
   | { kind: 'style'; targets: Address[]; patch: StylePatch }
   /** A different style patch per element, as one edit (nudging, pasting properties). */
-  | { kind: 'look'; look: ThemeLook }
   | { kind: 'styles'; edits: { target: Address; patch: StylePatch }[] }
+  /**
+   * A Theme-tab change (lib/theme/apply.ts), with the looks it was made
+   * against; `holdStatus` when the change keeps every status color.
+   */
+  | { kind: 'theme'; change: ThemeChange; looks: Look[]; holdStatus: boolean }
   | { kind: 'attr'; target: Address; name: string; value: string | null }
   | { kind: 'text'; target: Address; text: string }
+  /** Literal changes to text runs. Replay only while the same words are still there. */
+  | { kind: 'words'; edits: TextChange[]; defaults?: TextDefault[] }
   /**
    * The element's content replaced by edited rich text (sanitized here); a
-   * `<p>` that now holds a list or paragraphs becomes a `<div>`.
+   * `<p>` that now holds a list or paragraphs becomes a `<div>`. `words`:
+   * the words as typed, handed back if the edit can't be written.
    */
-  | { kind: 'richText'; target: Address; html: string; link?: number }
+  | { kind: 'richText'; target: Address; html: string; link?: number; words?: string }
   /**
    * Wraps each run of loose words in an element that mixes words with other
    * layout in a `<span>`, so each can be edited;
@@ -110,7 +135,9 @@ export type BoardOp =
   /** `rootCovers`: the root element covers the page, which shows its background (see page-fill.ts). */
   | { kind: 'pageFill'; edits: PageFillEdit[]; rootCovers?: boolean }
   /** The whole source replaced (restoring unsaved work): undoable, and replayed over remote changes as a whole. */
-  | { kind: 'source'; text: string };
+  | { kind: 'source'; text: string }
+  /** An element's tweaks written again (lib/tweaks/apply.ts): what they are, its measured box, a request to the agent. */
+  | { kind: 'tools'; target: Address; plan: ToolsPlan };
 
 /** The outcome of applying an operation. */
 export interface OpResult {
@@ -176,6 +203,18 @@ function inHelmet(element: HtmlElement | undefined): boolean {
   return false;
 }
 
+/** The element that holds what is put `position` of `target`. */
+function holderOf(target: HtmlElement | null, position: InsertPosition): HtmlElement | null {
+  if (!target) return null;
+  return position === 'first-child' || position === 'last-child' ? target : target.parent;
+}
+
+/** A picture slot that now holds other content stops being a slot, so a picture dropped there later cannot wipe it. */
+function unslotSplices(model: TemplateModel, holder: HtmlElement | null, moved: readonly HtmlElement[] = []): Splice[] {
+  const slot = slotTakenBy(holder, moved);
+  return slot ? setAttribute(model, slot, PICTURE_SLOT_ATTRIBUTE, null) : [];
+}
+
 /** Appends markup to the template's `<helmet>`, creating one at the top when there is none. */
 function helmetSplice(model: TemplateModel, markup: string): Splice {
   const helmet = elementChildren(model.nodes).find((el) => el.tag === 'helmet');
@@ -190,6 +229,15 @@ function helmetSplice(model: TemplateModel, markup: string): Splice {
  */
 export function applyOp(source: string, op: BoardOp): OpResult | null {
   if (op.kind === 'source') return { source: op.text, created: [] };
+  if (op.kind === 'theme') {
+    try {
+      const next = writeChange(source, op.change, op.looks, op.holdStatus);
+      return next === null ? null : { source: next, created: [] };
+    } catch {
+      // A newer version the Theme tab can't read: the change no longer applies.
+      return null;
+    }
+  }
   const doc = parseDcDocument(source);
 
   if (op.kind === 'props') {
@@ -220,9 +268,6 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
   let splices: Splice[];
   try {
     switch (op.kind) {
-      case 'look':
-        splices = lookSplices(model, op.look);
-        break;
       case 'style': {
         const elements = resolveAll(model, op.targets);
         if (!elements) return null;
@@ -237,8 +282,19 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
       }
       case 'attr': {
         const element = resolveElement(model, op.target.tid, op.target.path);
-        if (!element) return null;
+        if (!element || attributeBlock(element, op.name)) return null;
         splices = setAttribute(model, element, op.name, op.value);
+        break;
+      }
+      case 'words': {
+        splices = [];
+        for (const change of op.edits) {
+          const element = resolveElement(model, change.target.tid, change.target.path);
+          if (!element || blockedText(element)) return null;
+          const node = element.children[change.child];
+          if (node?.type !== 'text' || node.value !== change.before) return null;
+          splices.push({ start: node.start, end: node.end, text: escapeText(change.after) });
+        }
         break;
       }
       case 'text': {
@@ -282,7 +338,7 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
       }
       case 'linkText': {
         const element = resolveElement(model, op.target.tid, op.target.path);
-        if (!element || element.closeStart <= element.openEnd || element.tag === 'a') return null;
+        if (!element || element.closeStart <= element.openEnd || element.tag === 'a' || linkBlock(element, true)) return null;
         splices = [
           { start: element.openEnd, end: element.openEnd, text: `<a ${formatAttribute('href', op.href)}>` },
           { start: element.closeStart, end: element.closeStart, text: '</a>' },
@@ -312,6 +368,7 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
         if (op.target && !target) return null;
         splices = insertHtml(model, target, op.position, op.keepLocks ? op.html : withoutLocks(op.html));
         if (op.helmet) splices.push(helmetSplice(model, op.helmet));
+        splices.push(...unslotSplices(model, holderOf(target, op.position)));
         break;
       }
       case 'move': {
@@ -319,6 +376,7 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
         const target = resolveElement(model, op.target.tid, op.target.path);
         if (!elements || !target) return null;
         splices = moveElements(model, elements, target, op.position);
+        splices.push(...unslotSplices(model, holderOf(target, op.position), elements));
         break;
       }
       case 'wrap': {
@@ -331,6 +389,12 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
         const element = resolveElement(model, op.target.tid, op.target.path);
         if (!element) return null;
         splices = unwrapElement(model, element);
+        break;
+      }
+      case 'tools': {
+        const element = resolveElement(model, op.target.tid, op.target.path);
+        if (!element) return null;
+        splices = toolSplices(model, element, op.plan);
         break;
       }
       case 'pageFill': {
@@ -353,9 +417,24 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
   }
 
   const template = applySplices(model.text, splices);
+  if (op.kind === 'words') {
+    // Source edits and values share one replay guard. Do not overwrite a field edited or locked in the meantime.
+    let updated = replaceTemplate(doc, template);
+    if (op.defaults?.length) {
+      if (!doc.script || !doc.props) return null;
+      const next = { ...doc.props };
+      const locked = protectedFields(model);
+      for (const { field, before, after } of op.defaults) {
+        if (locked.has(field) || textField(next, field) !== before) return null;
+        next[field] = { ...next[field]!, default: after };
+      }
+      updated = replaceProps(parseDcDocument(updated), next);
+    }
+    return { source: updated, created: [] };
+  }
   const after = parseTemplate(template);
   let created =
-    op.kind === 'style' || op.kind === 'styles' || op.kind === 'attr' || op.kind === 'lock' || op.kind === 'text' || op.kind === 'importText' || op.kind === 'pageFill'
+    op.kind === 'style' || op.kind === 'styles' || op.kind === 'attr' || op.kind === 'lock' || op.kind === 'text' || op.kind === 'importText' || op.kind === 'pageFill' || op.kind === 'tools'
       ? []
       : elementsStartingIn(after, insertedRanges(splices)).filter((address) => !inHelmet(after.elements[address.tid]));
   if (op.kind === 'richText') {
@@ -376,15 +455,19 @@ export function applyOp(source: string, op: BoardOp): OpResult | null {
   return { source: replaceTemplate(doc, template), created };
 }
 
-/** Replays operations on a newer source; reports how many were dropped. */
-export function replayOps(source: string, ops: readonly BoardOp[]): { source: string; kept: BoardOp[]; dropped: number } {
+/** Replays operations on a newer source; reports those that no longer apply. */
+export function replayOps(source: string, ops: readonly BoardOp[]): { source: string; kept: BoardOp[]; dropped: number; lost: BoardOp[] } {
   let current = source;
   const kept: BoardOp[] = [];
+  const lost: BoardOp[] = [];
   for (const op of ops) {
     const result = applyOp(current, op);
-    if (!result) continue;
+    if (!result) {
+      lost.push(op);
+      continue;
+    }
     current = result.source;
     kept.push(op);
   }
-  return { source: current, kept, dropped: ops.length - kept.length };
+  return { source: current, kept, dropped: lost.length, lost };
 }

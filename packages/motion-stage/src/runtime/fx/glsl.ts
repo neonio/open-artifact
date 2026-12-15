@@ -1,3 +1,4 @@
+import type { Sampler } from './tables.ts';
 import { mix32 } from './numbers.ts';
 
 /** The largest noise seed a film may give: nine digits. */
@@ -93,7 +94,7 @@ export function fragmentSource(body: string): string {
 /** What a uniform takes: how many numbers an item, and how they are sent. */
 export interface UniformShape {
   count: number;
-  send: 'float' | 'int' | 'uint' | 'matrix' | 'none';
+  send: 'float' | 'int' | 'uint' | 'matrix' | 'picture' | 'none';
 }
 
 const SHAPES: Record<number, UniformShape> = {
@@ -116,19 +117,34 @@ const SHAPES: Record<number, UniformShape> = {
   0x8b5a: { count: 4, send: 'matrix' },
   0x8b5b: { count: 9, send: 'matrix' },
   0x8b5c: { count: 16, send: 'matrix' },
+  0x8b5e: { count: 1, send: 'picture' },
 };
 
-/** The shape of a uniform of GL type `type`; samplers and the rest take nothing from the film. */
+/** The most pictures one shader may read. */
+export const MOST_SHADER_PICTURES = 8;
+
+/** The shape of a uniform of GL type `type`; a `sampler2D` takes a picture, other samplers and the rest nothing. */
 export const shapeOf = (type: number): UniformShape => SHAPES[type] ?? { count: 0, send: 'none' };
 
+/** A canvas or image a `sampler2D` reads, with a key that changes when another picture or size is given. */
+export interface PictureValue {
+  readonly picture: TexImageSource;
+  readonly key: string;
+}
+
 /** A value given for a uniform, with colors already read as [r, g, b]. */
-export type UniformValue = number | boolean | readonly number[];
+export type UniformValue = number | boolean | readonly number[] | PictureValue | Sampler;
+
+export const isPictureValue = (value: UniformValue | undefined): value is PictureValue =>
+  typeof value === 'object' && value !== null && 'picture' in value;
 
 /**
  * The numbers a uniform of `shape` (and `size` items) is sent, from what the film gave: a number, a boolean, or a list
  * of numbers. A three-number color given to a vec4 gets alpha 1. Throws, saying which uniform, for anything else.
  */
 export function uniformNumbers(name: string, value: UniformValue, shape: UniformShape, size: number = 1): number[] {
+  if (typeof value==='object' && 'table' in value) throw new Error('Table assigned to numeric uniform '+name);
+  if (isPictureValue(value)) throw new Error('uniform "' + name + '" is given a picture: only a sampler2D reads one');
   const list = typeof value === 'number' ? [value] : typeof value === 'boolean' ? [value ? 1 : 0] : Array.from(value, Number);
   if (!list.every(Number.isFinite)) throw new Error('uniform "' + name + '" is not a number');
   if (shape.count === 4 && shape.send === 'float' && list.length === 3) list.push(1);

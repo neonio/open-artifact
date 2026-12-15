@@ -11,6 +11,7 @@ import { isSidePaneShownAsPane } from '../state/queries.ts';
 import { scrollToPlacedView } from '../charts/placed-views.ts';
 import type { CellsChanged, PageState, PlaceShownByAgent, SheetShownForDone } from '../state/initial-state.ts';
 import type { NamedRangeRead, SheetSummary, WorkbookReads } from '../model/workbook.ts';
+import type { SelectionKind } from '../selection/model.ts';
 /** A range the address box can go to. */
 export interface PlaceOfNamedRange {
   sheetId: SheetId;
@@ -21,6 +22,7 @@ import type { PageContext, PageEvent, ShownByAgentAsk } from '../state/event-red
 import type { PageTransition } from '../state/transitions.ts';
 import type { PlaceOfLink } from '../shell/sheet-links.ts';
 import { addressOfLiveNamedRange } from '../state/named-ranges.ts';
+import { areaToA1AsStored } from '../formulas/from-words/where.ts';
 import { isModalOpen } from '../ui/find.ts';
 /** What the agent asked to show the viewer, as it reads in the agent's words. */
 export interface ShownByAgentWords {
@@ -179,7 +181,6 @@ export function applyShownByAgent(state: PageState, workbook: ReadsWithTextMeasu
     },
     isFollowingAgent: false,
     followed: null,
-    changedOffShowSinceRest: null,
   };
   return goToShownPlace(shownState, workbook, place);
 }
@@ -261,7 +262,7 @@ export function showCellsLinkedTo(state: PageState, place: PlaceOfLink, reads: R
       cells,
     },
     isFollowingAgent: false,
-    followsOnOneSheet: 'no',
+    followsInSheetInUse: 'no',
     hasPersonTakenViewBack: true,
     followed: null,
     shownByAgent: null,
@@ -278,7 +279,7 @@ export function stepCellsLinkedTo(before: PageState, step: PageTransition, event
     return {
       ...state,
       isFollowingAgent: false,
-      followsOnOneSheet: 'no',
+      followsInSheetInUse: 'no',
     };
   if (
     (state.isAgentWorking && !before.isAgentWorking) ||
@@ -293,6 +294,7 @@ export function stepCellsLinkedTo(before: PageState, step: PageTransition, event
         event,
       )) ||
     state.sheetId !== before.sheetId ||
+    state.placementSelected !== null ||
     linked.cells.every((cells) => cachedSelectedArea(cells, reads) === null) ||
     (event.kind !== 'gridResized' && state.movesOfViewByItself !== before.movesOfViewByItself)
   )
@@ -331,7 +333,7 @@ export function placeGivenByName(state: PageState, reads: WorkbookReads, typed: 
     let sheetId = match?.liveCells?.sheetId;
     return area === null || sheetId === undefined ? null : { sheetId, area };
   }
-  let { sheet: sheetName, range } = splitSheetOfReference(wanted);
+  let { sheet: sheetName, range } = splitSheetOfReference(normalizedRangeName(trimmed));
   let sheet = reads
     .listSheets()
     .find((summary) => (sheetName === null ? summary.sheetId === state.sheetId : normalizedRangeName(summary.name) === sheetName));
@@ -340,10 +342,49 @@ export function placeGivenByName(state: PageState, reads: WorkbookReads, typed: 
   let [area, ...more] = parsed === null ? [] : areasAsSeen(parsed, sheet.ownRowOrder);
   return area === undefined || more.length > 0 ? null : { sheetId: sheet.sheetId, area };
 }
-export function visitNamedRange(state: PageState, reads: ReadsWithTextMeasurer, { sheetId, area }: PlaceOfNamedRange): PageState {
+/** Shows the sheet of a named range and selects its cells, or leaves the page as it is when the sheet cannot be shown. */
+export function visitNamedRange(
+  state: PageState,
+  reads: ReadsWithTextMeasurer,
+  { sheetId, area }: PlaceOfNamedRange,
+  isUnderPointer = false,
+): PageState {
   if (cannotLeaveForNamedRange(state, sheetId)) return state;
   let shown = showSheet(state, reads, sheetId);
-  return shown.sheetId === sheetId ? goToCells(shown, reads, area) : state;
+  return shown.sheetId === sheetId ? goToCells(shown, reads, area, isUnderPointer) : state;
+}
+
+/** A range as the address field shows it: whole columns or rows named by their letters or numbers alone. */
+export function rangeOfLinesOf(range: string, selectionIsOf: SelectionKind): string {
+  let [, firstColumn, firstRow, lastColumn, lastRow] = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(range) ?? [];
+  if (selectionIsOf === 'cells' || firstColumn === void 0) return range;
+  return selectionIsOf === 'columns' ? `${firstColumn}:${lastColumn}` : `${firstRow}:${lastRow}`;
+}
+
+/** The cells a link lit, as the walkthrough tells them: their ranges, and the sheet named when others are shown. */
+export interface CellsLinkedShown {
+  place: PlaceOfLink;
+  ranges: string[];
+  isOneCell: boolean;
+  sheetName: string | null;
+}
+export function cellsLinkedToShow(
+  { cellsLinkedTo }: Pick<PageState, 'cellsLinkedTo'>,
+  reads: Pick<WorkbookReads, 'listSheets' | 'connectedTableIn'>,
+): CellsLinkedShown | null {
+  if (cellsLinkedTo?.kind !== 'lit') return null;
+  let { place } = cellsLinkedTo,
+    sheets = reads.listSheets(),
+    sheet = sheets.find(({ sheetId }) => sheetId === place.sheetId);
+  if (sheet === void 0 || reads.connectedTableIn(place.sheetId) !== null) return null;
+  let areas = place.ranges.flatMap((range) => parseShownArea(range, sheet) ?? []),
+    ranges = [...new Set(areas.map((area) => areaToA1AsStored(area, null)))];
+  return {
+    place,
+    ranges,
+    isOneCell: ranges.length === 1 && areas[0]?.rowCount === 1 && areas[0].columnCount === 1,
+    sheetName: sheets.some((other) => other !== sheet && !other.isHidden) ? sheet.name : null,
+  };
 }
 export const MAX_SHOWN_REFERENCES = 64;
 export const MAX_SHOWN_REFERENCE_LENGTH = 256;

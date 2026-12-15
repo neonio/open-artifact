@@ -201,6 +201,8 @@ describe('cloudflare: published dashboard live data under wrangler dev', { skip:
     assert.ok(await until(async () => /^Data as of /.test((await asOf(enter)) ?? ''), 30000), 'the editor has no "Data as of" line');
     assert.equal(await hasRefresh(enter), false, 'an editor has Refresh while the owner keeps the agent to themselves');
 
+    // The owner panel polls for guests. Inserting the new row moves the switch between measuring it and clicking it.
+    assert.ok(await page.waitFor("[...document.querySelectorAll('[data-share-guest]')].some(e => e.innerText.includes('Eddie the editor'))", 20000), 'the owner did not see the editor join');
     await clickOn(page, ask, 'Editors can ask');
     assert.ok(await page.waitFor(`${ask}.getAttribute('aria-checked') === 'true' || ${ask}.checked === true`, 15000), 'the setting did not turn on');
     assert.ok(await until(async () => (await hasRefresh(enter)) === true, 30000), 'the editor got no Refresh once the owner let editors ask the agent');

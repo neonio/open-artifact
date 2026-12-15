@@ -3,8 +3,12 @@ import type {
   CellOfAnotherProgram,
   HorizontalAlignment,
   LookOfAnotherProgram,
+  SheetId,
   ValueOfAnotherProgram,
 } from '@openartifactsai/sheets-core';
+import type { WorkbookReads } from '../model/workbook.ts';
+import type { CellArea } from '../selection/model.ts';
+import type { LineSpan } from '../model/line-ids.ts';
 import { isWellFormedText, readGoogleSheetsClipboard } from './google-sheets-data.ts';
 import type { CellDataOfAnotherProgram, GoogleSheetsClipboard } from './google-sheets-data.ts';
 import {
@@ -191,15 +195,20 @@ export function isNumberRoundedInShown(number: number, shown: string): boolean {
   if (plainMatch !== null && matchesAtDecimals(plainMatch[1]?.length ?? 0)) return false;
   return matchesAtDecimals(0) || matchesAtDecimals(digits.split(/\D/).at(-1)?.length ?? 0);
 }
-export function readCellsOfAnotherProgram(html: string, plainText: string, sheetsJson = ''): CellsOfAnotherProgram | null {
+export function readCellsOfAnotherProgram(
+  html: string,
+  plainText: string,
+  sheetsJson = '',
+  onTooManyCells: () => void = () => {},
+): CellsOfAnotherProgram | null {
   if (isCopiedFromSheets(html) || !isWellFormedText(html) || !isWellFormedText(plainText)) return null;
   let plainGrid = parseTsvQuotedOnlyIfNeeded(plainText);
   let sheetsData: GoogleSheetsClipboard | null = null;
   let hasReadSheetsData = sheetsJson === '';
-  const classLooks = new Map<string, CssLook>();
-  const numberFormatIndexes = new Map<string | null, number>();
-  const lookIndexes = new Map<string, number>();
-  const looks: LookOfAnotherProgram[] = [];
+  let classLooks = new Map<string, CssLook>();
+  let numberFormatIndexes = new Map<string | null, number>();
+  let lookIndexes = new Map<string, number>();
+  let looks: LookOfAnotherProgram[] = [];
   let lookIndexFor = (format: CellFormat, numberFormatPattern: string | null, numberFormatIndex: number): number | null => {
     let isPlain = Object.keys(format).length === 0;
     if (isPlain && numberFormatPattern === null) return null;
@@ -214,7 +223,7 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
       }) - 1
     );
   };
-  const rows: (PastedCellOfAnotherProgram | undefined)[][] = [];
+  let rows: (PastedCellOfAnotherProgram | undefined)[][] = [];
   let program: ProgramOfHtml | null = null;
   let cellsSeen = 0;
   let tableDepth = 0;
@@ -237,7 +246,11 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
     cell.shownWithLooks = richTextOfPastedCell(cell.shown, parts);
     for (let { runs } of cell.shownWithLooks?.paragraphs ?? []) {
       runCount += runs.length;
-      for (let { link, text } of runs) linkLength += (link?.length ?? 0) * text.split('\n').length;
+      for (let { link, text } of runs)
+        linkLength +=
+          (link?.length ?? 0) *
+          text.split(`
+`).length;
     }
   };
   let startCell = (fromProgram: ProgramOfHtml, attributes: HtmlAttributes): CellBeingRead | null => {
@@ -258,14 +271,21 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
     let spanFormat = mergesSpan ? alignmentOfMergedCell(format, columnSpan, rowSpan) : format;
     let numberFormatPattern = pastedCell.numberFormatPattern;
     let safePattern =
-      numberFormatPattern !== null && numberFormatPattern.length <= MOST_NUMBER_FORMAT_LENGTH && isWellFormedText(numberFormatPattern)
+      numberFormatPattern !== null &&
+      numberFormatPattern.length <= MOST_NUMBER_FORMAT_LENGTH &&
+      isWellFormedText(numberFormatPattern)
         ? numberFormatPattern
         : null;
     let numberFormatIndex = numberFormatIndexes.get(safePattern) ?? numberFormatIndexes.size;
-    numberFormatIndexes.set(safePattern, numberFormatIndex);
-    cellsSeen += rowSpan * columnSpan;
-    if (cellsSeen > MOST_PASTED_CELLS) return null;
-    const cell: PastedCellOfAnotherProgram = {
+    if (
+      (numberFormatIndexes.set(safePattern, numberFormatIndex),
+      (cellsSeen += rowSpan * columnSpan),
+      cellsSeen > MOST_PASTED_CELLS)
+    ) {
+      onTooManyCells();
+      return null;
+    }
+    let cell: PastedCellOfAnotherProgram = {
       ...EMPTY_PASTED_CELL,
       shown,
       value,
@@ -305,7 +325,8 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
     if (piece.kind === 'styleSheet') {
       for (let { classNames, declarations } of readCssClassRules(piece.text)) {
         let look = lookOfCss(declarations);
-        for (let className of classNames) classLooks.set(className, mergeCssLooks(classLooks.get(className) ?? EMPTY_CSS_LOOK, look));
+        for (let className of classNames)
+          classLooks.set(className, mergeCssLooks(classLooks.get(className) ?? EMPTY_CSS_LOOK, look));
       }
       continue;
     }
@@ -317,28 +338,24 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
       openCell = null;
     }
     if (tagName === 'td' || tagName === 'th') isInCellAfterText = false;
-    program ??= programOfHtmlTag(tagName, attributes);
-    if (program === 'googleSheets' && !hasReadSheetsData) {
+    if (((program ??= programOfHtmlTag(tagName, attributes)), program === 'googleSheets' && !hasReadSheetsData)) {
       sheetsData = readGoogleSheetsClipboard(sheetsJson, MOST_PASTED_CELLS);
       hasReadSheetsData = true;
     }
     if (tagName === 'table') {
-      tableDepth += isClosing ? -1 : 1;
-      if (program === null || tableDepth > 1 || (!isClosing && rowIndex !== -1)) return null;
+      if (((tableDepth += isClosing ? -1 : 1), program === null || tableDepth > 1 || (!isClosing && rowIndex !== -1)))
+        return null;
     } else if (isClosing || program === null) continue;
     else if (tagName === 'tr' && tableDepth === 1) {
       isLastRowHidden = parseCssDeclarations(attributes.get('style') ?? '').get('display') === 'none';
       rowIndex += 1;
       columnIndex = 0;
     } else if ((tagName === 'td' || tagName === 'th') && tableDepth === 1) {
-      openCell = rowIndex === -1 ? null : startCell(program, attributes);
-      if (openCell === null) return null;
+      if (((openCell = rowIndex === -1 ? null : startCell(program, attributes)), openCell === null)) return null;
       isInCellAfterText = openCell.isAfterPlainText;
     } else if (tagName === 'span' && tableDepth === 0 && attributes.has('data-sheets-root')) {
       if (rowIndex !== -1) return null;
-      rowIndex = 0;
-      openCell = startCell(program, attributes);
-      if (openCell === null) return null;
+      if (((rowIndex = 0), (openCell = startCell(program, attributes)), openCell === null)) return null;
       isInCellAfterText = openCell.isAfterPlainText;
     }
   }
@@ -349,15 +366,15 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
   }
   let rowCount = Math.max(rows.length, rowIndex + 1);
   let columnCount = rows.reduce((most, row) => Math.max(most, row.length), 0);
+  if (rowCount * columnCount > MOST_PASTED_CELLS) onTooManyCells();
   if (columnCount === 0 || rowCount * columnCount > MOST_PASTED_CELLS) return null;
   let isSheetsDataOff = sheetsData?.rowCount !== rowCount || sheetsData.columnCount !== columnCount;
   if (
     sheetsData !== null &&
     (isSheetsDataOff ||
       (() =>
-        rows.some(
-          (row) =>
-            row.some((cell) => cell?.value?.kind === 'number' && isNumberRoundedInShown(cell.value.value, cell.shown)),
+        rows.some((row) =>
+          row.some((cell) => cell?.value?.kind === 'number' && isNumberRoundedInShown(cell.value.value, cell.shown)),
         ))())
   )
     return readCellsOfAnotherProgram(html, plainText);
@@ -384,17 +401,15 @@ export function readCellsOfAnotherProgram(html: string, plainText: string, sheet
         length: keptRowCount,
       },
       (_, keptRowIndex) =>
-        Array.from(
-          rows[keptRowIndex] ?? [],
-          (cell) =>
-            cell === undefined
-              ? EMPTY_PASTED_CELL
-              : keepsRichText
-                ? cell
-                : {
-                    ...cell,
-                    shownWithLooks: null,
-                  },
+        Array.from(rows[keptRowIndex] ?? [], (cell) =>
+          cell === undefined
+            ? EMPTY_PASTED_CELL
+            : keepsRichText
+              ? cell
+              : {
+                  ...cell,
+                  shownWithLooks: null,
+                },
         ),
     ),
     looks,
@@ -475,6 +490,45 @@ export function readMarkdownTables(text: string): MarkdownTableRow[] | null {
   if (parseTsvCells(text).some((row) => row.some(hasMarkdownTableDivider))) return null;
   return (addLinesOutOfTables(readTo, lines.length, true), rows);
 }
+
+export function filledCellsInRowRun(
+  workbook: Pick<WorkbookReads, 'filledCellsIn'>,
+  sheetId: SheetId,
+  area: CellArea,
+  { firstIndex, count }: LineSpan,
+): number {
+  let filledCount = 0;
+  for (let offset = 0; offset < count; offset += ROWS_PER_COUNT_RUN) {
+    let rowCount = Math.min(ROWS_PER_COUNT_RUN, count - offset),
+      runArea = {
+        ...area,
+        topRowIndex: firstIndex + offset,
+        rowCount,
+      };
+    filledCount += workbook.filledCellsIn(sheetId, runArea).length;
+  }
+  return filledCount;
+}
+
+export function isCopyTooBigForOtherPrograms(
+  workbook: Pick<WorkbookReads, 'filledCellsIn' | 'filledCellCount'>,
+  sheetId: SheetId,
+  area: CellArea,
+  rowsLeftOut: readonly LineSpan[],
+): boolean {
+  if (area.rowCount * area.columnCount <= MAX_CELLS_FOR_OTHER_PROGRAMS || workbook.filledCellCount() <= MAX_CELLS_FOR_OTHER_PROGRAMS)
+    return !1;
+  let filledIn = (rows: LineSpan) => filledCellsInRowRun(workbook, sheetId, area, rows),
+    filledLeftOut = rowsLeftOut.reduce((total, rows) => total + filledIn(rows), 0);
+  return (
+    filledIn({
+      firstIndex: area.topRowIndex,
+      count: area.rowCount,
+    }) -
+      filledLeftOut >
+    MAX_CELLS_FOR_OTHER_PROGRAMS
+  );
+}
 export const EXCEL_DEFAULT_LOOK: DefaultCellLook = {
   horizontal: 'general',
   vertical: null,
@@ -549,3 +603,6 @@ export const isMarkdownTableStartAt = (lines: readonly string[], index: number):
 };
 export const hasMarkdownTableDivider = (text: string): boolean =>
   text.includes('\n') && text.split('\n').some((line) => MARKDOWN_TABLE_DIVIDER_PATTERN.test(line));
+
+export const MAX_CELLS_FOR_OTHER_PROGRAMS = 500000;
+export const ROWS_PER_COUNT_RUN = 5000;

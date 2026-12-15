@@ -8,3 +8,5 @@ export * from './group.ts';
 export * from './edit.ts';
 export * from './ended.ts';
 export * from './editable.ts';
+export * from './copy-words.ts';
+export * from './since.ts';

@@ -1,4 +1,5 @@
-import { clipCharacters, formatKib, isFiniteNumber, isPlainObject, storeBytes } from './json.ts';
+import { fileInterval, localVideo, type LocalVideo, type FileInterval } from './local-footage.ts';
+import { clipCharacters, formatKib, isFiniteNumber, isPlainObject, storeBytes, withLeadingZeros } from './json.ts';
 import {
   FILM_SCHEMA_VERSION,
   MAX_ASSET_NOTE_CHARS,
@@ -17,6 +18,7 @@ import {
   BLOB_URL_PATTERN,
   LOCAL_VIDEO_REF_PATTERN,
   MODULE_KINDS,
+  SCENES_MODULE,
   isAssetMime,
   isFilmName,
   isJsonModuleName,
@@ -52,6 +54,10 @@ export interface AssetDocument {
   mime: AssetMime;
   w?: number;
   h?: number;
+  dur?: number;
+  local?: LocalVideo;
+  /** When the uploaded file is an excerpt, its range in the original movie. */
+  excerpt?: FileInterval;
   note?: string;
 }
 
@@ -77,6 +83,10 @@ export interface FilmAsset {
   mime: AssetMime;
   w?: number;
   h?: number;
+  dur?: number;
+  local?: LocalVideo;
+  /** When the uploaded file is an excerpt, its range in the original movie. */
+  excerpt?: FileInterval;
   note?: string;
 }
 
@@ -113,7 +123,8 @@ export function moduleKindOf(name: string, kind: unknown): ModuleKind {
 
 export function parseFilmModule(name: string, value: unknown): FilmModule | null {
   if (!isModuleName(name) || !isPlainObject(value)) return null;
-  return { name, kind: moduleKindOf(name, value.kind), text: clipCharacters(value.text, MAX_MODULE_CHARS) };
+  const text = clipCharacters(value.text, MAX_MODULE_CHARS);
+  return { name, kind: moduleKindOf(name, value.kind), text: name === SCENES_MODULE ? withLeadingZeros(text, MAX_MODULE_CHARS) : text };
 }
 
 /** An asset's ref as the player keeps it (`_blob/<id>` or a `data:` URI), or `''` when it reads none. */
@@ -129,16 +140,24 @@ function clampSide(value: unknown): number | undefined {
 
 export function parseFilmAsset(name: string, value: unknown): FilmAsset | null {
   if (!isFilmName(name) || !isPlainObject(value)) return null;
-  const ref = parseAssetReference(value.ref);
+  const local = typeof value.ref === 'string' ? localVideo(value.ref, value.local) : null;
+  const ref = local && typeof value.ref === 'string' ? value.ref : parseAssetReference(value.ref);
   const mime = isAssetMime(value.mime) ? value.mime : null;
   if (ref === '' || mime === null) return null;
-  if (mime === 'image/svg+xml' && !ref.startsWith('data:')) return null;
+  if (local && !mime.startsWith('video/')) return null;
   if (ref.startsWith('data:') && (mime.startsWith('audio/') || ref.startsWith('data:audio/')) && !ref.startsWith(`data:${mime};`)) return null;
   const asset: FilmAsset = { name, ref, mime };
+  if (local) asset.local = local;
+  if (value.excerpt !== undefined) {
+    const interval = fileInterval(value.excerpt);
+    if (!interval || !mime.startsWith('video/') || !BLOB_URL_PATTERN.test(ref)) return null;
+    asset.excerpt = interval;
+  }
   const w = clampSide(value.w);
   const h = clampSide(value.h);
   if (w !== undefined) asset.w = w;
   if (h !== undefined) asset.h = h;
+  if (isFiniteNumber(value.dur) && value.dur > 0 && value.dur <= 36000) asset.dur = value.dur;
   const note = clipCharacters(value.note, MAX_ASSET_NOTE_CHARS);
   if (note !== '') asset.note = note;
   return asset;
@@ -201,15 +220,19 @@ function assetDocumentProblem(id: string, data: Record<string, unknown>, options
     return `assets/${id}: mime ${JSON.stringify(data.mime)} is not one the player reads (${ASSET_MIMES.join(', ')}); it would drop the asset. Use the upload's content type, verbatim.`;
   const ref = typeof data.ref === 'string' ? data.ref : '';
   const blob = BLOB_URL_PATTERN.exec(ref);
+  if (data.excerpt !== undefined && !(blob && mime.startsWith('video/') && fileInterval(data.excerpt)))
+    return `assets/${id}: an excerpt must be an uploaded video with a valid source range.`;
   const local = LOCAL_VIDEO_REF_PATTERN.exec(ref);
   if (local) {
     if (!mime.startsWith('video/')) return `assets/${id}: only a video can have a local: ref.`;
     // The byte count is written twice, in the ref and in local.bytes: the two must agree.
     const counted = isPlainObject(data.local) && Number.isSafeInteger(data.local.bytes) ? Number(data.local.bytes) : 0;
     if (counted <= 0 || `${counted}` !== local[1]) return `assets/${id}: local.bytes must be the positive byte count in the local: ref.`;
+    const preview = localVideo(ref, data.local)?.preview;
+    if (isPlainObject(data.local) && data.local.preview !== undefined && !preview)
+      return `assets/${id}: a preview needs an uploaded file and its time range.`;
+    if (preview && options.blobExists && !options.blobExists(preview.ref.slice(6))) return `assets/${id}: the preview file is missing.`;
   } else if (blob) {
-    if (mime === 'image/svg+xml')
-      return `assets/${id}: an SVG is never uploaded; put its <svg> markup in an html module, or a data:image/svg+xml;base64,… ref.`;
     if (options.blobExists && !options.blobExists(blob[1]!))
       return `assets/${id}: ${ref} is not one of this video's uploads. Upload the file first and use the url the upload gives.`;
   } else if (ref.startsWith('data:')) {

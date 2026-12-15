@@ -325,6 +325,30 @@ describe('ooxml', () => {
     ]);
   });
 
+  it('shares byte-identical pictures but keeps the metadata on each placement', () => {
+    const source = deck.media[0]!;
+    const picture = (media: string, decorative?: boolean) => ({
+      type: 'picture' as const, name: media, description: decorative ? 'hidden' : 'visible', decorative,
+      box: { x: 0, y: 0, w: 100, h: 100 }, media,
+    });
+    const files = pptxEntries({
+      ...deck,
+      media: [
+        source,
+        { ...source, key: 'copy', data: source.data.slice() },
+        { ...source, key: 'another', data: Uint8Array.of(1, ...source.data.subarray(1)) },
+      ],
+      slides: [{ elements: [picture(source.key), picture('copy', true), picture('another')] }],
+    });
+    const slide = text(files.find(f => f.name === 'ppt/slides/slide1.xml')!.data);
+    assert.equal(files.filter(f => f.name.startsWith('ppt/media/')).length, 2);
+    assert.equal(slide.match(/r:embed="rId2"/g)?.length, 2);
+    assert.equal(slide.match(/r:embed="rId3"/g)?.length, 1);
+    assert.equal(slide.match(/descr="visible"/g)?.length, 2);
+    assert.doesNotMatch(slide, /hidden/);
+    assert.match(slide, /<adec:decorative [^>]*val="1"/);
+  });
+
   it('writes a deflated zip with [Content_Types].xml first', async () => {
     const bytes = await writePptx(deck);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -372,8 +396,8 @@ describe('export notes', () => {
     notes.text('Something else.');
     notes.text('Something else.');
     assert.deepEqual(notes.list(), [
-      'Hidden slides were left out (slide 2).',
-      'Videos became their poster pictures (slides 3 and 7).',
+      '1 skipped slide was left out of this file.',
+      '2 videos are saved as pictures.',
       'Fonts are not embedded: PowerPoint uses installed fonts or substitutes.',
       'Something else.',
     ]);

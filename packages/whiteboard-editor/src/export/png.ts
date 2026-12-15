@@ -6,11 +6,10 @@
  */
 
 import { optimizePng } from '@openartifactsai/wasm-export';
-import type { BoardElement, ColorScheme, ElementMeasures } from '@openartifactsai/whiteboard-core';
-import { drawnImagePen } from './drawn-svg.ts';
+import type { BoardElement, ColorScheme, ElementMeasures, PageId } from '@openartifactsai/whiteboard-core';
 import { EXPORT_MAX_PX, exportFrameFor } from './frame.ts';
 import { loadPictureAssets, RASTER_IMAGE_LOAD_TIMEOUT_MS, type ImageLoadTally } from './images.ts';
-import { canvasToPngBlob, drawBoardCanvas } from './paint.ts';
+import { canvasToPngBlob, drawBoardCanvas, type PageCardFace } from './paint.ts';
 
 /** What a board picture is made from. */
 export interface BoardPngInput {
@@ -22,12 +21,16 @@ export interface BoardPngInput {
   showAuthors: boolean;
   /** The display name of a person id (face sticker initials). */
   faceName(personId: string): string | undefined;
+  /** What a card of one of the board's pages shows (see {@link PaintOptions}). */
+  pageCard?(page: PageId): PageCardFace | undefined;
   /** Longest edge of the picture, pixels. */
   maxPx?: number;
   /** How long pictures may take to load, ms. */
   timeoutMs?: number;
   /** Painted looks of drawings (object URLs by element id); the others draw as written. */
   looks?: ReadonlyMap<string, string>;
+  /** Web embeds' pages as they looked, by element id (see {@link PaintOptions}). */
+  embedShots?: ReadonlyMap<string, CanvasImageSource>;
 }
 
 /** A board picture and what became of its pictures. */
@@ -40,7 +43,7 @@ export interface BoardPng {
 export async function exportBoardPng(input: BoardPngInput): Promise<BoardPng> {
   const frame = exportFrameFor(input.elements, input.measures, input.maxPx ?? EXPORT_MAX_PX);
   if (!frame) throw new Error('The board is empty.');
-  const assets = await loadPictureAssets(input.elements, drawnImagePen(input.scheme), input.timeoutMs ?? RASTER_IMAGE_LOAD_TIMEOUT_MS, input.looks);
+  const assets = await loadPictureAssets(input.elements, input.scheme, input.timeoutMs ?? RASTER_IMAGE_LOAD_TIMEOUT_MS, input.looks);
   try {
     const canvas = drawBoardCanvas({
       elements: input.elements,
@@ -53,6 +56,8 @@ export async function exportBoardPng(input: BoardPngInput): Promise<BoardPng> {
       icons: assets.icons,
       showAuthors: input.showAuthors,
       faceName: input.faceName,
+      ...(input.pageCard ? { pageCard: input.pageCard } : {}),
+      ...(input.embedShots ? { embedShots: input.embedShots } : {}),
     });
     let encoded: Blob;
     try {

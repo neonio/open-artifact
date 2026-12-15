@@ -180,6 +180,7 @@ describe('a built-in editor asks a model (Sheets, sample)', { skip: skip() }, ()
     await until(() => inSheet(page, `document.activeElement?.matches('input, textarea')`), 5000, 'the menu’s field to have the focus');
     await page.type(WORDS);
     await until(() => inSheet(page, `!!(${menuItem('Suggest tools')})`), 10000, 'Suggest tools to be offered (sample is there)');
+    assert.equal(ctx.grantAsks.length, 0, 'typing searches locally');
     await shots(page, '01-menu-typed.png');
 
     await clickSheet(page, menuItem('Suggest tools'));
@@ -203,6 +204,8 @@ describe('a built-in editor asks a model (Sheets, sample)', { skip: skip() }, ()
     assert.equal(request.headers.authorization, `Bearer ${KEY}`);
     assert.ok(promptOf(request.body).includes(WORDS), 'the words typed reach the model');
     assert.ok(ctx.offered.some(c => c.label === 'Bold'), 'Bold is among the tools offered');
+    assert.ok(ctx.offered.every(c => Object.keys(c).sort().join() === 'id,label'), 'only built-in ids and labels are offered');
+    assert.ok(await inSheet(page, `${fontWeightOf('Total')} < 700`), 'a reply alone does not change cells');
 
     // The Shell's badge counts the call: the source, and one call today.
     assert.ok(await page.waitFor("window === window.top && /OpenAI/.test(document.body.textContent) && /1 today/.test(document.body.textContent)", 5000), 'the Shell shows the call');
@@ -211,7 +214,7 @@ describe('a built-in editor asks a model (Sheets, sample)', { skip: skip() }, ()
     // Enter takes the row Enter is on. The menu lets a fresh answer settle first (540 ms), so that an Enter already on
     // its way does not take a row the person has not seen; the focus is back in the menu's field after the dialog.
     assert.ok(await inSheet(page, `${menuItemStarting('Bold')}.classList.contains('sheet-row-under-enter')`), 'Enter is on Bold');
-    assert.ok(await inSheet(page, "document.hasFocus() && document.activeElement?.matches('input')"), 'the menu’s field has the focus again');
+    await until(() => inSheet(page, "document.hasFocus() && document.activeElement?.matches('[role=menu] input')"), 5000, 'the menu’s field to regain focus');
     await sleep(700);
     await page.press('Enter');
     await until(() => inSheet(page, `${fontWeightOf('Total')} >= 700 && !document.querySelector('[role=menu]')`), 5000, 'Enter to make Total bold and close the menu');

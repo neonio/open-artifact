@@ -35,6 +35,10 @@ export interface HandTitle {
   label?: true;
   from?: number;
   to?: number;
+  /** Not drawn, kept in the list of titles. */
+  hidden?: true;
+  /** Kept as it is: nothing moves, changes or deletes it until it is unlocked. */
+  locked?: true;
 }
 
 const ID_PATTERN = /^[a-z0-9]{1,12}$/;
@@ -122,7 +126,7 @@ const between = (value: unknown, low: number, high: number): value is number => 
 /** One entry as the page keeps it, or `null`: anything out of bounds drops the title whole, nothing is clamped. */
 function readTitle(value: unknown): HandTitle | null {
   if (!isPlainObject(value)) return null;
-  const { id, scene, text, x, y, size, ink, label, from, to } = value;
+  const { id, scene, text, x, y, size, ink, label, from, to, hidden, locked } = value;
   if (typeof id !== 'string' || !ID_PATTERN.test(id)) return null;
   if (typeof scene !== 'string' || !SCENE_PATTERN.test(scene) || typeof text !== 'string') return null;
   if (!between(x, 0, 1) || !between(y, 0, 1) || !between(size, MIN_HAND_TITLE_SIZE, MAX_HAND_TITLE_SIZE)) return null;
@@ -135,6 +139,8 @@ function readTitle(value: unknown): HandTitle | null {
   if (label === true) title.label = true;
   if (from !== undefined) title.from = from;
   if (to !== undefined) title.to = to;
+  if (hidden === true) title.hidden = true;
+  if (locked === true) title.locked = true;
   return title;
 }
 
@@ -167,6 +173,8 @@ export function serializeHandTitles(titles: readonly HandTitle[]): string | null
       label: title.label,
       from: title.from,
       to: title.to,
+      hidden: title.hidden,
+      locked: title.locked,
     })),
   });
 }

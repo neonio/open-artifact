@@ -5,7 +5,7 @@ import type { OwnFilter, PageState } from '../state/initial-state.ts';
 import type { PageContext, PageEvent, PointerDragged, PointerPressed } from '../state/event-reducer.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { GridLayout } from '../grid/layout.ts';
-import type { GridPoint, GridScroll, PaneRect, ShownStretch, SpanOnScreen, StartAndEnd } from '../grid/geometry.ts';
+import type { GridPoint, GridScroll, PaneRect, ShownStretch, SideCardRoom, SpanOnScreen, StartAndEnd } from '../grid/geometry.ts';
 import type { CellArea, CellPosition, CellSelection } from './model.ts';
 import {
   selectionKindOf,
@@ -21,22 +21,7 @@ import {
   scrollToShowActiveCell,
   moveActiveCellTo,
 } from './model.ts';
-import {
-  rangeSpansOnScreen,
-  isSpanInSight,
-  frozenRowsHeight,
-  frozenColumnsWidth,
-  cellUnderPointer,
-  autoscrollPointPastEdge,
-  isInSpan,
-  pointPastColumnEnd,
-  rowRunSpanOnScreen,
-  columnRunSpanOnScreen,
-  cellsAreaHeight,
-  isRangeInSight,
-  isSpanEndInSight,
-  cellsAreaWidth,
-} from '../grid/geometry.ts';
+import { rangeSpansOnScreen, isSpanInSight, frozenRowsHeight, frozenColumnsWidth, cellUnderPointer, autoscrollPointPastEdge, isInSpan, pointPastColumnEnd, rowRunSpanOnScreen, columnRunSpanOnScreen, cellsAreaHeight, isRangeInSight, isSpanEndInSight, cellsAreaWidth, gridAtRowBelowSideCard } from '../grid/geometry.ts';
 import { isIdleOrTapping, withNoEffects } from '../state/transitions.ts';
 import { layoutOfView, clampScrollOfView } from '../grid/layout.ts';
 import { tablesReadState, areaOfFilteredTable } from '../tables/finding.ts';
@@ -47,7 +32,7 @@ import { stuckHeadersOfView, dragPositionClearOfStuckHeaders, bottomOfStuckHeade
 import { ROW_HEADER_WIDTH } from '../grid/cell-metrics-values.ts';
 import { COLUMN_HEADER_HEIGHT } from '../grid/cell-metrics.ts';
 import { isAreaWithin, splitAreaAround } from './several-ranges.ts';
-import { selectAreaFromSeenCorner } from './table-select.ts';
+import { selectAreaFromSeenCorner, selectableTablesInSight, type PartsOfPlacedTable } from './table-select.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
 import { unbrokenCellBlockOfCorners, landingRowsSkippingFilters, rowCountOfRuns } from '../model/cell-blocks.ts';
@@ -68,7 +53,7 @@ export interface TableOfStrip {
   area: CellArea;
 }
 /** A table outlined on the grid, as moving cells goes by it: its key, its area, and when its outline is held back for the agent's changes. */
-export interface TableToOutline extends TableOfStrip {
+export interface TableToOutline extends TableOfStrip, PartsOfPlacedTable {
   comesLater: { revisionOfMark: number; afterMs: number } | null;
 }
 /** A strip along an edge of the selection or of a table, to grab it by and move its cells. */
@@ -91,6 +76,8 @@ export interface TableHandle extends PaneRect {
   isOverRowNumbers: boolean;
   rowNumberUnder: number | null;
   isBesideHeaderKept: boolean;
+  /** Leaves at once when it is to go, not fading out. */
+  goesAtOnce: boolean;
 }
 /** What of the drawn grid finding a table handle under the pointer goes by. */
 export interface GridOfTableHandles {
@@ -253,7 +240,9 @@ export function tableHandles(tables: readonly TableToOutline[], state: PageState
         ],
   );
   if (stripTables.length === 0) return [];
-  let takesPress = canGrabCellsToMove(state, reads, isEditRefused) && areTablesReadyToMove(state);
+  let takesPress = canGrabCellsToMove(state, reads, isEditRefused);
+  let isFormulaTyped = state.mode.kind === 'editing' && state.mode.text.startsWith('=');
+  let selectableKeys = new Set(selectableTablesInSight(state, reads, tables).map(({ key }) => key));
   let layout = layoutOfView(state, reads);
   let spansOf = (area: CellArea): SpansOfArea => rangeSpansOnScreen(area, state, layout, state);
   let nearBoxOf = (area: CellArea): PaneRect => boxOfSpans(spansOf(area), 1 + TABLE_HANDLE_GAP, TABLE_HANDLE_GAP);
@@ -317,7 +306,8 @@ export function tableHandles(tables: readonly TableToOutline[], state: PageState
     return [
       {
         table,
-        takesPress,
+        takesPress: takesPress && !isFormulaTyped && selectableKeys.has(table.key),
+        goesAtOnce: isFormulaTyped || !selectableKeys.has(table.key),
         ...box,
         near,
         wayThere,
@@ -471,22 +461,13 @@ export function isHeldBackFromNext(
   return soFar === own && next !== own && isWithinSnap;
 }
 export function dragMovingCells(state: PageState, drag: MovingCellsDrag, pointer: Pick<PointerDragged, 'x' | 'y' | 'isHeldStill'>, reads: ReadsWithTextMeasurer) {
-  let { heldAt } = drag;
-  let heldArea = areaStillHeld(state, reads, drag);
+  let { heldAt } = drag, heldArea = areaStillHeld(state, reads, drag);
   if (heldArea === null) return cancelMovingCells(state, drag, reads);
-  let landingArea = landingAreaOfMove(state, reads, drag);
-  let pointerScrolled = pointer.isHeldStill === true ? autoscrollMovingCells(state, pointer, heldArea, landingArea) : pointer;
-  let { topRowIndex, leftColumnIndex } = landingArea ?? heldArea;
-  let grownSoFar = areaOfPosition({
+  let landingArea = landingAreaOfMove(state, reads, drag), pointerScrolled = pointer.isHeldStill === !0 ? autoscrollMovingCells(state, pointer, heldArea, landingArea) : pointer, { topRowIndex, leftColumnIndex } = landingArea ?? heldArea, grownSoFar = areaOfPosition({
     rowIndex: topRowIndex + heldAt.rowsDown,
     columnIndex: leftColumnIndex + heldAt.columnsAcross,
-  });
-  let layout = layoutOfView(state, reads);
-  let clampColumn = (columnIndex: number): number =>
-    clampNumber(columnIndex - heldAt.columnsAcross, 0, layout.columnCount - heldArea.columnCount);
-  let clampRow = (rowIndex: number): number => clampNumber(rowIndex - heldAt.rowsDown, 0, layout.rowCount - heldArea.rowCount);
-  let cellsLeft = ROW_HEADER_WIDTH + rangeSpansOnScreen(heldArea, state, layout, state).across.start;
-  let pointerHeld = (rawPointer: GridPoint): GridPoint => {
+  }), layout = layoutOfView(state, reads), clampColumn = (columnIndex: number): number =>
+    clampNumber(columnIndex - heldAt.columnsAcross, 0, layout.columnCount - heldArea.columnCount), clampRow = (rowIndex: number): number => clampNumber(rowIndex - heldAt.rowsDown, 0, layout.rowCount - heldArea.rowCount), cellsLeft = ROW_HEADER_WIDTH + rangeSpansOnScreen(heldArea, state, layout, state).across.start, pointerHeld = (rawPointer: GridPoint): GridPoint => {
     let held = pointerForMovingCells(rawPointer, drag, layout, state);
     if (drag.heldBy !== 'handle') return held;
     return isInSpan(held.x, cellsLeft - TABLE_HANDLE_REACH, TABLE_HANDLE_REACH)
@@ -495,8 +476,7 @@ export function dragMovingCells(state: PageState, drag: MovingCellsDrag, pointer
           x: cellsLeft + 1,
         }
       : pointPastColumnEnd(held, state, layout, state);
-  };
-  let positionOfPointer = (rawPointer: GridPoint): CellPosition =>
+  }, positionOfPointer = (rawPointer: GridPoint): CellPosition =>
     dragPositionClearOfStuckHeaders(pointerHeld(rawPointer), state, reads, layout, {
       of: (columnIndex: number) => ({
         leftColumnIndex: clampColumn(columnIndex),
@@ -504,13 +484,10 @@ export function dragMovingCells(state: PageState, drag: MovingCellsDrag, pointer
       }),
       fromRow: bottomOfStuckHeadersInSheet(state, reads, heldArea, layout) === null ? -1 : heldArea.topRowIndex + heldAt.rowsDown,
       grownSoFar,
-    });
-  let pointerAtPress = {
+    }), pointerAtPress = {
     x: drag.press.x - (state.scrollLeft - drag.scrollAtPress.scrollLeft),
     y: drag.press.y - (state.scrollTop - drag.scrollAtPress.scrollTop),
-  };
-  let position = positionOfPointer(pointerScrolled);
-  let isRowHeldBack = isHeldBackFromNext(
+  }, position = positionOfPointer(pointerScrolled), isRowHeldBack = isHeldBackFromNext(
     {
       own: heldArea.topRowIndex,
       soFar: topRowIndex,
@@ -525,8 +502,7 @@ export function dragMovingCells(state: PageState, drag: MovingCellsDrag, pointer
           least: 0,
         }
       : null,
-  );
-  let isColumnHeldBack = isHeldBackFromNext(
+  ), isColumnHeldBack = isHeldBackFromNext(
     {
       own: heldArea.leftColumnIndex,
       soFar: leftColumnIndex,
@@ -534,49 +510,38 @@ export function dragMovingCells(state: PageState, drag: MovingCellsDrag, pointer
       held: heldAt.columnsAcross,
     },
     pointerScrolled.x - pointerAtPress.x,
-    (run) => columnRunSpanOnScreen(run, state, layout, state),
+    (run) => columnRunSpanOnScreen(run, state, layout,
+          gridAtRowBelowSideCard( state, pointerScrolled.y - COLUMN_HEADER_HEIGHT),
+        ),
     state.zoom,
     drag.heldBy === 'handle'
       ? {
           least: leastPullAcrossForHandle(drag),
         }
       : null,
-  );
-  let heldBackX = drag.heldBy === 'handle' ? cellsLeft - 1 : pointerAtPress.x;
-  let landingPosition =
+  ), heldBackX = drag.heldBy === 'handle' ? cellsLeft - 1 : pointerAtPress.x, landingPosition =
     isRowHeldBack || isColumnHeldBack
       ? positionOfPointer({
           x: isColumnHeldBack ? heldBackX : pointerScrolled.x,
           y: isRowHeldBack ? pointerAtPress.y : pointerScrolled.y,
         })
-      : position;
-  let isOffCells = !(
-    isInSpan(pointer.x, ...columnZoneOfDrag(drag, state)) && isInSpan(pointer.y, COLUMN_HEADER_HEIGHT, cellsAreaHeight(state))
-  );
-  let landing = reads.cellIdAt(state.sheetId, clampRow(landingPosition.rowIndex), clampColumn(landingPosition.columnIndex));
-  let isAtLanding = (cellId: CellId): boolean => landing !== null && isSameCell(landing, cellId);
-  let isHeldBack = isRowHeldBack || isColumnHeldBack;
-  let isStillAtFirst = drag.landing === null || isSameCell(drag.landing, drag.first);
-  let scrolled: PageState =
+      : position, isOffCells = !(
+    isInSpan(pointer.x, ...columnZoneOfDrag(drag, gridAtRowBelowSideCard( state, pointer.y - COLUMN_HEADER_HEIGHT))) && isInSpan(pointer.y, COLUMN_HEADER_HEIGHT, cellsAreaHeight(state))
+  ), landing = reads.cellIdAt(state.sheetId, clampRow(landingPosition.rowIndex), clampColumn(landingPosition.columnIndex)), isAtLanding = (cellId: CellId): boolean => landing !== null && isSameCell(landing, cellId), isHeldBack = isRowHeldBack || isColumnHeldBack, isStillAtFirst = drag.landing === null || isSameCell(drag.landing, drag.first), scrolled: PageState =
     isAtLanding(drag.first) && (isHeldBack || (!isOffCells && isStillAtFirst))
       ? state
-      : scrollToShowPosition(state, reads, landingPosition, BOTH_AXES, 'pointer');
-  let mayStayPut = !isHeldBack || drag.heldBy === 'handle';
+      : scrollToShowPosition(state, reads, landingPosition, BOTH_AXES, 'pointer'), mayStayPut = !isHeldBack || drag.heldBy === 'handle';
   if (drag.landing === null && !isOffCells && mayStayPut && isAtLanding(drag.first)) return state;
   let isUnchanged =
     drag.landing !== null &&
     isAtLanding(drag.landing) &&
     isOffCells === drag.isOffCells &&
     scrolled.scrollTop === state.scrollTop &&
-    scrolled.scrollLeft === state.scrollLeft;
-  let isOnRestedCell = drag.restedOn !== null && isAtLanding(drag.restedOn);
+    scrolled.scrollLeft === state.scrollLeft, isOnRestedCell = drag.restedOn !== null && isAtLanding(drag.restedOn);
   if (isUnchanged && (isOffCells || isOnRestedCell)) return state;
-  let { heldStillAt } = drag;
-  let isNearHeldStill = heldStillAt !== null && Math.hypot(pointer.x - heldStillAt.x, pointer.y - heldStillAt.y) < HOLD_STILL_DISTANCE;
-  if (isUnchanged && pointer.isHeldStill !== true && (heldStillAt === null || isNearHeldStill)) return state;
-  let isHeldStillHere = isUnchanged && pointer.isHeldStill === true;
-  let hasRested = isHeldStillHere && isNearHeldStill;
-  let nextDrag: MovingCellsDrag = {
+  let { heldStillAt } = drag, isNearHeldStill = heldStillAt !== null && Math.hypot(pointer.x - heldStillAt.x, pointer.y - heldStillAt.y) < HOLD_STILL_DISTANCE;
+  if (isUnchanged && pointer.isHeldStill !== !0 && (heldStillAt === null || isNearHeldStill)) return state;
+  let isHeldStillHere = isUnchanged && pointer.isHeldStill === !0, hasRested = isHeldStillHere && isNearHeldStill, nextDrag: MovingCellsDrag = {
     ...drag,
     landing,
     isOffCells,
@@ -873,10 +838,24 @@ export const pointerForMovingCells = (
   { x, y }: GridPoint,
   { press, grip }: Pick<MovingCellsDrag, 'press' | 'grip'>,
   layout: GridLayout,
-  { gridWidth, gridHeight }: Pick<PageState, 'gridWidth' | 'gridHeight'>,
+  grid: Pick<PageState, 'gridWidth' | 'gridHeight'> & Partial<SideCardRoom>,
 ): GridPoint => ({
-  x: clampGripAcrossZones([ROW_HEADER_WIDTH, ROW_HEADER_WIDTH + frozenColumnsWidth(layout), gridWidth], press.x, grip.x, x),
-  y: clampGripAcrossZones([COLUMN_HEADER_HEIGHT, COLUMN_HEADER_HEIGHT + frozenRowsHeight(layout), gridHeight], press.y, grip.y, y),
+  x: clampGripAcrossZones(
+    [
+      ROW_HEADER_WIDTH,
+      ROW_HEADER_WIDTH + frozenColumnsWidth(layout),
+      gridAtRowBelowSideCard(grid, y - COLUMN_HEADER_HEIGHT).gridWidth,
+    ],
+    press.x,
+    grip.x,
+    x,
+  ),
+  y: clampGripAcrossZones(
+    [COLUMN_HEADER_HEIGHT, COLUMN_HEADER_HEIGHT + frozenRowsHeight(layout), grid.gridHeight],
+    press.y,
+    grip.y,
+    y,
+  ),
 });
 export const MOVE_CELLS_SNAP = 8;
 export const HOLD_STILL_DISTANCE = 3;

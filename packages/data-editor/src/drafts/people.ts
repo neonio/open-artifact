@@ -1,4 +1,7 @@
+import { uiText } from '../i18n/locale.ts';
+import { useEffect, useState } from 'react';
 import { create } from 'zustand';
+import { formatConjunctionList } from '../data/util.ts';
 import type { Peer } from '@openartifactsai/runtime';
 import { maybeSession } from '../services/session.ts';
 
@@ -18,11 +21,19 @@ export function followPeople(): () => void {
   if (users === 1) {
     const room = maybeSession()?.room ?? null;
     if (room !== null) {
-      void room.peers().then(
-        (peers) => usePeople.setState({ peers }),
-        () => {},
-      );
-      stopPeers = room.onPeers((peers) => usePeople.setState({ peers }));
+      let waiting = true;
+      const unsubscribe = room.onPeers((peers) => {
+        waiting = false;
+        usePeople.setState({ peers });
+      });
+      void room.peers().then((peers) => {
+        if (waiting) usePeople.setState({ peers });
+      }, () => {});
+      stopPeers = () => {
+        waiting = false;
+        unsubscribe();
+        usePeople.setState({ peers: [] });
+      };
     }
   }
   let stopped = false;
@@ -50,4 +61,31 @@ export function nameOfPerson(id: string, peers: readonly Peer[] = usePeople.getS
 export function usePersonName(id: string): string {
   const peers = usePeople((state) => state.peers);
   return nameOfPerson(id, peers);
+}
+
+/** Keep the order of the edits and acknowledge contributors whose names are unavailable. */
+export function editorNames(ids: readonly string[], nameOf: (id: string) => string): string | null {
+  if (ids.length === 0) return null;
+  const unique = [...new Set(ids)];
+  const names = unique.map(nameOf).filter((name) => name.trim() !== '');
+  if (names.length === 0) return '';
+  if (names.length < unique.length) names.push(uiText('someone else'));
+  return formatConjunctionList(names);
+}
+
+/** The room includes only those online. A draft may have editors who have already left. */
+export function useEditorNames(visible: boolean, ids: readonly string[]): string | null {
+  const peers = usePeople((state) => state.peers);
+  const [known, setKnown] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const room = maybeSession()?.room;
+  const missing = ids.some((id) => !nameOfPerson(id, peers));
+  useEffect(() => {
+    if (!visible || !missing || !room?.participants) return;
+    let stale = false;
+    void room.participants().then((members) => {
+      if (!stale) setKnown(new Map(members.map(({ id, name }) => [id, name])));
+    }, () => {});
+    return () => { stale = true; };
+  }, [visible, missing, room]);
+  return editorNames(ids, (id) => nameOfPerson(id, peers) || known.get(id) || '');
 }

@@ -13,6 +13,8 @@
  *     open-artifacts-type-server context <dir>
  *     open-artifacts-type-server stills <dir> --at <t1,t2,…> [--version id] [--ratio w:h] [--scale n] [--out dir] [--rough] [--json]
  *     open-artifacts-type-server upgrade <dir> [--dry-run] [--json]
+ *     open-artifacts-type-server measure <video> <folder> [--from s] [--to s] [--density n]
+ *     open-artifacts-type-server measure-compare <folder> <still.png> <second> [--box x,y,w,h]
  *     open-artifacts-type-server history <dir> [show|restore <n> [path…]] [--json]
  *     open-artifacts-type-server read|update|refresh|batch|widget|export|info <dir> …   (a Sheet's calls)
  *     open-artifacts-type-server share <dir> [--off] [--enable R] [--disable R] [--reset R] [--role G=R] [--remove G] [--json]
@@ -53,14 +55,19 @@ import { cmdArchive, cmdDeleteAsset, cmdDsSync } from './more-cli.ts';
 import { ensureGitignore } from './artifact-files.ts';
 import { runCheck } from './project-check.ts';
 import { cmdStills } from './stills-cli.ts';
-import { ShowArgsError, showArgsOf, showPlaceOf } from './show.ts';
+import { cmdMeasure, cmdMeasureCompare } from './measure-cli.ts';
+import { ShowArgsError, dashboardPlaceOf, isDashboardShow, showArgsOf, showPlaceOf } from './show.ts';
 import { cmdUpgrade } from './upgrade-cli.ts';
+import { keepMotionPicture } from './motion-pictures.ts';
 import { motionUploadNext, motionUploadProblem } from './motion.ts';
 import { readEdits } from './agent.ts';
 import { SheetRefusalError } from '@openartifactsai/sheets-core';
 import { SheetStore } from './sheets/store.ts';
 import { SheetsCommandError, assertSheetFor, isSheetsCommand, runSheetCall, sheetCallOf, type SheetCall } from './sheets/cli.ts';
+import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
 import { runDocAction } from './docs/actions.ts';
+import { docDirOf } from './docs/store.ts';
+import { noteUpload } from './docs/uploads.ts';
 import { DocsCommandError, docCommandOf, isDocsCommand, printDocAnswer, type DocCommand, type DocsCommand } from './docs/cli.ts';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -90,7 +97,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 /** Flags that take a value. */
-const VALUE_FLAGS = new Set(['type', 'name', 'title', 'timeout', 'port', 'assets', 'idle', 'shell', 'id', 'group', 'enable', 'disable', 'reset', 'role', 'remove', 'out', 'from', 'tab', 'on', 'nth', 'block', 'suggestion', 'at', 'scale', 'version', 'ratio']);
+const VALUE_FLAGS = new Set(['type', 'name', 'title', 'timeout', 'port', 'assets', 'idle', 'shell', 'id', 'group', 'enable', 'disable', 'reset', 'role', 'remove', 'out', 'from', 'tab', 'on', 'nth', 'block', 'suggestion', 'at', 'scale', 'version', 'ratio', 'to', 'density', 'box']);
 
 const flag = (args: Args, name: string): string | undefined => {
   const value = args.flags.get(name);
@@ -272,10 +279,10 @@ async function cmdCheck(args: Args): Promise<number> {
   const type = await typeOf(root, args);
   // A db-backed type is checked from its documents (paths already start with `db/`).
   // Uploads, sizes and installed design systems are checked too (project-check.ts).
-  const { files, findings } = await runCheck(root, type);
+  const { files, findings, pageCheck } = await runCheck(root, type);
   const shown = TYPES[type].store === 'db' ? '' : 'project/';
   if (args.flags.has('json')) {
-    console.log(JSON.stringify({ type, findings }, null, 2));
+    console.log(JSON.stringify({ type, findings, pageCheck }, null, 2));
   } else if (findings.length === 0) {
     console.log(`OK: ${files.size} ${TYPES[type].store === 'db' ? 'document' : 'file'}(s), no findings.`);
   } else {
@@ -283,6 +290,7 @@ async function cmdCheck(args: Args): Promise<number> {
     const errors = findings.filter((f) => f.level === 'error').length;
     console.log(`\n${errors} error(s), ${findings.length - errors} other finding(s).`);
   }
+  if (pageCheck && !args.flags.has('json')) console.log(`Page: ${pageCheck.status ?? 'no report'}. ${pageCheck.note}`);
   return findings.some((f) => f.level === 'error') ? 1 : 0;
 }
 
@@ -308,6 +316,9 @@ async function cmdUpload(args: Args): Promise<void> {
     if (tooLarge !== null) throw new UsageError(tooLarge);
     const groupKey = isSystem ? await prepareSystemUpload(root, group, name, bytes.length) : assetKey(group ?? '');
     const blob = await store.putBlob(bytes, mimeOf(name));
+    if (detected === 'motion' && blob.contentType === 'image/jpeg') keepMotionPicture(store, blob.id);
+    // A doc remembers who added each file and when: the agent's go in as the owner's, held back from deleting a while.
+    if (detected === 'docs') noteUpload({ root: docDirOf(root) }, new WorkspaceDirectory(root), blob.id, 'owner');
     if (group === undefined) {
       console.log(`/_blob/${blob.id}\t${blob.contentType.split(';')[0]}\t${blob.size}\t${name}`);
       const next = detected === 'motion' ? motionUploadNext(name, blob.contentType.split(';')[0] ?? '', `/_blob/${blob.id}`) : null;
@@ -438,14 +449,17 @@ async function cmdAsking(args: Args): Promise<number> {
 }
 
 /**
- * `show <dir> [artboard…] [--page P] [--text T]… [--area x,y,w,h] [--present] [--done]`: the open pages of a design
+ * `show`: the open pages of a dashboard or design
  * bring that place into view, through the running server that has it open.
  */
 async function cmdShow(argv: string[]): Promise<number> {
   let call: { dir: string; args: Record<string, unknown> };
   try {
     call = showArgsOf(argv);
-    if (call.args.done !== true) showPlaceOf(call.args);
+    if (call.args.done !== true) {
+      if (isDashboardShow(call.args)) dashboardPlaceOf(call.args);
+      else showPlaceOf(call.args);
+    }
   } catch (error) {
     if (error instanceof ShowArgsError) throw new UsageError(error.message);
     throw error;
@@ -657,8 +671,9 @@ async function cmdServe(args: Args): Promise<void> {
     const value: ServerRecord = { pid: process.pid, url, secret, version: 1 };
     await writeFile(join(stateDir(), 'server.json'), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   }
-  // The readiness line a daemon waits for (Open Artifacts protocol).
-  const ready: ReadyLine = { openArtifacts: 'ready', url };
+  // The readiness line a daemon waits for (Open Artifacts protocol). This server takes any `*.localhost` Host and
+  // builds the addresses its pages use from the request, so the daemon may hand its pages out by name.
+  const ready: ReadyLine = { openArtifacts: 'ready', url, localNames: true };
   process.stdout.write(`${JSON.stringify(ready)}\n`);
   process.once('SIGTERM', () => void shutdown(0));
   process.once('SIGINT', () => void shutdown(0));
@@ -680,6 +695,9 @@ const USAGE = `open-artifacts-type-server <command>
   asking <dir> [--done]         Just before asking the person something: open pages show that your
                                 work waits on them, until you next read, write or wait (--done: now).
   context <dir> [--json]        Print what the viewer has selected and on screen.
+  show <dir> [--at ID]\u2026 [--in ID] [--filters JSON] [--done]
+                                Data: show an element or a tab on open pages. Temporary filters
+                                apply on the owner's pages and never change the saved dashboard.
   show <dir> [artboard…] [--page P] [--text T]… [--area x,y,w,h] [--present] [--done]
                                 A design: open pages bring that place into view while they follow you;
                                 --text (with one artboard, up to three) zooms to the element showing it.
@@ -715,7 +733,7 @@ const USAGE = `open-artifacts-type-server <command>
   update <dir> <call> [--tab T] Ops on a tab body: {ref, payload: {ops}} or {tab?, ops}.
   batch <dir> <call>            Several members at once: {batch: [...]} (tabs, dropdown lists, ops).
   delete <dir> <call>           {ref: {object: "file", id}}: remove a tab.
-  export <dir> [--tab T] [--format markdown|docx|pdf|html] [--paper a4|letter] [--out F]
+  export <dir> [--tab T] [--format markdown|docx|pdf|html|text] [--paper a4|letter] [--out F]
                                 The doc as markdown (on stdout unless --out), Word, PDF or a page to print.
   import <dir> <file> [--name N]
                                 A .md, .docx or .pdf as a new tab, or as the doc when the folder holds none.
@@ -750,6 +768,16 @@ const USAGE = `open-artifacts-type-server <command>
                                 scenes.json, as one write kept in its history), check it and list what is still
                                 written the older way, apart from what it holds that stays as it is. A folder of
                                 films upgrades each; --dry-run writes nothing.
+  measure <video> <folder> [--from s] [--to s] [--density n]
+                                Measure a screen recording (by ffmpeg, at most 120 s a run) for rebuilding it as a
+                                motion film: writes report.txt (pointer path, what changed when, each screen's
+                                boxes and lines of words), recording.json, contact sheets, each screen, the parts
+                                that changed, scrolls stitched whole and type.jpg; --density is recording pixels to
+                                one pixel of the page (guessed when left out). Words are read when tesseract is there.
+  measure-compare <folder> <still.png> <second> [--box x,y,w,h]
+                                Lines and boxes of a still of the rebuilt film that sit more than 2 px off the
+                                recording at that second; --box is where the page sits in the still (else it is
+                                taken as scaled to fit and centred).
   share <dir> [--off] [--enable R] [--disable R] [--reset R] [--role G=R] [--remove G] [--json]
       Share on the local network (alone: turn it on) and print a link per
       role: editor, commenter, viewer (R: one, a comma list, or all). --off
@@ -826,6 +854,10 @@ export async function main(argv: string[]): Promise<number> {
         return await cmdStills(args.positional.slice(1), args.flags);
       case 'upgrade':
         return await cmdUpgrade(args.positional.slice(1), args.flags);
+      case 'measure':
+        return await cmdMeasure(args.positional.slice(1), args.flags);
+      case 'measure-compare':
+        return await cmdMeasureCompare(args.positional.slice(1), args.flags);
       case 'delete-asset':
         return await cmdDeleteAsset(args.positional.slice(1));
       case 'status':

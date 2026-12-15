@@ -508,11 +508,19 @@ async function writeOut(how: 'press' | 'auto', view: SharedDraftView): Promise<v
     ownBase = { base, over: view.head?.base ?? '' };
     const settled = await settleSharedDraft(docs, { id: newDraftId(), what: 'saved', by: viewer() }, { base });
     if (settled?.left === true) notice(SHARED_LEFT_MESSAGE);
+    if (useShown.getState().editing && jointExpects === entryText(stored.get(DASHBOARD_ENTRY_PATH))) jointExpects = null;
     useSharedDraft.setState({ open: null });
     announce(PUBLISHED_LABEL);
   } finally {
     update({ publishing: null });
   }
+}
+
+/** Finish a keyboard save through the same confirmation, conflict and access checks as Publish. */
+export async function publishJointEdit(): Promise<void> {
+  await recordStep();
+  publishShared();
+  await publishRun;
 }
 
 /** Publish: right away for the viewer's own draft, after asking when it holds others' changes. */
@@ -678,14 +686,22 @@ export function beginJointEdits(): void {
  * else changed the draft's page meanwhile, nothing is written and a notice says so (`clash`).
  */
 export async function keepJointPage(html: string): Promise<'kept' | 'clash'> {
-  const found = entryText(await readSharedDoc(DASHBOARD_ENTRY_PATH));
-  if (found !== jointExpects) {
-    notice(PAGE_CHANGED_ELSEWHERE_MESSAGE);
+  const previous = await readSharedDoc(DASHBOARD_ENTRY_PATH);
+  const found = entryText(previous);
+  const clash = (): 'clash' => {
+    if (stepFrom?.agent === false) stepFrom = null;
+    notice(PAGE_CHANGED_ELSEWHERE_MESSAGE, 15_000);
     return 'clash';
-  }
+  };
+  if (found !== jointExpects) return clash();
   const live = useDocument.getState().content.files.find((file) => file.name === DASHBOARD_ENTRY_FILENAME)?.text ?? null;
   const data = html === live ? null : stampEdit({ text: html }, viewer(), Date.now());
-  if (data !== null || found !== null) await putSharedDoc(DASHBOARD_ENTRY_PATH, data);
+  try {
+    if (data !== null || found !== null) await putSharedDoc(DASHBOARD_ENTRY_PATH, data, previous);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'conflict') return clash();
+    throw error;
+  }
   jointExpects = data === null ? null : html;
   if (data !== null) {
     credit(false);
@@ -727,7 +743,7 @@ export async function patchSharedSource(id: string, patch: UnknownRecord): Promi
     if (over === undefined) throw nothingToWriteTo();
     const counts = !Object.keys(patch).every((key) => UNSTAMPED_SOURCE_FIELDS.includes(key));
     const merged = applyStorePatch(over, patch);
-    await putSharedDoc(path, counts ? stampEdit(merged, viewer(), Date.now()) : merged);
+    await putSharedDoc(path, counts ? stampEdit(merged, viewer(), Date.now()) : merged, held);
     if (!counts) return;
     credit(false);
     touch();

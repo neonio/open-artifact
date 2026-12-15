@@ -1,4 +1,5 @@
 import { FILM_SCHEMA_VERSION, MAX_ASSETS, MAX_FILM_SECONDS, MAX_MODULES, MAX_SCENES } from '../limits.ts';
+import { isMediaSceneId } from '../media-names.ts';
 import { isSceneId } from '../names.ts';
 import { FILM_PROMPT } from '../scenes-file.ts';
 import { SCENES_CUT, VIDEO_FILM_BACKGROUND, VIDEO_FILM_FPS, videoFilmSize, type AddVideoFilm } from './add.ts';
@@ -200,6 +201,32 @@ export function photoSceneDesc(scenesText: string, sceneId: string): string | nu
   const scene = readRawScenes(scenesText)?.scenes.find((entry) => entry.id === sceneId);
   if (scene === undefined) return null;
   return typeof scene.desc === 'string' ? cleanPhotoDesc(scene.desc) : '';
+}
+
+/**
+ * Any added scene's description (a video, a photo or a recording, a copy's too): `''` when it has none, `null` when
+ * the film has no such scene or it was not added by hand.
+ */
+export function mediaSceneDesc(scenesText: string, sceneId: string): string | null {
+  if (!isMediaSceneId(sceneId, true)) return null;
+  const scene = readRawScenes(scenesText)?.scenes.find((entry) => entry.id === sceneId);
+  if (scene === undefined) return null;
+  return typeof scene.desc === 'string' ? cleanPhotoDesc(scene.desc) : '';
+}
+
+/** `scenes.json` with an added scene's description set (an empty one taken out); `null` without that scene. */
+export function withMediaSceneDesc(scenesText: string, sceneId: string, desc: string): string | null {
+  const raw = isMediaSceneId(sceneId, true) ? readRawScenes(scenesText) : null;
+  if (raw === null || !raw.scenes.some((entry) => entry.id === sceneId)) return null;
+  const kept = cleanPhotoDesc(desc);
+  return writeRawScenes(
+    raw,
+    raw.scenes.map((entry) => {
+      if (entry.id !== sceneId) return entry;
+      const { desc: _old, ...rest } = entry;
+      return kept === '' ? rest : { ...rest, desc: kept };
+    }),
+  );
 }
 
 /** `scenes.json` with the photo scene's description set (an empty one taken out); `null` when it has no such scene. */

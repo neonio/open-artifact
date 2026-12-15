@@ -161,6 +161,8 @@ pub fn edit_holds(workbook: &Workbook, ops: &[Op]) -> bool {
             &restored.as_ref().expect("just restored").1
         };
         match op {
+            // What a later operation does on a sheet the edit removes goes with it.
+            _ if crate::workbook::rebuild::on_sheet_removed(op, later) => true,
             // A sheet inserted holds no snapshot and no protection, unless the edit set it itself (columns added to
             // one later are no matter).
             Op::InsertSheet { sheet_id, .. }
@@ -201,7 +203,14 @@ fn has_protections_set_since(workbook: &Workbook, sheet_id: &str, later: &[Op]) 
 /// and the groups and conditional formats they name (none when they set nothing there). Lines inserted may hold
 /// those: the edit put them there.
 fn set_later_left_out(workbook: &Workbook, sheet_id: &str, later: &[Op]) -> Option<Workbook> {
-    let on_sheet: Vec<&Op> = later.iter().filter(|op| op_sheet(op) == Some(sheet_id)).collect();
+    // The frozen lines, merged ranges and placements a later operation sets are left out too (a sheet made again
+    // sets them on the lines it inserts).
+    let settles = |op: &Op| match op {
+        Op::SetSheetSettings { sheets } => sheets.iter().any(|s| s.sheet_id == sheet_id),
+        Op::MergeCells { sheet_id: id, .. } | Op::SetPlacements { sheet_id: id, .. } => id == sheet_id,
+        _ => false,
+    };
+    let on_sheet: Vec<&Op> = later.iter().filter(|op| op_sheet(op) == Some(sheet_id) || settles(op)).collect();
     if on_sheet.is_empty() {
         return None;
     }
@@ -244,6 +253,20 @@ fn set_later_left_out(workbook: &Workbook, sheet_id: &str, later: &[Op]) -> Opti
             Op::SetConditionalFormats { conditional_formats: set, .. } => {
                 sheet.conditional_formats.retain(|_, (id, _)| !set.iter().any(|f| f.conditional_format_id == *id));
             }
+            Op::SetSheetSettings { sheets } => {
+                for set in sheets.iter().filter(|s| s.sheet_id == sheet_id) {
+                    if set.settings.last_frozen_row.is_some() {
+                        sheet.last_frozen_row = None;
+                    }
+                    if set.settings.last_frozen_column.is_some() {
+                        sheet.last_frozen_column = None;
+                    }
+                }
+            }
+            Op::MergeCells { ranges, .. } => sheet.merged_ranges.retain(|m| !ranges.contains(m)),
+            Op::SetPlacements { placements, .. } => {
+                sheet.placements.retain(|_, (id, _)| !placements.iter().any(|p| p.placement_id == *id));
+            }
             _ => {}
         }
     }
@@ -267,7 +290,7 @@ fn op_sheet(op: &Op) -> Option<&str> {
 /// The operation undeleting what an operation deletes (a sheet, rows or columns).
 fn undeleting(op: &Op) -> Option<Op> {
     match op {
-        Op::DeleteSheet { sheet_id } => Some(Op::UndeleteSheet { sheet_id: sheet_id.clone() }),
+        Op::DeleteSheet { sheet_id, removed_as: None } => Some(Op::UndeleteSheet { sheet_id: sheet_id.clone() }),
         Op::DeleteRows { sheet_id, rows } => Some(Op::UndeleteRows { sheet_id: sheet_id.clone(), rows: rows.clone() }),
         Op::DeleteColumns { sheet_id, columns } => {
             Some(Op::UndeleteColumns { sheet_id: sheet_id.clone(), columns: columns.clone() })
@@ -711,6 +734,22 @@ pub fn groups_still_nest(before: &Workbook, after: &Workbook, reverse: &[Op]) ->
         };
         let (Some(i), Some(j)) = (before.sheet_index(sheet_id), after.sheet_index(sheet_id)) else { return true };
         !groups_nest(&before.sheets[i], &before.bases, rows) || groups_nest(&after.sheets[j], &after.bases, rows)
+    })
+}
+
+/// Whether the groups of every sheet that nested in `before` still nest in `after` (each edit a take-back answers is
+/// looked at so).
+pub fn all_groups_still_nest(before: &Workbook, after: &Workbook) -> bool {
+    after.sheets.iter().all(|sheet| {
+        // A sheet the edit brings back is looked at as it was deleted.
+        let was = match before.sheet_index(&sheet.id) {
+            Some(i) => &before.sheets[i],
+            None => match before.deleted_sheets.iter().find(|s| s.id == sheet.id) {
+                Some(s) => s,
+                None => return true,
+            },
+        };
+        [true, false].into_iter().all(|rows| !groups_nest(was, &before.bases, rows) || groups_nest(sheet, &after.bases, rows))
     })
 }
 

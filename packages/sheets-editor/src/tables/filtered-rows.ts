@@ -1,4 +1,4 @@
-import type { IdRun, RowId, SheetId } from '@openartifactsai/sheets-core';
+import type { CellTable, CellTableAtAnswer, CellTableRead, CellTablesAnswer, IdRun, Refused, RowId, SheetId, TableAnswer, TableWithColumns } from '@openartifactsai/sheets-core';
 import { allRangesOf, withoutOtherRanges } from '../selection/several-ranges.ts';
 import {
   selectedArea,
@@ -12,14 +12,16 @@ import {
 import type { CellArea, CellPosition, CellSelection } from '../selection/model.ts';
 import { isSelectionOneCell } from '../selection/keyboard.ts';
 import { rowsHiddenByOwnFilters, findSheetById, clampScrollOfView, keepScrollAnchoredAcrossChange, layoutOfView } from '../grid/layout.ts';
+import { shownRowEdgesOfSheet } from './finding.ts';
 import type { GridLayout } from '../grid/layout.ts';
-import { collapseLineSizes, createLineSizes, isLineShown, nearestShownLine, shownLineAtOrBefore, shownLineAtOrAfter } from '../model/line-sizes.ts';
+import { isLineShown, nearestShownLine, shownLineAtOrBefore, shownLineAtOrAfter } from '../model/line-sizes.ts';
 import type { LineSizes } from '../model/line-sizes.ts';
 import { NO_ROWS_OUT_OF_VIEW_BY_FILTERS, clipIndexRuns } from '../grid/line-runs.ts';
 import { createLineIndex } from '../model/line-ids.ts';
 import type { LineIndex, LineSpan } from '../model/line-ids.ts';
 import { remapSelectionCorners } from '../selection/remap.ts';
-import type { CellId, WorkbookReads } from '../model/workbook.ts';
+import { answerUnlessRefused, cellPlaceOf } from '../model/workbook.ts';
+import type { CellId, CellTablesRead, WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { Place } from '../state/places.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -95,12 +97,13 @@ export function makeIsCellFilteredOut(state: PageState, reads: WorkbookReads): (
     return mergedArea !== null && shownPiecesOfArea(state, reads, mergedArea).length === 0;
   };
 }
-export function readsOverShownRows(selection: PageState, reads: WorkbookReads): ReadsOverShownRows | null {
-  const hiddenRuns = rowsHiddenByOwnFilters(selection, reads, selection.sheetId);
-  const rowCount = findSheetById(reads, selection.sheetId)?.rowCount;
-  if (hiddenRuns.length === 0 || rowCount === undefined) return null;
-  const shownRowEdges = shownRowEdgesCache.get(hiddenRuns) ?? collapseLineSizes(createLineSizes(rowCount, [], 1), hiddenRuns);
-  shownRowEdgesCache.set(hiddenRuns, shownRowEdges);
+export function readsOverShownRows(
+  selection: PageState,
+  reads: WorkbookReads,
+  hiddenRuns: readonly LineSpan[] = rowsHiddenByOwnFilters(selection, reads, selection.sheetId),
+): ReadsOverShownRows | null {
+  if (hiddenRuns.length === 0 || findSheetById(reads, selection.sheetId) === undefined) return null;
+  const shownRowEdges = shownRowEdgesOfSheet(selection, reads, hiddenRuns);
   const toActualArea = (area: CellArea): CellArea => {
     const topRowIndex = shownRowEdges.startOf(area.topRowIndex);
     const actualRowCount = shownRowEdges.startOf(area.topRowIndex + area.rowCount) - topRowIndex;
@@ -394,6 +397,55 @@ export function unhideRowsUnderActiveCell(before: Pick<PageState, 'activeCell'>,
   const unhidden = unhideFilteredRowsIn(selection, reads, selection.sheetId, cellArea);
   return unhidden === selection || selection.activeCell === before.activeCell ? unhidden : scrollToShowSelection(unhidden, reads);
 }
+
+/** Whether a cell is out of sight: on a row filtered out or hidden, or in a column hidden. */
+export function makeIsCellOutOfSight(state: PageState, reads: ReadsWithTextMeasurer): (cell: CellId) => boolean {
+  let layout = layoutOfView(state, reads);
+  if (layout.rowsOutOfSight.length + layout.columnsOutOfSight.length === 0) return () => !1;
+  return (cell: CellId) => {
+    let area = mergedAreaOrCellOf(reads, cell);
+    if (area === null) return !1;
+    let { leftColumnIndex, columnCount } = area;
+    return !(shownLineAtOrAfter(layout.columnEdges, leftColumnIndex) < leftColumnIndex + columnCount) || !areaHasShownRow(layout, area);
+  };
+}
+
+/** The table at a cell, `'nowhere'` when there is none, or `null` when it could not be read. */
+export function tableReadAtCell(reads: Pick<WorkbookReads, 'ask'>, cell: CellId): TableWithColumns | 'nowhere' | null {
+  let answer: TableAnswer | null = answerUnlessRefused(
+    reads.ask({
+      kind: 'readTableAtCell',
+      ...cellPlaceOf(cell),
+    }),
+  );
+  return answer === null ? null : (answer.read ?? 'nowhere');
+}
+
+/** The cell tables of a sheet, `'tookTooLong'` when reading them took too long, or `null` when they could not be read. */
+export function cellTablesOfSheet(reads: Pick<WorkbookReads, 'ask'>, sheetId: SheetId): CellTablesRead {
+  let answer: CellTablesAnswer | Refused | null = reads.ask({
+    kind: 'readCellTables',
+    sheetId,
+  });
+  if (answer?.kind !== 'refused') return answer?.cellTables ?? null;
+  return answer.refusal === 'readTookTooLong' ? 'tookTooLong' : null;
+}
+
+/** The cell table of a sheet declared as one, where it is now. */
+export function cellTableDeclaredAs(
+  reads: Pick<WorkbookReads, 'ask'>,
+  sheetId: SheetId,
+  cellTable: CellTable,
+): CellTableRead | 'tookTooLong' | 'nowhere' | null {
+  let answer: CellTableAtAnswer | Refused | null = reads.ask({
+    kind: 'readCellTableDeclaredAs',
+    sheetId,
+    cellTable,
+  });
+  if (answer === null) return null;
+  if (answer.kind !== 'refused') return answer.cellTable ?? 'nowhere';
+  return answer.refusal === 'readTookTooLong' ? 'tookTooLong' : 'nowhere';
+}
 export const filteredRowRunsIn = (state: PageState, reads: WorkbookReads, { topRowIndex, rowCount }: RowsOfArea): LineSpan[] =>
   clipIndexRuns(rowsHiddenByOwnFilters(state, reads, state.sheetId), {
     firstIndex: topRowIndex,
@@ -411,7 +463,7 @@ export const hasFilteredRowsIn = (state: PageState, reads: WorkbookReads, area: 
 export const shownRowCountIn = (state: PageState, reads: WorkbookReads, area: RowsOfArea): number =>
   filteredRowRunsIn(state, reads, area).reduce((shown, { count }) => shown - count, area.rowCount);
 export const MAX_SHOWN_PIECES = 100;
-export const shownRowEdgesCache = new WeakMap<LineSpan[], LineSizes>();
+export const shownRowEdgesCache = new WeakMap<readonly LineSpan[], LineSizes>();
 export const areaHasShownRow = ({ rowEdges }: Pick<GridLayout, 'rowEdges'>, { topRowIndex, rowCount }: RowsOfArea): boolean =>
   shownLineAtOrAfter(rowEdges, topRowIndex) < topRowIndex + rowCount;
 export const setRowsHiddenByOwnFilters = (selection: PageState, reads: ReadsWithTextMeasurer, sheetId: SheetId, rowKeys: Set<RowId>): PageState =>
@@ -434,3 +486,12 @@ export const unhideAreaIfAllFiltered = (
   )
     ? selection
     : unhideFilteredRowsIn(selection, reads, sheetId, area);
+
+/** The cell table a cell is in, or `null`. */
+export const cellTableAt = (reads: Pick<WorkbookReads, 'ask'>, cell: CellId): CellTableRead | null =>
+  answerUnlessRefused(
+    reads.ask({
+      kind: 'readCellTableAt',
+      ...cellPlaceOf(cell),
+    }),
+  )?.cellTable ?? null;

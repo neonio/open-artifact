@@ -79,6 +79,14 @@ describe('SQL literals', () => {
     assert.equal(sqlScalarLiteral("it's", 'doubled'), "'it''s'");
   });
 
+  it('handles leading apostrophes and terminal backslashes in text filters', () => {
+    assert.equal(portableSqlParameterLiteral("'north"), "LTRIM(' ''north')");
+    assert.equal(portableSqlParameterLiteral("a\\'b"), "'a\\\\''b'");
+    assert.equal(portableSqlParameterLiteral("a\\\\'b"), "'a\\\\\\\\''b'");
+    assert.equal(portableSqlParameterLiteral(['r\\x', 'r\\', '']), "('r\\x', 'r\\\\', '')");
+    assert.equal(sqlScalarLiteral("a\\'b", 'spark'), "'a\\\\\\'b'");
+  });
+
   it('writes lists, and an empty list as (NULL)', () => {
     assert.equal(sqlParameterLiteral(['a', 1]), "('a', 1)");
     assert.equal(sqlParameterLiteral([]), '(NULL)');

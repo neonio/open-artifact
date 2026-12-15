@@ -89,11 +89,6 @@ export async function folderRoleOf(ctx: BaseCtx, principal: Principal, id: strin
   return { folder, role, facts };
 }
 
-/** Whether a folder is shared by itself: any share, or an open link while its general access is `link`. */
-export function sharedHere(facts: FolderFacts, folder: FolderRow): boolean {
-  return facts.grants.some((grant) => grant.folderId === folder.id) || (folder.generalAccess === 'link' && facts.links.some((link) => link.folderId === folder.id && link.enabled));
-}
-
 /**
  * One folder as `GET folders` would list it for the asker (its path up to the highest folder they may see), or null
  * when they have no role on it. Read from its chain, so a site admin's view of anyone's folder works too.
@@ -102,9 +97,14 @@ export async function folderViewFor(ctx: AppCtx, asker: Pick<FolderAsker, 'princ
   if (!FOLDER_ID.test(id)) return null;
   const facts = await ctx.catalog.folderChainsAccess([id]);
   if (!facts.folders.some((row) => row.id === id)) return null;
-  const [pins, owners] = await Promise.all([ctx.catalog.folderPinsOf(asker.person.id), ctx.catalog.getUsers([...new Set(facts.folders.map((row) => row.ownerUser))])]);
-  const listed = { ...facts, folders: facts.folders.map((row) => ({ ...row, sharedHere: sharedHere(facts, row) })), pins };
-  return folderViews(asker.principal, listed, owners, ctx.config, ctx.now()).find((view) => view.id === id) ?? null;
+  const now = ctx.now();
+  const [pins, owners, shared] = await Promise.all([
+    ctx.catalog.folderPinsOf(asker.person.id),
+    ctx.catalog.getUsers(facts.folders.map((row) => row.ownerUser)),
+    ctx.catalog.sharedFolders(facts.folders.map((row) => row.id), { config: ctx.config, at: now.toISOString() }),
+  ]);
+  const listed = { ...facts, folders: facts.folders.map((row) => ({ ...row, sharedHere: shared.has(row.id) })), pins };
+  return folderViews(asker.principal, listed, owners, ctx.config, now).find((view) => view.id === id) ?? null;
 }
 
 /**
@@ -179,10 +179,11 @@ export async function folderPageChange(ctx: AppCtx, principal: Principal, folder
 export function folderRoutes(router: Router<AppCtx>): void {
   router.get(libraryPath(LIBRARY_ROUTES.folders), async (request, ctx) => {
     const asker = await folderAsker(request, ctx);
-    const listed = await ctx.catalog.listFoldersWithAccess(asker.query);
+    const now = ctx.now();
+    const listed = await ctx.catalog.listFoldersWithAccess(asker.query, { config: ctx.config, at: now.toISOString() });
     const others = [...new Set(listed.folders.map((row) => row.ownerUser))].filter((id) => id !== asker.person.id);
     const owners = others.length > 0 ? await ctx.catalog.getUsers(others) : new Map();
-    const answer: FoldersResponse = { folders: folderViews(asker.principal, listed, owners, ctx.config, ctx.now()), limits: { ...FOLDER_LIMITS } };
+    const answer: FoldersResponse = { folders: folderViews(asker.principal, listed, owners, ctx.config, now), limits: { ...FOLDER_LIMITS } };
     return json(answer, asker.auth.setCookie ? { headers: { 'set-cookie': asker.auth.setCookie } } : {});
   });
 

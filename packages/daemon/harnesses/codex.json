@@ -25,6 +25,7 @@
   ],
   "hookDialect": "claude-code",
   "sessionWorkspace": "codex-rollout",
+  "sessionInfo": "codex",
   "nudge": {
     "command": [
       "${env:OPEN_ARTIFACTS_CODEX_BIN}",

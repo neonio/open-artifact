@@ -1,7 +1,7 @@
 import type { SheetId } from '@openartifactsai/sheets-core';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { ErrorsOffered, PageState } from './initial-state.ts';
-import type { PageContext, PageEvent, RowsAskedForActedOn } from './event-reducer.ts';
+import type { IfQueued, PageContext, PageEvent, RowsAskedForActedOn } from './event-reducer.ts';
 import type { DropdownEditorAct } from '../chips/dropdown-editor.ts';
 import type { EditOutcome } from '../store/workbook-sync.ts';
 import type { PageEffect, PageTransition } from './transitions.ts';
@@ -25,16 +25,8 @@ import {
   ownSortsTakenBackAfter,
   NO_OWN_SORTS_TAKEN_BACK,
 } from '../tables/own-filters.ts';
-import {
-  tableKeyOfFilterBarTurnedOn,
-  isOwnFilterHeldForTry,
-  settlePlaceAfterRowsTry,
-  dropUnneededAgentRowsHold,
-  shouldEndRowsAsk,
-  actOnRowsAsk,
-} from '../tables/rows-asked-for.ts';
-import { pressMessageWithPoint, startTapping, hasTapLeftCell, pressOfDrag, rememberLastPresses } from '../selection/pointer.ts';
-import { isHoldInForce, answerHoldOf, holdOneMoreAct } from '../format/answer-holds.ts';
+import { tableKeyOfFilterBarTurnedOn, settlePlaceAfterRowsTry, shouldEndRowsAsk, actOnRowsAsk } from '../tables/rows-asked-for.ts';
+import { startTapping, hasTapLeftCell, pressOfDrag, rememberLastPresses } from '../selection/pointer.ts';
 import {
   handleUnderPress,
   pressToMoveCellsOutOfTable,
@@ -47,7 +39,6 @@ import {
 import { scrollToStuckHeaderOnPress } from '../grid/sticky-headers.ts';
 import { markDriftFromTableHandle } from '../tables/table-handle-menu.ts';
 import { withReadySetsAsked } from '../chips/dropdowns.ts';
-import { updateImportMarks } from '../import/marks-of-import.ts';
 import { updateSelectionJustImported } from '../import/bring-in.ts';
 import { dropStaleMovedClearOfColumns, revealActiveCellAfterMove } from '../grid/outline-groups.ts';
 import { dropStaleRangeWalked } from '../selection/walk-range.ts';
@@ -56,7 +47,7 @@ import { keepTabRun } from '../selection/tab-run.ts';
 import { noteRowAddedAfterEntry, givesNewRowsFormulas } from '../edits/insert-lines.ts';
 import { noteStepsAndAnswerAwaited, isRedoGivingNewRowsFormulas, cellsOfColumnsWentToAfter } from './notes-of-steps.ts';
 import { pivotTypingToEnter, pivotTableOfSidePane, settlePivotTablePane } from '../tables/pivot-tables.ts';
-import { takeSavedNamedView } from '../tables/named-view-actions.ts';
+import { takeSavedNamedView, dropNamedViewUndo } from '../tables/named-view-actions.ts';
 import { stepCellsLinkedTo } from '../agent/shown-by-agent.ts';
 import { closeFindWithReplaceInPane } from '../ui/find-in-pane.ts';
 import { stepWaysIn } from './ways-in.ts';
@@ -69,7 +60,7 @@ import { followContextBarRulesCard, settleConditionalFormatsPane } from '../form
 import { isSameSelection, moveActiveCellTo, isSelectionUnchangedAcross } from '../selection/model.ts';
 import { closeListCustomFormat, rereadCustomPattern, withStopAskingEffect } from '../format/custom-number-format.ts';
 import { refreshShownUnderPattern, withNumberFormatExamples } from '../format/number-format-choices.ts';
-import { clearOwnFilters, declareCellTableOfNewFilter, reapplyOwnFiltersAfterAnswer } from '../tables/own-filter-actions.ts';
+import { clearOwnFilters, declareCellTableOfNewFilter, reapplyOwnFiltersAfterAnswer, hasNamedViewsOfTable, guardOwnFiltersAfterEdit } from '../tables/own-filter-actions.ts';
 import { unhideFilteredRowsOfSelection, unhideRowsUnderActiveCell } from '../tables/filtered-rows.ts';
 import { withoutOtherRanges, keepOtherRangesFitting } from '../selection/several-ranges.ts';
 import { isOwnFilterTrialLeftOpen, closeOwnFilterListOnEvent } from '../tables/own-filter-list.ts';
@@ -81,7 +72,7 @@ import {
   readErrorsAtOpening,
   resetBaselineOfOffer,
   updateErrorsAtOpening,
-} from '../formulas/fix/errors-offer.ts';
+} from '../formulas/fix/errors-offer.tsx';
 import { hasUnsavedDropdownTyping } from '../chips/dropdown-pane-edits.ts';
 import { hasLeftDropdownPane, reconcileDropdownState } from '../chips/dropdown-sync.ts';
 import { dropdownEditorOfPane, versionHistoryOfPane } from './queries.ts';
@@ -97,14 +88,11 @@ import { triesToEdit, refuseEditsOfTransition, refuseEditsInCommentMode, isEffec
 import { endVersionLook, endLookEffects, dropStaleTakingBack } from '../history/version-history.ts';
 import { withFormatsOfRowsAbove, withWaitingBoxStillStoodOn } from './formats-to-come.ts';
 import { sittingAfterEvent } from './places.ts';
+import { scenariosLastOnAfter } from '../words/rule-in-table.ts';
 import { closeDefaultsMenuWhenAnswered } from './defaults-and-limits.ts';
 import { closeNamedRangeFormWhenSaved } from './named-ranges.ts';
 import { refuseEntryInProtectedCell, closeProtectionThatIsGone } from './protection.ts';
-import {
-  withoutSourceOfTablePaneIfNoCall,
-  withoutOutdatedTableRefusal,
-  guardConnectedTableEditing,
-} from '../tables/connected-table-refresh.ts';
+import { withoutSourceOfTablePaneIfNoCall, guardConnectedTableEditing, dropStaleRefusedRefreshes, dropLoadOfTablesElsewhere, confirmCallsOfRefreshes } from '../tables/connected-table-refresh.ts';
 import { guardEditsAgainstRowsOutOfView } from '../edits/rows-out-of-view.ts';
 import { addFilterValuesToInserts } from '../tables/insert-filter-values.ts';
 import { keepCalendarInStep } from '../chips/calendar.ts';
@@ -118,8 +106,9 @@ import { syncWorkbookSettingPick } from '../ui/locale-time-zone-pick.ts';
 import { dropStalePasteThatWaits } from '../clipboard/paste-that-waits.ts';
 import { dropStaleLinkForm } from '../links/link-form.ts';
 import { withListNumbersOfEntry } from '../editor/entry-looks.ts';
-import { syncReferencesInEntry, dropPointedReference } from '../formulas/reference-pointing.ts';
+import { syncReferencesInEntry, dropPointedReference, withReferencePointing } from '../formulas/reference-pointing.ts';
 import { dropSheetPointedInWhenDone } from '../formulas/sheet-pointed-in.ts';
+import { withWordsLeftSelected, turnRuleOfEvent } from './drag-events.ts';
 import { withSelectionToldToAgent } from '../agent/view-context.ts';
 import { withOwnSelectionTold } from '../presence/selections.ts';
 import { peopleListEffects, settlePeopleList } from '../chips/people-list.ts';
@@ -179,9 +168,9 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
       event.kind === 'ownFilterListAsked' && event.tableKey === tableKeyOfFilterBarTurnedOn(state)
         ? GIVE_UP_ROWS_ASKED_FOR_KEEPING_FILTER
         : GIVE_UP_ROWS_ASKED_FOR;
-    let givenUp = reduceEventWithFollowUps(state, giveUpEvent, context);
-    if ((event.kind === 'ownFilterLineRemoved' && isOwnFilterHeldForTry(state, event.tableKey)) || givenUp.state.rowsAskedFor !== null) return givenUp;
-    let eventResult = reduceEventWithFollowUps(givenUp.state, event, context);
+    let value2 = reduceEventWithFollowUps(state, giveUpEvent, context);
+    if (value2.state.rowsAskedFor !== null) return value2;
+    let eventResult = reduceEventWithFollowUps(value2.state, event, context);
     let filterKeptOnForColumnsCard =
       giveUpEvent === GIVE_UP_ROWS_ASKED_FOR_KEEPING_FILTER && eventResult.state.ownFilterList !== null
         ? tableKeyOfFilterBarTurnedOn(state)
@@ -206,15 +195,23 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
         filterKeptOnForColumnsCard,
         ownFilterList: nextOwnFilterList,
       },
-      effects: [...givenUp.effects, ...eventResult.effects],
+      effects: [...value2.effects, ...eventResult.effects],
     };
   }
-  let pressOnMessage = pressMessageWithPoint(event);
-  if (pressOnMessage !== null && isHoldInForce(answerHoldOf(state, 'rowsAskedFor'), pressOnMessage))
-    return withNoEffects({
-      ...holdOneMoreAct(state, 'rowsAskedFor', pressOnMessage),
-      dragging: null,
-    });
+  if (event.kind === 'ownFilterLineRemoved' && state.ownFilterList !== null) {
+    let listShut = reduceEventWithFollowUps(
+      state,
+      {
+        kind: 'ownFilterListShut',
+      },
+      context,
+    );
+    let lineRemoved = reduceEventWithFollowUps(listShut.state, event, context);
+    return {
+      state: lineRemoved.state,
+      effects: [...listShut.effects, ...lineRemoved.effects],
+    };
+  }
   let tapStarted = startTapping(state, event, context);
   if (tapStarted !== null) return withNoEffects(tapStarted);
   let isPressOnHandle = event.kind === 'pointerPressed' && handleUnderPress(state, event, context) !== undefined;
@@ -281,7 +278,7 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
     };
   }
   let reduced = withReadySetsAsked(reduceCommittingDropdownEditor(stateIn, event, context));
-  let stateAfterFollowUps = updateImportMarks(
+  let stateAfterFollowUps =
     updateSelectionJustImported(
       stateIn,
       withWaitingBoxStillStoodOn(
@@ -292,10 +289,7 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
         context.reads,
       ),
       event,
-    ),
-    event,
-    context.reads,
-  );
+    );
   let stateAfterPresses = noteRowAddedAfterEntry(
     noteStepsAndAnswerAwaited(rememberLastPresses(stateAfterFollowUps, stateIn, event, context.reads), event, reduced.effects),
     event,
@@ -307,9 +301,10 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
   };
   let contextBarMenu = contextBarMenuAfterEvent(stateIn, withWaysIn.state, event, context.reads);
   let offersAtSelection = stepOffersAtSelection(stateIn, withWaysIn.state, event, context.reads);
-  let stepsToUndo = stepsToUndoAfter(stateIn.stepsToUndo, event);
-  let stepsToRedo = stepsToRedoAfterEvent(stateIn.stepsToRedo, event);
+  let stepsToUndo = stepsToRedoAfterEvent(stateIn.stepsToUndo, event);
+  let stepsToRedo = stepsToUndoAfter(stateIn.stepsToRedo, event);
   let sittingInInteractive = sittingAfterEvent(withWaysIn.state, event, context.reads);
+  let scenariosLastOn = scenariosLastOnAfter(stateIn, event, context.reads);
   let areStepsUnchanged = stepsToUndo === stateIn.stepsToUndo && stepsToRedo === stateIn.stepsToRedo;
   let isSameSheetAsBefore = areStepsUnchanged && withWaysIn.state.sheetId === stateIn.sheetId;
   let formatAsTableChosenLast = isSameSheetAsBefore ? withWaysIn.state.formatAsTableChosenLast : null;
@@ -331,6 +326,7 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
         ownSortChosenLast === withWaysIn.state.ownSortChosenLast &&
         ownSortsTakenBack === withWaysIn.state.ownSortsTakenBack &&
         sittingInInteractive === withWaysIn.state.sittingInInteractive &&
+        scenariosLastOn === withWaysIn.state.scenariosLastOn &&
         areStepsUnchanged
         ? withWaysIn.state
         : {
@@ -340,6 +336,7 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
             stepsToUndo,
             stepsToRedo,
             sittingInInteractive,
+            scenariosLastOn: scenariosLastOn,
             formatAsTableChosenLast,
             ownSortChosenLast,
             ownSortsTakenBack,
@@ -348,7 +345,8 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
       context.reads,
       event.kind === 'fixInPlaceAsked' && event.cardOf !== null
         ? 'mouse'
-        : event.kind === 'pointerPressed' || (event.kind === 'menuAsked' && event.at !== null && event.inContextBar === undefined)
+        : event.kind === 'pointerPressed' || (event.kind === 'menuAsked' &&
+              ( event.at ?? event.inTable?.on ?? null) !== null && event.inContextBar === undefined)
           ? event.isByMouse === true
             ? 'mouse'
             : 'fingerOrPen'
@@ -399,7 +397,7 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
   );
   let withPatternsShown = {
     ...withOwnFilters,
-    state: dropUnneededAgentRowsHold(refreshShownUnderPattern(stateIn, withOwnFilters.state, context.reads)),
+    state:refreshShownUnderPattern(stateIn, withOwnFilters.state, context.reads),
   };
   let thenEvent = event.kind === 'editAnswered' ? event.ifQueued.thenEvent : undefined;
   let isThenEventDropped =
@@ -421,10 +419,11 @@ export function reduceEventWithFollowUps(state: PageState, event: PageEvent, con
     effects: [...withPatternsShown.effects, ...thenResult.effects, ...releaseResult.effects],
   };
 }
-export function withFilterKeptOnForColumnsCard(stateBefore: PageState, state: PageState): PageState {
+/** Keeps the filter on when a step in the card of its columns would turn it off, unless the table has named views. */
+export function withFilterKeptOnForColumnsCard(stateBefore: PageState, state: PageState, reads: WorkbookReads): PageState {
   let tableKey = state.ownFilterList?.tableKey;
-  if (tableKey === undefined) return state;
-  let hasFilterOn = ({ ownFilterTried, ...withoutFilterTried }: PageState) => {
+  if (tableKey === undefined || hasNamedViewsOfTable(state, reads, tableKey)) return state;
+  let hasFilterOn = ({ ownFilterTried, ...withoutFilterTried }: PageState): boolean => {
     let heldFilter = ownFilterTried?.before.held;
     let ownFilter = heldFilter?.key === tableKey ? heldFilter : ownFilterByKey(withoutFilterTried, tableKey);
     return ownFilter !== null && !isOwnFilterUnused(ownFilter);
@@ -626,6 +625,7 @@ export function reduceCommittingDropdownEditor(state: PageState, event: PageEven
   let pivotTyping = pivotTypingToEnter(state);
   if (pivotTyping !== null) {
     if (!hasQueueEditEffect(transition) && (pivotTableOfSidePane(transition.state)?.typed ?? null) !== null) return transition;
+    if (state.mode.kind === 'editing') return leavePivotEntryFirst(state, event, context, transition);
     let entered = reduceEventWithTidying(state, pivotTyping, context);
     let [firstEffect] = entered.effects;
     return firstEffect?.kind === 'queueEdit'
@@ -719,7 +719,13 @@ export function reduceEventWithTidying(state: PageState, event: PageEvent, conte
   let isFiguresDue = event.kind === 'figuresOfSelectionDue';
   return {
     ...withChanges,
-    state: updateFiguresOfSelection(state, withXlsxFileToldWhenFree(withChanges.state), context.reads, isFiguresDue),
+    state: updateFiguresOfSelection(
+      state,
+      withXlsxFileToldWhenFree(withChanges.state),
+      context.reads,
+      isFiguresDue,
+      context.isPolishOn,
+    ),
   };
 }
 export function answerEntriesEndedAtOnce(transition: PageTransition, context: PageContext): PageTransition {
@@ -804,15 +810,17 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
           state: noteEntryError(reduced.state, context, event),
         }
       : reduced;
-  let withConnectedFilters =
-    event.kind === 'workbookChanged' || withAnswerTracked.state.sheetId !== state.sheetId
-      ? applyOwnFiltersOfLoadedConnectedTables(withAnswerTracked.state, reads)
+  let withConnectedFilters = event.kind === 'workbookChanged' || withAnswerTracked.state.sheetId !== state.sheetId;
+  let withoutViewUndo =
+    event.kind === 'pointerPressed' || OWN_FILTER_EVENT_KINDS.has(event.kind)
+      ? dropNamedViewUndo(withAnswerTracked.state)
       : withAnswerTracked.state;
-  let withFiltersReapplied = {
+  let withFiltersReapplied = withConnectedFilters ? applyOwnFiltersOfLoadedConnectedTables(withoutViewUndo, reads) : withoutViewUndo;
+  let withViewTaken: PageTransition = {
     ...withAnswerTracked,
     state: takeSavedNamedView(
       reapplyOwnFiltersAfterAnswer(
-        closeDefaultsMenuWhenAnswered(closeNamedRangeFormWhenSaved(withConnectedFilters, event), event),
+        closeDefaultsMenuWhenAnswered(closeNamedRangeFormWhenSaved(withFiltersReapplied, event), event),
         reads,
         event,
         cellsOfColumnsWentToAfter(state, event),
@@ -821,6 +829,20 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
       event,
     ),
   };
+  let sheetOfFiltersToLookAt = guardOwnFiltersAfterEdit(withViewTaken.state, reads, event);
+  let withFiltersLookedAt: PageTransition =
+    sheetOfFiltersToLookAt === null
+      ? withViewTaken
+      : {
+          ...withViewTaken,
+          effects: [
+            ...withViewTaken.effects,
+            {
+              kind: 'lookAtOwnFiltersAfterOwnStep',
+              sheetId: sheetOfFiltersToLookAt,
+            },
+          ],
+        };
   let guarded =
     refusalOfEveryEdit === null
       ? endVersionLookWhenEditsLost(
@@ -830,9 +852,8 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
             addFilterValuesToInserts(
               refuseEntryInProtectedCell(
                 state,
-                // Entering a cell of a connected table is refused.
-                guardConnectedTableEditing(state, withFiltersReapplied, reads),
-                reads
+                guardConnectedTableEditing(state, withFiltersLookedAt, reads),
+                reads,
               ),
               reads,
             ),
@@ -840,9 +861,11 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
             event.kind === 'editAnswered',
           ),
         )
-      : refuseEditsOfTransition(state, withFiltersReapplied, refusalOfEveryEdit);
+      : refuseEditsOfTransition(state, withFiltersLookedAt, refusalOfEveryEdit);
   let { state: nextState, effects } =
-    refusalOfEveryEdit === null && doesCommentModePick(state) ? refuseEditsInCommentMode(state, guarded, event) : guarded;
+    refusalOfEveryEdit === null && doesCommentModePick(state)
+      ? refuseEditsInCommentMode(state, guarded, event)
+      : guarded;
   let effectsAfterLook = endLookEffects(state, nextState, effects, event);
   let stateWithoutMovedOffer = withoutMoveReplacedOffer(state, nextState, event);
   let countedState = effectsAfterLook.some(isEffectAnEdit)
@@ -914,6 +937,7 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
               reads,
             ),
             reads,
+            context.isPolishOn,
           ),
           reads,
         ),
@@ -925,16 +949,27 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
   );
   let stateWithFormats = keepWordsOffered(
     state,
-    withNumberFormatExamples(syncWorkbookSettingPick(dropStalePasteThatWaits(state, dropStaleLinkForm(settledState, reads)), reads), reads),
+    withNumberFormatExamples(
+      syncWorkbookSettingPick(dropStalePasteThatWaits(state, dropStaleLinkForm(settledState, reads)), reads),
+      reads,
+    ),
     reads,
-    event.kind === 'editTextChanged' && event.typingIn === 'cell',
+    event,
   );
   let stateWithReferences = withListNumbersOfEntry(
     state,
-    syncReferencesInEntry(state, dropSheetPointedInWhenDone(dropPointedReference(stateWithFormats), reads), reads),
+    syncReferencesInEntry(
+      state,
+      dropSheetPointedInWhenDone(dropPointedReference(withReferencePointing(state, stateWithFormats, reads)), reads),
+      reads,
+    ),
     reads,
   );
-  let stateWithoutStaleDrag = dropDragIfRowsOutOfViewChanged(state, stateWithReferences, reads);
+  let stateWithoutStaleDrag = dropDragIfRowsOutOfViewChanged(
+    state,
+    withWordsLeftSelected(state, stateWithReferences, event, context.isPolishOn),
+    reads,
+  );
   let resultWithSelectionTold = settleConditionalFormatsPane(
     state,
     withSelectionToldToAgent(
@@ -953,7 +988,11 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
                     state,
                     keepTimeListInStep(
                       state,
-                      settlePeopleList(state, updateCopiedCells(stateWithoutStaleDrag, effectsAfterLook, event, reads), reads),
+                      settlePeopleList(
+                        state,
+                        updateCopiedCells(stateWithoutStaleDrag, effectsAfterLook, event, context),
+                        reads,
+                      ),
                       reads,
                     ),
                     refusalOfEveryEdit !== null,
@@ -968,6 +1007,7 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
             effects: effectsAfterLook,
           },
           reads,
+          refusalOfEveryEdit !== null,
         ),
         reads,
       ),
@@ -978,7 +1018,12 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
   let resultWithAsks = updateFixesOnCellsAfterEvent(
     withStopAskingEffect(
       state,
-      stepFormulaFromWords(state, settleAskOwedToAgent(resultWithSelectionTold, context, event), reads, refusalOfEveryEdit !== null),
+      stepFormulaFromWords(
+        state,
+        settleAskOwedToAgent(resultWithSelectionTold, context, event),
+        reads,
+        refusalOfEveryEdit !== null,
+      ),
     ),
     reads,
     refusalOfEveryEdit !== null,
@@ -986,23 +1031,40 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
   );
   let finalState = noteSelectionLeftByPerson(
     state,
-    updateErrorsAtOpening(state, settleSelectionSeen(settledState, settlePivotTablePane(
+    updateErrorsAtOpening(
+      state,
+      settleSelectionSeen(
+        settledState,
+        settlePivotTablePane(
           settleSortPane(
-            // A refused refresh is forgotten once the call or the table changed, and the source pane closes
-            // when the sheet has no call left.
-            withoutSourceOfTablePaneIfNoCall(withoutOutdatedTableRefusal(resultWithAsks.state, reads), reads),
+            withoutSourceOfTablePaneIfNoCall(
+              dropStaleRefusedRefreshes(
+                dropLoadOfTablesElsewhere(confirmCallsOfRefreshes(resultWithAsks.state, context)),
+                reads,
+              ),
+              reads,
+            ),
             reads,
           ),
           reads,
           event,
           context.areFormulasLeft,
-        ), reads), event),
+        ),
+        reads,
+        context.isPolishOn,
+      ),
+      event,
+    ),
     event,
   );
   let finalResult = askForCellHistory(
     {
       ...resultWithAsks,
-      state: offerUndoIfEditChangedResults(noteFormulasLostToLastAct(closeOwnFilterListOnEvent(finalState, event), event, reads), event, context),
+      state: offerUndoIfEditChangedResults(
+        noteFormulasLostToLastAct(closeOwnFilterListOnEvent(finalState, event), event, reads),
+        event,
+        context,
+      ),
     },
     reads,
   );
@@ -1012,8 +1074,10 @@ export function reduceEventWithDerivedState(state: PageState, event: PageEvent, 
     isMenuHoldingSizeField(finalState.menu) ||
     finalState.menu.holds === 'protection' ||
     finalState.menu.holds === 'defaultAndLimits' ||
-    (finalState.menu.ofChart !== undefined && placementById(finalState, reads, finalState.menu.ofChart.placementId) !== null) ||
+    (finalState.menu.ofChart !== undefined &&
+      placementById(finalState, reads, finalState.menu.ofChart.placementId) !== null) ||
     ((finalState.menu.holds === 'all' || finalState.menu.holds === 'noEdits') &&
+      finalState.menu.ofChart === undefined &&
       finalState.textToEditOfEntryCell === state.textToEditOfEntryCell &&
       isSelectionUnchangedAcross(state, event.readsBefore, reads));
   if (!(finalState.mode === state.mode && isMenuStillFitting && isSameSelection(state, finalState)))
@@ -1045,6 +1109,35 @@ export function updateCalculatingShown(state: PageState, reads: WorkbookReads): 
       : longCalculationOnCalculated(state.longCalculationTold, reads.calculationTookTooLong),
   };
 }
+
+/** While a pivot table's field is typed in and the cell entry is open, leaves the entry first, then takes the event once it is answered. */
+export function leavePivotEntryFirst(state: PageState, event: PageEvent, context: PageContext, transition: PageTransition): PageTransition {
+  if ((pivotTableOfSidePane(transition.state)?.typed ?? null) !== null) return transition;
+  let left = reduceEventWithTidying(
+      state,
+      {
+        kind: 'entryLeft',
+      },
+      context,
+    ),
+    [firstEffect, ...otherEffects] = left.effects;
+  if (firstEffect?.kind === 'queueEdit') {
+    let thenEvent: Partial<IfQueued> = {
+      thenEvent: event,
+      isThenEventDroppedIfRefused: !0,
+    };
+    return {
+      state: left.state,
+      effects: [withIfQueued(firstEffect, thenEvent), ...otherEffects],
+    };
+  }
+  if (left.state.mode.kind === 'editing') return turnRuleOfEvent(event).isPersonsAct ? left : transition;
+  let committed = reduceCommittingDropdownEditor(left.state, event, context);
+  return {
+    state: committed.state,
+    effects: [...left.effects, ...committed.effects],
+  };
+}
 export const GIVE_UP_ROWS_ASKED_FOR: RowsAskedForActedOn = {
   kind: 'rowsAskedForActedOn',
   act: {
@@ -1063,6 +1156,7 @@ export const OWN_FILTER_EVENT_KINDS = new Set<PageEvent['kind']>([
   'ownFilterByCellChosen',
   'ownFilterLineRemoved',
   'ownSortRemoved',
+  'ownSortSet',
   'ownSortMadeForEveryone',
   'namedViewPicked',
   'namedViewsChanged',

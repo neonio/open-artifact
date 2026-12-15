@@ -107,6 +107,8 @@ pub(super) fn send(
 #[derive(Default)]
 struct Block {
     text_indices: HashMap<String, u32>,
+    /// The row being added: its id, written once its cells are.
+    row: Option<String>,
     column_indices: HashMap<u32, u32>,
     texts: String,
     text_ends: Vec<u32>,
@@ -134,22 +136,25 @@ impl Block {
         })
     }
 
+    /// The id of the row added last, once its cells are.
+    fn end_row(&mut self) {
+        if let Some(row) = self.row.take() {
+            let r = self.text(row);
+            self.rows.push(r);
+        }
+    }
+
+    /// A cell, its row's cells in order: its texts are written before its column's id, a row's id after
+    /// its cells, a column is numbered by its place in the sheet, and the references of a formula not fixed are
+    /// written from the cell (`relative`).
     fn add(&mut self, cell: CellContents) {
-        let r = self.text(cell.r);
-        if self.rows.last() == Some(&r) {
+        if self.row.as_deref() == Some(cell.r.as_str()) {
             *self.row_ends.last_mut().unwrap() += 1;
         } else {
-            self.rows.push(r);
+            self.end_row();
+            self.row = Some(cell.r.clone());
             self.row_ends.push(self.forms.len() as u32 + 1);
         }
-        let c = self.text(cell.c);
-        let column = self.column_indices.entry(c).or_insert_with(|| {
-            let n = self.column_texts.len() as u32;
-            self.column_texts.push(c);
-            self.column_numbers.push(n);
-            n
-        });
-        self.columns.push(*column);
 
         let mut extras = Map::new();
         let (mut form, mut number, input_text, formula) = match cell.input {
@@ -161,12 +166,12 @@ impl Block {
             ),
             Input::Text { value } => (1, f64::from(self.text(value)), 0, 0),
             Input::Boolean { value } => (2, f64::from(u8::from(value)), 0, 0),
-            Input::Formula { formula } => (
-                3,
-                0.0,
-                cell.formula_text.map_or(0, |text| self.text(text)),
-                self.text(serde_json::to_string(&formula).expect("formula serializes")),
-            ),
+            Input::Formula { formula } => {
+                let edited = cell.formula_text.map_or(0, |text| self.text(text));
+                let mut written = serde_json::to_value(&formula).expect("formula serializes");
+                relative(&mut written, &cell.r, &cell.c);
+                (3, 0.0, edited, self.text(written.to_string()))
+            }
             input => {
                 extras.insert("input".into(), json!(input));
                 (4, 0.0, 0, 0)
@@ -210,6 +215,7 @@ impl Block {
             cell.numbers_of_list_lines,
         );
         extra(&mut extras, "dropdownOption", cell.dropdown_option);
+        extra(&mut extras, "dropdownOptions", cell.dropdown_options);
         extra(
             &mut extras,
             "numberFormatBrought",
@@ -229,6 +235,13 @@ impl Block {
             self.text(Json::Object(extras).to_string())
         };
 
+        let c = self.text(cell.c);
+        let column = *self.column_indices.entry(c).or_insert_with(|| {
+            self.column_texts.push(c);
+            self.column_numbers.push(cell.column_position as u32);
+            cell.column_position as u32
+        });
+        self.columns.push(column);
         self.values.push(number);
         self.input_texts.push(input_text);
         self.formulas.push(formula);
@@ -237,7 +250,8 @@ impl Block {
         self.forms.push(form);
     }
 
-    fn send(self, next: &mut usize, indices: &mut Vec<usize>, take: &mut impl FnMut(&[u8], &str)) {
+    fn send(mut self, next: &mut usize, indices: &mut Vec<usize>, take: &mut impl FnMut(&[u8], &str)) {
+        self.end_row();
         let mut lists = Vec::new();
         let header = [
             self.rows.len(),
@@ -270,6 +284,41 @@ impl Block {
         indices.push(*next);
         *next += 1;
     }
+}
+
+/// A formula's references as a packed block writes them: a row or column not fixed is written from the
+/// cell's, by how far on it is (`base.n` with n the difference, wrapping at 2^32), and without its base when that is
+/// the cell's own. The page adds the cell's back.
+fn relative(written: &mut Json, r: &str, c: &str) {
+    match written {
+        Json::Array(items) => items.iter_mut().for_each(|item| relative(item, r, c)),
+        Json::Object(fields) => {
+            for value in fields.values_mut() {
+                relative(value, r, c);
+            }
+            if fields.get("isRowAbsolute") == Some(&Json::Bool(false)) {
+                if let Some(Json::String(id)) = fields.get_mut("r") {
+                    *id = from(id, r);
+                }
+            }
+            if fields.get("isColumnAbsolute") == Some(&Json::Bool(false)) {
+                if let Some(Json::String(id)) = fields.get_mut("c") {
+                    *id = from(id, c);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A line's id written from another's: the base unless it is the other's, and how far on the number is.
+fn from(id: &str, of: &str) -> String {
+    fn split(id: &str) -> Option<(&str, u64)> {
+        id.rfind('.').map(|dot| (&id[..dot], id[dot + 1..].parse::<u64>().unwrap_or(0)))
+    }
+    let (Some((base, n)), Some((own, m))) = (split(id), split(of)) else { return id.to_owned() };
+    let base = if base == own { "" } else { base };
+    format!("{base}.{}", (n as u32).wrapping_sub(m as u32))
 }
 
 fn extra(extras: &mut Map<String, Json>, name: &str, value: Option<impl Serialize>) {

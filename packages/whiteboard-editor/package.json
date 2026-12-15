@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/whiteboard-editor",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "private": true,
   "type": "module",
   "description": "The Whiteboard artifact editor: an infinite, shared board of notes, shapes, arrows, ink, images, tables, stickers and embeds, with comments, presence and agent requests.",
@@ -9,15 +9,15 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@openartifactsai/canvas-engine": "0.26.3",
-    "@openartifactsai/editor-kit": "0.26.3",
-    "@openartifactsai/export-kit": "0.26.3",
-    "@openartifactsai/motion-export": "0.26.3",
-    "@openartifactsai/runtime": "0.26.3",
-    "@openartifactsai/ui": "0.26.3",
-    "@openartifactsai/wasm-export": "0.26.3",
-    "@openartifactsai/wasm-motion": "0.26.3",
-    "@openartifactsai/whiteboard-core": "0.26.3"
+    "@openartifactsai/canvas-engine": "0.28.5",
+    "@openartifactsai/editor-kit": "0.28.5",
+    "@openartifactsai/export-kit": "0.28.5",
+    "@openartifactsai/motion-export": "0.28.5",
+    "@openartifactsai/runtime": "0.28.5",
+    "@openartifactsai/ui": "0.28.5",
+    "@openartifactsai/wasm-export": "0.28.5",
+    "@openartifactsai/wasm-motion": "0.28.5",
+    "@openartifactsai/whiteboard-core": "0.28.5"
   },
   "license": "Apache-2.0"
 }

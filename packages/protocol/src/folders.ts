@@ -550,6 +550,8 @@ export interface FolderShareInherited {
   id: string;
   name: string;
   access: FolderGeneralAccess;
+  /** The folder has an enabled invitation within the site's role limit. Absent on older sites. */
+  link?: boolean;
   members: CloudMember[];
 }
 

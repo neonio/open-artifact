@@ -1,60 +1,40 @@
-/** The selection toolbar's formatting: text style, marks, colour and highlight, lists, indent and link. */
+/** The selection toolbar's formatting: text style and size, marks, colour and highlight, lists, spacing, alignment and indent, and link. */
 import { ChromeButton, ChromeMenu, ChromeMenuItem, ChromeMenuLabel, ChromeMenuSeparator, type ChromeSide, ToolButton } from '@openartifactsai/editor-kit/react';
-import {
-  Bold,
-  ChevronDown,
-  Code,
-  Highlighter,
-  IndentDecrease,
-  IndentIncrease,
-  Italic,
-  Link2,
-  List,
-  ListOrdered,
-  ListTodo,
-  Strikethrough,
-  Underline,
-} from 'lucide-react';
+import { Braces, Link, Link2, List, ListOrdered, ListTodo } from 'lucide-react';
 import type { Command } from 'prosemirror-state';
-import type { ReactNode } from 'react';
+import { announce } from '@openartifactsai/editor-kit';
+import { type ReactElement, type ReactNode, useRef } from 'react';
 import {
-  type BlockStyle,
   type ListKind,
   indent,
   outdent,
-  setBlockStyle,
   setHighlight,
   setTextColor,
   toggleBold,
   toggleCode,
   toggleItalic,
   toggleList,
-  toggleStrike,
-  toggleUnderline,
 } from '../editor/commands.ts';
-import { type FormatState, runOnEditor } from '../editor/format.ts';
-import { TEXT_COLORS, type TextColor } from '../editor/schema.ts';
+import { type FormatState, currentView, runOnEditor, useEditor } from '../editor/format.ts';
+import type { HighlightColor, TextColor } from '../editor/schema.ts';
+import { ColorItems } from '../tables/CellMenu.tsx';
+import { openCustomFill } from '../tables/CustomFill.tsx';
+import { cellMenu, selectionCell } from '../tables/table-menu.ts';
+import { CELL_COLORS } from '../tables/table-ops.ts';
+import { DEFAULT_TEXT_ROW, HIGHLIGHT_OFF, HIGHLIGHT_ROWS, TEXT_COLOR_ROWS } from './colors.ts';
 import { formatChord } from './chords.ts';
 import { startLinkEdit } from './links.ts';
+import { copyPlaceLink } from './place-link.ts';
+import { AlignMenu, Chevron, SpacingMenu, StyleMenu, UnderlineControls } from './StyleControls.tsx';
+import { ToolbarIcon } from './ToolbarIcon.tsx';
 
-const ICON = { className: 'size-4', strokeWidth: 1.75 } as const;
+const ICON = { className: 'size-[18px]', strokeWidth: 1.5 } as const;
 
-const STYLES: ReadonlyArray<{ style: BlockStyle; label: string; short: string; chord: string; className: string }> = [
-  { style: 'paragraph', label: 'Text', short: 'Text', chord: 'Mod-Alt-0', className: '' },
-  { style: 'h1', label: 'Heading 1', short: 'H1', chord: 'Mod-Alt-1', className: 'text-[17px] font-semibold' },
-  { style: 'h2', label: 'Heading 2', short: 'H2', chord: 'Mod-Alt-2', className: 'text-[15px] font-semibold' },
-  { style: 'h3', label: 'Heading 3', short: 'H3', chord: 'Mod-Alt-3', className: 'font-semibold' },
-];
-
-const MARKS: ReadonlyArray<{ key: 'bold' | 'italic' | 'underline' | 'strike' | 'code'; label: string; chord: string; icon: ReactNode; command: Command }> = [
-  { key: 'bold', label: 'Bold', chord: 'Mod-b', icon: <Bold {...ICON} />, command: toggleBold },
-  { key: 'italic', label: 'Italic', chord: 'Mod-i', icon: <Italic {...ICON} />, command: toggleItalic },
-  { key: 'underline', label: 'Underline', chord: 'Mod-u', icon: <Underline {...ICON} />, command: toggleUnderline },
-  { key: 'strike', label: 'Strikethrough', chord: 'Mod-Shift-s', icon: <Strikethrough {...ICON} />, command: toggleStrike },
-  { key: 'code', label: 'Code', chord: 'Mod-e', icon: <Code {...ICON} />, command: toggleCode },
-];
-
-const COLOR_NAMES: Record<TextColor, string> = { red: 'Red', yellow: 'Yellow', green: 'Green', teal: 'Teal', purple: 'Purple' };
+const MARKS = {
+  bold: { label: 'Bold', chord: 'Mod-b', icon: <ToolbarIcon name="bold" />, command: toggleBold },
+  italic: { label: 'Italic', chord: 'Mod-i', icon: <ToolbarIcon name="italic" />, command: toggleItalic },
+  code: { label: 'Code', chord: 'Mod-e', icon: <Braces {...ICON} />, command: toggleCode },
+};
 
 const LISTS: ReadonlyArray<{ kind: ListKind; label: string; chord: string; Icon: typeof List }> = [
   { kind: 'bullet', label: 'Bulleted list', chord: 'Mod-Shift-8', Icon: List },
@@ -70,29 +50,6 @@ export interface MenuHold {
 
 const run = (command: Command) => () => void runOnEditor(command);
 
-function TextStyleMenu({ format, hold }: { format: FormatState; hold: MenuHold }): ReactNode {
-  const current = STYLES.find(item => item.style === format.block);
-  const shown = current?.label ?? (format.block?.startsWith('h') ? `Heading ${format.block.slice(1)}` : 'Text');
-  return (
-    <ChromeMenu
-      tip={{ label: 'Text style', side: hold.side }}
-      onOpenChange={open => hold.onMenu('style', open)}
-      trigger={
-        <ChromeButton aria-label={`${shown}, text style`} className="gap-0.5 pl-2 pr-1">
-          <span className="min-w-[4.5rem] truncate text-left">{shown}</span>
-          <ChevronDown className="size-4 shrink-0 text-chrome-muted" strokeWidth={1.5} />
-        </ChromeButton>
-      }
-    >
-      {STYLES.map(item => (
-        <ChromeMenuItem key={item.style} checked={item.style === format.block} shortcut={formatChord(item.chord)} onSelect={run(setBlockStyle(item.style))}>
-          <span className={item.className}>{item.label}</span>
-        </ChromeMenuItem>
-      ))}
-    </ChromeMenu>
-  );
-}
-
 function ColorSwatch({ color }: { color: TextColor | null }): ReactNode {
   return (
     <span aria-hidden="true" className="text-[14px] font-semibold leading-none" style={{ color: color ? `var(--doc-text-${color})` : 'var(--doc-text)' }}>
@@ -101,40 +58,133 @@ function ColorSwatch({ color }: { color: TextColor | null }): ReactNode {
   );
 }
 
-function HighlightSwatch({ on }: { on: boolean }): ReactNode {
-  return <span aria-hidden="true" className="block size-3.5 rounded-[3px] ring-1 ring-inset ring-chrome-line" style={{ background: on ? 'var(--doc-mark)' : 'transparent' }} />;
+const MIXED = 'linear-gradient(to right, transparent 50%, var(--doc-rule) 50%)';
+
+function highlightFill(color: HighlightColor | null | undefined): string {
+  if (color === undefined) return MIXED;
+  return color === null ? 'transparent' : color === 'yellow' ? 'var(--doc-mark)' : `var(--doc-mark-${color})`;
 }
 
-function ColorMenu({ format, hold }: { format: FormatState; hold: MenuHold }): ReactNode {
-  const on = format.highlight || format.textColor !== null;
+function HighlightSwatch({ color }: { color: HighlightColor | null }): ReactNode {
+  return <span aria-hidden="true" className="block size-3.5 rounded-[3px] ring-1 ring-inset ring-chrome-line" style={{ background: highlightFill(color) }} />;
+}
+
+const SWATCH = 'flex size-5 items-center justify-end overflow-hidden rounded-[4px] border border-chrome-fg/20';
+
+function TextSample({ color }: { color: FormatState['textColor'] }): ReactNode {
+  return (
+    <span aria-hidden="true" className={SWATCH} style={{ background: color === undefined ? MIXED : undefined }}>
+      <svg viewBox="0 0 18 18" fill="none" stroke={color ? `var(--doc-text-${color})` : 'currentColor'} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5 13.5 9 4.5l4 9M6.5 10.5h5" />
+      </svg>
+    </span>
+  );
+}
+
+/** Show a cell's background alongside the highlighted words when both are set. */
+function FillSample({ format }: { format: FormatState }): ReactNode {
+  const cell = useEditor(({ state }) => (state && format.inTable ? (selectionCell(state)?.cell.attrs.background as string | null) : null));
+  const custom = cell && !CELL_COLORS.some(color => color.value === cell);
+  const highlight = format.highlightColor;
+  return (
+    <span aria-hidden="true" className={SWATCH} data-cell-swatch={cell ?? undefined} style={{ backgroundColor: custom ? cell : undefined }}>
+      {highlight !== null ? (
+        <span className={cell ? 'h-full w-1/2' : 'size-full'} style={{ background: highlightFill(highlight) }} />
+      ) : !cell ? (
+        <svg viewBox="0 0 18 18" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="opacity-50">
+          <path d="M4.5 13.5l9-9" />
+        </svg>
+      ) : null}
+    </span>
+  );
+}
+
+/** Runs a colour choice and says what it set; choosing what the words already have does nothing. */
+const choose = (command: Command, said: string, already: boolean) => () => {
+  if (!already && runOnEditor(command)) announce(said);
+};
+
+/** The cell colours, first in the menu while the selection is in a table. */
+function CellColors(): ReactNode {
+  const state = useEditor(hold => hold.state);
+  const model = state ? cellMenu(state, announce) : null;
+  if (!model) return null;
+  return (
+    <>
+      <ChromeMenuLabel>Cell</ChromeMenuLabel>
+      <ColorItems
+        current={model.color.current}
+        onPick={value => {
+          const view = currentView();
+          if (view) model.color.pick(view, value);
+        }}
+        onCustom={() => {
+          const view = currentView();
+          if (view) openCustomFill(view, null, model.color.current, value => model.color.pick(view, value));
+        }}
+      />
+      <ChromeMenuSeparator />
+    </>
+  );
+}
+
+function TextColorMenu({ format, hold }: { format: FormatState; hold: MenuHold }): ReactNode {
+  const label = 'Text color';
   return (
     <ChromeMenu
-      tip={{ label: 'Highlight', side: hold.side }}
-      onOpenChange={open => hold.onMenu('color', open)}
+      tip={{ label, side: hold.side }}
+      onOpenChange={open => hold.onMenu('textColor', open)}
       trigger={
-        <ChromeButton aria-label="Highlight" pressed={on} className="gap-0 pl-1.5 pr-0.5">
-          <Highlighter {...ICON} />
-          <ChevronDown className="size-3.5 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        <ChromeButton square aria-label={label}>
+          <TextSample color={format.textColor} />
         </ChromeButton>
       }
     >
-      <ChromeMenuLabel>Text color</ChromeMenuLabel>
-      <ChromeMenuItem icon={<ColorSwatch color={null} />} checked={format.textColor === null} onSelect={run(setTextColor(null))}>
-        Default
+      <ChromeMenuLabel>Text</ChromeMenuLabel>
+      <ChromeMenuItem
+        icon={<ColorSwatch color={null} />}
+        checked={format.textColor === null}
+        onSelect={choose(setTextColor(null), DEFAULT_TEXT_ROW.said, format.textColor === null)}
+      >
+        {DEFAULT_TEXT_ROW.label}
       </ChromeMenuItem>
-      {TEXT_COLORS.map(color => (
-        <ChromeMenuItem key={color} icon={<ColorSwatch color={color} />} checked={format.textColor === color} onSelect={run(setTextColor(color))}>
-          {COLOR_NAMES[color]}
+      {TEXT_COLOR_ROWS.map(row => (
+        <ChromeMenuItem key={row.key} icon={<ColorSwatch color={row.key} />} checked={format.textColor === row.key} onSelect={choose(setTextColor(row.key), row.said, format.textColor === row.key)}>
+          {row.label}
         </ChromeMenuItem>
       ))}
-      <ChromeMenuSeparator />
+    </ChromeMenu>
+  );
+}
+
+function FillColorMenu({ format, hold }: { format: FormatState; hold: MenuHold }): ReactNode {
+  const label = 'Fill color';
+  const off = format.highlightColor === null;
+  return (
+    <ChromeMenu
+      tip={{ label, side: hold.side }}
+      onOpenChange={open => hold.onMenu('fill', open)}
+      trigger={
+        <ChromeButton square aria-label={label}>
+          <FillSample format={format} />
+        </ChromeButton>
+      }
+    >
+      {format.inTable ? <CellColors /> : null}
       <ChromeMenuLabel>Highlight</ChromeMenuLabel>
-      <ChromeMenuItem icon={<HighlightSwatch on={false} />} checked={!format.highlight} onSelect={run(setHighlight(false))}>
+      <ChromeMenuItem icon={<HighlightSwatch color={null} />} checked={off} onSelect={choose(setHighlight(null), HIGHLIGHT_OFF, off)}>
         No highlight
       </ChromeMenuItem>
-      <ChromeMenuItem icon={<HighlightSwatch on />} checked={format.highlight} onSelect={run(setHighlight(true))}>
-        Yellow
-      </ChromeMenuItem>
+      {HIGHLIGHT_ROWS.map(row => (
+        <ChromeMenuItem
+          key={row.key}
+          icon={<HighlightSwatch color={row.key} />}
+          checked={format.highlightColor === row.key}
+          onSelect={choose(setHighlight(row.key), row.said, format.highlightColor === row.key)}
+        >
+          {row.label}
+        </ChromeMenuItem>
+      ))}
     </ChromeMenu>
   );
 }
@@ -146,9 +196,9 @@ function ListMenu({ format, hold }: { format: FormatState; hold: MenuHold }): Re
       tip={{ label: 'List', side: hold.side }}
       onOpenChange={open => hold.onMenu('list', open)}
       trigger={
-        <ChromeButton aria-label="List" pressed={format.list !== null} className="gap-0 pl-1.5 pr-0.5">
-          <Icon {...ICON} />
-          <ChevronDown className="size-3.5 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        <ChromeButton aria-label="List" pressed={format.list !== null} className="w-10 !gap-0 !px-0">
+          {Icon === List ? <ToolbarIcon name="list" /> : <Icon {...ICON} />}
+          <Chevron />
         </ChromeButton>
       }
     >
@@ -168,43 +218,80 @@ export interface FormatControlsProps {
   inList: boolean;
   canIndent: boolean;
   canOutdent: boolean;
-  /** Divider drawn before each group but the first. */
-  divider: ReactNode;
 }
 
-export function IndentControls({ hold, canIndent, canOutdent }: Pick<FormatControlsProps, 'hold' | 'canIndent' | 'canOutdent'>): ReactNode {
-  return (
-    <>
-      <ToolButton size="md" tipSide={hold.side} label="Decrease indent" shortcut={formatChord('Mod-[')} icon={<IndentDecrease {...ICON} />} disabled={!canOutdent} onClick={run(outdent)} />
-      <ToolButton size="md" tipSide={hold.side} label="Increase indent" shortcut={formatChord('Mod-]')} icon={<IndentIncrease {...ICON} />} disabled={!canIndent} onClick={run(indent)} />
-    </>
-  );
+/** Each entry occupies one position in the row, including a split button. Null separates groups. */
+export function formatControls({ format, hold, inList, canIndent, canOutdent }: FormatControlsProps): Array<ReactElement | null> {
+  const mark = (key: keyof typeof MARKS) => {
+    const item = MARKS[key];
+    return (
+      <ToolButton
+        key={key}
+        size="md"
+        tipSide={hold.side}
+        label={item.label}
+        shortcut={formatChord(item.chord)}
+        icon={item.icon}
+        pressed={format[key]}
+        onClick={run(item.command)}
+      />
+    );
+  };
+  return [
+    ...(format.inTable ? [] : [<StyleMenu key="style" format={format} hold={hold} />]),
+    mark('bold'),
+    mark('italic'),
+    <UnderlineControls key="underline" format={format} hold={hold} />,
+    mark('code'),
+    <TextColorMenu key="text" format={format} hold={hold} />,
+    <FillColorMenu key="fill" format={format} hold={hold} />,
+    null,
+    <ListMenu key="list" format={format} hold={hold} />,
+    <SpacingMenu key="spacing" hold={hold} />,
+    <AlignMenu key="align" hold={hold} inList={inList} canIndent={canIndent} canOutdent={canOutdent} listIndent={indent} listOutdent={outdent} />,
+    <LinkControls key="link" format={format} hold={hold} />,
+  ];
 }
 
-/** Text style (not in a table), the marks and colour, the list kind and the link. */
-export function FormatControls({ format, hold, inList, canIndent, canOutdent, divider }: FormatControlsProps): ReactNode {
+/** Link, with its options beside it: add or edit the link, or copy a link to the selected words. */
+function LinkControls({ format, hold }: { format: FormatState; hold: MenuHold }): ReactNode {
+  const tab = useEditor(state => state.tab);
+  // The link box opens once the menu has closed: the menu would take the focus back from it.
+  const openBox = useRef(false);
+  const label = 'Link options';
   return (
-    <>
-      {inList ? <IndentControls hold={hold} canIndent={canIndent} canOutdent={canOutdent} /> : null}
-      {!format.inTable ? <TextStyleMenu format={format} hold={hold} /> : null}
-      {inList || !format.inTable ? divider : null}
-      {MARKS.map(mark => (
-        <ToolButton
-          key={mark.key}
-          size="md"
-          tipSide={hold.side}
-          label={mark.label}
-          shortcut={formatChord(mark.chord)}
-          icon={mark.icon}
-          pressed={format[mark.key]}
-          onClick={run(mark.command)}
-        />
-      ))}
-      <ColorMenu format={format} hold={hold} />
-      {divider}
-      <ListMenu format={format} hold={hold} />
-      {divider}
-      <ToolButton size="md" tipSide={hold.side} label="Link" shortcut={formatChord('Mod-k')} icon={<Link2 {...ICON} />} pressed={format.link !== null} onClick={() => void startLinkEdit()} />
-    </>
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      <ToolButton size="md" tipSide={hold.side} label="Link" shortcut={formatChord('Mod-k')} className="[&_svg]:!size-4" icon={<Link strokeWidth={1.5} />} pressed={format.link !== null} onClick={() => void startLinkEdit()} />
+      <ChromeMenu
+        tip={{ label, side: hold.side }}
+        onOpenChange={open => {
+          if (open) openBox.current = false;
+          hold.onMenu('link', open);
+        }}
+        onClosed={() => {
+          if (!openBox.current) return;
+          openBox.current = false;
+          void startLinkEdit();
+        }}
+        trigger={
+          <ChromeButton aria-label={label} className="w-3.5 !px-0" data-testid="selbar-link-options">
+            <Chevron />
+          </ChromeButton>
+        }
+      >
+        <ChromeMenuItem
+          icon={<Link2 {...ICON} />}
+          shortcut={formatChord('Mod-k')}
+          onSelect={() => {
+            openBox.current = true;
+          }}
+        >
+          {format.link !== null ? 'Edit link' : 'Add link'}
+        </ChromeMenuItem>
+        <ChromeMenuItem icon={<Link {...ICON} />} shortcut={formatChord('Mod-Alt-l')} disabled={!tab} onSelect={() => void copyPlaceLink()}>
+          Copy link to selection
+        </ChromeMenuItem>
+      </ChromeMenu>
+    </span>
   );
 }

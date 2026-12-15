@@ -17,17 +17,19 @@ the new artifact the same way from its source folder. Leave the artboards as the
 one for this.
 
 Then hand it over on the canvas: add one entry to `notes` in `project/canvas.json`, under a key not already there,
-`"deck1":{"kind":"link","x":0,"y":680,"href":"<the new artifact's link>","title":"Spring menu deck"}`: `href` is the
-new artifact's link verbatim (its page's url, or its folder path when it has none), `title` its name (without it the
-card shows the bare link). It draws a card 640 × 112 px that opens the artifact. Put it on bare canvas under what it
+`"deck1":{"kind":"link","x":0,"y":680,"href":"<the new artifact's link>","linkKind":"slides"}`: `href` is the
+new artifact's link verbatim (its page's url, or its folder path when it has none). Write no `title`: the card looks
+the name up. Set `linkKind` to the new artifact's type (slides, motion, doc or design) when it is one of those; otherwise omit it. It draws a card 640 × 112 px that opens the
+artifact. Put it on bare canvas under what it
 was made from: 120 px under that artboard, left edges level (made from a whole row: under the row's first
 artboard). If something stands there or a row below leaves it no room, go down its column to the first bare
 ground, 120 px under the last artboard there. Never right of the rightmost artboard: that is where the next
 artboard goes. It covers nothing: no artboard, name strip, title or note. On a canvas with pages give it that
 artboard's `page`. One card for each artifact; none for an artifact that already has one, none for one that has
 nothing to do with this canvas. No link to give: no card; say in your reply where the new artifact is. Change only
-the index (`revising.md`: read it again right before you write it, change only your key). This is part of delivering
-what was asked, so do it without being asked.
+the index (`revising.md`: read it again right before you write it, change only your key). The card comes with
+the work: add it unprompted. The one exception is a person who asked you to keep the design or canvas as it is;
+then leave the index alone, card included, and tell them you did.
 
 ## Another design tool
 
@@ -40,7 +42,7 @@ Open **Share › Export** in the global frame shell to choose the file format an
 - **Canva and other tools that import files**: **PDF** (or every artboard of the page) or **PNG** for a
   picture. Canva imports a PDF as pages it can edit, swapping fonts it lacks. Never hand an import tool the
   canvas's local url: it is on this machine only.
-- An artboard's HTML (**HTML (.zip)** or **single file**) is what to give a developer or another page.
+- An artboard's HTML (**HTML**, a .zip, or **single file**) is what to give a developer or another page.
 
 ## A page at another width
 
@@ -52,7 +54,9 @@ to `Home.dc.html` show in both. Never copy the page's markup into a second file:
 
 ## What the person exports
 
-The person saves these from the page; you point them there.
+Point the person to the export menu. Downloads use shortened titles with unsupported file characters removed.
+A page of PNGs comes in a ZIP. When two names would coincide, including on a case-insensitive disk, the later file
+gets a number such as ` (2)` before its extension. This leaves the titles and project paths intact.
 
 Asked to send it to apps like Canva: there is no Send to here; point the person to **Share → Export** in the global frame shell to
 save a file they can import there. Give an app's import tool no other link, never the editor's local address.

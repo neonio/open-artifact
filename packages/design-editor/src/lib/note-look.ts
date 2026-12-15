@@ -155,6 +155,13 @@ export interface ImageLook {
   engine: boolean;
 }
 
+/** An SVG needs the image renderer to follow live motion preferences. */
+export function svgPicture(src: string | undefined, name?: string): boolean {
+  if (!src) return false;
+  if (/^data:/i.test(src)) return /^data:image\/svg\+xml[;,]/i.test(src);
+  return /\.svg(?:[?#]|$)/i.test(src) || (/^\/_blob\//.test(src) && /\.svg$/i.test(name ?? ''));
+}
+
 /**
  * How an image note is drawn, from its `css`: the picture fills its box
  * (`object-fit: fill` unless the css says otherwise), square corners, no
@@ -193,7 +200,7 @@ export function imageLook(note: CanvasNote): ImageLook {
   const opacity = noteOpacity(note);
   // A cropped picture and a video are always drawn by the DOM body.
   const engine =
-    !(note.crop && cropApplies(css)) && !note.video && !drawnBorder && !radius && !css['box-shadow'] && !css.filter && !css['backdrop-filter'] && css['background-color'] === undefined &&
+    !svgPicture(note.src, note.alt ?? note.title) && !(note.crop && cropApplies(css)) && !note.video && !drawnBorder && !radius && !css['box-shadow'] && !css.filter && !css['backdrop-filter'] && css['background-color'] === undefined &&
     (css['object-fit'] === undefined || css['object-fit'] === 'fill') && css['object-position'] === undefined && (opacity === undefined || opacity >= 1);
   return { dom, engine };
 }

@@ -3,7 +3,7 @@
  * another shape is a second film the agent makes, never a crop of this one.
  */
 
-import { FILM_SHAPES, FILM_SHAPE_IDS, customFilmShape, type FilmShape, type FilmShapeId } from '@openartifactsai/motion-core';
+import { FILM_SHAPES, FILM_SHAPE_IDS, ratioShape, sameShape, sizeRatioName, wholeRatio, type FilmShape, type FilmShapeId } from '@openartifactsai/motion-core';
 
 export interface FilmSize {
   width: number;
@@ -15,27 +15,15 @@ export type ShapeChoice = { kind: 'own' } | { kind: 'named'; id: FilmShapeId } |
 
 export const OWN_SHAPE: ShapeChoice = { kind: 'own' };
 
-/** Ratios people know by other terms than their lowest ones. */
-const KNOWN_RATIOS: ReadonlyArray<readonly [readonly [number, number], string]> = [
-  [[7, 3], '21:9'],
-  [[8, 5], '16:10'],
-];
+export { sameShape };
 
-const greatestDivisor = (a: number, b: number): number => (b === 0 ? a : greatestDivisor(b, a % b));
-
-export const sameShape = (a: FilmSize, b: FilmSize): boolean => a.width * b.height === a.height * b.width;
-
-/** The size's ratio in its lowest terms, `16:9`, or as people say it (`21:9`). */
+/** The size's ratio as it is shown (`16:9`, `21:9`, `2.39:1`); empty for a size with no pixels. */
 export function ratioOf(size: FilmSize): string {
-  const width = Math.round(size.width);
-  const height = Math.round(size.height);
-  if (width <= 0 || height <= 0) return '';
-  const divisor = greatestDivisor(width, height);
-  const across = width / divisor;
-  const down = height / divisor;
-  const known = KNOWN_RATIOS.find(([[a, b]]) => a === across && b === down);
-  return known !== undefined ? known[1] : `${across}:${down}`;
+  return size.width > 0 && size.height > 0 ? sizeRatioName(size) : '';
 }
+
+/** How the film's own shape is put beside its picker: its ratio, or its size when no small ratio makes it. */
+export const ownShapeDetail = (size: FilmSize): string => (wholeRatio(size) === null ? `${size.width} × ${size.height}` : ratioOf(size));
 
 /** The named shape the size has, if any. */
 export function shapeIdOf(size: FilmSize): FilmShapeId | null {
@@ -54,9 +42,11 @@ export function chosenShape(choice: ShapeChoice, own: FilmSize): FilmShape | 'un
     case 'named':
       shape = FILM_SHAPES[choice.id];
       break;
-    case 'typed':
-      shape = customFilmShape(choice.across, choice.down);
+    case 'typed': {
+      const made = ratioShape([choice.across, choice.down]);
+      shape = made === null ? null : { ratio: made.ratio, width: made.width, height: made.height };
       break;
+    }
     default: {
       const never: never = choice;
       return never;
@@ -66,12 +56,8 @@ export function chosenShape(choice: ShapeChoice, own: FilmSize): FilmShape | 'un
   return sameShape(shape, own) ? null : shape;
 }
 
-/** Where a typed ratio starts: the film's own ratio, turned when that is a named shape (so it differs). */
+/** Where a typed ratio starts: 21:9, or 4:3 for a film that is 21:9 already. */
 export function typedStart(own: FilmSize): ShapeChoice {
-  const width = Math.round(own.width);
-  const height = Math.round(own.height);
-  const divisor = width > 0 && height > 0 ? greatestDivisor(width, height) : 1;
-  const across = Math.max(1, Math.min(999, width / divisor));
-  const down = Math.max(1, Math.min(999, height / divisor));
-  return Number.isInteger(across) && Number.isInteger(down) && across !== down ? { kind: 'typed', across: down, down: across } : { kind: 'typed', across: 4, down: 3 };
+  const wide: ShapeChoice = { kind: 'typed', across: 21, down: 9 };
+  return chosenShape(wide, own) === null ? { kind: 'typed', across: 4, down: 3 } : wide;
 }

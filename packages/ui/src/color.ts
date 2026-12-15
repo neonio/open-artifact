@@ -598,3 +598,22 @@ export function readableShade(color: string, background: string, target = 4.5): 
   if (notation.format === 'oklch') return formatColor(oklchToRgba(best), 'oklch', notation, best);
   return formatColor(oklchToRgba(best), editFormat(notation), notation.format === 'named' ? {} : notation);
 }
+
+/**
+ * The two colours a mixed swatch is split between: the first two that differ among `colors` (no colour and a fully
+ * clear one count as one, clear), or `null` when there are not two or one cannot be read as a colour.
+ */
+export function mixedPair(colors: readonly (string | null)[]): readonly [string, string] | null {
+  const found = new Map<string, string>();
+  for (const color of colors) {
+    const text = color?.trim() ?? '';
+    const rgba = text === '' ? null : toRgba(text);
+    if (text !== '' && rgba === null) return null;
+    const clear = rgba === null || rgba.a === 0;
+    const key = clear ? 'clear' : formatHex(rgba, { short: false });
+    if (!found.has(key)) found.set(key, clear ? 'transparent' : text);
+    if (found.size === 2) break;
+  }
+  const [first, second] = [...found.values()];
+  return first === undefined || second === undefined ? null : [first, second];
+}

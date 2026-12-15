@@ -62,14 +62,7 @@ export type SelectionAtChange = Pick<PageState, 'activeCell' | 'selectionCorner'
 import { layoutOfView, findSheetById } from '../grid/layout.ts';
 import { isLineShown, shownLineAtOrAfter, nearestShownLine } from '../model/line-sizes.ts';
 import { heightCoveredByStickyHeaders, heightCoveredByStuckHeaders } from '../grid/sticky-headers.ts';
-import {
-  scrollToShowCell,
-  boxOfCellRange,
-  withRoomBesideFootNotices,
-  cellsHeightAboveFloats,
-  frozenRowsHeight,
-  clampScrollKeepingReach,
-} from '../grid/geometry.ts';
+import { scrollToShowCell, boxOfCellRange, withRoomBesideFootNotices, cellsHeightAboveFloats, frozenRowsHeight, clampScrollKeepingReach, isColumnUnderSideCard } from '../grid/geometry.ts';
 import { isSelectionOneCell } from './keyboard.ts';
 import { compactOneLineRowHeight, zoomedEditorExtent, phoneEditorScale } from '../grid/cell-metrics.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -366,6 +359,9 @@ export function scrollToShowEnlargedEditor(view: PageState, book: ReadsWithTextM
   return {
     ...view,
     scrollTop: clampScrollKeepingReach(view, scroll, layout, view).scrollTop,
+    ...(isColumnUnderSideCard(position.columnIndex, view, layout, view) && {
+      scrollLeft: scroll.scrollLeft,
+    }),
   };
 }
 export const isSameCell = (a: CellId, b: CellId): boolean =>
@@ -385,9 +381,14 @@ export const areaOfPosition = ({ rowIndex, columnIndex }: CellPosition): CellAre
   columnCount: 1,
 });
 export const activeAnchorCell = ({ activeCell }: Pick<CellSelection, 'activeCell'>, book: WorkbookReads): CellId => anchorCellOf(book, activeCell);
-export const isPeopleListOnActiveCell = (view: Pick<PageState, 'peopleList' | 'activeCell'>, book: WorkbookReads): boolean =>
-  view.peopleList?.isOfPeopleAlone === true && isSameCell(view.peopleList.cellId, activeAnchorCell(view, book));
-export const editorScaleOf = (view: Pick<PageState, 'mode' | 'peopleList' | 'activeCell' | 'isOnPhone' | 'zoom'>, book: WorkbookReads, fontSize: number): number =>
+
+/** Typing in the active cell only searches the options it may hold several of. */
+export const isSearchingSeveralOptions = (view: Pick<PageState, 'dropdown' | 'activeCell'>, book: WorkbookReads): boolean =>
+  view.dropdown?.wasOpenBeforeTyping === !0 && book.dropdownOf(activeAnchorCell(view, book))?.allowsSeveral === !0;
+export const isPeopleListOnActiveCell = (view: Pick<PageState, 'peopleList' | 'dropdown' | 'activeCell'>, book: WorkbookReads): boolean =>
+  (view.peopleList?.isOfPeopleAlone === !0 && isSameCell(view.peopleList.cellId, activeAnchorCell(view, book))) ||
+  isSearchingSeveralOptions(view, book);
+export const editorScaleOf = (view: Pick<PageState, 'mode' | 'peopleList' | 'dropdown' | 'activeCell' | 'isOnPhone' | 'zoom'>, book: WorkbookReads, fontSize: number): number =>
   view.mode.kind !== 'editing' || isPeopleListOnActiveCell(view, book) ? 1 : phoneEditorScale(view, fontSize);
 export const isAnchorOfActiveCell = ({ activeCell }: Pick<CellSelection, 'activeCell'>, book: WorkbookReads, cellId: CellId): boolean =>
   isSameCell(anchorCellOf(book, cellId), activeCell);

@@ -4,9 +4,14 @@ import type { PaintKey } from '../layers/parts.ts';
 import { TYPE_KEYS, TYPE_PROPS, sameType, typeHues, typeSeen } from './type-style.ts';
 import type { TypeKey } from './type-style.ts';
 
-/** What a person may set by hand that this stage lays. A picked typeface is not among them. */
-export type Key = 'fill' | 'ink' | 'size' | 'radius' | 'hidden' | TypeKey | PaintKey;
-export const KEYS: readonly Key[] = ['fill', 'ink', 'size', 'radius', 'hidden', ...TYPE_KEYS, ...PAINT_KEYS];
+/** Pictures and drawings: an inline one still takes a fill, a corner and a border. */
+const REPLACED = new Set(['img', 'svg', 'canvas', 'video']);
+
+/** What a person may set by hand that this stage lays. */
+export type Key = 'fill' | 'ink' | 'size' | 'move' | 'turn' | 'tall' | 'radius' | 'hidden' | TypeKey | PaintKey;
+export const KEYS: readonly Key[] = ['fill', 'ink', 'size', 'move', 'turn', 'tall', 'radius', 'hidden', ...TYPE_KEYS, ...PAINT_KEYS];
+/** Where a thing stands: what a person sets by pulling it on the picture. */
+export const PLACE_KEYS: readonly Key[] = ['move', 'size', 'turn', 'tall'];
 /** What only a box that paints has, and what only a line of words has. */
 export const OF_BOX: readonly Key[] = ['fill', 'radius'];
 export const OF_WORDS: readonly Key[] = ['ink', ...TYPE_KEYS];
@@ -58,6 +63,16 @@ export function hex(colour: string): string | null {
 
 export const inkOf = (cs: CSSStyleDeclaration, el: Element): string => (!isArtWords(el) ? cs.color : /^(none|url|context)/i.test(cs.fill) ? '' : cs.fill);
 
+const lengths = (text: string): number[] => text.split(/\s+/).map((part) => parseFloat(part));
+
+/**
+ * A move, turn or stretch is offered only on a thing the film does not itself translate, rotate or scale: what is laid
+ * by hand takes the place of the film's own, which it would otherwise throw away.
+ */
+const unmoved = (cs: CSSStyleDeclaration): boolean => /^(|none|0px( 0px){0,2})$/.test(cs.translate.trim());
+const unturned = (cs: CSSStyleDeclaration): boolean => /^(|none|0deg)$/.test(cs.rotate.trim());
+const unscaled = (cs: CSSStyleDeclaration): boolean => /^(|none|1)$/.test(cs.scale.trim());
+
 function cornersOf(cs: CSSStyleDeclaration): string[] {
   return CORNERS.map((corner) => cs.getPropertyValue('border-' + corner + '-radius'));
 }
@@ -84,12 +99,17 @@ function readLook(cs: CSSStyleDeclaration, el: Element): Seen {
   const first = /(rgba?\([^)]*\)|color\([^)]*\))/i.exec(art);
   const radii = cornersOf(cs);
   const scale = isNaN(parseFloat(cs.scale)) ? 1 : parseFloat(cs.scale);
+  // An inline box takes none of these (a picture and a part do).
+  const inline = cs.display === 'inline' && !REPLACED.has(el.tagName.toLowerCase()) && !isPart(el);
   const style = styleOf(el);
   const type = typeSeen(cs);
   const values: Values = {
     fill: /url\(/i.test(art) ? null : hex(first ? first[1]! : cs.backgroundColor),
     ink: hex(inkOf(cs, el)),
-    size: (cs.display === 'inline' && !/^(img|svg|canvas|video)$/i.test(el.tagName)) || scale < 0.1 || scale > 4 ? null : scale,
+    size: inline || scale < 0.1 || scale > 4 ? null : scale,
+    move: inline || !unmoved(cs) ? null : '0 0',
+    turn: inline || !unturned(cs) ? null : 0,
+    tall: inline || !unscaled(cs) ? null : 1,
     radius: radii.some((value) => /%/.test(value)) ? null : Math.min(2000, Math.max(...radii.map((value) => parseFloat(value) || 0))),
     hidden: style && (style.visibility === 'visible' || style.getPropertyPriority('visibility')) ? null : 0,
     weight: type.weight,
@@ -98,6 +118,7 @@ function readLook(cs: CSSStyleDeclaration, el: Element): Seen {
     leading: type.leading,
     tracking: type.tracking,
     align: type.align,
+    face: type.face,
     svgfill: null,
     svgstroke: null,
   };
@@ -115,6 +136,8 @@ export function hues(cs: CSSStyleDeclaration, el: Element): Partial<Record<Key, 
     ink: inkOf(cs, el),
     radius: cornersOf(cs).join(''),
     size: cs.scale,
+    move: cs.translate,
+    turn: cs.rotate,
     ...typeHues(cs),
   };
 }
@@ -128,7 +151,14 @@ export function alike(a: string | null, b: string | null): boolean {
 
 export function same(key: Key, now: Value | null, was: Value): boolean {
   if (key === 'fill' || key === 'ink' || isPaintKey(key)) return alike(typeof now === 'string' ? now : null, String(was).toLowerCase());
-  if (key === 'size') return typeof now === 'number' && typeof was === 'number' && Math.abs(now - was) < 0.005;
+  if (key === 'size' || key === 'tall') return typeof now === 'number' && typeof was === 'number' && Math.abs(now - was) < 0.005;
+  if (key === 'turn') return typeof now === 'number' && typeof was === 'number' && Math.abs(now - was) < 0.05;
+  if (key === 'move') {
+    if (typeof now !== 'string' || typeof was !== 'string') return false;
+    const [a = NaN, b = NaN] = lengths(now);
+    const [c = NaN, d = NaN] = lengths(was);
+    return Math.abs(a - c) <= 0.5 && Math.abs(b - d) <= 0.5;
+  }
   if (key === 'radius') return typeof now === 'number' && typeof was === 'number' && Math.abs(now - was) <= 0.5;
   if (key === 'hidden') return now === was;
   return sameType(key, now, was);
@@ -138,6 +168,9 @@ const PROPS: Partial<Record<Key, readonly string[]>> = {
   fill: ['background-color', 'background-image'],
   ink: ['color'],
   size: ['scale'],
+  move: ['translate'],
+  turn: ['rotate'],
+  tall: ['scale'],
   radius: CORNERS.map((corner) => 'border-' + corner + '-radius'),
   svgfill: ['fill'],
   svgstroke: ['stroke'],

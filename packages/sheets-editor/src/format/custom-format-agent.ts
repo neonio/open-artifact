@@ -10,6 +10,8 @@ export type ClockOfSheet = keyof typeof CLOCK_PATTERNS;
 export type CurrencySignPlacement = keyof typeof CURRENCY_SIGN_WORDS;
 /** How a sheet writes numbers, dates and times, as the agent is told when asked for a number format. */
 export interface WaysOfWritingInSheet {
+  /** The patterns of the currency formats the number format menu offers. */
+  offeredMoney: string[];
   orderOfDayAndMonth: DayMonthOrder;
   signsOfNumbers: SignsOfNumbers;
   currencySign: CurrencySignPlacement;
@@ -50,7 +52,7 @@ export function numberSignsWords({ decimalSign, groupSign }: SignsOfNumbers): st
 - A pattern is always written with a point for the decimals and a comma for grouping, whatever the Sheet. This Sheet shows them as its own signs, ${NUMBER_SIGN_WORDS[decimalSign].inWords} for the decimals and ${NUMBER_SIGN_WORDS[groupSign].inWords} between thousands: #,##0.00 shows ${inSheetSigns('1,234.50')}. The person writes numbers that way, so read their ${inSheetSigns('1,234.50')} as #,##0.00 and their ${inSheetSigns('0.5')} as 0.0.${decimalSign === 'comma' ? ' A comma of theirs always stands before decimals, so 25,000 is 0.000.' : ''} Text in quotation marks is shown as it is, so there keep their signs, as in "<${inSheetSigns('0.05')}". No pattern changes the Sheet's signs: if they ask for others, or for numbers as another country writes them, answer null.`;
 }
 export function numberFormatFromWordsRequest(typed: string, cellsPattern: string | null, sheet: WaysOfWritingInSheet): NumberFormatAsk {
-  let patternKept = patternToKeep(cellsPattern);
+  let patternKept = patternToKeep(cellsPattern, sheet.offeredMoney);
   let dayMonthOrder = DAY_MONTH_ORDER_WORDS[sheet.orderOfDayAndMonth];
   let clockPattern = CLOCK_PATTERNS[sheet.clock];
   let ownDate = sheet.ownDate ?? dayMonthOrder.inDigits;
@@ -95,8 +97,14 @@ export const looksLikeWordsNotPattern = (typed: string): boolean =>
   /[\p{L}1-9]/u.test(typed.replaceAll(/\\(.)|"[^"]*"/gu, '$1')) && !'general'.startsWith(typed.toLowerCase());
 export const MAX_PATTERN_TO_KEEP_LENGTH = 40;
 export const KEEPABLE_PATTERN = /^(?:[-+0#?.,%;:/() $€£¥dmyhs]|AM\/PM|General)+$/i;
-export const patternToKeep = (pattern: string | null): string | null =>
-  pattern !== null && pattern.length <= MAX_PATTERN_TO_KEEP_LENGTH && KEEPABLE_PATTERN.test(pattern) ? pattern : null;
+export const patternToKeep = (pattern: string | null, offeredMoney: readonly string[]): string | null => {
+  let isMoneyOffered = (currency: string) => /^\[\$\p{Sc}\]$/u.test(currency) || offeredMoney.some((moneyPattern) => moneyPattern.includes(currency));
+  return pattern !== null &&
+    pattern.length <= MAX_PATTERN_TO_KEEP_LENGTH &&
+    KEEPABLE_PATTERN.test(pattern.replaceAll(/\[\$[^[\]]+\]/g, (currency) => (isMoneyOffered(currency) ? '$' : currency)))
+    ? pattern
+    : null;
+};
 export const SAMPLE_DATE_SERIAL = 46086;
 export const withLeadingZeros = (datePattern: string): string => datePattern.replace(/d+/, 'dd').replace(/m+/, 'mm');
 export const withShortYear = (datePattern: string): string => datePattern.replace('yyyy', 'yy');

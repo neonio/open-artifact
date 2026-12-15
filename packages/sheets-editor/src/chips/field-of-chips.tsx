@@ -1,9 +1,8 @@
 import { Icon } from '../kit/icon.tsx';
 import * as React from 'react';
-import { isWithinPressGuard } from '../ui/list-under-cell.tsx';
-import { TAP_TOTAL_MS } from '../selection/finger-taps.ts';
 import { useTextWidth, DEFAULT_CELL_FONT_STYLE, CellChip } from '../grid/cell-drawing.tsx';
 import { DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
+import { USE_MOBILE_KEYBOARD_HIDE } from '../agent/added-to-message-notices.tsx';
 import { removeItemLabel } from '../i18n/menu-labels.ts';
 import { firstLineHeight } from '../grid/cell-metrics-values.ts';
 import { isTextInputOrEntryEditor, entryEditorOf } from '../dom/entry-editor.ts';
@@ -44,18 +43,6 @@ export interface TypedInField {
   text: string;
   font: FontToMeasure;
 }
-/** A press on a chip's remove button: of which chip, when, and by what kind of pointer. */
-export interface ChipRemovePress {
-  key: string;
-  atMs: number;
-  pointerType: string;
-}
-/** A click on a chip's remove button: how many clicks it counts, when, and by what kind of pointer if told. */
-export interface ChipRemoveClick {
-  detail: number;
-  atMs: number;
-  pointerType: string | undefined;
-}
 export interface FieldOfChipsProps {
   place: FieldOfChipsPlace | null;
   /** The field's corners where it lies on a table's. */
@@ -69,17 +56,6 @@ export interface FieldOfChipsProps {
   typed: TypedInField | null;
   hint: string;
   children?: ReactNode;
-}
-export function isChipRemoveClickGenuine(
-  click: ChipRemoveClick,
-  pointerDown: Pick<ChipRemovePress, 'atMs' | 'pointerType'> | null,
-  fieldShownAtMs: number,
-): boolean {
-  if (click.detail > 1) return false;
-  if (pointerDown?.pointerType === 'mouse') return !isWithinPressGuard(fieldShownAtMs, pointerDown.atMs);
-  if (pointerDown !== null) return pointerDown.atMs - fieldShownAtMs > TAP_TOTAL_MS;
-  if (click.pointerType === undefined) return click.atMs - fieldShownAtMs > TAP_TOTAL_MS;
-  return click.pointerType === '';
 }
 /** The box around the chips, the editor and the caret, without the field's border and padding. */
 export function textLinesBoxOf(lineElements: HTMLElement[], edges: { over: number; under: number }): { top: number; height: number } {
@@ -104,9 +80,7 @@ export function FieldOfChips({
   children,
 }: FieldOfChipsProps) {
   let fieldRef = React.useRef<HTMLDivElement>(null);
-  let shownAtMsRef = React.useRef(0);
   let widestSoFarRef = React.useRef(0);
-  let removePressRef = React.useRef<ChipRemovePress | null>(null);
   let textWidth = useTextWidth();
   let isPlaced = place !== null;
   let { left: withinLeft, right: withinRight } = within;
@@ -153,8 +127,6 @@ export function FieldOfChips({
     let field = fieldRef.current;
     let defaultView = field?.ownerDocument.defaultView ?? null;
     if (field === null || defaultView === null || !isPlaced) return;
-    shownAtMsRef.current = performanceNowOf(field);
-    removePressRef.current = null;
     let resizeObserver = new defaultView.ResizeObserver(measure);
     resizeObserver.observe(field);
     return () => {
@@ -187,27 +159,8 @@ export function FieldOfChips({
   return <div ref={fieldRef} role="presentation" className={isPlaced ? 'sheet-field-of-chips' : undefined} data-keeps-to-column={(isPlaced && keepsToColumn) || undefined} style={{
         ...fieldStyle,
         ...corners,
-      }} {...(isPlaced && CHIP_FIELD_EVENT_FENCE)}>{(isPlaced ? chips : []).map(
-        ({ key, name, isGoneTo, chip }) =>
-          (<span key={key} className="sheet-field-of-chips-chip" data-is-gone-to={isGoneTo || undefined}><CellChip {...chip} after={<button type="button" tabIndex={-1} className="sheet-chip-remove" aria-label={removeItemLabel(name)} onPointerDown={({ pointerType, currentTarget }) => {
-                    removePressRef.current = {
-                      key,
-                      atMs: performanceNowOf(currentTarget),
-                      pointerType,
-                    };
-                  }} onPointerCancel={() => {
-                    removePressRef.current = null;
-                  }} onClick={({ detail, currentTarget, nativeEvent }) => {
-                    let removePress = removePressRef.current?.key === key ? removePressRef.current : null;
-                    removePressRef.current = null;
-                    let pointerType = 'pointerType' in nativeEvent ? String(nativeEvent.pointerType) : undefined;
-                    let click = {
-                      detail,
-                      atMs: performanceNowOf(currentTarget),
-                      pointerType,
-                    };
-                    if (isChipRemoveClickGenuine(click, removePress, shownAtMsRef.current)) onChipRemoved(key);
-                  }}><Icon name="X" size="xs" /></button>} /></span>),
+      }} {...(isPlaced && CHIP_FIELD_EVENT_FENCE)} data-stays-with-typing={USE_MOBILE_KEYBOARD_HIDE || undefined}>{(isPlaced ? chips : []).map(({ key, name, isGoneTo, chip }) =>
+        <span key={key} className="sheet-field-of-chips-chip" data-is-gone-to={isGoneTo || undefined}><CellChip {...chip} after={<button type="button" tabIndex={-1} className="sheet-chip-remove" aria-label={removeItemLabel(name)} onClick={() => onChipRemoved(key)}><Icon name="X" size="xs" /></button>} /></span>,
       )}{children}{isPlaced &&
         typed === null &&
         <span aria-hidden className="sheet-field-of-chips-caret" data-is-away={chips.some(({ isGoneTo }) => isGoneTo) || undefined}>{hint}</span>}</div>;
@@ -221,7 +174,6 @@ export const CHIPS_AT_ALIGN_CONTENT: Record<VerticalAlignment, string> = {
 export const LINE_ELEMENTS_OF_FIELD_SELECTOR = ':scope > :is(.sheet-field-of-chips-chip, .sheet-cell-editor, .sheet-field-of-chips-caret)';
 export const FIELD_WIDTH_SO_FAR_PROPERTY = '--sheet-width-of-field-so-far';
 export const TYPED_WIDTH_SLACK_PX = 8;
-export const performanceNowOf = (element: Element): number => element.ownerDocument.defaultView?.performance.now() ?? 0;
 export const stopChipFieldEvent = (event: React.SyntheticEvent): void => event.stopPropagation();
 export const CHIP_FIELD_EVENT_FENCE = {
   onMouseDown(event: React.MouseEvent) {

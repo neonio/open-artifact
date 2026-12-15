@@ -4,6 +4,7 @@
  * `selection` tells it where the person was, as data.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { agentResultMessage, sendFailure } from '@openartifactsai/editor-kit';
 import type { AgentSendResult } from '@openartifactsai/runtime';
 import { toast } from '@openartifactsai/ui';
@@ -16,7 +17,7 @@ export interface RequestSelection {
   chip: Record<string, unknown>;
   text: string;
   /** The draft the agent writes this request's changes to (`drafts/<id>`). */
-  writeTo?: string;
+  writeTo?: string | null;
 }
 
 export interface PageRequest {
@@ -46,7 +47,7 @@ export function useCanAskAgent(): boolean {
  */
 export async function askAgent({ title, request, selection }: PageRequest): Promise<AgentSendResult> {
   const agent = maybeSession()?.agent ?? null;
-  if (agent === null) return { status: 'failed', reason: 'No agent is connected to this dashboard.' };
+  if (agent === null) return { status: 'failed', reason: uiText('No agent is connected to this dashboard.') };
   try {
     return await agent.send({ title, text: request, context: { request, selection: { ...selection } } }, { deliver: 'send' });
   } catch (error) {

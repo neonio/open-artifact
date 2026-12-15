@@ -48,6 +48,7 @@ interface ErrorsAtOpeningToastProps {
   onTakenDown: () => void;
   cells: string | null;
   canAttach: boolean;
+  isBusy: boolean;
   fixedHere: FixedHere;
 }
 export function ErrorsAtOpeningToast({
@@ -57,17 +58,19 @@ export function ErrorsAtOpeningToast({
   onTakenDown,
   cells,
   canAttach,
+  isBusy,
   fixedHere,
 }: ErrorsAtOpeningToastProps) {
   let toaster = useToasts();
   let agentForCells = useFollowedValueOf(agentFixStateOf(cells, canAttach, fixedHere));
-  let shownCount = useFollowedValueOf(count);
+  let isBusyNow = useFollowedValueOf(isBusy);
+  let countNow = useFollowedValueOf(count);
   let showToast = React.useEffectEvent(
     () =>
       toaster.add({
-        title: <ErrorCountToastTitle count={shownCount} />,
+        title: <ErrorCountToastTitle count={countNow} />,
         icon: <DangerWarningIcon size="md" />,
-        action: <AskAgentToFixButton agent={agentForCells} onPress={(isInPlace: boolean) => onAgentAsked(isInPlace)} />,
+        action: <AskAgentToFixButton agent={agentForCells} isBusy={isBusyNow} onPress={(isInPlace: boolean) => onAgentAsked(isInPlace)} />,
         onClose: ({ byUser }: ToastCloseInfo) => {
           if (byUser) onDismissed();
         },

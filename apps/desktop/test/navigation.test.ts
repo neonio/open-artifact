@@ -115,16 +115,11 @@ describe('navigation in a tab', () => {
   it("a page's full screen covers the whole window, and ends when it leaves the front", T, async () => {
     // The way a deck's Present → Full screen asks: from the editor's frame, on a click. Refused (the permission once
     // was), the promise never settles and the presentation stays in the tab.
-    const inEditor = async <V>(expression: string) => {
-      const frame = (await view.frames()).find((f) => inDocs(f.url));
-      assert.ok(frame, 'no editor frame');
-      const { executionContextId } = await view.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'oa-full-screen' });
-      const answer = await view.send('Runtime.evaluate', { contextId: executionContextId, expression, awaitPromise: true, returnByValue: true, userGesture: true });
-      return answer.result.value as V;
-    };
     const enter = () =>
-      inEditor<string>(
+      view.inFrame<string>(
+        inDocs,
         `Promise.race([document.body.requestFullscreen().then(() => 'full screen', (error) => 'refused: ' + error.message), new Promise((done) => setTimeout(() => done('no answer'), 5000))])`,
+        { userGesture: true },
       );
     const info = async () => present(await app.chrome.evaluate<TabInfo | null>(`desktop.test.tabInfo(${JSON.stringify(first.id)})`));
     const inTab = (got: TabInfo) => got.bounds.y > 0 && got.bounds.height < got.content.height;
@@ -143,7 +138,7 @@ describe('navigation in a tab', () => {
     const pageLeaves = process.platform !== 'win32';
     if (pageLeaves) {
       // The page leaves it (Escape, the presenter's own button): the view goes back under the bar.
-      await inEditor('document.exitFullscreen().then(() => true)');
+      assert.equal(await view.inFrame(inDocs, 'document.exitFullscreen().then(() => true)'), true);
       assert.ok(await until(async () => !(await info()).htmlFullScreen, 5_000), 'the app did not see the page leave full screen');
       assert.deepEqual((await info()).bounds, before.bounds);
       assert.equal(await enter(), 'full screen');
@@ -153,7 +148,7 @@ describe('navigation in a tab', () => {
     // Another tab comes forward: the page leaves full screen, and comes back in its tab.
     await app.chrome.evaluate(`desktop.select('home')`);
     assert.ok(await until(async () => !(await info()).htmlFullScreen, 5_000), 'still full screen behind the home page');
-    if (pageLeaves) assert.ok(await until(async () => !(await inEditor<boolean>('!!document.fullscreenElement')), 5_000), 'the editor is still full screen');
+    if (pageLeaves) assert.ok(await view.waitInFrame(inDocs, '!document.fullscreenElement', 5_000), 'the editor is still full screen');
     await app.chrome.evaluate(`desktop.select(${JSON.stringify(first.id)})`);
     assert.ok(await until(async () => JSON.stringify((await info()).bounds) === JSON.stringify(before.bounds), 5_000), JSON.stringify(await info()));
   });

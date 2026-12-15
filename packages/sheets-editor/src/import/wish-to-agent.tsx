@@ -1,13 +1,16 @@
-import { ChatComposer } from '../kit/chat-composer.tsx';
 import { WorkingMark } from '../kit/agent-mark.tsx';
 import { ShimmerText } from '../kit/shimmer-text.tsx';
 import type { ChatComposerEditorHandle } from '../kit/chat-composer.tsx';
 import * as React from 'react';
+import { useFunctionWords } from '../shell/bottom-insets.ts';
 import type { ImportOfAFile, ImportPlan } from '../state/initial-state.ts';
-import { isImportPlanComing } from './import-review.ts';
-import { importReviewMessages, agentReasonWords } from './csv-file.tsx';
+import { isImportPlanComing, importPlanSoFar } from './import-review.ts';
+import { isAddressComposing } from '../ui/address-field.tsx';
+import { importReviewMessages, agentReasonWords, csvFileMessages, IMPORT_STAGE_WORDS } from './csv-file.tsx';
 import { namesOfStoodSettings } from './settings-aside.tsx';
-import { namesListedWithMore } from './destination.tsx';
+import { namesListedWithMore, ImportCannotShow } from './destination.tsx';
+import { isImportWithoutRoom } from '../chips/calendar-under-cell.tsx';
+import type { ImportOnGrid } from './import-on-grid.tsx';
 /** What is typed in the box for a wish to the agent, and the plan it was typed for. */
 export interface WishDraft {
   wish: string;
@@ -22,7 +25,6 @@ export interface TypedKeeper {
 }
 interface WishToAgentComposerProps {
   open: ImportOfAFile;
-  isPlayed: boolean;
   typedKept: TypedKeeper;
   fieldRef: React.Ref<ChatComposerEditorHandle>;
   buttonsRef: React.Ref<HTMLDivElement>;
@@ -31,6 +33,9 @@ interface WishToAgentComposerProps {
 }
 interface AgentReadingMarkProps {
   children: React.ReactNode;
+}
+interface ImportProposalOrErrorProps {
+  form: Pick<ImportOnGrid, 'cannotBeDrawn' | 'proposal'>;
 }
 interface WishOutcomeLineProps {
   open: ImportOfAFile;
@@ -57,37 +62,30 @@ export function createTypedKeeper(): TypedKeeper {
     keep: (typed) => void (lastTyped = typed),
   };
 }
-export function WishToAgentComposer({
-  open,
-  isPlayed,
-  typedKept,
-  fieldRef,
-  buttonsRef,
-  onWished,
-  onAwaitedNoLonger,
-}: WishToAgentComposerProps) {
-  let [draft, setDraft] = React.useState(() => wishDraftFor(typedKept.last(), open));
-  let draftNow = wishDraftFor(draft, open);
+export function WishToAgentComposer({ open, typedKept, fieldRef, buttonsRef, onWished, onAwaitedNoLonger }: WishToAgentComposerProps) {
+  let [draft, setDraft] = React.useState(() => wishDraftFor(typedKept.last(), open)),
+    draftNow = wishDraftFor(draft, open);
   if (draftNow !== draft) setDraft(draftNow);
   React.useEffect(() => typedKept.keep(draftNow));
-  let { wish } = draftNow;
-  let isOff = open.agent.kind === 'isAsked' || isImportPlanComing(open);
-  let sendWish = () => {
-    if (!isOff && !isPlayed && wish.trim() !== '') onWished(wish);
-  };
-  let onWishKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (!isOff && wish === '') return;
-    event.stopPropagation();
-    event.preventDefault();
-    if (isOff) onAwaitedNoLonger();
-    else
-      setDraft({
-        ...draftNow,
-        wish: '',
-      });
-  };
-  return <ChatComposer aria-label={importReviewMessages.wish()} busy={isOff} form="reply" cardClassName="[--cmp-font-size:var(--ui-font-size-body)] has-[textarea:read-only:focus-visible]:shadow-focus" editorRef={fieldRef} editor={{
+  let functionWords = useFunctionWords();
+  if (functionWords === null) return null;
+  let { PlainChatComposer: Composer } = functionWords,
+    { wish } = draftNow,
+    isOff = open.agent.kind === 'isAsked' || isImportPlanComing(open),
+    sendWish = () => {
+      if (!isOff && wish.trim() !== '') onWished(wish);
+    },
+    onWishKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Escape' || isAddressComposing(event.nativeEvent)) return;
+      if (!isOff && wish === '') return;
+      if ((event.stopPropagation(), event.preventDefault(), isOff)) onAwaitedNoLonger();
+      else
+        setDraft({
+          ...draftNow,
+          wish: '',
+        });
+    };
+  return <Composer aria-label={importReviewMessages.wish()} busy={isOff} form="reply" cardClassName="[--cmp-font-size:var(--ui-font-size-body)] has-[textarea:read-only:focus-visible]:shadow-focus" editorRef={fieldRef} editor={{
       value: wish,
       onChange: (typedWish: string) =>
         setDraft({
@@ -97,14 +95,12 @@ export function WishToAgentComposer({
       placeholder: importReviewMessages.wish(),
       minLines: 1,
       maxHeight: '5.5rem',
-      skipAutofocus: true,
-      readOnly: isOff || isPlayed,
+      skipAutofocus: !0,
+      readOnly: isOff,
       onSubmit: sendWish,
       onKeyDownCapture: onWishKeyDown,
-    }}><ChatComposer.Actions send={(isOff || wish.trim() !== '') &&
-        (<ChatComposer.PrimaryAction ref={buttonsRef} onKeyDownCapture={onWishKeyDown} onClickCapture={(event) => {
-            if (event.detail > 1) event.stopPropagation();
-          }} state={isOff ? 'busy' : 'idle'} sendLabel={importReviewMessages.sendWish()} stopLabel={importReviewMessages.stop()} onSend={sendWish} onStop={onAwaitedNoLonger} />)} /></ChatComposer>;
+    }}><Composer.Actions send={(isOff || wish.trim() !== '') &&
+        <Composer.PrimaryAction ref={buttonsRef} onKeyDownCapture={onWishKeyDown} state={isOff ? 'busy' : 'idle'} sendLabel={importReviewMessages.sendWish()} stopLabel={importReviewMessages.stop()} onSend={sendWish} onStop={onAwaitedNoLonger} />} /></Composer>;
 }
 export function AgentReadingMark({ children }: AgentReadingMarkProps) {
   return <span className="flex items-center gap-1.5"><span className="flex w-3 shrink-0 justify-center"><WorkingMark /></span><ShimmerText>{children}</ShimmerText></span>;
@@ -130,11 +126,21 @@ export function WishOutcomeLine({ open, leftUndoneRef }: WishOutcomeLineProps) {
             ? importReviewMessages.wishMetWhatTheySet(stoodList)
             : importReviewMessages.wishChangedNothing())}</output>;
 }
+export function ImportProposalOrError({ form }: ImportProposalOrErrorProps) {
+  if (!form.cannotBeDrawn && form.proposal !== null) return form.proposal;
+  return <div className="sheet-import-error-in-box">{form.cannotBeDrawn
+      ? <ImportCannotShow headline={importReviewMessages.previewNotShown()} wayOn={null} />
+      : <ImportCannotShow headline={csvFileMessages.noRoom()} wayOn={csvFileMessages.smallerFile()} />}</div>;
+}
 export const IMPORT_FILE_NAME_MAX_CHARS = 100;
 export const wishInFlight = ({ agent }: Pick<ImportOfAFile, 'agent'>) =>
-  agent.kind === 'hasPlanned' || agent.kind === 'isNotToBeHad' || agent.kind === 'isToBeAsked' || agent.kind === 'wasStopped' ? null : agent.wish;
+  agent.kind === 'hasPlanned' || agent.kind === 'isNotToBeHad' || agent.kind === 'wasStopped' ? null : agent.wish;
 export const isWishLeftUndone = ({ agent }: Pick<ImportOfAFile, 'agent'>) => agent.kind === 'isNotToBeHad' && agent.leftUndone === 'wish';
 export const hasFirstPlanFailed = ({ agent, isPlanByAgent }: Pick<ImportOfAFile, 'agent' | 'isPlanByAgent'>) =>
   !isPlanByAgent && (agent.kind === 'hasFailed' || agent.kind === 'wasStopped');
 export const isFirstPlanLeftUndone = ({ agent }: Pick<ImportOfAFile, 'agent'>) =>
   agent.kind === 'isNotToBeHad' && agent.leftUndone === 'firstPlan';
+export const importStageWords = (importOfAFile: ImportOfAFile): string =>
+  importPlanSoFar(importOfAFile).isTableFound ? IMPORT_STAGE_WORDS.columnsBeingRead() : IMPORT_STAGE_WORDS.tableSought();
+export const noRoomForImportWords = (importOfAFile: ImportOfAFile): string | null =>
+  isImportWithoutRoom(importOfAFile) ? [csvFileMessages.noRoom(), csvFileMessages.smallerFile()].join(' ') : null;

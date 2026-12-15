@@ -11,11 +11,12 @@
  */
 
 import type { ShareRequest } from '@openartifactsai/protocol';
-import { ConfirmDialog, Dialog } from '@openartifactsai/ui';
+import { ConfirmDialog, Dialog, errorToast } from '@openartifactsai/ui';
 import { Link } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AddPeople, Circle, CloudAccess, CloudOwnerRow, CopyLinkButton, GuestRow, Label, LayersContext, LinkRow, MemberRow, ROLE_NAME, ROW, type AskSpec, type Layers, type ShareActions } from '../../components/CloudShare.tsx';
 import { peopleKindsOf } from '../../lib/cloud.ts';
+import { viewerInvite } from '@openartifactsai/protocol';
 import { copyText } from '../../lib/format.ts';
 import { applyFolderShareChange, FOLDER_ACCESS, folderGuests, folderShareAsView, folderShareChange, inheritedAccess, readFolderShare, sendFolderShare } from '../../lib/folder-share.ts';
 import { t } from '../../lib/i18n.ts';
@@ -128,7 +129,8 @@ function FolderShareBody({ folder }: { folder: SharingFolder }) {
       me: homeBoot.cloud?.user?.id,
       copied,
       copy(which, url) {
-        void copyText(url).then(() => {
+        void copyText(url).then((done) => {
+          if (!done) return void errorToast(t('linkNotCopied'));
           setCopied(which);
           clearTimeout(copyTimer);
           copyTimer = setTimeout(() => setCopied(null), 1600);
@@ -159,7 +161,8 @@ function FolderShareBody({ folder }: { folder: SharingFolder }) {
   const role = folder.role ?? 'viewer';
   const above = inheritedAccess(view.inherited);
   const kinds = peopleKindsOf(view.people);
-  const linksShown = cloud.access === 'link' && ROLES.some((r) => asView.links[r]);
+  const invite = viewerInvite(cloud.access, asView.links);
+  const linksShown = cloud.access === 'link' && ROLES.some((r) => manage ? asView.links[r] : asView.links[r]?.on && asView.links[r]?.url);
   const guests = manage ? folderGuests(view) : [];
   const signedInOnly = view.signIn === true;
   return (
@@ -170,7 +173,7 @@ function FolderShareBody({ folder }: { folder: SharingFolder }) {
       {cloud.members.map((member) => (
         <MemberRow key={member.id} member={member} canManage={manage} share={share} removeBody={t('folderRemoveMemberBody')} kinds={kinds} />
       ))}
-      {manage && !cloud.members.length ? <div className="pb-0.5 pt-1.5 text-xs text-fg-muted">{t('noMembers')}</div> : null}
+      {manage && !cloud.members.length && !above.length ? <div className="pb-0.5 pt-1.5 text-xs text-fg-muted">{t('noMembers')}</div> : null}
       {guests.length ? (
         <section data-folder-guests="">
           <Label>{t('joinedPeople')}</Label>
@@ -229,8 +232,10 @@ function FolderShareBody({ folder }: { folder: SharingFolder }) {
           {error}
         </div>
       ) : null}
-      <div className="mt-4 flex justify-end">
-        <CopyLinkButton which="folder" url={cloud.url} share={share} />
+      <p className="mb-0 mt-3 text-xs text-fg-muted">{t('addressHint')} {linksShown && t('folderInviteHint')}</p>
+      <div className="mt-3 flex flex-wrap justify-end gap-2" data-share-copy="">
+        <CopyLinkButton which="folder" url={cloud.url} share={share} label={t('copyFolderAddress')} />
+        {invite && <CopyLinkButton primary which="viewer-invite" url={invite} share={share} label={t('copyViewerInvite')} />}
       </div>
     </div>
   );

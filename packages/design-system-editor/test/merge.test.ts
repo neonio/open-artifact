@@ -126,9 +126,34 @@ describe('mergeIndexText', () => {
 
 describe('autoMerge', () => {
   it('routes by path', () => {
-    assert.equal(autoMerge('README.md', 'a\nb\n', 'A\nb\n', 'a\nB\n'), 'A\nB\n');
-    assert.equal(autoMerge('tokens.json', tokens([{ name: 'a', value: '#000000' }]), tokens([{ name: 'a', value: '#111111' }]), tokens([{ name: 'a', value: '#222222' }])), null);
+    assert.deepEqual(autoMerge('README.md', 'a\nb\n', 'A\nb\n', 'a\nB\n'), { text: 'A\nB\n', theirsKept: [] });
     assert.equal(autoMerge('components/Button/README.md', 'x\n', 'y\n', 'z\n'), null);
+  });
+
+  it('keeps theirs where both changed the same token field, and both sides elsewhere', () => {
+    const base = tokens([{ name: 'accent', value: '#c2562b' }, { name: 'ink', value: '#111111' }]);
+    const ours = tokens([{ name: 'accent', value: '#d06030' }, { name: 'ink', value: '#000000' }]);
+    const theirs = tokens([{ name: 'accent', value: '#b04020' }, { name: 'ink', value: '#111111' }, { name: 'warning', value: '#e0a000' }]);
+    const result = autoMerge('tokens.json', base, ours, theirs)!;
+    assert.deepEqual(result.theirsKept, ['color.tokens[name=accent].value']);
+    assert.deepEqual((JSON.parse(result.text) as { color: { tokens: unknown[] } }).color.tokens, [
+      { name: 'accent', value: '#b04020' },
+      { name: 'ink', value: '#000000' },
+      { name: 'warning', value: '#e0a000' },
+    ]);
+  });
+
+  it('lets theirs decide a token one side removed and the other changed', () => {
+    const base = tokens([{ name: 'a', value: '#000000' }, { name: 'b', value: '#000000' }]);
+    const ours = tokens([{ name: 'a', value: '#111111' }]);
+    const theirs = tokens([{ name: 'b', value: '#222222' }]);
+    const result = autoMerge('tokens.json', base, ours, theirs)!;
+    assert.deepEqual((JSON.parse(result.text) as { color: { tokens: unknown[] } }).color.tokens, [{ name: 'b', value: '#222222' }]);
+    assert.equal(result.theirsKept.length, 2);
+  });
+
+  it('leaves a tokens file that does not parse to the conflict bar', () => {
+    assert.equal(autoMerge('tokens.json', tokens([]), '{', tokens([])), null);
   });
 });
 

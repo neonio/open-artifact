@@ -118,7 +118,12 @@ export function viewContents(origin: string, version: string): Record<string, un
  * page's `home_hello`), which says the page showed; a `securitypolicyviolation` for the frame says the host refused it.
  * With no artifact (`ShowArtifact` from an app's sidebar or side pane) it frames the library page without the bar,
  * answers its `home_hello` with `host_hello` (`caps.artifacts`, the view's theme), and shows the artifact a card or a
- * type tile asks for (`open_artifact`) in the same frame, under the bar with a Library button back.
+ * type tile asks for (`open_artifact`) in the same frame.
+ * An artifact shown from the library has no bar either: the view answers its Shell's `shell_hello` with `host_hello`
+ * (`caps.home`, `caps.browser`, the view's theme), so the Shell's own bar starts with a home button (its `close` takes
+ * the view back to the library) and its title menu offers Open in browser (`open_browser`, opened with `ui/open-link`).
+ * The bar stays away while the Shell has not answered, and comes back, with its Library button, when the Shell says no
+ * `shell_ready` in time (it took no host: another app's adapter declared its hosts) or the page did not show.
  * The page may go elsewhere by itself (the Shell's Switch artifact, All artifacts or close button): the view follows
  * what the frame says without loading it again. A `shell_hello` for another artifact puts that artifact in the bar, Open
  * in browser and Send comments; a `home_hello` while an artifact shows takes the view back to its library, or, for a card
@@ -136,7 +141,7 @@ html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-sy
 body{display:flex;flex-direction:column;min-height:100vh}
 body.full,body.library{height:100vh}
 .bar{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-body.library .bar{display:none}
+body.library .bar,body.bare .bar{display:none}
 .icon{width:28px;height:28px;flex:none}
 .text{flex:1;min-width:140px}
 .title{font-weight:600;overflow-wrap:anywhere}
@@ -158,7 +163,7 @@ iframe:not([src]){display:none}
 .stage.blocked>p,.stage.blocked iframe{visibility:hidden}
 </style></head><body>
 <div class="bar">
-<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)" aria-hidden="true"><path d="M15 9V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h3"/><rect x="9" y="9" width="12" height="12" rx="3"/><circle cx="15" cy="15" r="2" fill="currentColor" stroke="none"/></svg>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)" aria-hidden="true"><path d="M8.51 17.57L8.46 17.58A2.75 2.75 0 0 1 5.27 15.35L3.89 7.47A2.75 2.75 0 0 1 6.12 4.29L11.04 3.42A2.75 2.75 0 0 1 14.23 5.65L14.41 6.71"/><path d="M12.71 6.47L17.67 7.16A2.75 2.75 0 0 1 20.01 10.27L18.89 18.19A2.75 2.75 0 0 1 15.79 20.53L10.83 19.84A2.75 2.75 0 0 1 8.49 16.73L9.61 8.81A2.75 2.75 0 0 1 12.71 6.47Z"/><circle cx="14.25" cy="13.5" r="1.5" fill="currentColor" stroke="none"/></svg>
 <div class="text"><div class="title" id="title">Open Artifacts</div><div class="meta" id="meta">Loading…</div></div>
 <div class="actions">
 <button id="back" hidden title="Back to the Open Artifacts library">Library</button>
@@ -179,6 +184,12 @@ iframe:not([src]){display:none}
   /* How long the page has to greet the view once its frame loaded, to load at all, and the host to open a link. */
   var HELLO_MS=4000,LOAD_MS=15000,LINK_MS=3000;
   var data=null,home=null,libOrigin='',nextId=1,pending={},mode='inline',modes=[],told=0,caps=null,library=false;
+  /* An artifact shown under a library: the origin its Shell said hello from (the view answered it), whether that Shell
+     took the view as its host (null while it has not said; false when it did not in time or the page did not show), and
+     the wait for its answer. */
+  var shellOrigin='',hosted=null,hostTimer=0;
+  /* The address the host was last asked to open, for the notice when it did not. */
+  var linkAt='';
   /* The address in the frame: what frame() loaded, or where the page said it went since; '' when not known. */
   var framed='';
   var shown=false,stuck=false,blocked=false,linkOff=false,timer=0;
@@ -205,9 +216,22 @@ iframe:not([src]){display:none}
     var f=$('page').contentWindow;
     if(f&&libOrigin)f.postMessage({openArtifacts:'host_hello',caps:{artifacts:true},protocol:1,theme:{scheme:scheme()}},libOrigin);
   }
+  /* The Shell of an artifact shown under a library: its bar starts with a home button (caps.home: its close comes back
+     here) and its title menu opens the page in the browser through this view (caps.browser). */
+  function helloShell(){
+    var f=$('page').contentWindow;
+    if(f&&shellOrigin)f.postMessage({openArtifacts:'host_hello',caps:{home:true,browser:true},protocol:1,theme:{scheme:scheme()}},shellOrigin);
+  }
+  /* The bar goes while the Shell under a library draws the way back itself (or has not said yet). */
+  function bare(){
+    var on=!library&&!!home&&hosted!==false;
+    if(document.body.classList.contains('bare')===on)return;
+    document.body.classList.toggle('bare',on);
+    size();
+  }
   function context(c){
     if(!c)return;
-    if(c.theme==='light'||c.theme==='dark'){root.setAttribute('data-theme',c.theme);if(library)helloLibrary();}
+    if(c.theme==='light'||c.theme==='dark'){root.setAttribute('data-theme',c.theme);if(library)helloLibrary();else if(home&&hosted)helloShell();}
     if(Array.isArray(c.availableDisplayModes))modes=c.availableDisplayModes;
     $('full').hidden=modes.indexOf('fullscreen')<0;
     if(c.displayMode)setMode(c.displayMode);
@@ -226,12 +250,13 @@ iframe:not([src]){display:none}
     if(linkOff)why+=(why?' ':'')+'If the page did not open, copy its address into your browser.';
     $('why').textContent=why;
     $('where').hidden=false;
-    if($('addr').value!==data.view_url)$('addr').value=data.view_url;
+    var at=(linkOff&&!stuck&&linkAt)||data.view_url;
+    if($('addr').value!==at)$('addr').value=at;
     $('retry').hidden=!stuck||blocked;
     $('open2').hidden=!stuck||linkOff;
     $('close').hidden=stuck;
   }
-  function fail(){if(!shown){stuck=true;render();}}
+  function fail(){if(!shown){stuck=true;hosted=false;clearTimeout(hostTimer);bare();render();}}
   /* The page's Shell greets its parent (shell_hello) once it runs: then the page shows. */
   function landed(){shown=true;stuck=false;blocked=false;clearTimeout(timer);render();}
   function loaded(){if(!shown){clearTimeout(timer);timer=setTimeout(fail,HELLO_MS);}}
@@ -242,6 +267,7 @@ iframe:not([src]){display:none}
     old.parentNode.replaceChild(f,old);
     f.addEventListener('load',loaded);
     shown=false;stuck=false;blocked=false;clearTimeout(timer);render();
+    hosted=null;shellOrigin='';clearTimeout(hostTimer);
     timer=setTimeout(fail,LOAD_MS);
     framed=url;
     f.setAttribute('src',url);
@@ -269,16 +295,19 @@ iframe:not([src]){display:none}
     syncSend();
     if(here!==undefined)framed=here;
     else if(d.view_url&&framed!==d.view_url)frame(d.view_url);
+    bare();
     size();
   }
   function linkFailed(){linkOff=true;render();}
-  /* Asks the host to open the page; when it says no, fails, or does not answer, shows the address to copy. */
-  function openPage(){
+  /* Asks the host to open the page (or url, the Shell's address at its place); when it says no, fails, or does not
+     answer, shows the address to copy. */
+  function openPage(url){
     if(!data||!data.view_url)return;
+    linkAt=typeof url==='string'?url:data.view_url;
     if(caps&&!caps.openLinks)return linkFailed();
     var settled=false,t=setTimeout(function(){settle(false);},LINK_MS);
     function settle(ok){if(settled)return;settled=true;clearTimeout(t);if(!ok)linkFailed();}
-    rpc('ui/open-link',{url:data.view_url}).then(function(r){settle(!(r&&r.isError));},function(){settle(false);});
+    rpc('ui/open-link',{url:linkAt}).then(function(r){settle(!(r&&r.isError));},function(){settle(false);});
   }
   window.addEventListener('message',function(e){
     var m=e.data;
@@ -299,6 +328,20 @@ iframe:not([src]){display:none}
       else if(m.openArtifacts==='shell_hello'&&art(m.id)){
         var url='open-artifacts://artifact/'+m.id,at=new URL('/a/'+m.id,e.origin).href;
         if(library||data.url!==url)show({url:url,view_url:at,title:str(m.title),type:str(m.type)},at);
+        /* Under a library, the Shell is asked to draw the way back itself; the bar comes back if it does not take it. */
+        if(home){
+          shellOrigin=e.origin;hosted=null;helloShell();
+          clearTimeout(hostTimer);
+          hostTimer=setTimeout(function(){if(!hosted){hosted=false;bare();}},HELLO_MS);
+        }
+      }
+      else if(m.openArtifacts==='shell_ready'&&home&&!library&&e.origin===shellOrigin){hosted=true;clearTimeout(hostTimer);bare();}
+      /* The Shell's home button (or Delete): back to the library. */
+      else if(m.openArtifacts==='close'&&home&&!library&&e.origin===shellOrigin)show(home);
+      /* The Shell's Open in browser: its own address, on the page's origin. */
+      else if(m.openArtifacts==='open_browser'&&!library&&typeof m.url==='string'){
+        var to;try{to=new URL(m.url);}catch(x){return;}
+        if(to.origin===e.origin&&to.pathname.indexOf('/a/')===0&&art(to.pathname.slice(3)))openPage(to.href);
       }
       /* The library page asks for the artifact a card or a tile opens. */
       else if(library&&m.openArtifacts==='open_artifact'&&art(m.id)){
@@ -326,7 +369,7 @@ iframe:not([src]){display:none}
   $('open').onclick=openPage;
   $('open2').onclick=openPage;
   $('retry').onclick=function(){if(data&&data.view_url)frame(data.view_url);};
-  $('close').onclick=function(){linkOff=false;render();};
+  $('close').onclick=function(){linkOff=false;linkAt='';render();};
   $('addr').onfocus=function(){this.select();};
   $('copy').onclick=function(){
     var a=$('addr'),b=$('copy');

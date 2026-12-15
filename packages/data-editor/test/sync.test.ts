@@ -17,7 +17,7 @@ import {
   type SyncWrite,
 } from '@openartifactsai/live-store';
 import { createDataLiveCodec, dataCollections, refuseDataDocument } from '../src/sync/codec.ts';
-import { createDataLiveDocument, createDocumentViewer, READ_ONLY_REASON, type DataLiveDocument } from '../src/sync/live-document.ts';
+import { createDataLiveDocument, createDocumentViewer, READ_ONLY_REASON, WRITE_RETRY_NOTICE, type DataLiveDocument } from '../src/sync/live-document.ts';
 import { applyStorePatch, isDeleteField, stripDeleteFields } from '../src/sync/patch.ts';
 import { createPresenceReporter } from '../src/platform/presence.ts';
 import { resolveStoredAssetUrl } from '../src/platform/assets.ts';
@@ -324,9 +324,14 @@ describe('live dashboard document', () => {
     const written = doc.writeSettings({ updates: 'manual' }).then(() => (settled = true));
     await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 50);
     assert.equal(doc.store.getSnapshot().status, 'offline');
-    assert.equal(createDocumentViewer(VIEWER, true)(doc.store.getSnapshot()).save, 'unsaved');
+    const view = createDocumentViewer(VIEWER, true);
+    assert.equal(view(doc.store.getSnapshot()).save, 'unsaved');
+    assert.equal(view(doc.store.getSnapshot()).saveHint, null);
+    await timers.advance(400);
+    assert.equal(view(doc.store.getSnapshot()).saveHint, WRITE_RETRY_NOTICE);
     await timers.advance(30_000);
     await written;
+    assert.notEqual(view(doc.store.getSnapshot()).saveHint, WRITE_RETRY_NOTICE);
     assert.equal(settled, true);
     assert.equal(db.batches.length, 3);
     assert.deepEqual(db.docs.get('dash/settings'), { updates: 'manual' });

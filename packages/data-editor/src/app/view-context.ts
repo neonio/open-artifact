@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { dashboardThemeState } from '@openartifactsai/data-core';
 import { WORKING_GRACE_MS } from '../platform/agent-activity.ts';
 import { useDashboardPresence } from '../platform/presence.ts';
 import {
@@ -85,6 +86,7 @@ export function useViewContext({ data, snapshot, noticeShown, form }: ViewContex
     snapshot === null ? null : buildDashboardRunReport(data.used, filters, data.runOf, snapshot.marks, snapshot.flagged, snapshot.faults, snapshot.drawingFaults);
   const report = useCallback(() => reportRef.current, []);
 
+  const designSystem = useMemo(() => dashboardThemeState(shown.content.look, canWrite), [shown.content.look, canWrite]);
   const { onLink, onPoint } = useDashboardPresence({
     loading: !loaded,
     report,
@@ -95,6 +97,7 @@ export function useViewContext({ data, snapshot, noticeShown, form }: ViewContex
     shown: sourcesOpen ? selected : null,
     filters,
     form,
+    designSystem,
     draft: shown.mode === 'draft' ? (shown.draftId ?? null) : null,
     showing,
     writeTo,

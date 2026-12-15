@@ -265,6 +265,30 @@ describe('cloud home page in Chrome', { skip: skip() }, () => {
     await page.close();
   });
 
+  it('the owner can move an artifact to the trash from its title and undo it on the library page', T, async () => {
+    const { browser, app, id } = ctx;
+    assert.ok(id, 'the upload case did not run');
+    const trigger = 'document.querySelector(\'header button[aria-label="Artifact options"]\')';
+    const page = await browser.load(`${app}/a/${id}`, { ready: '!!' + trigger, ignore: IGNORE });
+    try {
+      await clickOn(page, trigger);
+      await clickOn(page, byText('Move to trash'));
+      assert.ok(await page.waitFor('!!document.querySelector("[role=dialog]")', 5000));
+      await clickOn(page, byText('Move to trash', "document.querySelector('[role=dialog]')"));
+      assert.ok(await page.waitFor("!!document.querySelector('.oa-toast-undo')", 10000), 'Undo in the library');
+      assert.equal(await page.evaluate('location.pathname'), '/');
+      assert.ok(await page.waitFor('!' + listed(id), 5000), 'still listed');
+      await shots(page, 'site-trash-from-title.png');
+      await clickOn(page, "document.querySelector('.oa-toast-undo')");
+      assert.ok(await page.waitFor(listed(id), 10000), 'the original card is back');
+      await page.cdp('Page.reload', {});
+      assert.ok(await page.waitFor(listed(id), 10000));
+      assert.equal(await page.evaluate("!!document.querySelector('.oa-toast-undo')"), false);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('moves it to the trash, lists it there, restores it, and asks before deleting it forever', T, async () => {
     const { home, id } = ctx;
     assert.ok(home && id, 'the upload case did not run');

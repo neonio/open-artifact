@@ -24,7 +24,7 @@ import type { FolderFacts, FolderGrantRecord, FolderGuestRecord, FolderRow, List
 import { sha256Hex } from '../crypto.ts';
 import { httpError } from '../http.ts';
 import type { ArtifactRole, HostConfig, Principal, ShareRole, UserPrincipal } from '../types.ts';
-import { capRole, grantMatches, peopleKindOn } from './roles.ts';
+import { capRole, grantActive, grantMatches, roleAtLeast } from './roles.ts';
 
 const RANK: Record<ArtifactRole, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
 
@@ -67,6 +67,11 @@ function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, 
 
 /** The site configuration a folder role depends on: the cap on links, and the kinds of people a share may name. */
 export type FolderRoleConfig = Pick<HostConfig, 'linkMaxRole' | 'sharePeople'> & Partial<Pick<HostConfig, 'guests'>>;
+
+/** Whether the folder can admit a new person through a link, independently of people who joined before. */
+export function folderInviteOn(folder: FolderRow, facts: FolderFacts, config: FolderRoleConfig): boolean {
+  return folder.generalAccess === 'link' && facts.links.some((link) => link.folderId === folder.id && link.enabled && roleAtLeast(config.linkMaxRole, link.role));
+}
 
 /**
  * A folder link guest's role on a folder: the link's (capped) when the folder is the guest's or in it, guests are
@@ -119,9 +124,7 @@ export function folderRoles(principal: Principal, facts: FolderFacts, config: Fo
       if (role && (!best.role || RANK[role] > RANK[best.role])) best = { role, reason, from: folder.id };
     };
     for (const grant of grants.get(folder.id) ?? ([] as FolderGrantRecord[])) {
-      if (grant.expiresAt !== null && grant.expiresAt <= at) continue;
-      // A share with a kind of people the site has turned off is kept but gives nothing, here or below.
-      if (!peopleKindOn(config, grant.subjectKind)) continue;
+      if (!grantActive(grant, config, at)) continue;
       if (grantMatches(grant, user)) better(grant.role, `a share of folder "${folder.name}" with ${grant.subjectKind} ${grant.subject} (${grant.role}${grant.expiresAt ? `, until ${grant.expiresAt}` : ''})`);
     }
     // A folder's link counts only while it is on and the folder's general access is `link`, as an artifact's does.
@@ -297,8 +300,7 @@ function reachOf(facts: FolderFacts, start: string | null, at: string, config: P
     // The tree's owner edits what is put in it.
     people.add(`user:${folder.ownerUser}`);
     for (const grant of facts.grants) {
-      if (grant.folderId !== folder.id || !peopleKindOn(config, grant.subjectKind)) continue;
-      if (grant.expiresAt === null || grant.expiresAt > at) people.add(`${grant.subjectKind}:${grant.subject}`);
+      if (grant.folderId === folder.id && grantActive(grant, config, at)) people.add(`${grant.subjectKind}:${grant.subject}`);
     }
     if (folder.generalAccess !== 'link') continue;
     const open = new Set(facts.links.filter((link) => link.folderId === folder!.id && link.enabled).map((link) => link.id));

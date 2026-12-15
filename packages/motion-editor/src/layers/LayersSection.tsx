@@ -4,11 +4,14 @@
  */
 
 import { useEffect, useState, type ReactElement } from 'react';
-import { Button, Section } from '@openartifactsai/ui';
+import { Button } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
 import { findLayer } from '@openartifactsai/motion-stage/layers';
 import { useFilm } from '../stores/film.ts';
 import { AnimateGroup } from './AnimateGroup.tsx';
 import { AppearanceGroup } from './AppearanceGroup.tsx';
+import { PointsGroup } from './PointsGroup.tsx';
+import { pointsRow } from './points.ts';
 import { LayerList } from './LayerList.tsx';
 import { retryLayers } from './reader.ts';
 import { useLayers } from './store.ts';
@@ -76,15 +79,17 @@ export function LayersSection(): ReactElement {
   else body = <LayerList rows={rows} at={report.at} retouchable={retouchable} />;
 
   const showsText = picked !== null && retouchable && picked.kind === 'text';
+  const shape = picked !== null && picked.hidden === false ? pointsRow(picked) : null;
   return (
     <>
-      <Section title={words.LAYERS_TITLE}>
+      <FoldSection fold="layers" title={words.LAYERS_TITLE}>
         <div data-layers-section="">{body}</div>
-      </Section>
+      </FoldSection>
       {picked !== null && report !== null && stretch !== null && state !== 'playing' ? (
         <div data-layers-section="" key={picked.id}>
           {showsText ? <TextStyleGroup row={picked} /> : null}
           {retouchable ? <AppearanceGroup layer={picked} inkAbove={showsText && textStylesShowInk(styles?.id === picked.id ? styles.look : null)} /> : null}
+          {retouchable && shape !== null ? <PointsGroup key={`points ${shape.id}`} layer={shape} pickedId={picked.id} /> : null}
           <AnimateGroup row={picked} at={report.at} stretch={stretch} />
         </div>
       ) : null}

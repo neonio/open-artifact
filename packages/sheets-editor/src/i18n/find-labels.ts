@@ -1,6 +1,8 @@
 import type { FindView } from '../view/page-view.ts';
 import { translateMessage } from './messages.ts';
 import { recordColumnSpanWords } from '../tables/connected-table-messages.ts';
+import { sheetMessages } from './sheet-messages.ts';
+import { chartMessages } from '../messages/charts.ts';
 export function findMatchCounterText({ count, isCapped, at }: Pick<FindView, 'count' | 'isCapped' | 'at'>): string {
   if (at === null && count > 0)
     return isCapped
@@ -188,13 +190,19 @@ export const findBarMessages = {
       defaultMessage: 'Replace all',
       id: 'T1EmXtRT0s',
     }),
+  moreOptions: () =>
+    translateMessage({
+      defaultMessage: 'More options',
+      id: 'sc3Xc460eZ',
+    }),
   noMatches: () =>
     translateMessage({
       defaultMessage: 'No matches',
       id: 'ZaXupTffZD',
     }),
 };
-export const selectedCellsScopeLabel = (cells: string): string =>
+/** The search scope of the selected cells, named by their range. */
+export const searchInButtonLabel = (cells: string): string =>
   translateMessage(
     {
       defaultMessage: 'Selected cells ({cells})',
@@ -204,7 +212,31 @@ export const selectedCellsScopeLabel = (cells: string): string =>
       cells,
     },
   );
-export const searchInButtonLabel = (chosen: string): string =>
+
+/** How many matches the other sheets hold, with a plus when the count stopped at its cap. */
+export const otherSheetsMatchesLabel = ({ count, isCapped }: { count: number; isCapped: boolean }): string =>
+  isCapped
+    ? translateMessage(
+        {
+          defaultMessage: '{count}+ on other sheets',
+          id: 'DZlMfb3yhc',
+        },
+        {
+          count,
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage: '{count, plural, one {# on other sheets} other {# on other sheets}}',
+          id: '8W1ZHvFx79',
+        },
+        {
+          count,
+        },
+      );
+
+/** The name of the scope picker, with the scope chosen. */
+export const searchInLabel = (chosen: string): string =>
   translateMessage(
     {
       defaultMessage: 'Search in: {chosen}',
@@ -214,3 +246,7 @@ export const searchInButtonLabel = (chosen: string): string =>
       chosen,
     },
   );
+
+/** With the polish on, the item asks the agent about the cells; else it edits with the agent. */
+export const askAgentOrEditLabel = (isPolishOn: boolean): string =>
+  isPolishOn ? sheetMessages.askAgentAboutCells() : chartMessages.editWithAgent();

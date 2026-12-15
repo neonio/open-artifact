@@ -17,8 +17,15 @@ export interface DropNotice {
 export interface DroppedFiles {
   /** The file dropped; a zone takes one file at a time. */
   accepted: File[];
+  /** The other files dropped with it, which the zone did not take. */
+  rejections: DropRejection[];
   /** What was dropped but not taken. */
   notices: DropNotice[];
+}
+
+/** A file dropped that the zone did not take. */
+export interface DropRejection {
+  file: File;
 }
 
 /** The page opens its own file picker; the zone only takes drops. */
@@ -97,12 +104,12 @@ function isNativeDropTarget(event: DragEvent): boolean {
 
 function collectOneFile(dataTransfer: DataTransfer): DroppedFiles {
   const accepted: File[] = [];
+  const rejections: DropRejection[] = [];
   let folders = 0;
   let unreadable = 0;
-  let extra = 0;
   const offer = (file: File | null): void => {
     if (file === null) unreadable += 1;
-    else if (accepted.length > 0) extra += 1;
+    else if (accepted.length > 0) rejections.push({ file });
     else accepted.push(file);
   };
   const items = Array.from(dataTransfer.items ?? []).filter((item) => item.kind === 'file');
@@ -118,8 +125,8 @@ function collectOneFile(dataTransfer: DataTransfer): DroppedFiles {
   const notices: DropNotice[] = [];
   if (folders > 0) notices.push({ code: 'folder-not-allowed', count: folders });
   if (unreadable > 0) notices.push({ code: 'file-read-error', count: unreadable });
-  if (extra > 0) notices.push({ code: 'too-many-files', count: extra });
-  return { accepted, notices };
+  if (rejections.length > 0) notices.push({ code: 'too-many-files', count: rejections.length });
+  return { accepted, rejections, notices };
 }
 
 interface ZoneEntry {

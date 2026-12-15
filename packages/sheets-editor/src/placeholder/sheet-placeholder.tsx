@@ -155,7 +155,13 @@ export function createSheetPlaceholder(
         setLeaving(true);
         let toRunNow = [...runsWhenOff];
         runsWhenOff.clear();
-        for (let whenOff of toRunNow) whenOff();
+        // One that throws does not keep the rest from running.
+        for (let whenOff of toRunNow)
+          try {
+            whenOff();
+          } catch (error) {
+            reportError(error);
+          }
         let unmount = () => {
           if (pendingUnmount !== unmountToken) return;
           pendingUnmount = null;

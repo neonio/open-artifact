@@ -18,7 +18,7 @@ import {
   withTableHeat,
 } from '../src/table-tints.ts';
 import { mergeTableEdit, tableColumnIsTinted, tableFromGrid, tableRowIsTinted } from '../src/table.ts';
-import { BOARD_THEME_COLORS, DARK_CONTRAST_TEXT, LIGHT_CONTRAST_TEXT, SHAPE_FILL_COLORS, mixHexColors } from '../src/theme.ts';
+import { BOARD_THEME_COLORS, DARK_CONTRAST_TEXT, LIGHT_CONTRAST_TEXT, SHAPE_FILL_COLORS, TABLE_TONE_FILLS, mixHexColors } from '../src/theme.ts';
 
 /** A table with a header row: rows r1… and columns c1… from the grid. */
 const table = (grid: string[][], extra: Partial<TableElement> = {}): TableElement => ({ type: 'table', id: 't1', x: 0, y: 0, head: true, color: 'white', ...tableFromGrid(grid), ...extra });
@@ -57,9 +57,14 @@ describe('table fills', () => {
   it('keeps block colors and #rrggbb, and drops the rest', () => {
     const element = normalizeTableElement({
       ...grid,
-      fills: { r1: { c1: 'blue', c2: '#A1B2C3' }, r2: { c1: '', c2: 'teal' }, r9: { c1: 'pink' }, r1x: 'pink' },
+      fills: { r1: { c1: 'blue', c2: '#A1B2C3' }, r2: { c1: '', c2: 'mauve' }, r9: { c1: 'pink' }, r1x: 'pink' },
     });
     assert.deepEqual(element.fills, { r1: { c1: 'blue', c2: '#a1b2c3' } });
+  });
+
+  it('reads the other fill names', () => {
+    const element = normalizeTableElement({ ...grid, fills: { r1: { c1: 'orange', c2: 'teal' }, r2: { c1: 'gray' } } });
+    assert.deepEqual(element.fills, { r1: { c1: 'peach', c2: '#77ddc7' }, r2: { c1: 'white' } });
   });
 
   it('drops fills of columns the table does not have, and leaves out an empty map', () => {
@@ -74,9 +79,11 @@ describe('table fills', () => {
     assert.deepEqual(element.fills, { r1: { c1: 'green' } }, 'a "" fill clears the cell color');
   });
 
-  it('paints a block color as a soft tint under the usual text', () => {
-    assert.deepEqual(tableFillPaint('blue', 'light'), { fill: mixHexColors(BOARD_THEME_COLORS.light.paper, SHAPE_FILL_COLORS.blue, TABLE_FILL_TINT) });
-    assert.deepEqual(tableFillPaint('blue', 'dark'), { fill: mixHexColors(BOARD_THEME_COLORS.dark.paper, SHAPE_FILL_COLORS.blue, TABLE_FILL_TINT) });
+  it("paints a palette color in the table's shade of it for each scheme, under the usual text", () => {
+    assert.deepEqual(tableFillPaint('blue', 'light'), { fill: TABLE_TONE_FILLS.light.blue });
+    assert.deepEqual(tableFillPaint('blue', 'dark'), { fill: TABLE_TONE_FILLS.dark.blue });
+    assert.deepEqual(tableFillPaint('white', 'light'), { fill: TABLE_TONE_FILLS.light.gray });
+    assert.deepEqual(tableFillPaint('#77ddc7', 'dark'), { fill: TABLE_TONE_FILLS.dark.teal }, 'the palette teal is stored as a hex');
   });
 
   it('paints a hex color as written, with text that reads on it', () => {
@@ -88,10 +95,10 @@ describe('table fills', () => {
     const findings = checkBoardDocuments(
       new Map<string, Record<string, unknown>>([
         ['board/meta', { v: 1, title: 'Board', order: ['t1'] }],
-        ['elements/t1', { type: 'table', x: 0, y: 0, ...grid, fills: { r1: { c1: 'teal', c2: '' }, r9: { c1: 'blue' } } }],
+        ['elements/t1', { type: 'table', x: 0, y: 0, ...grid, fills: { r1: { c1: 'mauve', c2: '' }, r9: { c1: 'blue' } } }],
       ]),
     ).map((finding) => finding.message);
-    assert.ok(findings.some((message) => message.includes('"teal"') && message.includes('#rrggbb')));
+    assert.ok(findings.some((message) => message.includes('"mauve"') && message.includes('#rrggbb')));
     assert.ok(findings.some((message) => message.includes('r9') && message.includes('does not have')));
     assert.ok(!findings.some((message) => message.includes('c2')), 'a "" fill is a clear, not a mistake');
   });

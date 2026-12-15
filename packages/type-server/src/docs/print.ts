@@ -17,6 +17,7 @@ import {
   DEVICE_FONTS,
   type DocFont,
   type DocLanguage,
+  embedOf,
   escapeAttr,
   escapeXml,
   type ExportNote,
@@ -32,6 +33,7 @@ import {
   isDeviceFont,
   isDocFont,
   isFontSize,
+  lightTextOn,
   linkOf,
   type Marks,
   noteEmbed,
@@ -117,6 +119,8 @@ a { color: #1a5fb4; }
 mark { color: inherit; }
 img { max-width: 100%; height: auto; }
 figure { margin: 0 0 8pt; break-inside: avoid; }
+figure.visual img { width: 100%; max-height: 225mm; object-fit: contain; vertical-align: top; }
+figure.visual figcaption { margin-top: 4pt; color: #565654; font-size: 10pt; }
 .chip { padding: .1em .45em; background: #f0efea; border-radius: 3pt; font-size: .84em; }
 section + section { break-before: page; }
 `;
@@ -124,8 +128,10 @@ section + section { break-before: page; }
 
 /** A picture travels inside the page, as everything does: the page loads nothing. */
 function imageHtml(image: SegmentImage): string {
-  const size = image.width ? ` style="width:${image.width}px"` : '';
-  return `<img src="data:${image.mime};base64,${Buffer.from(image.bytes).toString('base64')}" alt="${escapeAttr(image.alt)}"${size}>`;
+  // A picture set to the middle or the right stands on a line of its own there, as on the page.
+  const css = [image.width ? `width:${image.width}px` : '', image.align ? 'display:block' : '', image.align === 'center' ? 'margin-inline:auto' : image.align === 'right' ? 'margin-inline-start:auto' : ''].filter(Boolean);
+  const style = css.length ? ` style="${css.join(';')}"` : '';
+  return `<img src="data:${image.mime};base64,${Buffer.from(image.bytes).toString('base64')}" alt="${escapeAttr(image.alt)}"${style}>`;
 }
 
 function inlineHtml(inline: Inline[], source: ExportSource, notes: ExportNotes): string {
@@ -204,9 +210,17 @@ function blockHtml(block: Block, source: ExportSource, notes: ExportNotes): stri
     case 'pending':
       notePending(notes);
       return '';
-    case 'embed':
-      noteEmbed(notes);
-      return '';
+    case 'embed': {
+      const { drawing, caption, align, pixels, ratio } = embedOf(block, source);
+      if (!drawing) {
+        noteEmbed(notes);
+        return caption || id ? `<p${id}>${escapeXml(caption)}</p>` : '';
+      }
+      const width = pixels ? `${pixels}px` : `${ratio * 100}%`;
+      const picture = imageHtml({ mime: 'image/svg+xml', bytes: Buffer.from(drawing.svg), alt: drawing.title });
+      const label = caption ? `<figcaption>${escapeXml(caption)}</figcaption>` : '';
+      return `<figure${id} class="visual" style="text-align:${align}"><div style="display:inline-block;width:${width};max-width:100%">${picture}</div>${label}</figure>`;
+    }
     case 'blockquote':
       return `<blockquote${id}>${children()}</blockquote>`;
     case 'figure':
@@ -269,12 +283,14 @@ function tableHtml(block: Block, source: ExportSource, notes: ExportNotes): stri
         const rowspan = spanOf(cell.attrs?.rowspan);
         const align = cell.attrs?.align === 'center' || cell.attrs?.align === 'right' ? `text-align:${cell.attrs.align};` : '';
         const fill = hexColor(cell.attrs?.background);
-        const style = align + (fill ? `background:#${fill};` : '');
+        const style = align + (fill ? `background:#${fill};${lightTextOn(`#${fill}`) ? 'color:#fff;' : ''}` : '');
         return `<${tag}${idOf(cell, source)}${colspan > 1 ? ` colspan="${colspan}"` : ''}${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${style ? ` style="${style}"` : ''}>${blocksHtml(cell.children ?? [], source, notes)}</${tag}>`;
       })
       .join('')}</tr>`;
   const head = leading ? `<thead>${rows.slice(0, leading).map(rowHtml).join('')}</thead>` : '';
-  const align = storedBlockStyle('table', 'align', block.attrs?.align);
+  const stored = storedBlockStyle('table', 'align', block.attrs?.align);
+  // A table across the whole page is as wide as the page's text, as a table with no alignment is.
+  const align = stored === 'full' ? undefined : stored;
   const borders = storedBlockStyle('table', 'borders', block.attrs?.borders);
   // An aligned table is as wide as its columns ask, not the whole line.
   const placed = align === undefined ? '' : ` data-align="${align}"${sized ? ` style="width:${total}px"` : ''}`;
@@ -306,7 +322,7 @@ export function printHtml(source: ExportSource, notes: ExportNotes): string {
 
 // Chrome is the slow part of an export, and one is enough.
 let printing: Promise<unknown> = Promise.resolve();
-function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
+export function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
   const run = printing.then(job, job);
   printing = run.catch(() => undefined);
   return run;

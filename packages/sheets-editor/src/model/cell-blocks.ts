@@ -144,6 +144,13 @@ export function landingRowsSkippingFilters(
         mayLandIn: runs,
       };
 }
+
+/** The runs of rows in view from a row to the last of its sheet. */
+export function rowRunsToEndOfSheet(state: PageState, reads: WorkbookReads, sheetId: SheetId, rowId: RowId): IdRun[] | null {
+  let rows = reads.linesOf(sheetId)?.rows,
+    lastRowId = rows?.idAt(rows.count - 1) ?? null;
+  return lastRowId === null ? null : shownRowRunsBetween(state, reads, sheetId, rowId, lastRowId);
+}
 export const shownRowRunsOfSpan = (state: PageState, reads: WorkbookReads, sheetId: SheetId, span: LineSpan): IdRun[] | null =>
   rowRunsOfSpans(reads, sheetId, spansLeftByOwnFilters(state, reads, sheetId, span));
 export const rowCountOfRuns = (runs: readonly IdRun[]): number =>

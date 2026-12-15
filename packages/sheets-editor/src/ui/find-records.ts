@@ -1,5 +1,5 @@
 /** Find hits laid out by record line, for the records view. */
-import { indexOfActiveFindHit } from './find.ts';
+import { indexOfActiveFindHit, FIND_BAR_GAP } from './find.ts';
 import type { Find, PageState } from '../state/initial-state.ts';
 import type { RecordsOfTable } from '../tables/sort.ts';
 import type { FoundInRecords } from '../tables/records-view.tsx';
@@ -35,7 +35,7 @@ export function foundInRecordsOf(state: Pick<PageState, 'find' | 'activeCell'>, 
             columnId: activeCell.columnId,
           },
     timesGoneToCell: find.timesGoneToCell,
-    isBarUp: !find.isReplaceShown,
+    reachOfBar: find.isReplaceShown ? 0 : FIND_BAR_GAP(find),
   };
   foundInRecordsCache.set(find, {
     records,

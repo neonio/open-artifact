@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Input } from '@base-ui/react/input';
 import { cn } from './cn.ts';
 
-export type TextInputSize = 'sm';
+export type TextInputSize = 'sm' | 'lg';
 
 type DataAttributes = { [attribute: `data-${string}`]: string | number | boolean | undefined };
 

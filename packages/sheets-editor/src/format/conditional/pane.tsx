@@ -5,8 +5,10 @@ import type { RuleDescription } from '../../messages/conditional-format.ts';
 import type { ColorPickerChoices, ConditionalFormatsView } from '../../view/page-view.ts';
 import type { ActInRulesPane, RulesPaneAction, ShownRule, ShownSuggestion } from './pane-state.ts';
 import type { RuleNumber } from './ask-agent-about-rule.tsx';
-import type { AgentDraft, AskBoxRow, AskBoxWords, PressGuardHandlers } from './ask-box.tsx';
+import type { AgentDraft, AskBoxRow, AskBoxWords } from './ask-box.tsx';
 import * as React from 'react';
+import { useLayerFocusContext } from '../../ui/repeated-key-guards.tsx';
+import { InFormatMenuContext } from '../../ui/toolbar-tooltip.tsx';
 import {
   CONDITIONAL_FORMATTING_WORDS,
   rulesReadyHint,
@@ -36,11 +38,10 @@ import { useAnyCoarsePointer } from '../../app/media-queries.ts';
 import { useFocusAskField, agentRowClassProps, AgentRowContent } from '../../agent/agent-rows.tsx';
 import { isAskTakenToChat, ruleNumberOfConditionalFormat, AskAgentAboutRuleSection } from './ask-agent-about-rule.tsx';
 import { revealInSidePane, focusPaneStart, useSidePaneCaret, SidePane, PANE_START_ATTRIBUTE } from '../../ui/side-pane/side-pane.tsx';
-import { NO_LIST_ANSWER_TIMES, isTooSoonAfterListAnswer, isWithinPressGuard } from '../../ui/list-under-cell.tsx';
 import { LiveAnnouncer } from '../../ui/live-announcer.tsx';
 import { ConditionalRuleEditor } from './rule-editor.tsx';
-import { ContentsBox } from '../../ui/contents-box.tsx';
-import { enterToGoToChatLabel, RuleAskBox } from './ask-box.tsx';
+import { RuleAskBox } from './ask-box.tsx';
+import { askInChatLabel } from '../custom-format-row.tsx';
 /** What the status words of the pane are worked out from, besides the pane. */
 interface RulesPaneStatus {
   isForChat: boolean;
@@ -65,12 +66,9 @@ export interface ConditionalFormattingPaneProps {
   timesAsked: number;
   changesAskedFor: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
   onKeyDownInPane: (event: React.KeyboardEvent) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
   whatColorPickerShows: () => ColorPickerChoices;
   onAct: ActInRulesPane;
   /** Runs `look` once the events dispatched so far are worked through. */
@@ -198,12 +196,9 @@ export const ConditionalFormattingPane = React.memo(function ({
   timesAsked,
   changesAskedFor,
   paneRef,
-  takesNoTyping,
   paneWidth,
   onPaneWidthChange,
   onKeyDownInPane,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
   whatColorPickerShows,
   onAct,
   lookOnceEventsAreFinished,
@@ -213,6 +208,8 @@ export const ConditionalFormattingPane = React.memo(function ({
   isChatCovered,
   onAskedInChat,
 }: ConditionalFormattingPaneProps) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
+  let isInFormatMenu = React.useContext(InFormatMenuContext);
   let paneShown = pane?.drawnAs === 'pane' ? pane : null;
   let isPaneOpen = paneShown !== null;
   let isOnTouch = useAnyCoarsePointer();
@@ -278,26 +275,10 @@ export const ConditionalFormattingPane = React.memo(function ({
   });
   let wasMakingRuleRef = React.useRef(isMakingRule);
   let isSteppingBackRef = React.useRef(false);
-  let isTakingAnswerRef = React.useRef(false);
   let [, forceRender] = React.useReducer((renders: number) => renders + 1, 0);
-  let answerTimesRef = React.useRef(NO_LIST_ANSWER_TIMES);
-  let noteActTime = (timeMs: number) => {
-    answerTimesRef.current = {
-      ...answerTimesRef.current,
-      lastActAtMs: timeMs,
-    };
-  };
-  let lastRemovedAtRef = React.useRef(-1 / 0);
-  let isPressTooSoonRef = React.useRef(false);
-  let isPressSwallowedRef = React.useRef(false);
   React.useLayoutEffect(() => {
     let [wasMakingRule, wasSteppingBack] = [wasMakingRuleRef.current, isSteppingBackRef.current];
     [wasMakingRuleRef.current, isSteppingBackRef.current] = [isMakingRule, false];
-    if (wasMakingRule && !isMakingRule)
-      answerTimesRef.current = {
-        ...answerTimesRef.current,
-        answerShownAtMs: performance.now(),
-      };
     if (wasMakingRule === isMakingRule || isEditorOpen || !isPaneOpen) return;
     if (isMakingNew)
       focusPaneStart(paneRef.current, 'start', {
@@ -364,33 +345,6 @@ export const ConditionalFormattingPane = React.memo(function ({
     });
     revealInSidePane(paneRef.current, target, true);
   });
-  let endPressGuard = () => {
-    isPressSwallowedRef.current = false;
-  };
-  let pressGuardHandlers = (isAnswerShown: boolean): PressGuardHandlers => ({
-    onPointerDownCapture: (event) => {
-      isPressTooSoonRef.current = (isAnswerShown && isTakingAnswerRef.current) || isTooSoonAfterListAnswer(answerTimesRef.current, event.timeStamp);
-      isPressSwallowedRef.current = isPressTooSoonRef.current || isWithinPressGuard(lastRemovedAtRef.current, event.timeStamp);
-      if (isPressSwallowedRef.current) event.stopPropagation();
-      if (isPressTooSoonRef.current) noteActTime(event.timeStamp);
-    },
-    onPointerUpCapture: (event) => {
-      if (event.button !== 0) endPressGuard();
-    },
-    onPointerCancelCapture: endPressGuard,
-    onKeyDownCapture: endPressGuard,
-    onMouseDownCapture: (event) => {
-      if (isPressSwallowedRef.current) event.preventDefault();
-    },
-    onClickCapture: (event) => {
-      if (isPressSwallowedRef.current) {
-        event.stopPropagation();
-        if (isPressTooSoonRef.current) noteActTime(event.timeStamp);
-        onPressed();
-      }
-      isPressSwallowedRef.current = false;
-    },
-  });
   let reorder = useReorderRows({
     listRef: rulesListRef,
     keys: (paneShown?.rules ?? []).map(({ conditionalFormatId }) => conditionalFormatId),
@@ -426,7 +380,6 @@ export const ConditionalFormattingPane = React.memo(function ({
       void focusPaneStart(paneRef.current, 'start', {
         isByPointer: wasPointerPressedLast(),
       }),
-    whatHasCaretAfter,
   });
   let previewAwaited = pane?.previewAwaited ?? null;
   React.useEffect(() => {
@@ -444,13 +397,11 @@ export const ConditionalFormattingPane = React.memo(function ({
   let { moreFromAgent, editor, suggestions, rules } = paneShown;
   let paneFrameProps = {
     ref: paneRef,
-    takesNoTyping,
     width: paneWidth,
     onWidthChange: onPaneWidthChange,
     onClose: onShut,
     onKeyDown: onKeyDownInPane,
     onPressed,
-    wasPointerPressedLast,
   };
   let ownSuggestions = suggestions.filter(({ isFromAgent }) => !isFromAgent);
   let agentSuggestions = suggestions.filter(({ isFromAgent }) => isFromAgent);
@@ -462,12 +413,16 @@ export const ConditionalFormattingPane = React.memo(function ({
     })} />;
   let editedRule = editor === null ? null : ruleNumberOfConditionalFormat(rules, editor.conditionalFormatId);
   if (editor !== null)
-    return <SidePane {...paneFrameProps} title={CONDITIONAL_FORMATTING_WORDS.editRule()} beforeTitle={<Button ref={backButtonRef} variant="ghost" iconOnly icon={<Icon name="ArrowLeft" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.backToAllRules()} className="text-secondary" {...{
+    return <SidePane {...paneFrameProps} title={CONDITIONAL_FORMATTING_WORDS.editRule()} beforeTitle={<Button ref={backButtonRef} variant="ghost" iconOnly icon={isInFormatMenu
+          ? 'ArrowLeft'
+          : <Icon name="ArrowLeft" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.backToAllRules()} className="text-secondary" {...{
           [PANE_START_ATTRIBUTE]: true,
         }} onClick={() =>
           onAct({
             kind: 'leaveEditor',
-          })} />} view="editor" actions={<Button variant="ghost" iconOnly icon={<Icon name="Trash" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.removeRule()} className="text-secondary" onClick={() =>
+          })} />} view="editor" actions={<Button variant="ghost" iconOnly icon={isInFormatMenu
+          ? 'Trash'
+          : <Icon name="Trash" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.removeRule()} className="text-secondary" onClick={() =>
           onAct({
             kind: 'removeRule',
             conditionalFormatId: editor.conditionalFormatId,
@@ -475,14 +430,7 @@ export const ConditionalFormattingPane = React.memo(function ({
           editedRule !== null &&
           <AskAgentAboutRuleSection key={editor.conditionalFormatId} rule={editedRule} onAskAgent={onAskAgent} isChatCovered={isChatCovered} />}</SidePane>;
   if (!isMakingRule)
-    return <SidePane {...paneFrameProps} title={CONDITIONAL_FORMATTING_WORDS.conditionalFormatting()} view="list"><ContentsBox {...pressGuardHandlers(false)} onKeyDownCapture={(event: React.KeyboardEvent<HTMLDivElement>) => {
-            endPressGuard();
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            if (!isTooSoonAfterListAnswer(answerTimesRef.current, event.timeStamp)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            noteActTime(event.timeStamp);
-          }}><div className="flex min-w-0 shrink-0 flex-col pt-md"><div className={`${cardRowFrameProps.className} ${CARD_ROW_HOVER_CLASSES}`}><button type="button" className={agentRowClassProps.className} {...{
+    return <SidePane {...paneFrameProps} title={CONDITIONAL_FORMATTING_WORDS.conditionalFormatting()} view="list"><><div className="flex min-w-0 shrink-0 flex-col pt-md"><div className={`${cardRowFrameProps.className} ${CARD_ROW_HOVER_CLASSES}`}><button type="button" className={agentRowClassProps.className} {...{
                     [PANE_START_ATTRIBUTE]: true,
                   }} onClick={() => {
                     setIsMakingNew(true);
@@ -491,15 +439,13 @@ export const ConditionalFormattingPane = React.memo(function ({
                     });
                   }}><AgentRowContent icon={<Icon name="Add" size="md" />}>{CONDITIONAL_FORMATTING_WORDS.createRule()}</AgentRowContent></button></div></div><section className="flex min-w-0 shrink-0 flex-col pb-2">{rules.length > 0 &&
                   <CardSectionHeading>{CONDITIONAL_FORMATTING_WORDS.rules()}</CardSectionHeading>}{paneShown.notWorkedOut !== null &&
-                  <output className="block pb-1 ps-lg pe-md text-footnote text-secondary">{rulesNotAppliedReason(paneShown.notWorkedOut)}</output>}<ul ref={rulesListRef} className="flex flex-col">{rules.map(
-                    (rule, index) =>
-                      (<ConditionalRuleRow key={rule.conditionalFormatId} rule={rule} index={index} isAlone={rules.length === 1} isOnTouch={isOnTouch} reorder={reorder} keysThatMoveSaidBy={keysHintId} onAct={onAct} onRemoved={(removedAt) => {
-                            caretTargetRef.current = {
-                              ruleAt: removedAt,
-                            };
-                            lastRemovedAtRef.current = performance.now();
-                          }} />),
-                  )}</ul><span id={keysHintId} hidden>{CONDITIONAL_FORMATTING_WORDS.keysThatMoveRule()}</span></section></ContentsBox>{statusAnnouncer}</SidePane>;
+                  <output className="block pb-1 ps-lg pe-md text-footnote text-secondary">{rulesNotAppliedReason(paneShown.notWorkedOut)}</output>}<ul ref={rulesListRef} className="flex flex-col">{rules.map((rule, index) =>
+                    (<ConditionalRuleRow key={rule.conditionalFormatId} rule={rule} index={index} isAlone={rules.length === 1} isOnTouch={isOnTouch} reorder={reorder} keysThatMoveSaidBy={keysHintId} onAct={onAct} onRemoved={(removedAt) => {
+                          caretTargetRef.current = {
+                            ruleAt: removedAt,
+                          };
+                        }} />),
+                  )}</ul><span id={keysHintId} hidden>{CONDITIONAL_FORMATTING_WORDS.keysThatMoveRule()}</span></section></>{statusAnnouncer}</SidePane>;
   let rulesOfSuggestionKey = (suggestionKey: string) =>
     suggestions.find((suggestion) => ruleSuggestionKey(suggestion) === suggestionKey)?.rules ?? null;
   let answerOffer = (kind: 'keepOffer' | 'discardOffer') => {
@@ -536,20 +482,9 @@ export const ConditionalFormattingPane = React.memo(function ({
     setIsMakingNew(false);
   };
   let takeAnswer = (answer: RulesPaneAction) => {
-    isTakingAnswerRef.current = true;
-    let takenAtMs = performance.now();
-    answerTimesRef.current = {
-      answerShownAtMs: takenAtMs,
-      lastActAtMs: takenAtMs,
-    };
     onAct(answer);
     lookOnceEventsAreFinished(() => {
-      isTakingAnswerRef.current = false;
       clearAskField();
-      answerTimesRef.current = {
-        ...answerTimesRef.current,
-        answerShownAtMs: performance.now(),
-      };
       if (isCaretInPane() && paneRef.current?.ownerDocument.hasFocus() === true)
         caretTargetRef.current = {
           ruleAt: 0,
@@ -557,8 +492,12 @@ export const ConditionalFormattingPane = React.memo(function ({
       forceRender();
     });
   };
-  return <SidePane {...paneFrameProps} title={hasRulesOrAsked ? CONDITIONAL_FORMATTING_WORDS.createRule() : CONDITIONAL_FORMATTING_WORDS.conditionalFormatting()} view="newRule" {...(hasRulesOrAsked && {
-      beforeTitle: (<Button variant="ghost" iconOnly icon={<Icon name="ArrowLeft" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.backToAllRules()} className="text-secondary" onClick={() => {
+  return <SidePane {...paneFrameProps} title={hasRulesOrAsked
+      ? CONDITIONAL_FORMATTING_WORDS.createRule()
+      : CONDITIONAL_FORMATTING_WORDS.conditionalFormatting()} view="newRule" {...(hasRulesOrAsked && {
+      beforeTitle: (<Button variant="ghost" iconOnly icon={isInFormatMenu
+          ? 'ArrowLeft'
+          : <Icon name="ArrowLeft" size="sm" />} aria-label={CONDITIONAL_FORMATTING_WORDS.backToAllRules()} className="text-secondary" onClick={() => {
           isSteppingBackRef.current = true;
           if (paneShown.doesEscapeStepBack)
             onAct({
@@ -581,7 +520,7 @@ export const ConditionalFormattingPane = React.memo(function ({
                 : 'canBeAsked'} own={ownSuggestions.map(ruleSuggestionEntry)} ofAgentRef={agentRowsRef} chatInstead={isForChat && onAskedInChat !== null
             ? {
                 whyNotHere: CONDITIONAL_FORMATTING_WORDS.rulesAloneCantDoIt(),
-                goThere: enterToGoToChatLabel(),
+                goThere: askInChatLabel(),
                 onAsked: (words: string) =>
                   void onAskedInChat(words).then((isAdded) => {
                     if (isAdded) setTyped((typedNow) => (typedNow === typed ? '' : typedNow));
@@ -625,5 +564,5 @@ export const ConditionalFormattingPane = React.memo(function ({
         }} onAskedForMore={() =>
           onAct({
             kind: 'askForMoreSuggestions',
-          })} deafToPointer={pressGuardHandlers(true)} />{statusAnnouncer}</SidePane>;
+          })} />{statusAnnouncer}</SidePane>;
 });

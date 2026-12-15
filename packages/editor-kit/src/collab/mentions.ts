@@ -5,6 +5,8 @@
  * People are named by their display name (a message's `to` holds it); the agent by {@link AGENT_KEY}.
  */
 
+import { plainLabels, type MessageLabels } from '../messages.ts';
+
 /** The `to` entry that names the agent. */
 export const AGENT_KEY = 'agent';
 
@@ -158,8 +160,11 @@ export function mentionTargets(text: string, picks: readonly MentionPick[], agen
 export const peopleNamed = (to: readonly string[]): number => to.filter((key) => key !== AGENT_KEY).length;
 
 /** What refuses a comment that names more than {@link MENTION_PEOPLE_LIMIT} people. */
-export function mentionLimitText(verb: 'post' | 'save'): string {
-  return `A comment can mention up to ${MENTION_PEOPLE_LIMIT} people. Remove some mentions to ${verb}.`;
+export function mentionLimitText(verb: 'post' | 'save', labels?: MessageLabels): string {
+  const { uiFormat } = labels ?? plainLabels;
+  return verb === 'save'
+    ? uiFormat`A comment can mention up to ${MENTION_PEOPLE_LIMIT} people. Remove some mentions to save.`
+    : uiFormat`A comment can mention up to ${MENTION_PEOPLE_LIMIT} people. Remove some mentions to post.`;
 }
 
 /** The names a sent message's mentions are drawn for: the agent's when it went to the agent, and the people it named. */

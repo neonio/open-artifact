@@ -3,7 +3,6 @@ import { describe, it } from 'node:test';
 import { checkBoardDocuments, drawingFindings } from '../src/check.ts';
 import { elementLayoutBox } from '../src/geometry.ts';
 import { hitTestElement } from '../src/hit-test.ts';
-import { VERSION_NEW_ELEMENT_FIELDS } from '../src/ideas.ts';
 import { MAX_SVG_DATA_URL_CHARS, MAX_SVG_SOURCE_CHARS } from '../src/image-source.ts';
 import { strokeBounds, strokePointsToPath } from '../src/ink.ts';
 import { normalizeClaimedAreas, normalizeElement } from '../src/normalize.ts';
@@ -165,11 +164,5 @@ describe('single-point pen stroke', () => {
     assert.ok(box !== undefined && box.w > 0 && box.h > 0);
     assert.equal(hitTestElement(dot, 100, 50), true);
     assert.equal(hitTestElement(dot, 140, 50), false);
-  });
-});
-
-describe('version options', () => {
-  it('carry the new element fields', () => {
-    for (const field of ['style', 'placeholder', 'fills', 'heat']) assert.ok((VERSION_NEW_ELEMENT_FIELDS as readonly string[]).includes(field), field);
   });
 });

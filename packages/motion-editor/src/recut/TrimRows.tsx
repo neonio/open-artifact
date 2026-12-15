@@ -1,8 +1,8 @@
+import { videoFlags } from '../host/flags.ts';
 import type { ReactElement } from 'react';
 import { ArrowLeftToLine, ArrowRightToLine, RotateCcw, Scissors } from 'lucide-react';
 import { ChromeButton, Tip, ToolButton } from '@openartifactsai/editor-kit/react';
 import { ScrubNumberField } from '@openartifactsai/ui';
-import { SCENE_SETTINGS } from '@openartifactsai/motion-core';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { PanelRow } from '../tweaks/PanelSection.tsx';
@@ -47,7 +47,7 @@ function SplitButton({ index, off }: { index: number; off: boolean }): ReactElem
 export function TrimRows({ index, off }: { index: number; off: boolean }): ReactElement | null {
   useFilm((s) => s.records.recut);
   useFilm((s) => s.revision);
-  if (SCENE_SETTINGS.trim === 'off' || !isDrawnPart(index)) return SCENE_SETTINGS.split && isDrawnPart(index) ? <SplitOnly index={index} off={off} /> : null;
+  if (!videoFlags().trimScenes || !isDrawnPart(index)) return videoFlags().splitScenes && isDrawnPart(index) ? <SplitOnly index={index} off={off} /> : null;
   const trim = partTrim(index);
   if (trim === null) return null;
   const { from, to, whole, limits } = trim;
@@ -99,7 +99,7 @@ export function TrimRows({ index, off }: { index: number; off: boolean }): React
           <ArrowRightToLine className="size-4" aria-hidden />
           {words.TRIM_END_HERE}
         </ChromeButton>
-        {SCENE_SETTINGS.split ? <SplitButton index={index} off={off} /> : null}
+        {videoFlags().splitScenes ? <SplitButton index={index} off={off} /> : null}
       </div>
       <p className="text-xs leading-4 text-chrome-muted">{words.TRIM_NOTE}</p>
     </>

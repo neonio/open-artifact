@@ -16,6 +16,8 @@ export interface TitleChange {
   label?: boolean;
   from?: number | null;
   to?: number | null;
+  hidden?: boolean;
+  locked?: boolean;
 }
 
 /** What a new title starts as: its words, its middle across, the heights it takes in turn on one scene, its size. */
@@ -49,6 +51,8 @@ export function changedTitle(title: HandTitle, change: TitleChange): HandTitle {
   const to = time(change.to, title.to);
   if (from !== undefined) next.from = from;
   if (to !== undefined) next.to = to;
+  if (change.hidden ?? title.hidden === true) next.hidden = true;
+  if (change.locked ?? title.locked === true) next.locked = true;
   return parseHandTitles(serializeHandTitles([next]))[0] ?? title;
 }
 

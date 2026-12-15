@@ -14,6 +14,7 @@
  * - Palette: the colour roles the deck's colours were read as.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Bot, Check, Paintbrush } from 'lucide-react';
 import { cn } from '@openartifactsai/ui';
@@ -25,6 +26,7 @@ import { ORIGINAL_LOOK, readThemeMemory } from '../services/theme/restyle.ts';
 import { ROLE_LABELS } from '../services/theme/system.ts';
 import { applyCurrentLookToAll, applyLook, familyChoices, lookOptions, lookTitle, readThemeState, setDeckFamily, type LookOption } from '../services/theme/theme.ts';
 import { Button, Note, Row, Section, SelectInput } from './properties/kit.tsx';
+import { TextStyles } from './TextStyles.tsx';
 
 /** A strip of colour chips. */
 function Swatches({ colors, className }: { colors: readonly string[]; className?: string }): ReactNode {
@@ -96,15 +98,15 @@ export function ThemePanel(): ReactNode {
     const pick = (...ids: string[]): string => ids.map((id) => colors[id]).find(Boolean) ?? '#ffffff';
     return {
       id: ORIGINAL_LOOK,
-      title: 'Original look',
-      subtitle: 'How the deck looked before',
+      title: uiText('Original look'),
+      subtitle: uiText('How the deck looked before'),
       swatches: [pick('background', 'surface'), pick('text', 'muted', 'on-inverse'), pick('accent', 'text'), pick('surface', 'background'), pick('muted', 'text')],
     };
   }, [memory, analysis]);
   const options = useMemo(() => lookOptions(systems, original), [systems, original]);
   const titleOf = (id: string): string => {
     const found = options.find((o) => o.id === id);
-    return found ? lookTitle(found) : (memory?.recent.find((r) => r.look === id)?.title ?? 'an earlier look');
+    return found ? lookTitle(found) : (memory?.recent.find((r) => r.look === id)?.title ?? uiText('an earlier look'));
   };
 
   const pick = (id: string): void => {
@@ -130,14 +132,14 @@ export function ThemePanel(): ReactNode {
   const choices = useMemo(() => familyChoices(index.faces, systems), [index.faces, systems]);
   const fontOptions = useMemo(
     () => [
-      { value: DEFAULT_FACE, label: 'Default (system font)', group: 'Default' },
+      { value: DEFAULT_FACE, label: uiText('Default (system font)'), group: uiText('Default') },
       ...choices.map((c) => ({ value: c.family.toLowerCase(), label: c.family, group: c.group, style: { fontFamily: `"${c.family}"` } })),
     ],
     [choices],
   );
   const fontValue = (key: string): string => (key === '' ? DEFAULT_FACE : key);
   const withCurrent = (key: string): typeof fontOptions =>
-    key && !fontOptions.some((o) => o.value === key) ? [{ value: key, label: key, group: 'In this deck', style: { fontFamily: `"${key}"` } }, ...fontOptions] : fontOptions;
+    key && !fontOptions.some((o) => o.value === key) ? [{ value: key, label: key, group: uiText('In this deck'), style: { fontFamily: `"${key}"` } }, ...fontOptions] : fontOptions;
   const familyOf = (value: string): string => (value === DEFAULT_FACE ? '' : (choices.find((c) => c.family.toLowerCase() === value)?.family ?? value));
 
   const recent = memory?.recent.slice(1).filter((r) => r.look !== current) ?? [];
@@ -145,10 +147,10 @@ export function ThemePanel(): ReactNode {
 
   return (
     <div className="flex min-w-0 flex-col">
-      <Section title="Look">
+      <Section title={uiText('Look')}>
         {systems.length === 0 ? (
           <>
-            <Note>Install a design system in this deck to restyle every slide from its colors and fonts.</Note>
+            <Note>{uiText('Install a design system in this deck to restyle every slide from its colors and fonts.')}</Note>
             {agent.available && !readOnly ? (
               <div className="px-4 py-1">
                 <Button
@@ -156,7 +158,7 @@ export function ThemePanel(): ReactNode {
                   icon={<Bot />}
                   onClick={() => void sendToAgent('Install a design system in this deck (copy it under project/ds/ and list it in deck.json designSystems) so I can restyle the slides from the Theme panel.')}
                 >
-                  Ask {agent.name} to add one
+                  {uiFormat`Ask ${agent.name} to add one`}
                 </Button>
               </div>
             ) : null}
@@ -164,21 +166,21 @@ export function ThemePanel(): ReactNode {
         ) : null}
         {!memory && analysis.over ? (
           <Note>
-            This deck uses {analysis.distinct} colors (at most {MAX_RESTYLE_COLORS} can be restyled automatically). Ask {agent.name} to redo its look instead.
+            {uiFormat`This deck uses ${analysis.distinct} colors (at most ${MAX_RESTYLE_COLORS} can be restyled automatically). Ask ${agent.name} to redo its look instead.`}
           </Note>
         ) : null}
-        <div ref={list} role="listbox" aria-label="Looks" aria-disabled={disabled || undefined} onKeyDown={onKeyDown} className={cn('flex flex-col gap-0.5 px-2.5', disabled && 'pointer-events-none opacity-50')}>
+        <div ref={list} role="listbox" aria-label={uiText('Looks')} aria-disabled={disabled || undefined} onKeyDown={onKeyDown} className={cn('flex flex-col gap-0.5 px-2.5', disabled && 'pointer-events-none opacity-50')}>
           {options
             .filter((o) => o.id !== ORIGINAL_LOOK || memory)
             .map((option) => (
               <LookTile key={option.id || 'original'} option={option} current={option.id === current} tabStop={option.id === current || (!memory && option === options[1])} onPick={() => pick(option.id)} />
             ))}
-          {!memory && systems.length > 0 ? <Note className="px-1.5">The deck wears its own look. Pick one to restyle every slide; Original look brings it back.</Note> : null}
+          {!memory && systems.length > 0 ? <Note className="px-1.5">{uiText('The deck wears its own look. Pick one to restyle every slide; Original look brings it back.')}</Note> : null}
         </div>
         {recent.length ? (
-          <Row label="Recent">
+          <Row label={uiText('Recent')}>
             {recent.map((r) => (
-              <Button key={r.look || 'original'} variant="ghost" className="min-w-0 truncate px-1.5" disabled={disabled} onClick={() => pick(r.look)} title={`Switch back to ${titleOf(r.look)}`}>
+              <Button key={r.look || 'original'} variant="ghost" className="min-w-0 truncate px-1.5" disabled={disabled} onClick={() => pick(r.look)} title={uiFormat`Switch back to ${titleOf(r.look)}`}>
                 <Swatches className="h-3" colors={[r.colors.background, r.colors.text, r.colors.accent].filter((c): c is string => Boolean(c))} />
                 <span className="truncate">{titleOf(r.look)}</span>
               </Button>
@@ -188,37 +190,40 @@ export function ThemePanel(): ReactNode {
         {strays.length && memory?.recent[0] ? (
           <div className="mx-4 mt-1 flex flex-col gap-1.5 rounded-[8px] bg-chrome-field p-2.5">
             <span className="text-[12px] leading-[1.45] text-chrome-fg">
-              {strays.length === 1 ? '1 slide still uses' : `${strays.length} slides still use`} colors from an earlier look. Make {strays.length === 1 ? 'it' : 'them'} {titleOf(current)} too?
+              {strays.length === 1
+                ? uiFormat`1 slide still uses colors from an earlier look. Make it ${titleOf(current)} too?`
+                : uiFormat`${strays.length} slides still use colors from an earlier look. Make them ${titleOf(current)} too?`}
             </span>
             <Button variant="secondary" icon={<Paintbrush />} disabled={disabled} onClick={applyCurrentLookToAll} className="self-start">
-              Apply to all slides
+              {uiText('Apply to all slides')}
             </Button>
           </div>
         ) : null}
       </Section>
-      <Section title="Fonts">
-        <Row label="Headings" tip="The typeface of every heading in the deck">
+      <Section title={uiText('Fonts')}>
+        <Row label={uiText('Headings')} tip={uiText('The typeface of every heading in the deck')}>
           <SelectInput<string>
-            aria-label="Heading font"
+            aria-label={uiText('Heading font')}
             value={fontValue(analysis.heading)}
             options={withCurrent(analysis.heading)}
             disabled={disabled}
             onChange={(value) => setDeckFamily('heading', familyOf(value))}
           />
         </Row>
-        <Row label="Body" tip="The typeface of body text across the deck">
+        <Row label={uiText('Body')} tip={uiText('The typeface of body text across the deck')}>
           <SelectInput<string>
-            aria-label="Body font"
+            aria-label={uiText('Body font')}
             value={fontValue(analysis.body)}
             options={withCurrent(analysis.body)}
             disabled={disabled}
             onChange={(value) => setDeckFamily('body', familyOf(value))}
           />
         </Row>
-        <Note>A presentation carries up to four typefaces; changing a font is one undo step.</Note>
+        <Note>{uiText('A presentation carries up to four typefaces; changing a font is one undo step.')}</Note>
       </Section>
+      <TextStyles entries={entries} faces={index.faces} disabled={disabled} />
       {analysis.slots.length ? (
-        <Section title="Palette" collapsible>
+        <Section title={uiText('Palette')} collapsible>
           <div className="flex flex-col gap-0.5 px-4">
             {analysis.slots.slice(0, 24).map((slot) => (
               <div key={slot.id} className="flex min-h-6 items-center gap-2 text-[12px]">
@@ -231,7 +236,7 @@ export function ThemePanel(): ReactNode {
               </div>
             ))}
           </div>
-          <Note>How the deck’s colors were read. A look maps each role to the design system’s matching color.</Note>
+          <Note>{uiText('How the deck\u2019s colors were read. A look maps each role to the design system\u2019s matching color.')}</Note>
         </Section>
       ) : null}
     </div>

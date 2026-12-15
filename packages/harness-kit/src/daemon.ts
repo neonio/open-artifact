@@ -9,12 +9,13 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { OpenArtifactsError, PROTOCOL_MAX, PROTOCOL_MIN, type DaemonHealth, type DaemonState, type ProtocolRange } from '@openartifactsai/protocol';
 import { fetchCurrentOrLegacy, legacyUrl, markerOf, withLegacyHeaderNames, type PeerNames } from '@openartifactsai/protocol/legacy-wire';
 import { adoptLegacyEnv, homeFromEnv, resolveHome, withLegacyEnv } from './legacy.ts';
+import { isWholeRuntime, keepRuntimeCopy } from './runtime-copy.ts';
 import { compareVersions, rankRuntimes, readRuntimePin, realOrResolved, runtimeCandidates, runtimeEnv, within, type OwnRuntime, type RuntimeCandidate } from './runtimes.ts';
 
 /**
@@ -141,7 +142,8 @@ export interface EnsureDaemonOptions {
   version?: string;
   /**
    * The caller's own runtime (`createHarness`: `runtime.dir`): one candidate among the registered and shared ones, the
-   * newest compatible of which starts. A running daemon older than it is replaced.
+   * newest compatible of which starts. A running daemon older than it is replaced. With `copy`, it starts from its copy
+   * in `<home>/runtime/<version>/`, made first when there is none.
    */
   own?: OwnRuntime;
   /** The Harness API versions the caller speaks (default this kit's): a runtime that speaks none of them is not started. */
@@ -289,8 +291,19 @@ export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<D
   const env = adopted(options.env ?? process.env);
   const home = options.home ?? env.OPEN_ARTIFACTS_HOME ?? undefined;
   const running = await readDaemon(home);
-  const plan = daemonStartPlan({ ...options, env });
+  let plan = daemonStartPlan({ ...options, env });
   if (running && (!plan.floor || !isOlderVersion(running.version ?? '0.0.0', plan.floor))) return running;
+  // The caller's own runtime is to start, and its host replaces its folder in place: copy it to the shared folder
+  // first, and start the copy (see `OwnRuntime.copy`). The copy is what the daemon would keep after `hello` anyway.
+  const first = plan.tries[0]?.candidate;
+  if (first?.source === 'own' && first.copy && first.dir && isWholeRuntime(first.dir)) {
+    try {
+      await keepRuntimeCopy(openArtifactsHome(home), first.dir, first.version);
+      plan = daemonStartPlan({ ...options, env });
+    } catch (error) {
+      startLog(home, `open-artifacts: could not copy ${first.dir} to the shared runtimes (${(error as Error)?.message ?? error}); starting it where it is`);
+    }
+  }
   if (!plan.tries.length) {
     throw new OpenArtifactsError('no_daemon', 'No open-artifacts daemon is running, and there is no runtime to start one.', {
       fix: 'Set OPEN_ARTIFACTS_DAEMON_BIN to the open-artifacts entry, or pass bin (createHarness: runtime.dir).',
@@ -333,6 +346,17 @@ export async function ensureDaemon(options: EnsureDaemonOptions = {}): Promise<D
   if (state) return state;
   const why = thrown.length ? ` The host's start failed: ${thrown.join('; ')}.` : '';
   throw new OpenArtifactsError('daemon_failed', `The open-artifacts daemon did not start; see ${logFile}.${why}`);
+}
+
+/** A line in `<home>/logs/daemon.out`, where the daemon's start goes; nothing when it cannot be written. */
+function startLog(home: string | undefined, line: string): void {
+  try {
+    const logs = join(openArtifactsHome(home), 'logs');
+    mkdirSync(logs, { recursive: true });
+    appendFileSync(join(logs, 'daemon.out'), `${line}\n`);
+  } catch {
+    // The start goes on without it.
+  }
 }
 
 /** Options of {@link stopDaemon}. */

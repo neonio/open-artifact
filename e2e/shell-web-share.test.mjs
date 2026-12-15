@@ -84,7 +84,7 @@ describe('sharing an artifact from the Share panel’s site cards', { skip: skip
       capabilities,
       discovery: origin => ({
         open_artifacts: 1,
-        site: { name: 'Open Artifacts', account_url: `${origin}/account` },
+        site: { name: 'Open Artifacts', icon: `${origin}/apple-touch-icon.png`, account_url: `${origin}/account` },
         snapshot: { protocol: 1, api: `${origin}/api/v1`, access: ['link'], roles: ['viewer'], copy: true },
         upcoming: { roles: ['commenter'] },
       }),
@@ -250,6 +250,9 @@ describe('sharing an artifact from the Share panel’s site cards', { skip: skip
     }
     assert.equal(await text(page, inCard('local', '[data-share-summary]')), 'Only this computer');
     assert.match(await text(page, inCard('official', '[data-share-summary]')), /^Not signed in/);
+    assert.ok(await page.evaluate(`!!${q(inCard('official', '[data-share-card-toggle] svg circle[fill="currentColor"]'))}`), 'the official site uses the built-in mark');
+    assert.ok(!page.urls.has(`${ctx.fake.origin}/apple-touch-icon.png`), 'the card does not fetch the website icon');
+    await shots(page, 'cards-closed.png');
     await openCardOf(page, 'local');
     await openCardOf(page, 'official');
     // Not signed in there yet: the card offers Sign in.

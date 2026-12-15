@@ -240,7 +240,8 @@ describe('cloudflare: a page artifact on the product Worker under wrangler dev, 
     // 9. The owner makes them a commenter: their page opens again with comments, on the same page host.
     const gid = (await share({})).guests?.find(g => g.name === 'Vic')?.id;
     assert.ok(gid, 'the guest is listed');
-    await share({ guests: { [gid]: 'commenter' } });
+    const promoted = await share({ links: { commenter: true }, guests: { [gid]: 'commenter' } });
+    assert.equal(promoted.guests?.find(g => g.id === gid)?.role, 'commenter', 'the commenter link is enabled and assigned');
     await join.close();
     const asCommenter = await guest.load(`${app}/a/${id}`, { ready: 'true', ignore: IGNORE });
     assert.ok(await ready(asCommenter));

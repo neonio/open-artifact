@@ -89,6 +89,10 @@ refuses the write). See [Settings](../../docs/settings.md).
 - `skills/open-artifacts/`: the skill, carrying the daemon;
 - `hooks/hooks.json`: SessionStart, UserPromptSubmit and Stop.
 
+On Windows, all three hooks use `commandWindows`. Node reads `PLUGIN_ROOT` directly from the environment, so the
+same command works in PowerShell and `cmd.exe`, even when the plugin path contains spaces. Codex sets this variable
+for you.
+
 ## Pages that ask a model
 
 A page can ask a model for text (`use("sample")`). The Codex CLI can answer it with your own Codex plan: the page's
@@ -123,6 +127,10 @@ thread's next Open Artifacts tool call. While the thread is idle, the daemon que
 `$OPEN_ARTIFACTS_CODEX_BIN` names another). The desktop app runs a queued message as soon as the thread is idle (tried
 with a thread open in the ChatGPT app), which starts a turn that handles the comments. A thread run only from the
 command line (`codex exec`) gets it the next time it is resumed.
+
+While the thread works on the artifact, the Shell's bar, the Ask pane and the comment thread name it by its title in
+Codex (`session_index.jsonl`), with the model and reasoning effort of its latest turn (its rollout file), to you on
+this computer only.
 
 The page opens in the app's built-in browser, which the agent opens with the page's `view_url`, not in the
 computer's browser.

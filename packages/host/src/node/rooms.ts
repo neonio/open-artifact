@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { ARTIFACT_ID, SHELL_PARAMS, shellPath, type OpenArtifactsErrorCode, type TypeApiPresence, type TypeApiWakeResult } from '@openartifactsai/protocol';
 import type { Viewer } from '@openartifactsai/runtime/capabilities';
-import { createTypeServer, isTypeName, readArtifactTitle, type TypeApiLike, type TypeServer, type TypeServerHosting } from '@openartifactsai/type-server';
+import { createTypeServer, isTypeName, readArtifactTitle, TITLE_FROM, type TypeApiLike, type TypeServer, type TypeServerHosting } from '@openartifactsai/type-server';
 import { AccessCache, refKey, type AccessCacheOptions, type PrincipalRef } from '../core/authz/access.ts';
 import type { Catalog } from '../core/catalog/catalog.ts';
 import { MCP_HARNESS, MCP_PRESENT_MS } from '../core/mcp/oauth.ts';
@@ -44,9 +44,8 @@ import { artifactOfContentHost, checkPageToken, contentOriginOf, pageTokenClaims
 import type { ArtifactRole, ArtifactRow, HostConfig, Principal } from '../core/types.ts';
 import { emitEvent, offerWake, type Plugins } from '../core/plugins/index.ts';
 import { artifactRef } from '../core/plugins/registry.ts';
-import { titleInHtml } from '@openartifactsai/protocol';
-import { readFile } from 'node:fs/promises';
-import { createFrameEngine, PAGE_TYPE, type FrameEngine, type PageNetwork, type SiteFrameTypes } from './frames.ts';
+import type { SiteTitles } from '../core/titles.ts';
+import { createFrameEngine, PAGE_TYPE, pageTitleOf, type FrameEngine, type PageNetwork, type SiteFrameTypes } from './frames.ts';
 import type { NodeSiteTypes } from './site-types.ts';
 
 /** Whether a user's agent is connected over Link right now. The Link layer implements it; the default says never. */
@@ -151,6 +150,31 @@ function isHostOf(host: string | undefined, origin: URL): boolean {
 
 /** How long an artifact's owner name is kept before it is read again, ms. */
 const OWNER_NAME_MS = 10_000;
+
+/** The same title access for Library renames, room notifications and the two agent APIs. */
+export function nodeTitles(rooms: Pick<HostRooms, 'rootOf' | 'internal'> & { siteTypes?: HostRooms['siteTypes'] }): SiteTitles {
+  return {
+    writable: isTypeName,
+    async read(id, type, paths) {
+      const field = isTypeName(type) ? TITLE_FROM[type].split('#')[0] : type === PAGE_TYPE ? 'index.html' : undefined;
+      if (paths?.length && field && !paths.includes(field)) return undefined;
+      const root = rooms.rootOf(id);
+      if (isTypeName(type)) return (await readArtifactTitle(root, type))?.trim().slice(0, 200) || undefined;
+      if (type === PAGE_TYPE) return pageTitleOf(root);
+      return rooms.siteTypes?.contentTitle(type, root);
+    },
+    async write({ id, type }, title, viewer) {
+      if (!isTypeName(type)) throw httpError('unsupported', 'The type has no writable title.', { status: 400 });
+      const root = rooms.rootOf(id);
+      const expectedTitle = await readArtifactTitle(root, type);
+      const answer = await rooms.internal('rename', { method: 'POST', body: { id, root, type, viewer, title, expectedTitle } });
+      const body = (await answer.json()) as { title?: string; code?: OpenArtifactsErrorCode; message?: string };
+      if (!answer.ok) throw httpError(body.code ?? 'server_failed', body.message ?? 'Rename failed.', { status: answer.status });
+      if (!body.title) throw httpError('server_failed', 'The editor did not confirm the title.', { status: 500 });
+      return { title: body.title, path: TITLE_FROM[type].split('#')[0]! };
+    },
+  };
+}
 
 /** Starts the embedded type server (on a loopback port for its internal routes) and returns the host's rooms. */
 export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
@@ -284,21 +308,6 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
     return recent[0];
   };
 
-  /** The title in an artifact's own files when it differs from the catalog's, else undefined. */
-  const contentTitle = async (id: string): Promise<string | undefined> => {
-    const artifact = await catalog.getArtifact(id);
-    if (!artifact) return undefined;
-    // A page's title is its index.html's <title> (the type's `titleFrom`).
-    const title = (
-      artifact.type === PAGE_TYPE
-        ? titleInHtml(await readFile(join(rootOf(id), 'index.html'), 'utf8').catch(() => ''))
-        : isTypeName(artifact.type)
-          ? await readArtifactTitle(rootOf(id), artifact.type)
-          : await options.frames?.siteTypes?.contentTitle(artifact.type, rootOf(id))
-    )?.slice(0, 200);
-    return title && title !== artifact.title ? title : undefined;
-  };
-
   const typeApi: TypeApiLike = {
     async wake(id, body = {}): Promise<TypeApiWakeResult> {
       const artifact = await catalog.getArtifact(id);
@@ -342,11 +351,13 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
       };
     },
     async touch(id, { author, paths, title: reported }) {
-      // A type reports some renames (a doc's); the others show in the file its manifest's `titleFrom` names.
-      const title = reported?.trim().slice(0, 200) || (await contentTitle(id));
-      const touched = await catalog.touchArtifact(id, title ? { title } : {});
-      if (touched) events.emit('artifact-touched', { id, author, paths, ...(title ? { title } : {}) });
-      if (touched && plugins?.listens('artifact.changed')) {
+      const before = await catalog.getArtifact(id);
+      if (!before) return {};
+      const read = () => titles.read(id, before.type, before.titlePending ? undefined : paths);
+      const proposed = !!author && !paths.length && !titles.writable(before.type);
+      const title = await catalog.touchContent(before, read, { title: reported, proposed });
+      events.emit('artifact-touched', { id, author, paths, ...(title ? { title } : {}) });
+      if (plugins?.listens('artifact.changed')) {
         const artifact = await catalog.getArtifact(id);
         // Who wrote is known here only by the name the page gave (or `agent`).
         if (artifact) emitEvent({ plugins }, 'artifact.changed', { artifact: artifactRef(artifact), by: { kind: 'system', id: null, name: author }, changes: { files: paths, ...(title ? { title } : {}) } });
@@ -537,5 +548,6 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
       await typeServer.stop();
     },
   };
+  const titles = nodeTitles(rooms);
   return rooms;
 }

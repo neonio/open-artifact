@@ -1,3 +1,4 @@
+import { videoFlags } from '../host/flags.ts';
 import { useMemo, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
 import {
@@ -5,6 +6,7 @@ import {
   TEXT_SETTINGS,
   handTitlesVersion,
   parseHandTitles,
+  refitSceneTitles,
   sceneKeyOrIndex,
   titleParts,
   type HandTitle,
@@ -14,7 +16,7 @@ import type { TitleBox } from '@openartifactsai/motion-stage';
 import { filmSource } from '../host/live-film.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { recordText } from '../tweaks/record-documents.ts';
 import { partAt } from '../tweaks/scene-place.ts';
 
@@ -35,7 +37,7 @@ const NO_TITLES: readonly HandTitle[] = [];
 const NO_PARTS: readonly TitlePart[] = [];
 
 const subscribeRecord = (listener: () => void): (() => void) => filmSource.subscribe(listener);
-const readTitlesText = (): string | null => recordText(HAND_TITLES_MODULE);
+export const readTitlesText = (): string | null => recordText(HAND_TITLES_MODULE);
 
 /** `hand-titles.json` as the store holds it now (ahead of the decoded film). */
 export function useTitlesText(): string | null {
@@ -45,8 +47,8 @@ export function useTitlesText(): string | null {
 /** Whether a person may add and change titles: the setting is on, the page can write, and the record is one it reads whole. */
 export function titlesOffered(text: string | null = readTitlesText()): boolean {
   return (
-    TEXT_SETTINGS.titles &&
-    useWorking.getState().readOnlyReason === null &&
+    videoFlags().titles &&
+    editingShown(useWorking.getState()) &&
     useFilm.getState().hasScript &&
     handTitlesVersion(text) !== 'later'
   );
@@ -54,9 +56,9 @@ export function titlesOffered(text: string | null = readTitlesText()): boolean {
 
 export function useTitlesOffered(): boolean {
   const text = useTitlesText();
-  const writable = useWorking((s) => s.readOnlyReason === null);
+  const writable = useWorking(editingShown);
   const hasScript = useFilm((s) => s.hasScript);
-  return TEXT_SETTINGS.titles && writable && hasScript && handTitlesVersion(text) !== 'later';
+  return videoFlags().titles && writable && hasScript && handTitlesVersion(text) !== 'later';
 }
 
 /** The scene titles go on now: the one at the playhead (its id, or `_<n>`), once the stage plays it and the agent is not at work. */
@@ -85,14 +87,31 @@ export function useTitleParts(): readonly TitlePart[] {
   return useMemo(() => (parts === null ? NO_PARTS : titleParts(parts)), [parts]);
 }
 
+/**
+ * The record's titles with a change on its way in place. A change that moves a title in time, or to another scene,
+ * lays out again the titles of the scenes it leaves and joins.
+ */
+function withLive(titles: readonly HandTitle[], live: TitlesState['live'], parts: readonly TitlePart[]): readonly HandTitle[] {
+  if (live === null) return titles;
+  const saved = titles.find((title) => title.id === live.id);
+  const moved = saved !== undefined && (saved.scene !== live.title.scene || saved.from !== live.title.from || saved.to !== live.title.to);
+  const laid = moved ? refitSceneTitles(titles, parts, new Set([saved.scene, live.title.scene])) : titles;
+  return laid.map((title) => (title.id === live.id ? live.title : title));
+}
+
+/** Every title as shown now, outside React: the record's, with a change on its way in place. */
+export function allTitlesNow(text: string | null = readTitlesText()): readonly HandTitle[] {
+  const titles = text === null ? NO_TITLES : parseHandTitles(text);
+  const parts = useFilm.getState().meta?.parts;
+  return withLive(titles, useTitles.getState().live, parts === undefined ? NO_PARTS : titleParts(parts));
+}
+
 /** Every title as shown: the record's, with a change on its way in place. */
 export function useAllTitles(): readonly HandTitle[] {
   const text = useTitlesText();
   const live = useTitles((s) => s.live);
-  return useMemo(() => {
-    const titles = text === null ? NO_TITLES : parseHandTitles(text);
-    return live === null ? titles : titles.map((title) => (title.id === live.id ? live.title : title));
-  }, [text, live]);
+  const parts = useTitleParts();
+  return useMemo(() => withLive(text === null ? NO_TITLES : parseHandTitles(text), live, parts), [text, live, parts]);
 }
 
 /** The titles on the scene at the playhead, when titles are offered there. */

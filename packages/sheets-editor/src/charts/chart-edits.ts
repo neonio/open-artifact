@@ -1,9 +1,10 @@
 import { CHART_ROWS_INPUT } from './chart-kind-fit.ts';
 export { CHART_ROWS_INPUT };
-import type { Edit } from '@openartifactsai/sheets-core';
+import type { Edit, SheetId } from '@openartifactsai/sheets-core';
 import { areaOfHeld } from './cells-held.ts';
-import { placeChartForArea, DEFAULT_CHART_SIZE, roomForChartIn } from './placement.ts';
-import { layoutOfView } from '../grid/layout.ts';
+import { placeChartForArea, DEFAULT_CHART_SIZE, roomForChartIn, chartSourceOfArea } from './placement.ts';
+import { areaOfPosition } from '../selection/model.ts';
+import { layoutOfView, findSheetById } from '../grid/layout.ts';
 import { parseA1AreaAsSeen } from '../model/a1-references.ts';
 import { nodeRefOf } from './placed-views.ts';
 import { cellRefOf } from '../model/workbook.ts';
@@ -13,41 +14,64 @@ import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
 import { refusalMessageKey, isEditRefusalReason } from '../model/refusals.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { ChartEditAsked, EditOfChartAsked, PageContext } from '../state/event-reducer.ts';
+/** A chart asked to be added, and the sheet it goes on where that is not the one its cells are in. */
+type AddChartAsked = Extract<ChartEditAsked, { kind: 'add' }>;
 import type { ChartEditOutcome, ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { EditOutcome } from '../store/workbook-sync.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
+/** The edit that adds a chart of the cells held, on the sheet asked for (the cells' own by default), or null where it has no room. */
 export function editToAddChart(
   state: PageState,
   reads: ReadsWithTextMeasurer,
-  { nodeId, name, cells, at }: Extract<ChartEditAsked, { kind: 'add' }>,
+  { nodeId, name, cells, onSheet, at }: AddChartAsked,
 ): Edit | null {
-  const { sheetId } = cells;
-  const sheet = reads.listSheets().find((candidate) => candidate.sheetId === sheetId);
-  const area = areaOfHeld(reads, cells);
-  const placed = area === null ? null : placeChartForArea(reads, sheetId, area);
-  if (sheet === undefined || placed === null) return null;
-  const [rangeArea, topLeftArea] = [
-    parseA1AreaAsSeen(placed.range, sheet),
-    parseA1AreaAsSeen(placed.topLeft, {
-      ...sheet,
+  let chartSheetId = onSheet ?? cells.sheetId;
+  let [chartSheet, cellsSheet] = [chartSheetId, cells.sheetId].map((candidate) => findSheetById(reads, candidate));
+  let area = areaOfHeld(reads, cells);
+  let placed = area === null ? null : chartSourceOfArea(reads, cells.sheetId, area);
+  if (chartSheet === undefined || cellsSheet === undefined || placed === null) return null;
+  let activePosition = state.activeCell.sheetId === chartSheetId ? reads.positionOfCell(state.activeCell) : null;
+  let areaToPlaceBy =
+    chartSheetId === cells.sheetId
+      ? placed.selected
+      : areaOfPosition(
+          activePosition ?? {
+            rowIndex: 0,
+            columnIndex: 0,
+          },
+        );
+  let topLeft = placeChartForArea(reads, chartSheetId, areaToPlaceBy);
+  if (topLeft === null) return null;
+  let [rangeArea, topLeftArea] = [
+    parseA1AreaAsSeen(placed.range, cellsSheet),
+    parseA1AreaAsSeen(topLeft, {
+      ...chartSheet,
       ownRowOrder: null,
     }),
   ];
   if (rangeArea === null || topLeftArea === null) return null;
-  const cellAsked = state.sheetId === sheetId ? (at ?? null) : null,
-    positionAsked = cellAsked === null ? null : reads.positionOfCell(cellAsked),
-    isRoomAtAsked =
-      positionAsked !== null &&
-      roomForChartIn(reads, sheetId, layoutOfView(state, reads))?.isRoomAt(positionAsked.rowIndex, positionAsked.columnIndex, false) === true;
-  const [firstCell, lastCell, topLeftCell] = [
-    reads.cellIdAt(sheetId, rangeArea.topRowIndex, rangeArea.leftColumnIndex),
-    reads.cellIdAt(sheetId, rangeArea.topRowIndex + rangeArea.rowCount - 1, rangeArea.leftColumnIndex + rangeArea.columnCount - 1),
-    isRoomAtAsked ? cellAsked : reads.cellIdAt(sheetId, topLeftArea.topRowIndex, topLeftArea.leftColumnIndex),
+  let cellAsked = state.sheetId === chartSheetId ? (at ?? null) : null;
+  let positionAsked = cellAsked === null ? null : reads.positionOfCell(cellAsked);
+  let isRoomAtAsked =
+    positionAsked !== null &&
+    roomForChartIn(reads, chartSheetId, layoutOfView(state, reads))?.isRoomAt(
+      positionAsked.rowIndex,
+      positionAsked.columnIndex,
+      false,
+    ) === true;
+  let [firstCell, lastCell, topLeftCell] = [
+    reads.cellIdAt(cells.sheetId, rangeArea.topRowIndex, rangeArea.leftColumnIndex),
+    reads.cellIdAt(
+      cells.sheetId,
+      rangeArea.topRowIndex + rangeArea.rowCount - 1,
+      rangeArea.leftColumnIndex + rangeArea.columnCount - 1,
+    ),
+    isRoomAtAsked ? cellAsked : reads.cellIdAt(chartSheetId, topLeftArea.topRowIndex, topLeftArea.leftColumnIndex),
   ];
   if (firstCell === null || lastCell === null || topLeftCell === null) return null;
   return {
     kind: 'addPlacedView',
-    sheetId,
+    sheetId: chartSheetId,
     name,
     embed: {
       ref: nodeRefOf(nodeId),
@@ -57,7 +81,7 @@ export function editToAddChart(
       {
         name: CHART_ROWS_INPUT,
         range: {
-          sheetId,
+          sheetId: cells.sheetId,
           topLeft: cellRefOf(firstCell),
           bottomRight: cellRefOf(lastCell),
         },

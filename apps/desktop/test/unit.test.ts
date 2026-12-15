@@ -1652,31 +1652,48 @@ describe("the package's Info.plist additions", async () => {
 });
 
 describe('the app icon', () => {
-  it('tells the parts of the mark apart, the front square covering the one behind', () => {
-    assert.equal(markPart(15, 15), 'dot');
-    assert.equal(markPart(21, 15), 'front');
-    assert.equal(markPart(3, 9), 'back');
-    // Inside the front square, where the back square's line would run: covered.
-    assert.equal(markPart(15, 12), null);
-    assert.equal(markPart(12, 12), null);
+  // Points of the mark's grid: on the front sheet's right side, on the back sheet's left side, and on the back sheet's
+  // right side where the front sheet lies over it (each the middle of a side, turned with its sheet).
+  const frontSide = [19.45, 14.23];
+  const backSide = [4.58, 11.41];
+  const backUnderFront = [14.92, 9.59];
+
+  it('tells the parts of the mark apart, the front sheet covering the one behind', () => {
+    assert.equal(markPart(14.25, 13.5), 'dot');
+    assert.equal(markPart(frontSide[0], frontSide[1]), 'front');
+    assert.equal(markPart(backSide[0], backSide[1]), 'back');
+    // The back sheet's outline, under the front sheet: covered.
+    assert.equal(markPart(backUnderFront[0], backUnderFront[1]), 'frontFill');
+    assert.equal(markPart(12, 16), 'frontFill');
+    assert.equal(markPart(7, 9), 'backFill');
+    assert.equal(markPart(20, 4), null);
+    assert.equal(markPart(1, 1), null);
+    // Wider lines and a larger dot for small icons.
+    assert.equal(markPart(14.25, 15.25), 'frontFill');
+    assert.equal(markPart(14.25, 15.25, 2, 2), 'dot');
   });
 
-  it('draws each part in its colour on the brand blue', () => {
-    const size = 120;
+  it('draws each part in its colour on white, with a faint edge', () => {
+    const size = 1024;
     const file = drawIcon(size);
     // One IDAT (the PNG is ours): rows of a filter byte (0) and RGBA.
     const at = file.indexOf('IDAT');
     const rows = inflateSync(file.subarray(at + 4, at + 4 + file.readUInt32BE(at - 4)));
-    const pixel = (u: number, v: number) => {
-      // The mark's 24 units are 0.6 of the side, centred.
-      const x = Math.floor((0.5 + (u - 12) / 40) * size);
-      const y = Math.floor((0.5 + (v - 12) / 40) * size);
+    const rgbaAt = (x: number, y: number) => {
       const i = y * (size * 4 + 1) + 1 + x * 4;
-      return '#' + [...rows.subarray(i, i + 3)].map((c) => c.toString(16).padStart(2, '0')).join('');
+      return { hex: '#' + [...rows.subarray(i, i + 3)].map((c) => c.toString(16).padStart(2, '0')).join(''), alpha: rows[i + 3] };
     };
-    assert.equal(pixel(15, 15), APP_LOOK.dot);
-    assert.equal(pixel(21, 15), APP_LOOK.front);
-    assert.equal(pixel(3, 9), APP_LOOK.back);
-    assert.notEqual(pixel(12, 12), APP_LOOK.back);
+    // The rounded square is 30 units of the mark's grid wide (0.8 of the side), centred on the grid's (12, 12).
+    const pixel = (u: number, v: number) => rgbaAt(Math.floor((0.5 + ((u - 12) / 30) * 0.8) * size), Math.floor((0.5 + ((v - 12) / 30) * 0.8) * size)).hex;
+    assert.equal(pixel(14.25, 13.5), APP_LOOK.dot);
+    assert.equal(pixel(frontSide[0], frontSide[1]), APP_LOOK.line);
+    assert.equal(pixel(backSide[0], backSide[1]), APP_LOOK.line);
+    assert.equal(pixel(backUnderFront[0], backUnderFront[1]), APP_LOOK.front);
+    assert.equal(pixel(7, 9), APP_LOOK.back);
+    assert.equal(pixel(20, 4), APP_LOOK.paper);
+    // The square starts at 10% of the side (102.4 pixels); its edge line is 0.4% of its side (3.3 pixels) wide.
+    assert.equal(rgbaAt(103, size / 2).hex, APP_LOOK.edge);
+    assert.equal(rgbaAt(110, size / 2).hex, APP_LOOK.paper);
+    assert.equal(rgbaAt(50, size / 2).alpha, 0);
   });
 });

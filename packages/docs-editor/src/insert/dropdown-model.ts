@@ -117,9 +117,8 @@ export function withOption(list: DocEnum, name: string): { name: string; options
 }
 
 /** The one option a save retired, when exactly one was: the save can then be undone from its toast. */
-export function retiredByEdit(before: readonly DocEnumOption[], after: readonly DocEnumOption[]): number | null {
-  const retired = before.flatMap((option, index) => (!option.disabled && after[index]?.disabled === true ? [index] : []));
-  return retired.length === 1 ? retired[0]! : null;
+export function retiredByEdit(before: readonly DocEnumOption[], after: readonly DocEnumOption[]): number[] {
+  return before.flatMap((option, index) => (!option.disabled && after[index]?.disabled === true ? [index] : []));
 }
 
 /** The longest an option's name runs in a toast before it is cut with an ellipsis. */

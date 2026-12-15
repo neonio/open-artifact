@@ -18,7 +18,8 @@
 //      names it, a link to it makes the plugin `current` and `managed`, and `doctor --harness hermes` reads the same.
 //  (i) the apps that can also be set up by hand, found from their files: Pi (settings.json + its npm folder), OMP
 //      (inferred layout), Orca (its lock file; macOS), and Devin and ZCode, whose plugin is never reported; without their
-//      command lines only the guide is offered. Then with fake `hermes`, `pi`, `omp` and `devin` on PATH (and, on
+//      command lines only the guide is offered. Then with fake `hermes`, `pi`, `omp` and `devin` on PATH (and a fake OpenCode,
+//      version 1 first: refused with `opencode-needs-v2`; then 2: installed, updated by removing the old entry, uninstalled) (and, on
 //      macOS, fake `Orca.app` and `DeepSeek Harness.app` with their command lines inside): `update --all` updates OMP;
 //      Hermes is uninstalled and installed again (linked, turned on, its skill rendered by the real node from the
 //      linked plugin); Pi reinstalled pinned; Devin refused signed out (`sign_in_first`), then installed and shown from
@@ -158,7 +159,7 @@ describe('open-artifacts agents', { skip }, () => {
     assert.equal(result.code, 0, result.stderr);
     const report = result.json;
     assert.equal(report.version, version);
-    assert.deepEqual(report.apps.map(a => a.id), ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
+    assert.deepEqual(report.apps.map(a => a.id), ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'opencode', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
     for (const id of ['claude-code', 'codex', 'copilot', 'grok']) {
       const app = appOf(report, id);
       assert.equal(app.app.by, 'cli', id);
@@ -514,6 +515,41 @@ describe('open-artifacts agents', { skip }, () => {
     assert.equal(pi2.code, 0, pi2.stdout + pi2.stderr);
     assert.deepEqual(callLines(), ['pi remove npm:pi-open-artifacts', `pi install npm:pi-open-artifacts@${version}`]);
     assert.equal(pi2.json.app.plugin.state, 'current');
+
+    // OpenCode: version 1 has no such plugin command, so nothing is offered but a note; version 2 adds, replaces and removes the
+    // entry in opencode.json (the fake keeps what the real one measured: another version is a second entry).
+    const opencodeOld = path.join(bin, 'opencode');
+    script(opencodeOld, 'opencode');
+    const asOne = { ...withApps, FAKE_OPENCODE_VERSION: '1.14.2' };
+    const one = (await agents(['list', '--json'], asOne)).json;
+    assert.deepEqual(appOf(one, 'opencode').actions, ['guide']);
+    assert.ok(appOf(one, 'opencode').notes.some(n => n.code === 'opencode-needs-v2' && n.args.version === '1.14.2'));
+    const refused = await agents(['install', 'opencode', '--json'], asOne);
+    assert.equal(refused.code, 1);
+    assert.equal(refused.json.error.code, 'not_available');
+    const opencodeConfig = path.join(home, '.config', 'opencode', 'opencode.json');
+    assert.equal(fs.existsSync(opencodeConfig), false);
+    clearCalls();
+    const two = await act('install', 'opencode');
+    assert.equal(two.code, 0, two.stdout + two.stderr);
+    assert.deepEqual(callLines().filter(line => !line.endsWith('--version')), [`opencode plugin add opencode-open-artifacts@${version}`]);
+    assert.deepEqual(readJson(opencodeConfig).plugins, [`opencode-open-artifacts@${version}`]);
+    assert.deepEqual([two.json.app.plugin.state, two.json.app.plugin.source, two.json.app.plugin.version], ['current', 'npm', version]);
+    assert.deepEqual(two.json.next.map(next => next.code), ['opencode-reload']);
+    // Behind (an older pinned entry, its package in the cache): the old entry goes before the new one comes.
+    writeJson(opencodeConfig, { plugins: ['opencode-open-artifacts@0.1.0'] });
+    fs.rmSync(path.join(home, '.cache', 'opencode'), { recursive: true, force: true });
+    writeJson(path.join(home, '.cache', 'opencode', 'npm', 'opencode-open-artifacts@0.1.0', '1', 'node_modules', 'opencode-open-artifacts', 'package.json'), { name: 'opencode-open-artifacts', version: '0.1.0' });
+    assert.deepEqual([appOf((await act('list')).json, 'opencode').plugin.state, appOf((await act('list')).json, 'opencode').plugin.version], ['outdated', '0.1.0']);
+    clearCalls();
+    assert.equal((await act('update', 'opencode')).code, 0);
+    assert.deepEqual(callLines().filter(line => !line.endsWith('--version')), ['opencode plugin remove opencode-open-artifacts@0.1.0', `opencode plugin add opencode-open-artifacts@${version}`]);
+    assert.deepEqual(readJson(opencodeConfig).plugins, [`opencode-open-artifacts@${version}`]);
+    clearCalls();
+    assert.equal((await act('uninstall', 'opencode')).code, 0);
+    assert.deepEqual(callLines().filter(line => !line.endsWith('--version')), [`opencode plugin remove opencode-open-artifacts@${version}`]);
+    assert.deepEqual(readJson(opencodeConfig).plugins, []);
+    fs.rmSync(opencodeOld);
 
     // Devin: signed out, refused and nothing kept; signed in, installed and shown from the ledger.
     clearCalls();

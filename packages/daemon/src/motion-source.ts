@@ -41,6 +41,7 @@ import {
   SCENES_MODULE,
   assetMimeOfFile,
   documentProblem,
+  fileInterval,
   isPlainObject,
   moduleKindOfFile,
   splitModule,
@@ -65,7 +66,7 @@ const LAYOUTS = [
 ] as const;
 
 /** Files the film is made from again (the score, the page, the typefaces): left out without a word. */
-const MADE_AGAIN = new Set(['README.md', 'README.txt', 'index.html', 'score.mid']);
+const MADE_AGAIN = new Set(['README.md', 'README.txt', 'index.html', 'score.mid', 'transcript.txt']);
 
 /** A computer's own files: in a dot folder or a dot file, or a folder's picture cache. */
 const OWN_FILE = /(?:^|\/)(?:\.|(?:Thumbs\.db|desktop\.ini)$)/i;
@@ -173,7 +174,11 @@ export async function motionSourceArchive(bytes: Uint8Array, source: string): Pr
         uploads.set(`${id}.${EXTENSION_OF.get(mime) ?? 'bin'}`, data);
         ref = `/_blob/${id}`;
       }
-      put(`${ASSETS_COLLECTION}/${name}`, { ref, mime }, path);
+      const range = isPlainObject(meta.previews) ? meta.previews[name] : undefined;
+      const excerpt = fileInterval(range);
+      if (range !== undefined && (!excerpt || !mime.startsWith('video/')))
+        throw invalid(`${path}: the preview in ${layout.meta} must be a video range in seconds.`);
+      put(`${ASSETS_COLLECTION}/${name}`, { ref, mime, ...(excerpt ? { excerpt } : {}) }, path);
     } else {
       leftOut.push(path);
     }

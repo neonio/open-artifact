@@ -7,7 +7,6 @@ import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { PanelRow } from '../tweaks/PanelSection.tsx';
 import { SceneCaptionRows } from '../captions/CaptionsSection.tsx';
-import { PhotoDescRow } from './PhotoDescRow.tsx';
 import { announceSplitBlock, splitBlock, splitScene, trimScene } from './edits.ts';
 import { useClipLength, useSceneClip } from './scene-clip.ts';
 import * as words from './words.ts';
@@ -40,9 +39,9 @@ function SplitButton({ sceneId, off }: { sceneId: string; off: boolean }): React
   );
 }
 
-/** A video scene's trim rows and captions, or a photo scene's description. */
+/** A video scene's trim rows and captions; a photo scene has none (its description has a section of its own). */
 export function ClipRows({ sceneId, number, off }: { sceneId: string | null; number: number; off: boolean }): ReactElement | null {
-  if (sceneId !== null && isPhotoSceneId(sceneId)) return <PhotoDescRow sceneId={sceneId} off={off} />;
+  if (sceneId !== null && isPhotoSceneId(sceneId)) return null;
   return <VideoClipRows sceneId={sceneId} number={number} off={off} />;
 }
 

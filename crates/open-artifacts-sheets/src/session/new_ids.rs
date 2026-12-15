@@ -29,6 +29,7 @@ fn op_is_well_formed(op: &Op) -> bool {
         Op::InsertColumns { columns, .. } => is_base(&columns.base, "col"),
         Op::SetCells { cells, .. } => cells.iter().filter_map(|c| c.input.as_ref()).all(|input| match input {
             Input::DropdownOption { option_id, .. } => is_id(option_id, "opt"),
+            Input::DropdownOptions { options } => options.iter().all(|o| is_id(&o.option_id, "opt")),
             Input::Formula { formula } => formula.references.iter().all(reference_is_well_formed),
             Input::Number { .. } | Input::Text { .. } | Input::Boolean { .. } => true,
             // A person's id is checked as typing checks it (`userIdNotWellFormed`), not here.
@@ -100,7 +101,7 @@ fn range_is_well_formed(range: &RangeOnASheet) -> bool {
 }
 
 /// `<kind>_<code>.<n>`.
-fn is_id(id: &str, kind: &str) -> bool {
+pub(crate) fn is_id(id: &str, kind: &str) -> bool {
     let Some((base, n)) = id.rsplit_once('.') else { return false };
     is_base(base, kind)
         && !n.is_empty()

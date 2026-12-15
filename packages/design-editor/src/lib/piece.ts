@@ -3,6 +3,7 @@
  * small artboard file of its own, drawn without a frame.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { escapeText, SUPPORT_SCRIPT_TAG, type StylePatch } from '@openartifactsai/dc';
 import type { Rect } from '@openartifactsai/design-core';
 import { pixels } from './layout-write-back.ts';
@@ -65,6 +66,6 @@ class Component extends DCLogic {}
 
 /** What making pieces says: "Moved onto the canvas", "Copied 2 elements onto the canvas". */
 export function pieceMessage(count: number, copy: boolean): string {
-  const verb = copy ? 'Copied' : 'Moved';
+  const verb = copy ? uiText('Copied') : uiText('Moved');
   return count === 1 ? `${verb} onto the canvas` : `${verb} ${count} elements onto the canvas`;
 }

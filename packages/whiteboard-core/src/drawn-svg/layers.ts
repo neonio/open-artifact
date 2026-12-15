@@ -18,6 +18,7 @@ import { sanitizeShortLabel } from '../links.ts';
 import { drawingPaintPlan, type DrawingPaintPart } from './looks.ts';
 import { unknownSvgParts } from './vetting.ts';
 import { parseSvgTree, type XmlElement } from './xml.ts';
+import { IDENTITY_MATRIX, parseSvgTransform, type SvgMatrix } from './svg-geometry.ts';
 
 /** Most layers a drawing may have (more and it has none). */
 export const MAX_DRAWING_LAYERS = 24;
@@ -90,7 +91,7 @@ interface TextTag {
 }
 
 /** A direct child of the root, with where it ends and its id (white space folded to spaces). */
-interface TopPart extends TextTag {
+export interface TopPart extends TextTag {
   to: number;
   id?: string;
 }
@@ -166,7 +167,7 @@ function walkTags(svg: string, onTag: (tag: TextTag) => void, onEnd: (depth: num
 }
 
 /** The direct children of the root `<svg>`, or `undefined` when the text does not read or an id or transform holds an entity. */
-function topParts(svg: string): TopPart[] | undefined {
+export function topParts(svg: string): TopPart[] | undefined {
   const parts: TopPart[] = [];
   const read = walkTags(
     svg,
@@ -277,6 +278,51 @@ export function setDrawingLayerHidden(svg: string, ref: LayerRef, hidden: boolea
   const [start, end] = opacity === undefined ? [tag.from + 1 + tag.name.length, tag.from + 1 + tag.name.length] : [opacity.at, opacity.to + 1];
   next = next.slice(0, start) + (hidden ? " opacity='0'" : '') + next.slice(end);
   return checkLayeredSvg(next, ids);
+}
+
+/** A layer's own `transform` as one matrix: the identity when it has none, `undefined` when it is gone or does not read. */
+export function drawingLayerMatrix(svg: string, ref: LayerRef): SvgMatrix | undefined {
+  const layer = findDrawingLayer(svg, ref);
+  const tag = layer === undefined ? undefined : layerTag(svg, layer);
+  if (tag === undefined) return undefined;
+  const written = tag.attributes.find((attribute) => attribute.name === 'transform');
+  return written === undefined ? IDENTITY_MATRIX : parseSvgTransform(IDENTITY_MATRIX, svg.slice(written.from, written.to).trim());
+}
+
+/** Matrix entries past this size are not written. */
+export const MAX_LAYER_MATRIX_ENTRY = 1e6;
+
+/** Decimals kept for a matrix's scale and turn entries, then for its offsets. */
+const MATRIX_DECIMALS = [4, 4, 4, 4, 2, 2] as const;
+
+/** `matrix` as a `transform` value, rounded; empty for the identity. */
+export function layerMatrixText(matrix: SvgMatrix): string {
+  const entries = matrix.map((entry, index) => {
+    const unit = 10 ** MATRIX_DECIMALS[index]!;
+    return Math.round(entry * unit) / unit || 0;
+  });
+  return entries.every((entry, index) => entry === IDENTITY_MATRIX[index]) ? '' : `matrix(${entries.join(' ')})`;
+}
+
+/**
+ * Gives a layer the transform `matrix` in place of its own (none for the
+ * identity). Refused as `unread` when an entry is too large or the drawing
+ * would no longer read.
+ */
+export function setDrawingLayerMatrix(svg: string, ref: LayerRef, matrix: SvgMatrix): string | LayerEditRefusal {
+  const layer = findDrawingLayer(svg, ref);
+  const tag = layer === undefined ? undefined : layerTag(svg, layer);
+  if (layer === undefined || tag === undefined) return 'gone';
+  if (!matrix.every((entry) => Number.isFinite(entry) && Math.abs(entry) < MAX_LAYER_MATRIX_ENTRY)) return 'unread';
+  const text = layerMatrixText(matrix);
+  const written = tag.attributes.find((attribute) => attribute.name === 'transform');
+  if (written !== undefined && svg.slice(written.from, written.to) === text) return svg;
+  const afterName = tag.from + 1 + tag.name.length;
+  const [start, end] = written === undefined ? [afterName, afterName] : [written.at, written.to + 1];
+  if (start === end && text === '') return svg;
+  const next = svg.slice(0, start) + (text === '' ? '' : ` transform='${text}'`) + svg.slice(end);
+  const checked = checkLayeredSvg(next, (drawingLayersOf(svg) ?? []).map((other) => other.id));
+  return isLayerEditRefusal(checked) || drawingLayerShapesOf(checked) !== undefined ? checked : 'unread';
 }
 
 /** Where the root `<svg>`'s content starts (after its start tag); 0 when the text does not read. */

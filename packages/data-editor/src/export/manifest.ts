@@ -127,14 +127,60 @@ export function exportJsonReplacer(_key: string, value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, inner]) => [replaceLoneSurrogates(key), inner]));
 }
 
-const FILENAME_FORBIDDEN = /[\u0000-\u001f\u007f/\\:*?"<>|]+/g;
-const MAX_FILENAME_STEM = 120;
+/** Characters no file name keeps: format and control characters, line and paragraph separators, invisible marks. */
+const FILENAME_INVISIBLE = /[\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\uFFFC\u{13441}\u{13442}\u{1D159}\u0000-\u001F\u007F-\u009F]/gu;
+/** Characters a file system reserves, or that read as a path or an escape in one. */
+const FILENAME_RESERVED = /[/\\:*?"<>|%]+/g;
+/** The longest export file name, in code points and in UTF-8 bytes with its extension. */
+const MAX_FILENAME_POINTS = 120;
+const MAX_FILENAME_BYTES = 239;
+const FILENAME_FALLBACK = 'dashboard';
 
-/** `<title>.<extension>`, the title stripped of characters a file name can't hold. */
-export function exportFilename(title: string, extension: string): string {
-  const stem = replaceLoneSurrogates(title).replace(FILENAME_FORBIDDEN, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
-  const cut = [...stem].slice(0, MAX_FILENAME_STEM).join('').trim();
-  return `${cut || 'Dashboard'}.${extension}`;
+interface NameRoom {
+  points: number;
+  bytes: number;
+}
+
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+const roomAfter = (room: NameRoom, text: string): NameRoom => ({ points: room.points - [...text].length, bytes: room.bytes - utf8Length(text) });
+const fits = (room: NameRoom, text: string): boolean => {
+  const left = roomAfter(room, text);
+  return left.points >= 0 && left.bytes >= 0;
+};
+
+/** One part of a file name: line breaks and reserved characters as spaces, invisible ones gone, no dots or spaces at the ends. */
+function filenamePart(text: string): string {
+  return replaceLoneSurrogates(text)
+    .replace(/[\t\n\r]/g, ' ')
+    .replace(FILENAME_INVISIBLE, '')
+    .replace(FILENAME_RESERVED, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '');
+}
+
+/** `text` cut to the whole characters (graphemes where the browser can tell them) that fit in `room`. */
+function fitFilenamePart(text: string, room: NameRoom): string {
+  if (fits(room, text)) return text;
+  const pieces = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter().segment(text), (part) => part.segment) : [...text];
+  let kept = '';
+  for (const piece of pieces) {
+    if (!fits(room, kept + piece)) break;
+    kept += piece;
+  }
+  return kept.replace(/[\s.]+$/, '');
+}
+
+/**
+ * An export's file name: the cleaned title (or "dashboard"), then " - <detail>" when there is one, within 120 code
+ * points and 239 bytes with the extension. The title gives way first, keeping at least half of the room.
+ */
+export function exportFilename(title: string, extension: string, detail = ''): string {
+  const room: NameRoom = { points: MAX_FILENAME_POINTS, bytes: MAX_FILENAME_BYTES - extension.length };
+  const name = filenamePart(title) || FILENAME_FALLBACK;
+  const head = fitFilenamePart(name, { points: room.points / 2, bytes: room.bytes / 2 });
+  const tail = fitFilenamePart(filenamePart(detail), roomAfter(room, `${head} - `));
+  const suffix = tail === '' ? '' : ` - ${tail}`;
+  return `${fitFilenamePart(name, roomAfter(room, suffix))}${suffix}.${extension}`;
 }
 
 /** The JSON text of the export: the manifest of the sources the copy shows, with the copy. */

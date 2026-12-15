@@ -4,6 +4,7 @@ import type { AggregateColumnWordOrder } from '../tables/connected-table-message
 import { selectionAtCell } from '../selection/model.ts';
 import { withNoEffects, type PageEffect, type PageTransition } from '../state/transitions.ts';
 import { connectedColumnFormula } from './connected-formula-edit.ts';
+import { withReferencePointing } from '../formulas/reference-pointing.ts';
 import {
   makeFormulaColumnNameRequest,
   checkedFormulaColumnName,
@@ -52,10 +53,13 @@ export function afterAddingFormulaColumn(stateBefore: PageState, event: PageEven
   let columnId = columns.find(({ column }) => column.name === name)?.c;
   let textToEditOfEntryCell = columnId === undefined ? null : connectedColumnFormula(reads, sheetId, columnId);
   if (columnId === undefined || textToEditOfEntryCell === null) return withNoEffects(stateBefore);
-  let stateAfter: PageState = {
+  let stateAfter: PageState = withReferencePointing(
+    null, {
     ...resolveVirtualColumnSelection(stateBefore, (cell) => ({ ...cell, columnId })),
     textToEditOfEntryCell,
-  };
+  },
+    reads,
+  );
   let asked = makeFormulaColumnNameRequest(
     textToEditOfEntryCell,
     reads.listSheets().find((sheet) => sheet.sheetId === sheetId)?.name ?? '',

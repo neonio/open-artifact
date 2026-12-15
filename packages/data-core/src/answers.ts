@@ -161,6 +161,18 @@ export function parseCachedToolResult(value: unknown): CachedToolResult | null {
   return at === null ? null : { result: result as McpToolResult, at };
 }
 
+/** Distinguish a removed connector tool from a failure in a query that did run. */
+export function reportsMissingTool(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (('noSuchTool' in error && error.noSuchTool === true) || ('no_such_tool' in error && error.no_such_tool === true)) return true;
+  if ('code' in error && (error.code === 'unknown_tool' || error.code === 'tool_not_found')) return true;
+  const message = 'message' in error && typeof error.message === 'string' ? error.message
+    : 'isError' in error && error.isError === true && 'content' in error && Array.isArray(error.content)
+      ? error.content.find(item => isPlainObject(item) && typeof item.text === 'string')?.text
+      : null;
+  return typeof message === 'string' && /^(?:unknown tool|no such tool|tool not found)(?:$|:|\s+["'`])/i.test(message.trim());
+}
+
 /** The text of a failed tool call. */
 export function getToolErrorText(result: McpToolResult): string {
   return (result.content?.find((item) => typeof item?.text === 'string')?.text as string | undefined) ?? 'tool call failed';

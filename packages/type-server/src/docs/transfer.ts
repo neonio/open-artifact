@@ -49,7 +49,7 @@ function transferError(error: unknown): unknown {
   return error;
 }
 
-/** The request a query names: `format` (markdown, docx, pdf or html; markdown when absent), `tab`, `paper`. */
+/** The request a query names: `format` (markdown, docx, pdf, html or text; markdown when absent), `tab`, `paper`. */
 function exportRequestOf(query: URLSearchParams): ExportRequest {
   const format = query.get('format') ?? 'markdown';
   const paper = query.get('paper') ?? undefined;
@@ -63,11 +63,11 @@ function exportRequestOf(query: URLSearchParams): ExportRequest {
  * The doc, or one tab of it, as a file. `query` is the export route's (`format`, `tab` by id or name, `paper`), or the
  * request itself.
  */
-export async function exportDocFile(store: DocStore, owner: DocPerson, query: URLSearchParams | ExportRequest): Promise<DocExportFile> {
+export async function exportDocFile(store: DocStore, owner: DocPerson, query: URLSearchParams | ExportRequest, allowBrowser = true): Promise<DocExportFile> {
   const request = query instanceof URLSearchParams ? exportRequestOf(query) : query;
   let file: ExportFile;
   try {
-    file = await exportFile(store, owner, request);
+    file = await exportFile(store, owner, request, allowBrowser);
   } catch (error) {
     throw transferError(error);
   }

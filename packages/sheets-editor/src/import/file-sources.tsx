@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { importFileChoices, type ImportFileChoice } from './csv-file.tsx';
+import type { AddSheetMenuItemsProps } from '../ui/sheet-tabs/add-sheet.tsx';
 import { translateMessage } from '../i18n/messages.ts';
 export interface ExcelFileIconProps {
   className: string;
@@ -18,4 +20,8 @@ export const IMPORT_FILE_SOURCES = {
       }),
   },
 };
+export const hasNoFileSources = (
+  { filesForAgent, onConnectChosen }: Pick<AddSheetMenuItemsProps, 'filesForAgent' | 'onConnectChosen'>,
+  choices: readonly ImportFileChoice[] = importFileChoices,
+) => filesForAgent.length + choices.length === 0 && onConnectChosen === null;
 export type ImportFileSource = keyof typeof IMPORT_FILE_SOURCES;

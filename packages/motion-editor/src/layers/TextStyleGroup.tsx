@@ -1,16 +1,18 @@
 /**
- * Text styles of the picked line of words: weight, bold and italic, font size, line height and letter spacing, color
- * and alignment, each with a Reset, and one Reset for all. The styles are asked of the stage (`look`), since the
- * reading of the layers does not carry them. The typeface (`face`) is not offered here. A style every word of the line
- * sets for itself (the stage's `own`) is shown as a disabled stand-in that says why, with its Reset off.
+ * Text styles of the picked line of words: font, weight, bold and italic, font size, line height and letter spacing,
+ * color and alignment, each with a Reset, and one Reset for all. The styles are asked of the stage (`look`), since the
+ * reading of the layers does not carry them. A style every word of the line sets for itself (the stage's `own`) is
+ * shown as a disabled stand-in that says why, with its Reset off; so is the font where the film offers lines none.
  */
 
 import { useId, type ReactElement, type ReactNode } from 'react';
 import { Italic, RotateCcw, TextAlignCenter, TextAlignEnd, TextAlignJustify, TextAlignStart } from 'lucide-react';
-import { IconButton, Row, Section, Segmented, SelectInput, Tooltip, cn } from '@openartifactsai/ui';
-import { TEXT_ALIGNS, type TextAlign } from '@openartifactsai/motion-core';
+import { IconButton, Row, Segmented, SelectInput, Tooltip, cn } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
+import { LINE_FONT_WORDS, TEXT_ALIGNS, type TextAlign } from '@openartifactsai/motion-core';
 import type { LayerRow } from '@openartifactsai/motion-stage/protocol';
 import { ColorRow, NumberRow, ResetButton, onGroupKeyDown } from './AppearanceGroup.tsx';
+import { LineFontMenu } from './LineFontMenu.tsx';
 import { TEXT_KEYS, useTextStyles } from './text-style-model.ts';
 import * as words from './words.ts';
 
@@ -47,16 +49,16 @@ function OwnStyleRow({ label, shortLabel, children }: { label: string; shortLabe
  * Controls drawn disabled where every word sets the style for itself. Screen readers get the controls' names and the
  * reason; the drawing is hidden from them. It takes the focus, so the reason shows from the keyboard too.
  */
-function OwnStyle({ labels, children }: { labels: readonly string[]; children: ReactNode }): ReactElement {
+function OwnStyle({ labels, reason = words.OWN_STYLE_REASON, children }: { labels: readonly string[]; reason?: string; children: ReactNode }): ReactElement {
   const id = useId();
   return (
-    <Tooltip label={words.OWN_STYLE_REASON} side="left">
+    <Tooltip label={reason} side="left">
       <span role="group" tabIndex={0} aria-labelledby={id + '-names'} aria-describedby={id + '-why'} className="flex min-w-0 flex-1 rounded-control outline-none focus-visible:ring-1 focus-visible:ring-accent" data-own-style="">
         <span id={id + '-names'} className="sr-only">
           {labels.join(', ')}
         </span>
         <span id={id + '-why'} className="sr-only">
-          {words.OWN_STYLE_REASON}
+          {reason}
         </span>
         <span aria-hidden="true" className="pointer-events-none flex min-w-0 flex-1 items-center gap-1.5 opacity-50">
           {children}
@@ -71,18 +73,18 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
   if (styles === null) return null;
   if (styles.look === null)
     return (
-      <Section title={words.TEXT_STYLES_TITLE}>
+      <FoldSection fold="text-styles" title={words.TEXT_STYLES_TITLE}>
         <p className="px-1 text-xs text-fg-subtle" role="status">
           {styles.state === 'failed' ? words.COULD_NOT_READ_STYLES : words.READING_STYLES}
         </p>
-      </Section>
+      </FoldSection>
     );
   if (model === null) return null;
-  const { owns, reset, anySet, weight: shownWeight, weights, setWeight, bold, italic, setItalic, px, leading, tracking, ink, swatches, align } = model;
+  const { owns, reset, anySet, weight: shownWeight, weights, setWeight, bold, italic, setItalic, px, leading, tracking, ink, swatches, align, font, fontWhy } = model;
 
   return (
     <div onKeyDown={onGroupKeyDown}>
-      <Section
+      <FoldSection fold="text-styles"
         title={words.TEXT_STYLES_TITLE}
         actions={
           <Tooltip label={anySet ? words.RESET_TEXT_STYLES : words.NOTHING_TO_RESET}>
@@ -97,6 +99,23 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
           </Tooltip>
         }
       >
+        {font !== null ? (
+          <Row label={LINE_FONT_WORDS.label}>
+            <LineFontMenu font={font} />
+            <ResetButton what={LINE_FONT_WORDS.label} onReset={reset('face')} />
+          </Row>
+        ) : fontWhy !== null || owns('face') ? (
+          <Row label={LINE_FONT_WORDS.label}>
+            <OwnStyle labels={[LINE_FONT_WORDS.label]} reason={fontWhy !== null ? LINE_FONT_WORDS.refused[fontWhy] : words.OWN_STYLE_REASON}>
+              {fontWhy !== null ? (
+                <span className="flex h-7 min-w-0 flex-1 items-center rounded-control border border-line bg-surface-2 px-2 text-[13px] text-fg-subtle">{LINE_FONT_WORDS.original}</span>
+              ) : (
+                <DashBox className="flex-1" />
+              )}
+            </OwnStyle>
+            <ResetButton what={LINE_FONT_WORDS.label} onReset={owns('face') ? null : reset('face')} />
+          </Row>
+        ) : null}
         {shownWeight !== null || italic !== null || owns('weight') || owns('italic') ? (
           <Row label={shownWeight !== null || owns('weight') ? words.WEIGHT : words.EMPHASIS}>
             {owns('weight') ? (
@@ -108,7 +127,8 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
               <SelectInput
                 aria-label={words.WEIGHT}
                 className="min-w-0 flex-1"
-                value={String(shownWeight)}
+                value={model.mixedWeight ? '' : String(shownWeight)}
+                placeholder={words.MIXED}
                 options={weights.map((weight) => ({ value: String(weight), label: words.weightName(weight) }))}
                 onChange={(value) => setWeight(Number(value))}
               />
@@ -140,7 +160,18 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
           </Row>
         ) : null}
         {px !== null ? (
-          <NumberRow label={words.FONT_SIZE} value={px.value} min={px.min} max={px.max} step={px.step} unit="px" onLive={px.live} onCommit={px.commit} onReset={px.reset} />
+          <NumberRow
+            label={words.FONT_SIZE}
+            value={px.mixed ? null : px.value}
+            placeholder={px.mixed ? words.MIXED : undefined}
+            min={px.min}
+            max={px.max}
+            step={px.step}
+            unit="px"
+            onLive={px.live}
+            onCommit={px.commit}
+            onReset={px.reset}
+          />
         ) : owns('px') ? (
           <OwnStyleRow label={words.FONT_SIZE}>
             <DashBox unit="px" className="flex-1" />
@@ -183,6 +214,8 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
           <ColorRow
             label={words.TEXT_COLOR}
             value={ink.value}
+            mixed={ink.mixed.length > 0}
+            mixedColors={ink.mixed}
             swatches={swatches}
             onLive={ink.live}
             onCommit={ink.commit}
@@ -206,7 +239,7 @@ export function TextStyleGroup({ row }: { row: LayerRow }): ReactElement | null 
             <ResetButton what={words.ALIGNMENT} onReset={reset('align')} />
           </Row>
         ) : null}
-      </Section>
+      </FoldSection>
     </div>
   );
 }

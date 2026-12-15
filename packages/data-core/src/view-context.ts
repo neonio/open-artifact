@@ -1,5 +1,6 @@
 import type { Dataset, DashboardFile } from './types.ts';
 import { stripColumnNamespace } from './tables.ts';
+import { parseDashboardLook, type LookTheme } from './look.ts';
 
 export interface PresenceEntry {
   id: string;
@@ -21,8 +22,17 @@ export interface PagePresenceHooks {
   fields: Set<string>;
 }
 export type PresenceHook = string | { text: string } | null;
+/** Rows and columns in the rendered table. The heading row is zero. */
+export interface SelectionExtent {
+  row?: number;
+  column?: number;
+  toRow?: number;
+  toColumn?: number;
+  part?: true;
+}
+
 /** What the viewer points at on the page: element ids, the sources marked there and a field. */
-export interface PresenceSelectionPoint {
+export interface PresenceSelectionPoint extends SelectionExtent {
   at: string[];
   sources: string[];
   field: string;
@@ -31,6 +41,16 @@ export interface PresenceSelectionPoint {
 export interface PresenceRunReport {
   datasets: Record<string, { status: string }>;
 }
+export type DesignSystemState = LookTheme | 'none' | 'applied';
+
+/** Report the saved themes that pass the color checks. A preview or a personal tweak is not a saved system. */
+export function dashboardThemeState(stored: unknown, editable: boolean): DesignSystemState | null {
+  const tones = parseDashboardLook(stored)?.tones;
+  if (!tones) return editable ? 'none' : null;
+  if (!tones.light) return 'dark';
+  return tones.dark ? 'applied' : 'light';
+}
+
 export interface DashboardPresenceOptions {
   /** Data mode (the sources) is shown, not the page. */
   data: boolean;
@@ -44,6 +64,7 @@ export interface DashboardPresenceOptions {
   filters: string[];
   /** The format told to the agent (null leaves it out of the context). */
   form: string | null;
+  designSystem?: DesignSystemState | null;
   /** The shown draft's id, null when the stored dashboard is shown. */
   draft: string | null;
   /** What the page shows when it isn't the dashboard itself (`drafts/<id>`, or `history/<n>` for an earlier version); null or left out for the dashboard. */
@@ -270,7 +291,7 @@ export function buildDashboardPresenceContext(
   report: PresenceRunReport | null,
   pageHooks: PagePresenceHooks,
   sourcesById: ReadonlyMap<string, Dataset>,
-  { data, dirty, place, pointed, shown, filters, form, draft, showing = null, writeTo = null }: DashboardPresenceOptions,
+  { data, dirty, place, pointed, shown, filters, form, designSystem, draft, showing = null, writeTo = null }: DashboardPresenceOptions,
 ): Record<string, unknown> {
   const failures =
     report === null
@@ -286,8 +307,10 @@ export function buildDashboardPresenceContext(
     place: formatPresenceHook(pageHooks.ids.has(place) ? place : undefined),
     at: formatPresenceHook(pointed?.at.find((id) => pageHooks.ids.has(id))),
     field: formatPresenceHook([selectedField, stripColumnNamespace(selectedField)].find((name) => pageHooks.fields.has(name))),
+    ...presenceExtent(pointed),
     filters: filters.slice(0, MAX_PRESENCE_ARRAY_ITEMS),
     ...(form === null ? {} : { form }),
+    ...(designSystem ? { designSystem } : {}),
     ...(showing === null ? {} : { showing }),
     ...(writeTo === null ? {} : { writeTo }),
     ...(draft === null ? {} : { draft }),
@@ -300,6 +323,23 @@ export function buildDashboardPresenceContext(
             .map(([id]) => ({ id, label: sourcesById.get(id)?.title || id })),
         }),
   };
+}
+
+function presenceExtent(selection: PresenceSelectionPoint | null): SelectionExtent {
+  const extent: SelectionExtent = selection?.part === true ? { part: true } : {};
+  if (!selection) return extent;
+  const { row, column, toRow, toColumn } = selection;
+  const valid = (value: number | undefined, first: number): value is number =>
+    value !== undefined && Number.isSafeInteger(value) && value >= first;
+  if (!valid(row, 0) || !valid(column, 1)) return extent;
+  extent.row = row;
+  extent.column = column;
+  if (valid(toRow, 0) && valid(toColumn, 1) && (toRow !== row || toColumn !== column)) {
+    extent.toRow = toRow;
+    extent.toColumn = toColumn;
+    delete extent.part;
+  }
+  return extent;
 }
 
 function isNumberInRange(value: unknown, min: number, max: number): value is number {

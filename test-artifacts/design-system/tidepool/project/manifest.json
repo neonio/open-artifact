@@ -1,0 +1,48 @@
+{
+  "manifestVersion": 3,
+  "name": "Tidepool",
+  "namespace": "Tidepool",
+  "files": [
+    "assets/Marks/README.md",
+    "components/RecordButton/README.md",
+    "components/Specimen/README.md",
+    "field-key.md",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "RecordButton",
+      "group": "Actions",
+      "summary": "Use one short action per observation."
+    },
+    {
+      "name": "Specimen",
+      "group": "Records",
+      "summary": "Pair a field mark with the name readers will look up."
+    }
+  ],
+  "assetGroups": [
+    {
+      "name": "Marks",
+      "tile": "s",
+      "order": [
+        "sea-star.svg",
+        "scallop.svg",
+        "tide.svg"
+      ]
+    },
+    {
+      "name": "Badges",
+      "tile": "s",
+      "order": [
+        "daylight.svg"
+      ]
+    }
+  ],
+  "lastChange": {
+    "by": "Tidepool",
+    "at": "2026-12-12T09:00:00Z",
+    "via": "Field guide"
+  }
+}

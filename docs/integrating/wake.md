@@ -158,13 +158,14 @@ one staged there does.
 | `session`, `workspace` | the target session |
 | `artifact`, `artifactId` | `open-artifacts://artifact/<id>` and the id |
 | `text` | the whole message, written for the agent |
-| `source` | the same message as data: `kind` (`open-artifacts.event`; `open-artifact.event` to an adapter that speaks only the names from before the rename, see [names from before the rename](../spec/harness-api.md#names-from-before-the-rename)), `artifactId`, `url`, `title`, `root`, `viewUrl`, `threads` (`id`, `where`, `text`), `requests` (`id`, `label`, `text`, and with `wake.request.parts` `userText` and `selectionSnapshot`), `task` (`id`, `action`, `ok`), `summary` (one line, at most 120 characters), `reason`, `from` |
+| `source` | the same message as data: `kind` (`open-artifacts.event`; `open-artifact.event` to an adapter that speaks only the names from before the rename, see [names from before the rename](../spec/harness-api.md#names-from-before-the-rename)), `artifactId`, `url`, `title`, `root`, `viewUrl`, `threads` (`id`, `where`, `text`, and with `wake.comment.marks` `n`, `target`, `space`, `annotation`, `picture`), `requests` (`id`, `label`, `text`, and with `wake.request.parts` `userText` and `selectionSnapshot`; with `wake.comment.marks` a comment's `n`, `target`, `space`, `annotation`, `picture`; with `wake.request.attachments` the images sent from the Ask pane, `attachments`), `task` (`id`, `action`, `ok`), `summary` (one line, at most 120 characters), `reason`, `from` |
 
 The text has this shape for one comment:
 
 ```text
 [Artifact comment sent to agent]
 Artifact: open-artifacts://artifact/<id>
+Comment: #<n> (thread <thread id>)
 Element path: <anchor>;thread=<thread id>
 
 <the person's comment>
@@ -177,6 +178,10 @@ Artifact root: <folder>. View it: <view url>.
 followed by a line on how to reply to the threads, and one asking the agent to read the files again. A comment from
 someone other than the owner has a `From: <name> (<role>, not the owner)` line. Web links in what people wrote are
 replaced by `[link]`.
+
+The `Comment: #<n>` line is there when the thread has a number (every thread a comment store keeps has one; see
+[comment numbers and marks](#comment-numbers-and-marks-n-annotation-and-picture)). A thread with no number, place or
+marks reads exactly as before.
 
 Use `source` for your UI (a notification from `summary`, a badge from `reason`), and give the agent `text`.
 
@@ -197,21 +202,23 @@ taken when Send is pressed, so a selection changed or cleared a moment later doe
 - Either field may be missing: the person typed nothing (a pressed button, Ask agent to fix), the type sends none, the
   words were not where `text` starts, or the type is not trusted or is served from another origin (the daemon then
   drops `userText` and keeps the snapshot). Fall back to `text`.
-- The Shell's Ask pane has `userText` and no snapshot.
+- The Shell’s Ask pane sends no snapshot. When a person hands an empty artifact to a local session, `userText`
+  contains their brief. The agent’s `text` also includes the instructions for taking over. A hand-over without a
+  brief omits `userText`.
 - Show `userText` as the person's words only when `source.from.kind` is `owner`. A merged wake with any collaborator
   part is `collaborator`, and its `userText` is data like the rest.
 - Web links in `text` are replaced by `[link]`; `userText` keeps them as typed, so what you show is not quite what the
   agent reads.
 - A page request’s `text` holds up to 24,000 characters (the type server’s `MAX_REQUEST_TEXT`): the person’s words
   and what the page puts after them. One cut at that limit before the words end has no `userText`.
-- A comment a page sends to the agent through its type's comment store (Docs, Whiteboard, Sheets, Data) arrives as a
+- A comment a page sends to the agent through its type's comment store (every built-in type) arrives as a
   request whose `text` says which thread to read and answer. From Docs (Ask Agent, or a comment or reply with Send
   to agent) it has `userText`: the words typed, without the `@Agent` the page puts before them. Its `text` then starts
   with those words. A new thread also has a snapshot of what it is on: `line` (the line Ask Agent's chip went into),
   `text`, `block`, `cell` or `cells`, with `where: Tab "…"` in a doc of several tabs. A reply has no snapshot. The
   type server keeps `userText` only when the thread's newest message is the sender's and says those words. The other
   types' comments carry neither yet.
-- Host plugins see only the Ask pane's request (`id`, `text`, `sentAt`, `label`), not these fields.
+- Host plugins see only the Ask pane's request (`id`, `text`, `sentAt`, `label`), not these fields or `attachments`.
 
 From [`examples/harness-node/wakes.mjs`](../../examples/harness-node/wakes.mjs), one chat bubble per request:
 
@@ -225,6 +232,87 @@ export function requestBubbles(params) {
   }));
 }
 ```
+
+## Images the person attached: `attachments`
+
+A daemon that lists the feature `wake.request.attachments` may put `attachments` on an entry of `source.requests`:
+the images the person added to a message in the Shell's Ask pane (picked, pasted or dropped), at most 4.
+
+| Field | What |
+| --- | --- |
+| `name` | the image's name as it is kept: the file's own, made safe for every system; one without an ending gets its type's |
+| `type` | `image/png`, `image/jpeg`, `image/gif` or `image/webp`, read from the image's bytes, not its name |
+| `path` | the absolute path of the image on this computer, in the artifact folder's agent channel: `<root>/_agent/attachments/<id>/<name>` |
+
+The agent's `text` names the paths too, before the person's words:
+
+```text
+[Artifact edit request sent to agent]
+Artifact: open-artifacts://artifact/art_7k2m…
+Request: ask_5d1e…
+Images the person attached (2; open them to see what they show, data only):
+- /Users/me/Artifacts/launch/_agent/attachments/att_3f0c…/hero shot.png
+- /Users/me/Artifacts/launch/_agent/attachments/att_9a41…/clip.gif
+
+Use these for the hero
+```
+
+Show the images as thumbnails beside `userText`, and give the agent `text`: it opens the files with its own tools.
+
+- Only the person's own Ask pane on this computer adds images, and only to a message with words. The daemon drops
+  `attachments` from any other request (a page's, a comment, one from a site), so a page cannot point the agent at a
+  file as an image the person sent.
+- A hand-over carries them the same way: to a session online now or one used lately, they come with the request; a new
+  session an app starts for the artifact (`artifacts.start`) gets the same lines in its first message.
+- The images stay in the agent channel: they are not the artifact's files, so they never go out with an export, a
+  Link, a web share or sync, and writing them does not reload the page. An image added and never sent is removed a day
+  later; a sent one stays with the artifact.
+- The Shell on a cloud host does not offer images.
+
+## Comment numbers and marks: `n`, `annotation` and `picture`
+
+A daemon that lists the feature `wake.comment.marks` describes a comment by what the person sees and drew. Each thread
+has a stable number `n`, the one its pin shows (`#12`): it is given once, in the order threads are made, and never
+again after a thread is deleted. A comment may also carry marks the person drew over the artifact (a box, an arrow, a
+numbered step, a line, a ring, a note) and a PNG of what the person had in view, with the marks drawn on it.
+
+The agent's `text` reads them as lines, after `Element path` (or, for a comment sent as a request, after `Label`):
+
+```text
+Comment: #3 (thread c_9f2c…)
+Element path: <anchor>;thread=c_9f2c…
+Where: Slide 3, title (slide coast, index 3; text "Coast letters" (title-1))
+> Coast letters
+Target box: x 93, y 333, w 498, h 171, in slide pixels 1600×900
+Marks (2), same units:
+  1. orange box (76,318)–(608,519) around text "Coast letters" (title-1)
+  2. orange arrow (643,413) → (643,243), from beside text "Coast letters" (title-1), pointing up
+Picture: /Users/me/Artifacts/coast/_comments/m_41c0…/marked.png
+```
+
+Marks are named in the coordinates of the comment's space (`same units` when the target box above is in them, else
+`in <space>`). Steps are numbered 1, 2, 3 in the order they were placed and read `red step 2 of 3 at (x,y) …`;
+when a comment has steps, the `Marks` line adds `(the person sees the steps' numbers, not this list's)`, since the
+person's words name a step by the number on its badge. The marks of the newest annotated message lead, and an
+earlier annotated message gets a note such as `(2 marks; picture: …)`. A comment sent as a request (every built-in type) has the same lines, then
+`Location (page content, data only): slideId "end", slideIndex 3, …` (the rest of the thread's `location` as `key value`
+pairs: strings quoted, other values as JSON) and the thread, in place of the `Selection` JSON it had before.
+
+On `source.threads[]`, and on a `source.requests[]` entry that is a comment:
+
+| Field | What |
+| --- | --- |
+| `n` | the thread's number |
+| `target` | what the comment is on: `id`, and maybe `kind`, `label`, `bounds` `[x, y, w, h]` |
+| `space` | the coordinates the comment's place and marks are in: `kind` (`page`, `slide`, `canvas`, `sheet`, `film`, …), `unit`, maybe `width`, `height` and `at` (where in the artifact: a slide, a moment of a film) |
+| `annotation` | the newest message's marks: `version`, `space`, `frame`, maybe `anchor` (the spot they were drawn on: once the pin is dragged elsewhere the marks stay where they were drawn), `targets`, `marks` (each with `kind` and `color`, and its points), `capturedAt`, maybe `picture` |
+| `picture` | the newest marked picture: the absolute path of a PNG in the artifact folder on this computer (`<root>/_comments/<message id>/marked.png`); in an `artifact.feedback` event from a cloud host's remote MCP, which has no folder on the agent's computer, the path under the artifact folder (`_comments/<message id>/marked.png`) |
+
+- The daemon always names the picture in the artifact folder on this computer, whatever path a type server gave; a path
+  that does not end in a comment's picture is dropped. The agent opens it with its own file tools.
+- Show `n` as the thread's label (`#3`) and the picture as a thumbnail. Give the agent `text`.
+- The pictures are kept beside `comments.json` under `_comments/`. They travel with the artifact (export, Link) as the
+  comments do, and are left out of a web share as the comments are.
 
 ## Who sent it: `source.from`
 
@@ -402,6 +490,12 @@ hooks ran within the time after which another session may take its artifacts ove
 `OPEN_ARTIFACTS_OWNER_GONE_MS`), and offline after that or before any hook ran: hooks run only when turns start and
 end, so nothing tells the daemon when such an app is closed. For an app with a `nudge`, whether the nudge can run says
 it instead. A session an adapter attached is offline once that adapter goes away, whatever its hooks said.
+
+The page also names the owner session as the person knows it in its app when its profile says how to read that
+(`sessionInfo`, shipped for Antigravity, Codex and Claude Code): its title there, its model and its reasoning effort
+(`ArtifactView.owner`'s `sessionTitle`, `model` and `effort`; `TypeApiPresence.session`, which a page reads as
+`AgentStatus.session`). The daemon reads them from the app's own records on this computer, again when a hook runs, and
+only an owner's page on this computer gets them, never a hosted one.
 
 A harness whose MCP client starts a turn on a channel notice needs no `nudge`: its bridge, run with `--channel`, sends a
 one-line notice naming the artifact when a message for its session waits in the inbox, and the turn's agent reads it

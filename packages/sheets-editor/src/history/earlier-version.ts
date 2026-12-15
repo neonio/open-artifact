@@ -73,11 +73,11 @@ export function createEarlierVersionWorkbook(firstVersion: ViewOnlyVersion): Ear
       askForCopy: (...cellsToCopy) => version.workbook.askForCopy(...cellsToCopy),
       copyWritten: (...cellsToCopy) => version.workbook.copyWritten(...cellsToCopy),
       onCopyWritten: hearOnVersion((workbook, listener) => workbook.onCopyWritten(listener)),
-      tableAt: (...tableAsked) => version.workbook.tableAt(...tableAsked),
-      followTablesOf(sheetIds) {
-        sheetsFollowed = sheetIds;
-        version.workbook.followTablesOf(sheetIds);
+      followTablesOf (tableAsked) {
+        sheetsFollowed = tableAsked; version.workbook.followTablesOf(tableAsked);
       },
+      readTablesOfEverySheet:(sheetIds) =>
+        version.workbook.readTablesOfEverySheet(sheetIds),
       tablesRead: () => version.workbook.tablesRead(),
       onTablesRead: hearOnVersion((workbook, listener) => workbook.onTablesRead(listener)),
       xlsxFile: (...fileAsked) => version.workbook.xlsxFile(...fileAsked),

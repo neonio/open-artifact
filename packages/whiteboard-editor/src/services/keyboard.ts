@@ -11,24 +11,33 @@
  * - ⌘F opens the find bar; while it is open ⌘G / ⇧⌘G steps through matches
  *   unless items are selected (then it groups), F3 / ⇧F3 always
  *   (`find/FindBar.tsx`).
- * - C (single keys on) toggles comment mode; the Menu key or ⇧F10 opens
- *   the context menu. (⌘K, which asks the agent, belongs to the Ask panel.)
+ * - C (single keys on) or ⌥⌘M (single keys off) toggles comment mode; the
+ *   Menu key or ⇧F10 opens the context menu. (⌘K, which asks the agent,
+ *   belongs to the Ask panel.)
  * - ⇧0 / ⇧1 / ⇧2 (single keys on) zoom to 100%, the board or the selection;
- *   ⌘0 fits the board; ⌘= / ⌘- zoom in and out.
+ *   ⌘0 goes to 100%; ⌘= / ⌘- zoom in and out. Each says the zoom.
+ * - ⌘S writes the waiting edits now (`save-key.ts`).
+ * - A command keyed from one of the page's controls hands focus back to
+ *   the board when the control went away, or when it sits in the selection
+ *   bar and the command changed what is selected (`lib/key-focus.ts`).
  * - Arrows nudge the selection (⇧: ×10) or pan the view when nothing is
  *   selected; ⌥← / ⌥→ turn it (⇧: by 1°).
  * - Tab / ⇧Tab walk the board in reading order (Home / End jump to the
- *   ends) and bring each item into view.
+ *   ends) and bring each item into view. On the board's entry stop they
+ *   pass the board by, and Return goes onto it ({@link enterBoardFromStop});
+ *   with the focus on no control (the page's body) they, Enter and F2 are
+ *   the browser's.
  * - Enter or F2 edits the selected item (opens a link card). Enter on a
  *   video plays or pauses it; on an embed it uses it instead (its frame gets the keyboard until Escape inside
  *   it), or runs one stopped for taking the keyboard again. Enter on a
  *   group selected as a whole steps into it; ⇧Enter selects the group
  *   around the item (`group-keys.ts`). With nothing selected and a placing
  *   tool armed, Enter places one in the middle of the view.
- * - Escape leaves editing, then the selection, then the tool; from a
- *   control in one of the page's bars it also brings focus back to the
- *   board. An expanded control (its menu is open) and a toast keep their
- *   Escape.
+ * - Escape leaves editing, then the selection, then the tool; leaving the
+ *   selection from the board puts the keyboard on the board's entry stop.
+ *   From a control in one of the page's bars it also brings focus back to
+ *   the board. An expanded control (its menu is open) and a toast keep
+ *   their Escape.
  * - ⌘Z while a picture is cropped cancels the crop (`crop.ts`).
  * - Space held is the hand; single letters pick tools when they are on.
  *
@@ -36,19 +45,25 @@
  * contenteditable) and inside chrome popups (`[data-wb-chrome]` menus and
  * dialogs), which handle their own keys. Undo is held back only in text
  * fields and selects: a number field with nothing typed since its last
- * commit (`data-wb-committed`) lets it reach the board.
+ * commit (`data-wb-committed`, or the shared fields' `data-ui-committed`)
+ * lets it reach the board.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { FOLD_OWNS_ESCAPE } from '@openartifactsai/editor-kit';
 import { shortcutLetter, isComposingKey } from '@openartifactsai/ui/keys';
-import { isElementLocked, orderElementsForReading, tableColumnIds, tableRowIds, type BoardElement, type ElementId } from '@openartifactsai/whiteboard-core';
+import { COMMITTED_FIELD_ATTRIBUTE } from '@openartifactsai/ui/number-entry';
+import { DEFAULT_STICKER_SIZE, FACE_STICKER_ART, expandSelectionToGroups, isElementLocked, isFramedBoxElement, orderElementsForReading, tableColumnIds, tableRowIds, type BoardElement, type ElementId } from '@openartifactsai/whiteboard-core';
 import { panBy, type Point } from '../lib/camera.ts';
-import { alignShortcutOf, layerOrderShortcutOf, toolShortcutOf, zoomShortcutOf } from '../lib/tools.ts';
+import { alignShortcutOf, isApplePlatform, layerOrderShortcutOf, toolShortcutOf, zoomShortcutOf } from '../lib/tools.ts';
 import { embedEnterAction, enterEmbed, focusBoardHome, isInSelectionBar, runEmbedAgain } from '../elements/embed-control.ts';
 import { toggleVideo } from '../elements/video-playback.ts';
 import { openLink } from './link-card.ts';
-import { describeElement } from '../elements/describe.ts';
-import { markShortcutOf } from '../elements/mark-across.ts';
+import { itemDetails } from '../lib/color-key.ts';
+import { tableColorKey } from '../lib/table-heat.ts';
+import { describeAnswer, describeElement } from '../elements/describe.ts';
+import { isRichTextItem, markShortcutOf } from '../elements/mark-across.ts';
+import { LINK_CHORD_EVENT, LIST_PRESS_EVENT } from '../elements/rich-dom.ts';
 import { useContextMenu } from '../selection/menu-store.ts';
 import { useInteraction } from '../selection/store.ts';
 import { useBoard } from '../state/board.ts';
@@ -56,8 +71,13 @@ import { useCamera } from '../state/camera.ts';
 import { currentMeasures } from '../state/measures.ts';
 import { usePreferences } from '../state/preferences.ts';
 import { useSelection, type TextEditTarget } from '../state/selection.ts';
-import { useTool } from '../state/tool.ts';
-import { createNoteAt, createShapeAt, createTableAt, createTextAt, placeElement } from '../tools/place.ts';
+import { commentModeLeftOnPurpose, markCommentModeLeaving, useTool } from '../state/tool.ts';
+import { hitContext } from '../tools/hit.ts';
+import { DEFAULT_PLACE_SIZE, boardSnaps, createContainer, createNoteAt, createShapeAt, createTableAt, createTextAt, newItemBox, placeElement } from '../tools/place.ts';
+import { snappedNoteCenter } from '../tools/snap.ts';
+import { stepPenSize } from '../tools/pen.ts';
+import { pickWhilePainting } from './drawing-paint.ts';
+import { useDrawingPaint } from '../state/drawing-paint.ts';
 import { placeSticker } from '../tools/sticker.ts';
 import {
   alignSelectionTo,
@@ -71,18 +91,36 @@ import {
   rotateSelectionBy,
   selectAll,
   selectedIds,
+  stepTextSize,
   toggleLockSelection,
   ungroupSelection,
 } from './actions.ts';
-import { NOTHING_SELECTED_MESSAGE, announce, groupSelectedMessage, selectionCountMessage, toolNameMessage } from './announce.ts';
+import { COMMENT_MODE_OFF_MESSAGE, LOCKED_MESSAGE, NOTHING_SELECTED_MESSAGE, announce, announceItem, groupSelectedMessage, inGroupMessage, refuse, selectionCountMessage, toolNameMessage } from './announce.ts';
+import { afterMoveCanceled } from './aim.ts';
+import { listedPages, openPage } from './pages.ts';
+import { typeIntoWhole } from './whole-text.ts';
 import { redo, undo } from './commands.ts';
 import { cancelCrop } from './crop.ts';
 import { deleteAfterHide, enterFirstLayer, holdWholeDrawing, leaveLayer, pickedDrawingLayer, runLayerAction, sayPickedLayer } from './drawing-layers.ts';
+import { enterFirstScreenPart, enterPickedPart, hidePickedPart, holdWholeScreen, leaveScreenPart, nudgePickedPart, pickedScreenPart, settleNudge } from './screen-parts.ts';
+import { nudgePickedLayer, resizePickedLayer, settleLayerKeys } from './layer-place.ts';
 import { toggleSelectionMark } from './text-marks.ts';
 import { maybeSession } from './session.ts';
-import { groupKeyStep } from './group-keys.ts';
+import { pressSelectAll, selectAllFromEditMenu } from '../lib/edit-menu.ts';
+import { groupKeyStep, returnGoesIntoGroup } from './group-keys.ts';
+import { hintKeyNames, placementHint } from '../lib/item-hints.ts';
+import { screenSketchSummary } from '../lib/sketch-summary.ts';
 import { contentBounds, fitBoard, fitSelection, revealElements, viewCenter } from './navigation.ts';
-import { setCamera, zoomStep, zoomTo } from './viewport.ts';
+import { roomForNewItem } from './room.ts';
+import { announceZoom, setCamera, stopCameraGlideAloud, zoomStep, zoomTo } from './viewport.ts';
+import { focusAfterKeyCommand } from '../lib/key-focus.ts';
+import { textSizeKeyStep } from '../lib/text-size-step.ts';
+import { pageZooms } from './page-zoom.ts';
+import { hintsForCurrentItem } from './item-hints.ts';
+import { bowArrowByKeys, keyBentArrow, keyBowedArrow, moveArrowLegByKeys, resizeKeyStep, resizeSelectionByKeys, routeKeyWay } from '../selection/key-shape.ts';
+import { noteHintUsed, useCurrentItemHints } from '../state/item-hints.ts';
+import { boardStopElement, followLastBoardItem, isBoardStop, noteBoardEntered, useBoardEntry } from '../state/board-entry.ts';
+import { useShortcutSheet } from './shortcut-sheet.ts';
 
 /* ------------------------------------------------------------------------ */
 /* Pure key readers                                                         */
@@ -129,6 +167,35 @@ export function isLockShortcut(event: KeyPress): boolean {
   return hasMod(event) && event.shiftKey && !event.altKey && isLetter(event, 'l');
 }
 
+/** ⌥⌘L (Ctrl+Alt+L off Apple) copies the link to the selection, by the key's place under ⌘. */
+export function isCopyLinkShortcut(event: KeyPress, apple = isApplePlatform()): boolean {
+  if (!event.altKey || event.shiftKey || (apple && event.ctrlKey)) return false;
+  return event.metaKey ? event.code === 'KeyL' : event.ctrlKey && event.key.toLowerCase() === 'l';
+}
+
+/** PageDown / PageUp with no modifier: the next (`1`) or previous (`-1`) page. */
+export function pageStepKey(event: KeyPress): 1 | -1 | undefined {
+  if (hasMod(event) || event.altKey || event.shiftKey) return undefined;
+  return event.key === 'PageDown' ? 1 : event.key === 'PageUp' ? -1 : undefined;
+}
+
+/**
+ * ⇧⌘8 toggles a bulleted list and ⇧⌘7 a numbered one, by the key's place;
+ * not on layouts where ⇧ makes that key / = + or − (⌘/ is another command).
+ */
+export function listKeyOf(event: KeyPress): 'ul' | 'ol' | undefined {
+  if (!hasMod(event) || !event.shiftKey || event.altKey || /^[/=+-]$/.test(event.key)) return undefined;
+  return event.code === 'Digit8' ? 'ul' : event.code === 'Digit7' ? 'ol' : undefined;
+}
+
+/** ⇧⌘U links the selected text (or picture). */
+export function isSelectionLinkShortcut(event: KeyPress): boolean {
+  return hasMod(event) && event.shiftKey && !event.altKey && isLetter(event, 'u');
+}
+
+/** Dispatched on the document by ⇧⌘U with one picture selected: its link field opens. */
+export const PICTURE_LINK_KEY_EVENT = 'wb-picture-link-key';
+
 /** ⌘D duplicates. */
 export function isDuplicateShortcut(event: KeyPress): boolean {
   return hasMod(event) && !event.shiftKey && !event.altKey && isLetter(event, 'd');
@@ -144,9 +211,15 @@ export function isContextMenuKey(event: Pick<KeyPress, 'key' | 'shiftKey'>): boo
   return event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
 }
 
-/** C (single keys on, no modifiers) toggles comment mode. */
+/** C toggles comment mode while single keys are on; ⌥⌘M does while they are off. */
 export function isCommentModeShortcut(event: KeyPress, keysOn: boolean): boolean {
-  return keysOn && !hasMod(event) && !event.altKey && !event.shiftKey && isLetter(event, 'c');
+  if (keysOn) return !hasMod(event) && !event.altKey && !event.shiftKey && isLetter(event, 'c');
+  return hasMod(event) && event.altKey && !event.shiftKey && isLetter(event, 'm');
+}
+
+/** ⌘S / Ctrl+S, on any keyboard layout. */
+export function isSaveShortcut(event: KeyPress): boolean {
+  return hasMod(event) && !event.altKey && isLetter(event, 's');
 }
 
 /** ⌥← / ⌥→ turn by 15°, or by 1° with ⇧; `undefined` for other keys. */
@@ -181,13 +254,13 @@ export function nudgeOffset(event: KeyPress): { dx: number; dy: number } | undef
   return { dx: direction[0] * step, dy: direction[1] * step };
 }
 
-/** What a zoom key asks for: ⇧0 / ⇧1 / ⇧2 (single keys on), ⌘0, ⌘= / ⌘+ and ⌘-; nothing with AltGraph held. */
-export function zoomKeyCommand(event: KeyPress, keysOn: boolean): 'actual' | 'board' | 'selection' | 'fit' | 'in' | 'out' | undefined {
+/** What a zoom key asks for: ⇧0 / ⇧1 / ⇧2 (single keys on), ⌘0, ⌘= / ⌘+ and ⌘- (left to the browser when it zooms the page); nothing with AltGraph held. */
+export function zoomKeyCommand(event: KeyPress, keysOn: boolean, browserZooms = false): 'actual' | 'board' | 'selection' | 'fit' | 'in' | 'out' | undefined {
   if (event.getModifierState?.('AltGraph') === true) return undefined;
   const preset = zoomShortcutOf(event, keysOn);
   if (preset) return preset;
-  if (!hasMod(event) || event.altKey) return undefined;
-  if (event.key === '0' || (event.code === 'Digit0' && !event.shiftKey)) return 'fit';
+  if (!hasMod(event) || event.altKey || browserZooms) return undefined;
+  if (event.key === '0' || (event.code === 'Digit0' && !event.shiftKey)) return 'actual';
   if (event.key === '=' || event.key === '+' || event.code === 'Equal' || event.code === 'NumpadAdd') return 'in';
   if (event.key === '-' || event.key === '_' || event.code === 'Minus' || event.code === 'NumpadSubtract') return 'out';
   return undefined;
@@ -207,6 +280,17 @@ export function nextInReadingOrder(order: readonly ElementId[], selected: readon
   return order[from + (backwards ? -1 : 1)];
 }
 
+/**
+ * The size step a bracket typed on its own (`]` thicker, `[` thinner, the
+ * keys that bring a selection forward or back) asks of the pen in hand
+ * while single keys are on; `0` for any other key or a layer shortcut.
+ */
+export function penSizeKeyStep(event: Pick<KeyboardEvent, 'key' | 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>, keysOn: boolean, apple: boolean = isApplePlatform()): 1 | -1 | 0 {
+  const bare = layerOrderShortcutOf(event, keysOn, apple);
+  if (bare === undefined || layerOrderShortcutOf(event, false, apple) !== undefined) return 0;
+  return bare === 'front' ? 1 : -1;
+}
+
 /** True when a DOM node takes typing (its keys belong to the text, not the board). */
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
@@ -222,7 +306,7 @@ export interface FieldFacts {
   role: string | null;
   /** Content-editable, or a text box by role. */
   editable: boolean;
-  /** A number field with nothing typed since its value was last committed. */
+  /** A number field with nothing typed since its value was last committed, or an empty list search that hands undo on. */
   committed: boolean;
 }
 
@@ -234,7 +318,7 @@ export function fieldTakesUndo(field: FieldFacts): boolean {
   if (field.editable || field.tag === 'textarea' || field.tag === 'select') return false;
   if (field.tag !== 'input') return true;
   if (field.role === 'spinbutton' || field.type === 'number') return field.committed;
-  return !TEXT_INPUT_TYPES.has(field.type);
+  return field.committed || !TEXT_INPUT_TYPES.has(field.type);
 }
 
 /** {@link FieldFacts} of a DOM node (the typing target itself, or the field it is in). */
@@ -247,7 +331,7 @@ function fieldFactsOf(target: EventTarget | null): FieldFacts | undefined {
     type: field instanceof HTMLInputElement ? (field.getAttribute('type') ?? '').toLowerCase() : '',
     role: field.getAttribute('role'),
     editable: field.matches('[contenteditable=""], [contenteditable="true"], [role="textbox"]'),
-    committed: field.hasAttribute('data-wb-committed'),
+    committed: field.hasAttribute('data-wb-committed') || field.hasAttribute(COMMITTED_FIELD_ATTRIBUTE),
   };
 }
 
@@ -348,25 +432,53 @@ export function editTargetFor(element: BoardElement): TextEditTarget | undefined
   }
 }
 
-/** Selects one item, brings it into view and says what it is. */
-export function focusItem(id: ElementId): void {
+/** The words said after an item reached in a group of `group` (none when it is alone, or was selected already). */
+function inGroupWords(element: BoardElement, group: ReadonlySet<ElementId>, before: readonly ElementId[]): string {
+  if (group.size < 2 || before.includes(element.id)) return '';
+  const tool = useTool.getState();
+  const readOnly = !canEditBoard();
+  const action = itemKeyAction(element, true, !readOnly);
+  const goesIn = returnGoesIntoGroup(boardElements(), element.id, group, {
+    commenting: tool.commentMode,
+    readOnly,
+    placing: placementHint(tool.tool) !== undefined,
+    connecting: tool.tool === 'arrow' && isFramedBoxElement(element),
+    acts: action !== undefined && action !== 'play',
+  });
+  return inGroupMessage(group.size, goesIn ? hintKeyNames().enter : undefined);
+}
+
+/**
+ * Selects one item, brings it into view and says what it is (with a screen
+ * sketch's parts, a form answer's question) and its keys. With `groups`,
+ * its whole group is selected (the item first, so Return goes in from it)
+ * and said last.
+ */
+export function focusItem(id: ElementId, groups = false): void {
   const state = useBoard.getState();
   const element = state.byId.get(id);
   if (!element) return;
-  useSelection.getState().select([id]);
+  const before = useSelection.getState().ids;
+  const group = groups ? expandSelectionToGroups(boardElements(), new Set([id]), before) : new Set([id]);
+  const inGroup = inGroupWords(element, group, before);
+  useSelection.getState().select([id, ...[...group].filter((other) => other !== id)]);
   revealElements([element]);
-  announce(describeElement(element, state.byId, currentMeasures()));
+  const hints = hintsForCurrentItem(id);
+  const extra = [element.type === 'table' ? tableColorKey(element) : screenSketchSummary(element), itemDetails(boardElements(), element.id), describeAnswer(element, boardElements()) ?? '', hints, inGroup];
+  announceItem(describeElement(element, state.byId, currentMeasures()), extra.filter((words) => words !== '').join(' '));
 }
 
-/** Walks the reading order; `false` past either end (the key then does its native thing). */
+/** Walks the reading order from the item the keyboard is on (else the selection); `false` past either end (the key then does its native thing). */
 function walkReadingOrder(backwards: boolean): boolean {
   const order = orderElementsForReading(boardElements(), currentMeasures()).map((element) => element.id);
-  const next = nextInReadingOrder(order, useSelection.getState().ids, backwards);
+  const selected = useSelection.getState().ids;
+  const current = useCurrentItemHints.getState().id;
+  const next = nextInReadingOrder(order, current !== null && selected.includes(current) ? [current] : selected, backwards);
   if (next === undefined) {
     if (useSelection.getState().ids.length > 0) useSelection.getState().clear();
     return false;
   }
-  focusItem(next);
+  focusItem(next, true);
   return true;
 }
 
@@ -375,18 +487,18 @@ function jumpReadingOrder(last: boolean): boolean {
   const order = orderElementsForReading(boardElements(), currentMeasures());
   const target = last ? order.at(-1) : order[0];
   if (!target) return false;
-  focusItem(target.id);
+  focusItem(target.id, true);
   return true;
 }
 
 /** What Enter (`enter`), or F2, does to an item selected alone. */
-export type ItemKeyAction = 'open' | 'play' | 'use' | 'run-again' | 'edit';
+export type ItemKeyAction = 'open' | 'play' | 'use' | 'run-again' | 'edit' | 'locked';
 
 /**
  * What Enter (`enter`) or F2 does to an item selected alone: open a link
  * card; on Enter, play or pause a video, use an embed that runs or run one stopped for taking the
  * keyboard again (on any board, even locked); edit its words (`editable`
- * board, unlocked); or nothing.
+ * board, unlocked) or say it is locked; or nothing.
  */
 export function itemKeyAction(element: BoardElement, enter: boolean, editable: boolean): ItemKeyAction | undefined {
   if (element.type === 'link') return 'open';
@@ -395,8 +507,9 @@ export function itemKeyAction(element: BoardElement, enter: boolean, editable: b
     const embed = embedEnterAction(element);
     if (embed !== undefined) return embed;
   }
-  if (!editable || isElementLocked(element) || editTargetFor(element) === undefined) return undefined;
-  return 'edit';
+  if (editable && editTargetFor(element) !== undefined) return isElementLocked(element) ? 'locked' : 'edit';
+  if (element.type === 'image' && element.href !== undefined && enter) return 'open';
+  return undefined;
 }
 
 /** Enter / F2 on an item selected alone: does its {@link itemKeyAction}. */
@@ -409,6 +522,7 @@ function actOnSelection(enter: boolean): boolean {
   switch (itemKeyAction(element, enter, canEditBoard())) {
     case 'open':
       if (element.type === 'link') openLink(element.href);
+      else if (element.type === 'image' && element.href !== undefined) openLink(element.href);
       return true;
     case 'play':
       toggleVideo(element.id);
@@ -418,9 +532,13 @@ function actOnSelection(enter: boolean): boolean {
     case 'run-again':
       runEmbedAgain(element.id);
       return true;
+    case 'locked':
+      refuse(LOCKED_MESSAGE);
+      return true;
     case 'edit': {
       const target = editTargetFor(element);
       if (!target) return false;
+      noteHintUsed('edit');
       useSelection.getState().edit(target);
       return true;
     }
@@ -453,24 +571,59 @@ function enterSelection(event: KeyboardEvent): boolean {
   return actOnSelection(enter);
 }
 
-/** Enter with a placing tool armed: places one in the middle of the view. */
+/** Enter with a placing tool armed: places one where there is room beside the selection or in view (a vote: the middle of the view). */
 function placeWithTool(): boolean {
   const tool = useTool.getState();
-  const center = viewCenter();
   switch (tool.tool) {
     case 'note':
-      return placeElement(createNoteAt(center), { label: 'Add note' });
+      return placeElement(createNoteAt(snappedNoteCenter(pointWithRoom('note'), boardSnaps(), hitContext())), { label: uiText('Add note') });
     case 'text':
-      return placeElement(createTextAt(center), { label: 'Add text' });
+      return placeElement(createTextAt(pointWithRoom('text')), { label: uiText('Add text') });
     case 'shape':
-      return placeElement(createShapeAt(tool.shapeKind, center), { label: 'Add shape' });
+      return placeElement(createShapeAt(tool.shapeKind, pointWithRoom(tool.shapeKind)), { label: uiText('Add shape') });
+    case 'container':
+      return placeElement(createContainer({ ...pointWithRoom('container'), ...DEFAULT_PLACE_SIZE }), { label: uiText('Add section') });
     case 'table':
-      return placeElement(createTableAt(center), { label: 'Add table' });
-    case 'sticker':
-      return tool.sticker !== undefined && placeSticker(tool.sticker, center) !== undefined;
+      return placeElement(createTableAt(pointWithRoom('table')), { label: uiText('Add table') });
+    case 'sticker': {
+      if (tool.sticker === undefined) return false;
+      const at = tool.sticker.art === FACE_STICKER_ART ? viewCenter() : roomForNewItem({ w: DEFAULT_STICKER_SIZE, h: DEFAULT_STICKER_SIZE }, []);
+      return placeSticker(tool.sticker, at) !== undefined;
+    }
     default:
       return false;
   }
+}
+
+/**
+ * Return on the board's entry stop. In comment mode it comments on an empty
+ * spot (with Shift, or when the board is empty); with a placing tool it
+ * places one; otherwise, and in comment mode without Shift, it goes onto the
+ * board at the item selected alone, else the item the keyboard was last on,
+ * else the first in reading order. `false` when there is nothing to go to.
+ */
+export function enterBoardFromStop(shift: boolean): boolean {
+  const tool = useTool.getState();
+  const order = orderElementsForReading(boardElements(), currentMeasures());
+  if (tool.commentMode) {
+    if (shift || order.length === 0) return commentKeys?.enter({ altKey: false, shiftKey: true, metaKey: false, ctrlKey: false, repeat: false }) ?? false;
+  } else if (canEditBoard() && placementHint(tool.tool) !== undefined) return placeWithTool();
+  const ids = useSelection.getState().ids;
+  const last = useBoardEntry.getState().last;
+  const only = ids.length === 1 ? order.find((element) => element.id === ids[0]) : undefined;
+  const current = only ?? order.find((element) => element.id === last) ?? order[0];
+  if (current === undefined) return false;
+  focusBoardHome();
+  focusItem(current.id);
+  noteBoardEntered();
+  return true;
+}
+
+/** The point to create a tool's new item at so that it lands where there is room beside the selection or in view. */
+function pointWithRoom(kind: Parameters<typeof newItemBox>[0]): Point {
+  const box = newItemBox(kind);
+  const middle = roomForNewItem({ w: box.w, h: box.h }, []);
+  return { x: middle.x - box.w / 2 - box.x, y: middle.y - box.h / 2 - box.y };
 }
 
 /**
@@ -486,8 +639,38 @@ function escapeFromSelectionBar(target: EventTarget | null): boolean {
   return true;
 }
 
-/** Escape: leaves editing, then cropping, then the selection, then the tool or comment mode. */
-function escapeStep(): boolean {
+/** What comment mode does with Return and Escape, handed over while comments are wired up. */
+export interface CommentModeKeys {
+  /** Handles Return in comment mode; false when it is not for comments. */
+  enter(event: Pick<KeyboardEvent, 'altKey' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'repeat'>): boolean;
+  /** Closes the open comment card; false when none is open. */
+  closeOpen(): boolean;
+  /** Ends comment mode, asking first when marks drawn there are not posted. */
+  leave(): void;
+  /** Marks drawn in comment mode wait to be posted. */
+  marking(): boolean;
+}
+
+let commentKeys: CommentModeKeys | null = null;
+
+/** Hands comment mode's Return and Escape to the board's keys; returns a function that takes them back. */
+export function setCommentModeKeys(keys: CommentModeKeys): () => void {
+  commentKeys = keys;
+  return () => {
+    if (commentKeys === keys) commentKeys = null;
+  };
+}
+
+/** Whether a key's target is the board itself (its focus home, or inside an item), as opposed to the entry stop or a control. */
+function isOnBoard(target: EventTarget | null): boolean {
+  return typeof Element !== 'undefined' && target instanceof Element && (target.classList.contains('wb-surface') || target.closest('.wb-elements') !== null);
+}
+
+/**
+ * Escape: leaves editing, then cropping, then comment mode, then the
+ * selection (from the board, for its entry stop), then the tool.
+ */
+function escapeStep(target: EventTarget | null): boolean {
   const selection = useSelection.getState();
   if (selection.editing !== null) {
     selection.edit(null);
@@ -497,19 +680,26 @@ function escapeStep(): boolean {
     selection.setCropping(null);
     return true;
   }
-  if (selection.ids.length > 0) {
-    selection.clear();
-    announce(NOTHING_SELECTED_MESSAGE);
+  const tool = useTool.getState();
+  // In comment mode an open card closes first; then the mode ends, the selection kept.
+  if (tool.commentMode) {
+    if (!(commentKeys?.closeOpen() ?? false)) {
+      if (commentKeys) commentKeys.leave();
+      else tool.setCommentMode(false);
+    }
     return true;
   }
-  const tool = useTool.getState();
-  if (tool.commentMode) {
-    tool.setCommentMode(false);
+  if (selection.ids.length > 0) {
+    selection.clear();
+    noteHintUsed('leave');
+    // The stop says where the keyboard is as it takes the focus.
+    if (isOnBoard(target)) boardStopElement()?.focus({ preventScroll: true });
+    else announce(NOTHING_SELECTED_MESSAGE);
     return true;
   }
   if (tool.tool !== 'select') {
     tool.pick({ tool: 'select' });
-    announce(toolNameMessage('Select'));
+    announce(toolNameMessage(uiText('Select')));
     return true;
   }
   return false;
@@ -546,6 +736,58 @@ export function selectEverything(): void {
 /* Install                                                                  */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * The list keys and ⇧⌘U on a selection: on one text item they start typing
+ * into all of its text and toggle the list or open the link field; ⇧⌘U on
+ * one picture opens its link field. A locked selection says so. Returns
+ * whether the key was taken.
+ */
+function selectionTextKeys(listKind: 'ul' | 'ol' | undefined, linkKey: boolean, repeat: boolean): boolean {
+  const { byId } = useBoard.getState();
+  const items = useSelection.getState().ids.flatMap((id) => byId.get(id) ?? []);
+  if (items.length === 0) return false;
+  if (items.every(isElementLocked)) {
+    if (!repeat) refuse(LOCKED_MESSAGE);
+    return true;
+  }
+  const only = items.length === 1 ? items[0] : undefined;
+  if (only !== undefined && isRichTextItem(only)) {
+    if (!repeat) {
+      typeIntoWhole(only.id, (root) =>
+        listKind !== undefined ? root.dispatchEvent(new CustomEvent(LIST_PRESS_EVENT, { detail: listKind })) : document.dispatchEvent(new CustomEvent(LINK_CHORD_EVENT)),
+      );
+    }
+    return true;
+  }
+  if (!linkKey || only?.type !== 'image' || useSelection.getState().layer !== null) return false;
+  if (!repeat) document.dispatchEvent(new CustomEvent(PICTURE_LINK_KEY_EVENT));
+  return true;
+}
+
+/** Whether any of the items carries text with a size (a note, shape, text or table). */
+function hasSizedText(ids: readonly ElementId[]): boolean {
+  const { byId } = useBoard.getState();
+  return ids.some((id) => {
+    const type = byId.get(id)?.type;
+    return type === 'note' || type === 'shape' || type === 'text' || type === 'table';
+  });
+}
+
+/** After a key command run from a control: brings focus back to the board when {@link focusAfterKeyCommand} says so. */
+function settleKeyFocus(control: HTMLElement, selectedBefore: readonly ElementId[]): void {
+  const selection = useSelection.getState();
+  const where = focusAfterKeyCommand({
+    stillThere: control.isConnected,
+    stillFocused: document.activeElement === control,
+    focusLost: document.activeElement === null || document.activeElement === document.body,
+    inSelectionBar: isInSelectionBar(control),
+    selectionChanged: selection.ids.length !== selectedBefore.length || selection.ids.some((id, index) => id !== selectedBefore[index]),
+    somethingSelected: selection.ids.length > 0,
+    editing: selection.editing !== null,
+  });
+  if (where === 'board') focusBoardHome();
+}
+
 /** Installs the board's keyboard shortcuts; returns a function that removes them. */
 export function installKeyboard(): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -554,11 +796,13 @@ export function installKeyboard(): () => void {
   const releaseHand = (): void => {
     useTool.getState().setHandOverride(false);
   };
+  /** Closing an item's text left the board's focus on the page's body, to be taken back (see `stopEditFocus`). */
+  let homeOwed = false;
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (!useBoard.getState().revealed) return;
+    if (!useBoard.getState().revealed || useShortcutSheet.getState().open) return;
     if (event.defaultPrevented || isComposingKey(event)) return;
-    const target = event.target;
+    let target = event.target;
     const selection = useSelection.getState();
     const history = undoKeyCommand(event);
     const field = fieldFactsOf(target);
@@ -582,15 +826,47 @@ export function installKeyboard(): () => void {
     // A committed number field in a popup still hands undo to the board.
     if (isChromePopupTarget(target) && !(history !== undefined && field !== undefined)) return;
     const onChrome = isChromeTarget(target);
+    let onBody = target === document.body || target === document.documentElement;
+    if (onBody && homeOwed) {
+      homeOwed = false;
+      focusBoardHome();
+      target = document.activeElement;
+      onBody = target === document.body;
+    }
     const keysOn = usePreferences.getState().letterKeys;
     const editable = canEditBoard();
+    const focused = document.activeElement;
+    const selectedBefore = selection.ids;
     const run = (done: boolean | void = true): void => {
-      if (done !== false) event.preventDefault();
+      if (done === false) return;
+      event.preventDefault();
+      if (focused instanceof HTMLElement && focused !== document.body && !focused.classList.contains('wb-surface') && !isBoardStop(focused)) {
+        requestAnimationFrame(() => settleKeyFocus(focused, selectedBefore));
+      }
     };
 
-    if (layerKeys(event, keysOn, onChrome)) {
+    if (isBoardStop(target) && !hasMod(event) && !event.altKey) {
+      // Tab passes the board by.
+      if (event.key === 'Tab') return;
+      if (event.key === 'Enter') {
+        run(!event.repeat && enterBoardFromStop(event.shiftKey));
+        return;
+      }
+    }
+
+    if (screenPartKeys(event, keysOn, onChrome) || layerKeys(event, keysOn, onChrome)) {
       run();
       return;
+    }
+    const pageStep = onChrome ? undefined : pageStepKey(event);
+    if (pageStep !== undefined) {
+      const pages = listedPages();
+      if (pages.length > 1) {
+        run();
+        const next = pages[pages.findIndex((page) => page.id === useBoard.getState().page) + pageStep];
+        if (next !== undefined && !event.repeat) openPage(next.id);
+        return;
+      }
     }
     if (history) {
       run();
@@ -603,8 +879,21 @@ export function installKeyboard(): () => void {
       run();
       return;
     }
+    const sizeStep = editable ? textSizeKeyStep(event) : undefined;
+    if (sizeStep !== undefined && hasSizedText(selection.ids)) {
+      run();
+      stepTextSize(sizeStep);
+      return;
+    }
+    const listKind = editable ? listKeyOf(event) : undefined;
+    const linkKey = editable && isSelectionLinkShortcut(event);
+    if ((listKind !== undefined || linkKey) && selection.ids.length > 0 && selectionTextKeys(listKind, linkKey, event.repeat)) {
+      run();
+      return;
+    }
     if (isContextMenuKey(event)) {
       run();
+      if (selection.ids.length > 0) noteHintUsed('menu');
       openContextMenuFromKeyboard();
       return;
     }
@@ -643,13 +932,21 @@ export function installKeyboard(): () => void {
       arrangeSelection(layer);
       return;
     }
-    const zoom = zoomKeyCommand(event, keysOn);
+    const penStep = penSizeKeyStep(event, keysOn);
+    if (penStep !== 0 && selection.ids.length === 0 && useTool.getState().tool === 'pen' && !useTool.getState().commentMode) {
+      run();
+      if (!event.repeat) stepPenSize(penStep);
+      return;
+    }
+    const zoom = zoomKeyCommand(event, keysOn, pageZooms());
     if (zoom) {
       run();
+      stopCameraGlideAloud();
       if (zoom === 'actual') zoomTo(1);
       else if (zoom === 'board' || zoom === 'fit') fitBoard();
       else if (zoom === 'selection') fitSelection();
       else zoomStep(zoom === 'in' ? 1 : -1);
+      announceZoom();
       return;
     }
 
@@ -662,7 +959,7 @@ export function installKeyboard(): () => void {
         return;
       case 'Escape': {
         if (keepsOwnEscape(target)) return;
-        const stepped = escapeStep();
+        const stepped = escapeStep(target);
         if (inPageBar(target)) {
           focusBoardHome();
           run();
@@ -671,17 +968,22 @@ export function installKeyboard(): () => void {
       }
       case 'Enter':
       case 'F2':
-        if (onChrome || hasMod(event) || event.altKey) return;
-        if (selection.ids.length > 0) run(enterSelection(event));
-        else if (event.key === 'Enter' && editable) run(placeWithTool());
+        if (onChrome || onBody || hasMod(event)) return;
+        if (event.key === 'Enter' && commentKeys?.enter(event) === true) {
+          run();
+          return;
+        }
+        if (event.altKey) return;
+        if (event.key === 'Enter' && editable && placementHint(useTool.getState().tool) !== undefined && !useTool.getState().commentMode) run(placeWithTool());
+        else if (selection.ids.length > 0) run(enterSelection(event));
         return;
       case 'Tab':
-        if (onChrome || hasMod(event) || event.altKey) return;
+        if (onChrome || onBody || hasMod(event) || event.altKey) return;
         run(walkReadingOrder(event.shiftKey));
         return;
       case 'Home':
       case 'End':
-        if (onChrome || hasMod(event) || event.altKey || event.shiftKey) return;
+        if (onChrome || onBody || hasMod(event) || event.altKey || event.shiftKey) return;
         run(jumpReadingOrder(event.key === 'End'));
         return;
       case ' ':
@@ -694,11 +996,34 @@ export function installKeyboard(): () => void {
     }
 
     if (arrowKeyDirection(event.key) && !onChrome) {
-      const turn = rotationKeyStep(event);
+      const commenting = useTool.getState().commentMode;
+      const way = commenting || !editable ? undefined : routeKeyWay(event);
+      const bowed = way === undefined ? undefined : keyBowedArrow(event.key);
+      if (bowed !== undefined) {
+        run();
+        if (useInteraction.getState().transform === null) bowArrowByKeys(bowed, event.key === 'ArrowUp', event.shiftKey, event.repeat, way?.[0] ?? 0);
+        return;
+      }
+      const bent = way === undefined ? undefined : keyBentArrow(event.key);
+      if (way !== undefined && bent !== undefined) {
+        run();
+        if (useInteraction.getState().transform === null) moveArrowLegByKeys(bent, way, event.shiftKey, event.repeat);
+        return;
+      }
+      const turn = commenting ? undefined : rotationKeyStep(event);
       if (turn !== undefined) {
         if (selection.ids.length === 0 || !editable) return;
         run();
+        noteHintUsed('turn');
         rotateSelectionBy(turn, 'turn-keys');
+        return;
+      }
+      const resize = commenting || !editable || selection.ids.length === 0 ? undefined : resizeKeyStep(event);
+      if (resize !== undefined) {
+        run();
+        if (useInteraction.getState().transform !== null) return;
+        noteHintUsed('resize');
+        resizeSelectionByKeys(resize.dw, resize.dh, event.repeat);
         return;
       }
       const nudge = nudgeOffset(event);
@@ -714,7 +1039,9 @@ export function installKeyboard(): () => void {
       if (!session?.comments || !session.canComment) return;
       run();
       const tool = useTool.getState();
+      if (tool.commentMode) markCommentModeLeaving();
       if (session.shell) session.shell.requestCommentMode(!tool.commentMode);
+      else if (tool.commentMode && commentKeys) commentKeys.leave();
       else tool.setCommentMode(!tool.commentMode);
       return;
     }
@@ -722,16 +1049,24 @@ export function installKeyboard(): () => void {
     const shortcut = toolShortcutOf(event, { enabled: keysOn, readOnly: !editable });
     if (shortcut) {
       run();
+      // A board tool ends comment mode: with marks not posted, it asks first and the tool waits.
+      if (useTool.getState().commentMode && commentKeys?.marking()) {
+        commentKeys.leave();
+        return;
+      }
+      const painting = shortcut.tool === 'pen' && useDrawingPaint.getState().on !== null;
+      if (shortcut.tool === 'pen' && pickWhilePainting({ tool: 'pen', ...(shortcut.pen !== undefined ? { pen: shortcut.pen } : {}) }, 'keys')) return;
       const tool = useTool.getState();
-      const same = tool.tool === shortcut.tool && (shortcut.tool !== 'shape' || shortcut.kind === undefined || shortcut.kind === tool.shapeKind);
-      if (same && shortcut.tool !== 'select') {
+      const same =
+        tool.tool === shortcut.tool && (shortcut.tool !== 'shape' || shortcut.kind === undefined || shortcut.kind === tool.shapeKind) && (shortcut.pen === undefined || shortcut.pen === tool.kit.pen);
+      if (same && shortcut.tool !== 'select' && !painting) {
         tool.pick({ tool: 'select' });
-        announce(toolNameMessage('Select'));
+        announce(afterMoveCanceled(toolNameMessage(uiText('Select'))));
         return;
       }
       if (shortcut.tool === 'sticker') tool.armSticker(tool.sticker);
-      else tool.pick(shortcut.kind !== undefined ? { tool: shortcut.tool, kind: shortcut.kind } : { tool: shortcut.tool });
-      announce(toolNameMessage(shortcut.label));
+      else tool.pick(shortcut.kind !== undefined ? { tool: shortcut.tool, kind: shortcut.kind } : shortcut.pen !== undefined ? { tool: shortcut.tool, pen: shortcut.pen } : { tool: shortcut.tool });
+      announce(afterMoveCanceled(toolNameMessage(shortcut.label)));
     }
   };
 
@@ -754,12 +1089,35 @@ export function installKeyboard(): () => void {
     if (escapeFromSelectionBar(event.target)) event.preventDefault();
   };
 
+  const stopFollowing = followLastBoardItem();
+  // Once an item's text closes, the keyboard is back on the board unless something else took it: the editor is gone
+  // and focus would otherwise rest on the page's body, where the board's walking keys are not taken. A key that comes
+  // before the task runs settles it first.
+  const stopEditFocus = useSelection.subscribe((state, before) => {
+    if (before.editing === null || state.editing !== null) return;
+    homeOwed = true;
+    setTimeout(() => {
+      if (homeOwed && document.hasFocus() && (document.activeElement === null || document.activeElement === document.body)) focusBoardHome();
+      homeOwed = false;
+    });
+  });
   window.addEventListener('keydown', onBarEscape, true);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
   document.addEventListener('visibilitychange', onVisibility);
+  // The Edit menu's Select all picks every item, as ⌘A does.
+  const apple = isApplePlatform();
+  const stopEditMenuSelectAll = selectAllFromEditMenu(document, (focused) => pressSelectAll(focused, apple));
+  // Comment mode left by picking a tool in it (or the comment key) is said, after what the key itself says, unless the board sits in a nested frame.
+  const stopCommentModeOff = useTool.subscribe((state, previous) => {
+    if (previous.commentMode && !state.commentMode && commentModeLeftOnPurpose() && window.parent === window.top) queueMicrotask(() => announce(COMMENT_MODE_OFF_MESSAGE));
+  });
   return () => {
+    stopEditMenuSelectAll();
+    stopCommentModeOff();
+    stopFollowing();
+    stopEditFocus();
     window.removeEventListener('keydown', onBarEscape, true);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
@@ -770,12 +1128,44 @@ export function installKeyboard(): () => void {
 }
 
 /**
+ * Keys of a screen sketch's parts: Enter on a selected screen picks its
+ * first part; while one is picked, Enter goes into it, Delete hides it,
+ * arrows move it (⇧: ×10), Escape goes back out, and whole-screen commands
+ * (the layer order keys among them) are held. `true` when a key was taken.
+ */
+function screenPartKeys(event: KeyboardEvent, keysOn: boolean, onChrome: boolean): boolean {
+  if (arrowKeyDirection(event.key) === undefined) settleNudge();
+  if (pickedScreenPart() === undefined) {
+    if (deleteAfterHide(event.key, event.repeat)) return true;
+    return event.key === 'Enter' && !onChrome && !event.repeat && !hasMod(event) && !event.altKey && !event.shiftKey && !useTool.getState().commentMode && enterFirstScreenPart();
+  }
+  if (isDuplicateShortcut(event) || groupingKeyCommand(event) !== undefined || rotationKeyStep(event) !== undefined || layerOrderShortcutOf(event, keysOn) !== undefined) {
+    holdWholeScreen(event.repeat);
+    return true;
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (!event.repeat) hidePickedPart();
+    return true;
+  }
+  if (onChrome) return false;
+  if (arrowKeyDirection(event.key) !== undefined) {
+    const step = nudgeOffset(event);
+    if (step === undefined) holdWholeScreen(event.repeat);
+    else nudgePickedPart(step.dx, step.dy);
+    return true;
+  }
+  if (event.key === 'Enter' && !event.repeat && !hasMod(event) && !event.altKey && !event.shiftKey) return enterPickedPart();
+  return event.key === 'Escape' && !event.repeat && leaveScreenPart();
+}
+
+/**
  * Keys of a drawing's layers: Enter on a selected drawing picks its first
  * layer; while one is picked, Delete hides it, the layer order keys move
- * it, arrows do nothing, Escape goes back to the whole drawing and
- * whole-drawing commands are held. `true` when a key was taken.
+ * it, arrows move it, ⌘/Ctrl arrows resize it, Escape goes back to the
+ * whole drawing and whole-drawing commands are held. `true` when a key was taken.
  */
 function layerKeys(event: KeyboardEvent, keysOn: boolean, onChrome: boolean): boolean {
+  if (arrowKeyDirection(event.key) === undefined) settleLayerKeys();
   if (deleteAfterHide(event.key, event.repeat)) return true;
   if (pickedDrawingLayer() === undefined)
     return event.key === 'Enter' && !onChrome && !event.repeat && !hasMod(event) && !event.altKey && !event.shiftKey && !useTool.getState().commentMode && enterFirstLayer();
@@ -793,6 +1183,16 @@ function layerKeys(event: KeyboardEvent, keysOn: boolean, onChrome: boolean): bo
     return true;
   }
   if (onChrome) return false;
-  if (arrowKeyDirection(event.key) !== undefined && !hasMod(event) && !event.altKey) return true;
+  const resize = useTool.getState().commentMode ? undefined : resizeKeyStep(event);
+  if (resize !== undefined) {
+    resizePickedLayer(resize.dw !== 0 ? resize.dw : resize.dh);
+    return true;
+  }
+  const nudge = useTool.getState().commentMode ? undefined : nudgeOffset(event);
+  if (nudge !== undefined) {
+    nudgePickedLayer(nudge.dx, nudge.dy);
+    return true;
+  }
+  if (arrowKeyDirection(event.key) !== undefined) return true;
   return event.key === 'Escape' && !event.repeat && leaveLayer();
 }

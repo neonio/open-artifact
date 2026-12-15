@@ -1,7 +1,8 @@
 import { REFACED_MODULE } from '../names.ts';
-import { FILM_FONT_FAMILY_NAMES, FONT_BOX_METRICS, FONT_SLOTS, resolveBuiltinFont, type BuiltinFont, type FontSlot } from './builtin.ts';
+import { FILM_FONT_FAMILY_NAMES, FONT_BOX_METRICS, FONT_SLOTS, resolveBuiltinFont, resolveFontFamily, type BuiltinFont, type FontSlot } from './builtin.ts';
 import type { PreparedFontFace } from './fetcher.ts';
 import { readFilmFontSlots, readRefacedSlotValues, type FontModule } from './film-fonts.ts';
+import { filmLineTypefaces } from './line-faces.ts';
 
 /** One `@font-face` the stage declares. */
 export interface RenderFontFace {
@@ -49,6 +50,8 @@ export function resolvedFontFaces(source: FontSource, family: string, urlOf: (fi
  */
 export interface FilmFaces {
   slots: Partial<Record<FontSlot, string>>;
+  /** The typefaces picked for single lines of words, each by its id, with the family name its faces go by. */
+  picks?: Record<string, string>;
   fonts: RenderFontFace[];
   films: boolean;
   shipped: { films: boolean } | null;
@@ -56,13 +59,15 @@ export interface FilmFaces {
 
 /**
  * The faces for a film: a person's built-in picks first, then the families fetched for slots (`requested`), then the
- * film's own built-in names. Slots with the same source share one family name. `null` when no slot has a typeface.
+ * film's own built-in names; and the typefaces picked for single lines, built-in ones or those fetched (`linePicks`,
+ * by id). A typeface a slot also has goes by the slot's family name. `null` when nothing has a typeface.
  */
 export function buildFilmFaces(
   modules: readonly FontModule[],
   urlOf: (file: string) => string,
   requested: Partial<Record<FontSlot, FontSource>> = {},
   usePicks = true,
+  linePicks: ReadonlyMap<string, FontSource> = new Map(),
 ): FilmFaces | null {
   const picks = readRefacedSlotValues(modules.find((module) => module.name === REFACED_MODULE)?.text);
   const [shown, authored] = usePicks ? [readFilmFontSlots(modules).faces, readFilmFontSlots(modules, 'film').faces] : [{}, {}];
@@ -77,15 +82,28 @@ export function buildFilmFaces(
   const filmShipped = FONT_SLOTS.some((slot) => authored[slot] !== undefined && (pickedFamily(slot) || requested[slot] === undefined));
   const personShipped = usePicks && FONT_SLOTS.some((slot) => pickedBuiltin(slot) || (pickedFamily(slot) && requested[slot] === undefined));
   const filled = FONT_SLOTS.filter((slot) => sources[slot] !== undefined);
-  if (filled.length === 0) return null;
+  // A built-in typeface picked for a line is left out with the person's other built-in picks.
+  const lines = filmLineTypefaces(modules).flatMap(({ id }, index) => {
+    const builtin = resolveFontFamily(id);
+    const source = builtin === undefined ? linePicks.get(id) : usePicks ? builtin : undefined;
+    return source === undefined ? [] : [{ id, source, own: `Film Pick ${index + 1}` }];
+  });
+  if (filled.length === 0 && lines.length === 0) return null;
   const firstWithSource = (slot: FontSlot): FontSlot => filled.find((other) => sources[other] === sources[slot])!;
+  const familyOf = (source: FontSource): string => {
+    const slot = filled.find((each) => sources[each] === source);
+    return slot !== undefined ? FILM_FONT_FAMILY_NAMES[firstWithSource(slot)] : lines.find((line) => line.source === source)!.own;
+  };
+  const lineShipped = lines.some((line) => isBuiltinSource(line.source));
   return {
     slots: Object.fromEntries(filled.map((slot) => [slot, FILM_FONT_FAMILY_NAMES[firstWithSource(slot)]])),
-    fonts: filled
-      .filter((slot) => firstWithSource(slot) === slot)
-      .flatMap((slot) => resolvedFontFaces(sources[slot]!, FILM_FONT_FAMILY_NAMES[slot], urlOf)),
+    ...(lines.length > 0 ? { picks: Object.fromEntries(lines.map((line) => [line.id, familyOf(line.source)])) } : {}),
+    fonts: [
+      ...filled.filter((slot) => firstWithSource(slot) === slot).flatMap((slot) => resolvedFontFaces(sources[slot]!, FILM_FONT_FAMILY_NAMES[slot], urlOf)),
+      ...lines.filter((line) => familyOf(line.source) === line.own).flatMap((line) => resolvedFontFaces(line.source, line.own, urlOf)),
+    ],
     films: filmNames,
-    shipped: personShipped || filmShipped ? { films: filmShipped } : null,
+    shipped: personShipped || filmShipped || lineShipped ? { films: filmShipped } : null,
   };
 }
 

@@ -1,15 +1,20 @@
 /** What the picture tools do to the picture they were opened on: size, alt text, copy, delete, resize and crop. */
+import { blobRef } from '@openartifactsai/docs-core';
 import { announce } from '@openartifactsai/editor-kit';
+import { closeHistory, redoDepth } from 'prosemirror-history';
 import { toast } from '@openartifactsai/ui';
 import type { Attrs, Node as PMNode } from 'prosemirror-model';
-import { NodeSelection, Selection } from 'prosemirror-state';
+import { type Command, NodeSelection, Selection } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { selectedMedia } from '../editor/commands.ts';
 import { currentView, useEditor } from '../editor/format.ts';
 import { cropOf, mediaSrc } from '../editor/node-views.ts';
 import { schema } from '../editor/schema.ts';
-import { ALT_MAX, type CropRect, FULL_CROP, type ImageSize, cleanAlt, imageFileName, pixelDims, sameCrop, sizeLabel, storedCrop, widthAfterCrop } from './geometry.ts';
+import { ALT_MAX, type CropRect, FULL_CROP, type ImageSize, cleanAlt, imageFileName, isVideoType, pixelDims, sameCrop, sizeLabel, storedCrop, storedDims, widthAfterCrop } from './geometry.ts';
 import { type ImageTarget, getImages, setImages } from './store.ts';
+import { upload } from './upload.ts';
+import { suggestingNow } from '../suggest/mode.ts';
+import { REMOVAL_SAID } from './removed-said.ts';
 
 /** The picture selected in the tab shown. */
 export function selectedTarget(): ImageTarget | null {
@@ -56,12 +61,47 @@ function update(view: EditorView, pos: number, attrs: Attrs): void {
 export function setImageSize(target: ImageTarget, size: ImageSize): void {
   const found = findTarget(target);
   if (!found) {
-    toast.add({ title: 'Couldn’t set the image size. The image was changed or deleted.' });
+    toast.add({ title: 'Couldn’t set the size. The image or video was changed or deleted.' });
     return;
   }
   if (found.node.attrs.width !== size) update(found.view, found.pos, { width: size });
-  announce(`Image size set to ${sizeLabel(size)}`);
+  announce(`Size set to ${sizeLabel(size)}`);
   found.view.focus();
+}
+
+/** Where a picture sits on its line; left is the default and is stored as no value. */
+export type ImageAlign = 'left' | 'center' | 'right';
+
+export const IMAGE_ALIGNS: ReadonlyArray<{ value: ImageAlign; label: string }> = [
+  { value: 'left', label: 'Align left' },
+  { value: 'center', label: 'Align center' },
+  { value: 'right', label: 'Align right' },
+];
+
+export function imageAlignOf(node: PMNode | null | undefined): ImageAlign {
+  const align = node?.attrs.align;
+  return align === 'center' || align === 'right' ? align : 'left';
+}
+
+export function setImageAlign(target: ImageTarget, align: ImageAlign): void {
+  const found = findTarget(target);
+  if (!found) return;
+  if (imageAlignOf(found.node) !== align) {
+    update(found.view, found.pos, { align: align === 'left' ? null : align });
+    if (imageAlignOf(found.view.state.doc.nodeAt(found.pos)) !== align) return;
+  }
+  announce(IMAGE_ALIGNS.find(each => each.value === align)!.label);
+  found.view.focus();
+}
+
+/** Runs a caption command on the picture a tool was opened on; answers whether the doc changed. */
+export function onPicture(target: ImageTarget, command: (pos: number) => Command): boolean {
+  const found = findTarget(target);
+  if (!found) return false;
+  const before = found.view.state.doc;
+  const done = command(found.pos)(found.view.state, found.view.dispatch, found.view);
+  if (done) found.view.focus();
+  return done && !found.view.state.doc.eq(before);
 }
 
 export function resizeImage(target: ImageTarget, width: number): void {
@@ -76,9 +116,9 @@ export function deleteImage(target: ImageTarget): void {
   const { view, node, pos } = found;
   const tr = view.state.tr.delete(pos, pos + node.nodeSize);
   tr.setSelection(Selection.near(tr.doc.resolve(Math.min(pos, tr.doc.content.size))));
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(tr.scrollIntoView().setMeta(REMOVAL_SAID, true));
   view.focus();
-  announce('Image deleted');
+  announce(isVideoType(node.attrs.mime) ? 'Video removed' : 'Image removed');
 }
 
 export function openAltText(target: ImageTarget): void {
@@ -93,7 +133,7 @@ export function saveAltText(target: ImageTarget, text: string): boolean {
   if (!alt) return false;
   const found = findTarget(target);
   if (!found) {
-    toast.add({ title: 'Couldn’t save alt text. The image was deleted.' });
+    toast.add({ title: 'Couldn’t save alt text. The image was removed.' });
     return true;
   }
   if (found.node.attrs.alt !== alt) update(found.view, found.pos, { alt: alt.slice(0, ALT_MAX) });
@@ -105,8 +145,7 @@ export function saveAltText(target: ImageTarget, text: string): boolean {
 /** A picture's pixel size: what the browser decoded, else what the doc says. */
 function naturalOf(node: PMNode, img: HTMLImageElement | null): { w: number; h: number } | null {
   if (img && img.naturalWidth > 0) return pixelDims(img.naturalWidth, img.naturalHeight);
-  const dims = node.attrs.dims as { w?: unknown; h?: unknown } | null;
-  return dims && typeof dims.w === 'number' && typeof dims.h === 'number' ? pixelDims(dims.w, dims.h) : null;
+  return storedDims(node.attrs.dims);
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -116,8 +155,94 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return image.decode().then(() => image);
 }
 
-/** The picture as PNG bytes, cut to its crop. */
-async function pngOf(src: string, crop: CropRect | null): Promise<Blob> {
+/** Said when a crop stays a frame over the whole picture, whose cut-out part can still be fetched. */
+export const CROP_KEPT_WHOLE = 'People who can view this document can still get the part you cropped out. To keep it private, crop the image before you add it.';
+
+/** Said when the cut file came back for a picture that had changed meanwhile. */
+export const CROP_NOT_APPLIED = 'Your crop wasn’t applied. Try again.';
+
+/** Pictures a crop cut, by the file they were cut to: the whole picture's file, its size and the crop, so cropping again starts from all of it. */
+const cutFrom = new Map<string, { blob: string; natural: { w: number; h: number }; crop: CropRect; mime: string | null }>();
+
+/** Files whose cut failed once: leaving crop mode without a change doesn't try them again. */
+const uncut = new Set<string>();
+
+/** Picture types a canvas writes as they were; any other is cut to a PNG. */
+const KEEPS_TYPE = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+interface WholePicture {
+  blob: string;
+  natural: { w: number; h: number };
+  mime: string | null;
+  name: string | null;
+}
+
+/** Uploads the cropped part of `whole`; null when it couldn't be made or sent. */
+async function cutFile(whole: WholePicture, crop: CropRect): Promise<{ ref: string; mime: string } | null> {
+  const type = whole.mime && KEEPS_TYPE.has(whole.mime) ? whole.mime : 'image/png';
+  try {
+    const part = await partOf(mediaSrc({ blob: whole.blob }), crop, type);
+    const record = await upload(new File([part], whole.name ?? `cropped.${type.slice(6)}`, { type }));
+    const ref = blobRef(record.id);
+    cutFrom.set(ref, { blob: whole.blob, natural: whole.natural, crop, mime: whole.mime });
+    return { ref, mime: record.contentType || type };
+  } catch {
+    uncut.add(whole.blob);
+    return null;
+  }
+}
+
+/**
+ * Swaps every picture still showing `whole` framed by `crop` for the file of just that part, so the rest can't be
+ * fetched from the doc. `history` says whether the swap is an undo step of its own.
+ */
+async function cutToCrop(tab: string, whole: WholePicture, crop: CropRect, history: boolean): Promise<void> {
+  const cut = await cutFile(whole, crop);
+  if (!cut) {
+    toast.add({ title: CROP_KEPT_WHOLE });
+    return;
+  }
+  const view = currentView();
+  if (!view || view.isDestroyed || useEditor.getState().tab !== tab) return;
+  if (suggestingNow()) {
+    toast.add({ title: CROP_KEPT_WHOLE });
+    return;
+  }
+  const dims = pixelDims(whole.natural.w * crop.w, whole.natural.h * crop.h);
+  const tr = view.state.tr;
+  view.state.doc.descendants((node, pos) => {
+    const shown = node.type === schema.nodes.media && node.attrs.blob === whole.blob ? cropOf(node.attrs.crop) : null;
+    // Attribute steps map cleanly, so undoing the crop afterwards still finds the picture.
+    if (shown && sameCrop(shown, crop)) tr.setNodeAttribute(pos, 'blob', cut.ref).setNodeAttribute(pos, 'mime', cut.mime).setNodeAttribute(pos, 'crop', null).setNodeAttribute(pos, 'dims', dims);
+    return !node.isInline;
+  });
+  if (!tr.docChanged) return;
+  if (history) closeHistory(tr).setMeta('addToHistory', redoDepth(view.state) === 0);
+  else tr.setMeta('addToHistory', false);
+  view.dispatch(tr);
+}
+
+/** Crops a picture an earlier crop cut: from its whole file, and only once the new part is cut, so nothing shows the rest meanwhile. */
+async function cropAgain(target: ImageTarget, whole: WholePicture, crop: CropRect, width: unknown): Promise<void> {
+  const shownBlob = target.blob;
+  const dom = (() => {
+    const found = findTarget(target);
+    return found ? mediaElement(found.view, found.pos) : null;
+  })();
+  dom?.classList.add('doc-crop-waiting');
+  const cut = await cutFile(whole, crop);
+  dom?.classList.remove('doc-crop-waiting');
+  const found = findTarget(target);
+  if (!cut || !found || found.node.attrs.blob !== shownBlob || cropOf(found.node.attrs.crop)) {
+    toast.add({ title: CROP_NOT_APPLIED, type: 'error' });
+    return;
+  }
+  update(found.view, found.pos, { blob: cut.ref, mime: cut.mime, crop: null, width, dims: pixelDims(whole.natural.w * crop.w, whole.natural.h * crop.h) });
+  announce('Image cropped');
+}
+
+/** The picture's cropped part as bytes of `type`. */
+async function partOf(src: string, crop: CropRect | null, type: string): Promise<Blob> {
   const image = await loadImage(src);
   const part = crop ?? FULL_CROP;
   const canvas = document.createElement('canvas');
@@ -126,8 +251,11 @@ async function pngOf(src: string, crop: CropRect | null): Promise<Blob> {
   const context = canvas.getContext('2d');
   if (!context) throw new Error('No canvas');
   context.drawImage(image, image.naturalWidth * part.x, image.naturalHeight * part.y, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('No PNG'))), 'image/png'));
+  return new Promise((resolve, reject) => canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('No picture'))), type, 0.92));
 }
+
+/** The picture as PNG bytes, cut to its crop. */
+const pngOf = (src: string, crop: CropRect | null): Promise<Blob> => partOf(src, crop, 'image/png');
 
 export function copyImage(target: ImageTarget): void {
   const found = findTarget(target);
@@ -143,6 +271,73 @@ export function copyImage(target: ImageTarget): void {
     () => announce('Image copied'),
     () => toast.add({ title: 'Couldn’t copy the image' }),
   );
+}
+
+/** The picture a drawn `.doc-media` element shows, as a target. */
+export function pictureTarget(view: EditorView, tab: string, element: HTMLElement): ImageTarget | null {
+  if (!element.isConnected) return null;
+  let pos: number;
+  try {
+    pos = view.posAtDOM(element, 0);
+  } catch {
+    return null;
+  }
+  for (const at of [pos, pos - 1]) {
+    const node = at >= 0 ? view.state.doc.nodeAt(at) : null;
+    if (node?.type === schema.nodes.media && view.nodeDOM(at) === element) return { tab, pos: at, blob: node.attrs.blob };
+  }
+  return null;
+}
+
+/** Selects a picture and asks its bar to open the picture's menu at `at`, a point of the page (a right-click on it). */
+export function openPictureMenu(view: EditorView, target: ImageTarget, at: { left: number; top: number }): void {
+  const selection = NodeSelection.create(view.state.doc, target.pos);
+  view.dispatch(view.state.tr.setSelection(selection).setMeta('pointer', true));
+  view.focus();
+  setImages({ menuFor: { ...target, ...at } });
+}
+
+/* -------------------------------- view larger -------------------------------- */
+
+const VIEW_FAILED = 'Couldn’t open the image. Try again.';
+
+/** Whether the picture can be shown larger: it has an address to show. */
+export function canViewLarger(node: PMNode | null | undefined): boolean {
+  return !!node && node.type === schema.nodes.media && !!mediaSrc(node.attrs) && !isVideoType(node.attrs.mime);
+}
+
+/** Shows the picture on its own, at its crop, over the page. */
+export function viewLarger(target: ImageTarget): void {
+  const found = findTarget(target);
+  const src = found ? mediaSrc(found.node.attrs) : null;
+  if (!found || !src) return;
+  const crop = cropOf(found.node.attrs.crop);
+  const element = found.view.nodeDOM(found.pos);
+  const shownWidth = element instanceof HTMLElement ? element.getBoundingClientRect().width : 0;
+  const alt = typeof found.node.attrs.alt === 'string' ? found.node.attrs.alt : '';
+  const base = { tab: target.tab, pos: target.pos, blob: target.blob, alt, shownWidth };
+  if (!crop) {
+    setImages({ view: { ...base, src, made: false } });
+    return;
+  }
+  setImages({ view: { ...base, src: null, made: false } });
+  pngOf(src, crop).then(
+    blob => {
+      if (getImages().view?.blob !== target.blob) return;
+      setImages({ view: { ...base, src: URL.createObjectURL(blob), made: true } });
+    },
+    () => closePictureView(true),
+  );
+}
+
+/** Closes the viewer; `failed` says why in a toast. */
+export function closePictureView(failed = false): void {
+  const open = getImages().view;
+  if (!open) return;
+  if (open.made && open.src) URL.revokeObjectURL(open.src);
+  setImages({ view: null });
+  if (failed) toast.add({ title: VIEW_FAILED });
+  findTarget(open)?.view.focus();
 }
 
 /* -------------------------------- download -------------------------------- */
@@ -221,8 +416,10 @@ export function startCrop(target: ImageTarget): boolean {
   const dom = mediaElement(view, pos);
   const page = view.dom.closest('.doc-page');
   const img = dom?.querySelector('img') ?? null;
-  const natural = naturalOf(node, img);
-  const src = mediaSrc(node.attrs);
+  // A picture an earlier crop cut is cropped again from the whole one, framed where it was cut.
+  const whole = typeof node.attrs.blob === 'string' ? cutFrom.get(node.attrs.blob) : undefined;
+  const natural = whole?.natural ?? naturalOf(node, img);
+  const src = whole ? mediaSrc({ blob: whole.blob }) : mediaSrc(node.attrs);
   if (!dom || !page || !natural || !src) {
     toast.add({ title: 'Can’t crop the image yet. Try again in a moment.' });
     return false;
@@ -230,7 +427,7 @@ export function startCrop(target: ImageTarget): boolean {
   const box = dom.getBoundingClientRect();
   const origin = page.getBoundingClientRect();
   if (!box.width) return false;
-  const entry = cropOf(node.attrs.crop) ?? FULL_CROP;
+  const entry = whole?.crop ?? cropOf(node.attrs.crop) ?? FULL_CROP;
   const width = box.width / entry.w;
   const height = (width * natural.h) / natural.w;
   setImages({
@@ -242,6 +439,7 @@ export function startCrop(target: ImageTarget): boolean {
       frame: { left: box.left - origin.left - entry.x * width, top: box.top - origin.top - entry.y * height, width, height },
       entry,
       rect: { ...entry },
+      ...(whole ? { from: whole.blob } : {}),
     },
   });
   announce('Crop mode: drag an edge of the image to crop it. Enter keeps the crop, Escape cancels it.');
@@ -273,16 +471,32 @@ export function applyCrop(): void {
     toast.add({ title: 'Couldn’t apply the crop' });
     return;
   }
+  const { node } = found;
+  const name = typeof node.attrs.name === 'string' ? node.attrs.name : null;
+  const own: WholePicture | null = typeof node.attrs.blob === 'string' ? { blob: node.attrs.blob, natural: session.natural, mime: typeof node.attrs.mime === 'string' ? node.attrs.mime : null, name } : null;
   if (sameCrop(crop, before)) {
     endCrop();
     announce('Crop unchanged');
+    // A crop that was only a frame (an older one, the agent's, or one whose cut failed) is cut on the way out.
+    const shown = cropOf(node.attrs.crop);
+    if (shown && own && !session.from && !uncut.has(own.blob) && !suggestingNow()) void cutToCrop(session.tab, own, shown, true);
     return;
   }
-  const { node } = found;
-  const dims = naturalOf(node, null) ? node.attrs.dims : session.natural;
-  update(found.view, found.pos, { crop, dims, width: widthAfterCrop(node.attrs.width, session.frame.width, crop) });
+  const width = widthAfterCrop(node.attrs.width, session.frame.width, crop);
+  const whole = session.from ? cutFrom.get(String(node.attrs.blob)) : undefined;
+  if (whole && crop) {
+    endCrop();
+    void cropAgain(session, { blob: whole.blob, natural: whole.natural, mime: whole.mime, name }, crop, width);
+    return;
+  }
+  // Taking the crop off a cut picture brings back the whole one.
+  const dims = whole ? whole.natural : naturalOf(node, null) ? node.attrs.dims : session.natural;
+  update(found.view, found.pos, { crop, dims, width, ...(whole ? { blob: whole.blob, mime: whole.mime } : {}) });
   endCrop();
   announce(crop ? 'Image cropped' : 'Crop removed');
+  // In Suggesting mode the crop is refused, so there is nothing to cut.
+  const kept = found.view.state.doc.nodeAt(found.pos);
+  if (crop && own && kept?.attrs.blob === own.blob && sameCrop(cropOf(kept.attrs.crop), crop)) void cutToCrop(session.tab, own, crop, false);
 }
 
 export function setCropRect(rect: CropRect): void {

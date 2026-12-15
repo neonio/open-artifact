@@ -29,6 +29,8 @@ test('scenes.json is read with its defaults, or refused in one sentence', () => 
     { id: 'demo', name: 'Demo', dur: 5 },
   ]);
   assert.throws(() => readScenes('{}'), /^Error: scenes\.json: must be JSON/);
+  assert.equal(readScenes(JSON.stringify({ v: 1, stage: 'final', speed: 1.5, scenes: [{ id: 'intro', dur: 3 }] })).speed, 1.5);
+  assert.equal('speed' in readScenes(JSON.stringify({ v: 1, stage: 'final', speed: 'fast', scenes: [{ id: 'intro', dur: 3 }] })), false);
   assert.throws(() => readScenes(JSON.stringify({ v: 1, stage: 'final', scenes: [{ id: 'Intro', dur: 1 }] })), /needs an "id"/);
   assert.throws(() => readScenes(JSON.stringify({ v: 1, stage: 'final', scenes: [{ id: 'a', dur: 1 }, { id: 'a', dur: 1 }] })), /two scenes are called a/);
   assert.throws(() => readScenes(JSON.stringify({ v: 1, stage: 'final', scenes: [{ id: 'a', dur: 20_000 }, { id: 'b', dur: 20_000 }] })), /add up to 40000 s/);

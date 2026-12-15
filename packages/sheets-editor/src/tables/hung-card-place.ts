@@ -11,6 +11,7 @@ import {
 } from './table-outlines.ts';
 import type { CardByButton, CardHungFor, CardOpenPlace, HungCardState } from './table-outlines.ts';
 import { useBarsInsetAtFoot, useBottomInsetWhileOpen } from '../shell/bottom-insets.ts';
+import { isTextInputElement } from '../shell/frame-motion.ts';
 /** A card to hang beside a table or under a filter button. */
 export interface TableCardToHang {
   /** Where the card is anchored on the screen. */
@@ -186,6 +187,9 @@ export function useHungTableCardPlace({
     noteColumnsCardDrawn,
   };
 }
+
+/** Whether an element is a text input that has the keyboard. */
+export const isTextInputActive = (element: Element | null): boolean => element !== null && isTextInputElement(element);
 export const TABLE_CARD_WIDTH = 320;
 export const AVAILABLE_HEIGHT_PROPERTY = '--available-height';
 export const hasAvailableHeightSet = (element: HTMLElement): boolean => element.style.getPropertyValue(AVAILABLE_HEIGHT_PROPERTY) !== '';

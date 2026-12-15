@@ -1,85 +1,65 @@
-# Walkthrough films — the slower, explanatory flavor
+# Showing a task in a desktop or web app
 
-For "show me how this flow works" pieces (a single flow 35–50 s; a
-multi-flow story up to 3–4 min) the tone is focused:
-deliberate, one speed, generous holds, an eased camera with a
-spotlight, an honest cursor, caption chips, chapters. Same cut contract,
-same kit, same rules — only the tempo and a few extra devices change.
+Use this guide for a new desktop demo, walkthrough, tutorial or concept. For a screen recording
+use `reference/footage.md`. For a film built with the movement sequence helper, use
+`reference/moves.md`. A phone app, overlay or sizzle has its own framing. Check `reference/recreate-ui.md`
+before building the screens. Preserve the person's product rules, facts and supplied material.
 
-## Story first: chapters → beats
+## Follow one task
 
-Write it before any code. Per flow: who wants what (a fictional persona
-and a one-line need, first person, ≤12 words), the 4–8 UI beats that
-show it — each beat = ONE region of interest + ONE action + at most one
-caption or mark — the line worth saying afterwards, and a closing recap.
-A beat you can't caption in four words is two beats; anything that
-doesn't move the story goes. Chapters become scenes in `scenes.json`,
-whose names the player shows as chapters (their names are verbs:
-"Start from an app", "Share it"); one continuous flow stays one scene.
+Give one person a concrete job and let the viewer see how it gets done. For example, Mira changes
+the pickup date on a delivery and the calendar already seen in the opening reflects the change.
+Keep the same parcel number, customer, weekday and spelling in every view. Use fictional data
+where the person supplied none. A chapter is a step with a verb for a title. Keep a continuous
+action in one scene. Show something outside the app only when the job takes the user there.
 
-## House numbers (defaults; every one was tuned in review)
+1. Establish the window, then frame the portion being used. Keep whole words and the cursor in
+   view. A pan can take .55 to 1.2 seconds. A close-up around twice the opening scale is often enough.
+2. Move the pointer on a curve for roughly .5 to .9 seconds. Let it settle before the click.
+   Type at a human pace, show keyboard shortcuts as key caps, and leave room for the response.
+3. Use one soft accent ring for a second or two around the active control. Choose a non-red accent.
+   Reduce contrast elsewhere by blending toward the native surface. Avoid a dark spotlight.
+   Preserve the supplied screen's colors. Keep the result in view for two to three seconds.
+4. Give each chapter a line of two to five words in the same place. Read those lines in order as
+   a check on the story. Reserve space for captions. Under a quiet loop, use soft click, typing and
+   response cues. With speech, leave room for the voice. Drop a step before rushing the task.
 
-- Camera moves 0.55–1.2 s, eased `cubic-bezier(.22,.7,.24,1)` for
-  arrivals and `(.45,0,.2,1)` for repositioning. **Hold 1.4–2.2 s** on
-  every point of interest before anything else happens; if in doubt add
-  0.4 s. The window rests at ~92 % of the stage but rests rarely:
-  **every beat zooms 1.6–2.4×** onto its region; never sit on the full
-  window longer than ~1.2 s. Drift 1–2 % on holds.
-- Cursor travel 0.5–0.9 s on arced paths, a visible 200–300 ms settle
-  on the target, then the click; hover tint from arrival. Cross-fades
-  350–600 ms; menus 160–200 ms from their anchor. Nothing snaps, nothing
-  teleports.
-- **Spotlight**: a mask on `kit.fx` that dims everything outside a
-  rounded region to ~55 % — `kit.spotlight(rect, amount, {pad: 24,
-  radius: 28})` inside `render`, with `amount` eased from t (0.5–0.8
-  for context beats, 1.0 for "look exactly here"; lerp the rect to glide
-  between nearby regions, fade-jump-fade between distant ones). Off
-  during typing and streaming beats.
-- **Caption chips**: `kit.chip(text, {x, y, anchor: [ax, ay]})` in
-  `init` → a 26 px white pill (pass `style: 'font-family:…'` for your
-  font asset) with a 1.5 px leader line and anchor
-  dot to the thing it names; `kit.show(chip, t, tIn, tOut)` in
-  `render`. Place it in the dimmed area — never over the region — on
-  screen ≥1.2–1.6 s. Labels, not sentences ("Pinned for you"), ≤6
-  words, never "successfully". A tooltip and a caption never say the
-  same thing.
-- **Chapter title slide**: a breathing cut-paper number quad in the
-  accent, a 96 px display headline fading from the right (60 ms word
-  stagger, 34 px drift), a 40 px subhead; 2.4–3.2 s. Then the quad **morphs into
-  the UI window** (1.1–1.2 s) while the screen fades up inside it — no
-  hard cuts from slides into UI.
-- **Personas** (multi-flow only): a 220 px flat profile, head and shoulders, in
-  ONE secondary color (never touching the accent), whose outline is an
-  ink mark that draws on and boils; name 40 px semibold, role 30 px, their need as a
-  44 px display line from the right; ~3.5 s;
-  then it flies down to a 72 px badge bottom-left and rides there
-  through that flow's beats.
-- **No speech bubbles over UI.** When the person has something to say
-  mid-flow, use an interstitial text card: the UI eases to scale 0.96 /
-  opacity 0.25, one 72 px display line (and the small profile) scales
-  0.92 → 1 over 1.4 s, holds 1.6 s, the UI eases back.
-- **Closing card**: a 72 px display line from the right, one accent
-  recap chip per flow tumbling in (2.5D is allowed for shapes), a tiny grey
-  "Concept mock · Month YYYY", still 4.5:1 in contrast with whatever sits
-  directly beneath it. The player ends paused on it.
-- Type: the product's own body face inside mocks; everything the
-  viewer must read ≥ ~26 px on screen after zoom.
+## Pace the clicks
 
-## Don'ts (each was real feedback)
+For a single flow, plan 35–50 seconds and four to eight actions. In a longer story of two to four
+minutes, give each flow its own chapter with a concrete result. For each action, sketch the one
+region that matters, the action itself and a short caption. Split a step when the caption has to
+explain two different things. End with the completed task still visible. Label a concept as such.
 
-Tiny text · resting zoomed out · speech bubbles over UI · a cursor that
-jumps · yellow-highlighter rectangles (use marks) · "Made with X"
-overlays · a speed toggle · player chrome cluttered with tickers · toasts
-firing off-frame while the camera is elsewhere (pan to them or skip
-them) · frozen holds · tooltip + caption duplication · hard cuts from
-slides into UI · real customer names or data.
+Wait .2 to .3 seconds over the target before pressing it. Leave the camera still for the click,
+typing and the response. A menu can unfold from its button in .16 to .2 seconds. For a small
+change of view, dissolve for .35 to .6 seconds and keep the part that stays in place aligned.
+When moving across a large workspace, briefly return to the wider view so people can follow.
 
-## Checking a long film
+For a short callout, make `const tag = kit.chip('Pickup confirmed', {x:220, y:140, anchor:[495,265]})`
+in `init` and keep its reference. In `render`, `kit.show(tag, t, 1.4, 3.3)` leaves time to read it.
+Keep the label clear of the control and let the leader end at it. Try the still at phone width.
 
-Read your scenes as a storyboard, a beat at a time: two or more
-seconds at each point of interest, no moment where nothing readable is
-on screen, a cursor that never jumps between beats without a fade,
-captions never over their region, at most one secondary color per
-scene, and every click landing on its target at its click time.
-`open-artifacts check` checks the documents, not the picture; stills
-show the picture (look.md).
+## When three or more relevant photos are supplied
+
+Use a continuous composition. Build one shared window and give each chapter a scene whose
+opening matches the previous ending, including the pointer, selection and scroll offset. A
+background photo can dissolve into the next one while the application stays fixed and whole.
+
+- In landscape, use about two thirds of the width and most of the available height above captions.
+  Place the subject of the photo in the remaining width. In a square or portrait frame, put the
+  subject above a nearly full-width window of roughly half the frame height. Set the line below it.
+- Keep the subject in focus and faces unobstructed. Extend narrow photos with a soft field from
+  their palette. Use a defocused duplicate only for an image without people. Omit photos that
+  do not fit. Keep chapter text low on a quiet area, with a little shade behind it if necessary.
+- Show only what the task needs. Aim for 28 px or larger at playback size and at least 40 px for
+  the important result. Keep people out of comparisons involving human evolution or species.
+  For that subject use objects for the steps and a single neutral team shot at the end, with
+  no sorting by skin color or association with the joke.
+
+## Check the handoff
+
+Use `reference/look.md` to inspect the moment of contact, the reply, and both sides of each
+cut. Check that the cursor reaches its real target, the line is legible in a small still and the
+photograph still makes sense. A stationary window is expected in the photo sequence. A jump
+in its contents, a clipped face or a dimmed result needs a fix.

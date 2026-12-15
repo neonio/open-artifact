@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { AGENT_CHANGE_FADE_MS } from './changes-by-agent.ts';
 import { agentFlagName } from '../i18n/menu-labels.ts';
+import { IS_FIREFOX_CSS } from '../editor/text-looks.ts';
 import type { FlagStands } from '../presence/flags.ts';
 /** The style that starts a sheen in step with every other sheen on the page. */
 export type SheenDelayStyle = React.CSSProperties & { '--sheet-sheen-delay'?: string };
@@ -20,6 +21,8 @@ interface ChangeByAgentMarkProps extends ChangeByAgentOutlineProps {
   keyOfMark: string;
   place: React.CSSProperties;
   isHidden?: boolean;
+  /** Drawn softer, while the agent at work is shown by the light over the cells. */
+  isSoft?: boolean;
 }
 export function useSheenDelayStyle(sweeps: boolean): SheenDelayStyle {
   let [sheen, setSheen] = React.useState(
@@ -39,8 +42,8 @@ export function useSheenDelayStyle(sweeps: boolean): SheenDelayStyle {
       }
     : {};
 }
-export function ChangeByAgentMark({ keyOfMark, place, isHidden = false, ...outlineProps }: ChangeByAgentMarkProps) {
-  return <div aria-hidden className="sheet-room-of-change-by-agent" data-mark={keyOfMark} data-is-hidden={isHidden || undefined} style={place}><ChangeByAgentOutline key={outlineProps.fadeBeginsAtMs} {...outlineProps} /></div>;
+export function ChangeByAgentMark({ keyOfMark, place, isHidden = false, isSoft = false, ...outlineProps }: ChangeByAgentMarkProps) {
+  return <div aria-hidden className="sheet-room-of-change-by-agent" data-mark={keyOfMark} data-is-hidden={isHidden || undefined} data-is-soft={isSoft || undefined} style={place}><ChangeByAgentOutline key={outlineProps.fadeBeginsAtMs} {...outlineProps} /></div>;
 }
 export function ChangeByAgentOutline(props: ChangeByAgentOutlineProps) {
   let { fadeBeginsAtMs, nameStands, isWithoutSheen = false } = props;
@@ -70,7 +73,4 @@ export const isAndroidSheetBrowser = (
   isFirefox: boolean,
 ): boolean =>
   !isFirefox && (/Android/.test(userAgent) || (/^Linux (arm|aarch)/.test(platform) && maxTouchPoints > 0 && !/CrOS/.test(userAgent)));
-export const IS_ANDROID_SHEET_BROWSER = isAndroidSheetBrowser(
-  navigator,
-  typeof CSS !== 'undefined' && CSS.supports('-moz-appearance', 'none'),
-);
+export const IS_ANDROID_SHEET_BROWSER = isAndroidSheetBrowser(navigator, IS_FIREFOX_CSS);

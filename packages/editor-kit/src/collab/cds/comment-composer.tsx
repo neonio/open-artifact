@@ -3,12 +3,14 @@
  * inside a card's ReplyField, with the "Send to Agent" checkbox and the @agent
  * mention it puts in front of the text. Same DOM, data attributes and class strings.
  *
- * Added here: `context`, the line above a new comment that says what it is about (the anchor's label).
+ * Added here: `context`, the line above a new comment that says what it is about (the anchor's label), with
+ * `contextAction` at its right.
  *
  * With `mentions`, `@` opens a list of whom the comment can name (see ../mentions/mention-list.tsx). A comment that mentions the
  * agent goes to it: the checkbox shows ticked and cannot be cleared while the mention is in the text.
  */
-import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type Ref } from 'react';
+import { useControlLabels } from '@openartifactsai/ui';
+import { useContext, useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { Badge, Button, cn, mergeRefs, panelClass, panelVars, PlainEditor, useCdsRoot } from './cds.tsx';
 import { COMMENT_TEXT_BYTES } from '../comments.ts';
 import { AGENT_KEY } from '../mentions.ts';
@@ -51,6 +53,12 @@ export interface CommentComposerProps {
   textareaRef?: Ref<HTMLTextAreaElement>;
   /** Who `@` can name; without it `@` is plain text. */
   mentions?: MentionsSpec;
+  /** It may be sent without words (a comment with marks). */
+  allowEmpty?: boolean;
+  /** At the right of the context line (the "Add marks" button of a comment that can have marks). */
+  contextAction?: ReactNode;
+  /** Drawn between the context line and the text (what goes with the comment: its picture being taken). */
+  extra?: ReactNode;
 }
 
 export function CommentComposer({
@@ -58,15 +66,19 @@ export function CommentComposer({
   onChange,
   onSubmit: submitWith,
   onCancel,
-  placeholder = 'Add your comment',
+  placeholder,
   sendBox,
   busy = false,
   form,
   context,
-  label = 'Comment',
+  label,
   textareaRef,
   mentions,
+  allowEmpty = false,
+  contextAction,
+  extra,
 }: CommentComposerProps) {
+  const { uiText } = useControlLabels();
   const { dark } = useCdsRoot();
   const inReplyField = useContext(ReplyFieldContext);
   const reply = inReplyField || form === 'reply';
@@ -86,8 +98,8 @@ export function CommentComposer({
     submitWith(text, { send: sends, to: sends && !named.includes(AGENT_KEY) ? [AGENT_KEY, ...named] : named });
   };
   /** The send button says where the comment goes. */
-  const namedFor = sends && sendBox ? { 'aria-label': sendBox.label } : {};
-  const empty = value.trim() === '';
+  const sendLabel = sends && sendBox ? sendBox.label : uiText('Send');
+  const empty = value.trim() === '' && !allowEmpty;
   const idle = inReplyField && !busy && empty;
   const footerIdle = idle && hasSendBox;
 
@@ -155,7 +167,6 @@ export function CommentComposer({
       variant="ghost"
       iconOnly
       icon="ArrowUp"
-      aria-label="Send"
       shortcut="enter"
       disabled={empty && !busy}
       busy={busy}
@@ -166,7 +177,7 @@ export function CommentComposer({
       }}
       className="shrink-0"
       data-cds-part="send"
-      {...namedFor}
+      aria-label={sendLabel}
     />
   );
 
@@ -189,8 +200,8 @@ export function CommentComposer({
           onFocus={field.onCaret}
           onBlur={field.onBlur}
           {...(mentions ? field.aria : {})}
-          placeholder={tagged ? undefined : placeholder}
-          aria-label={label}
+          placeholder={tagged ? undefined : placeholder ?? uiText('Add your comment')}
+          aria-label={label ?? uiText('Comment')}
           maxLength={COMMENT_TEXT_BYTES}
           readOnly={busy}
           aria-disabled={busy || undefined}
@@ -221,7 +232,15 @@ export function CommentComposer({
 
   const body = (
     <>
-      {standalone && context && <div className="mb-md truncate text-muted">{context}</div>}
+      {standalone && contextAction ? (
+        <div data-cds-part="context" className="mb-md flex min-w-0 items-center justify-between gap-sm">
+          <span className="min-w-0 truncate text-muted">{context}</span>
+          {contextAction}
+        </div>
+      ) : (
+        standalone && context && <div className="mb-md truncate text-muted">{context}</div>
+      )}
+      {extra}
       <div
         className={cn(
           hasSendBox ? 'flex min-h-control min-w-0 flex-col justify-center' : 'flex min-w-0 items-end gap-sm',

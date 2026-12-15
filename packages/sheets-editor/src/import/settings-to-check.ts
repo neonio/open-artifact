@@ -1,9 +1,10 @@
-import { importDestinationOf, withByHandNamesOnly, importPlanOf } from './import-flow.ts';
-import { isImportPlanComing, importPlanSoFar, openImportQuestionIds, columnsQuestionDecides, importQuestionExamples } from './import-review.ts';
+import { withByHandNamesOnly, importPlanOf } from './import-flow.ts';
+import { isImportWithoutRoom } from '../chips/calendar-under-cell.tsx';
+import { importPlanSoFar, openImportQuestionIds, columnsQuestionDecides, importQuestionExamples } from './import-review.ts';
 import { importColumnsLeftOut, blankColumnsLeftOutOnGrid } from './bring-in.ts';
 import { MAX_TEXTS_RECHECKED } from './reading-kinds.ts';
 import { isLargeImportFile } from './places.ts';
-import type { ImportIntoSheetChanges, ImportOfAFile, ImportReadingKind } from '../state/initial-state.ts';
+import type { ImportOfAFile, ImportReadingKind } from '../state/initial-state.ts';
 import type { ImportReading } from '../state/event-reducer.ts';
 /** Whether the import changes a sheet there is, or makes a sheet to come. */
 export type ImportDestinationSort = 'changesToASheet' | 'sheetToCome';
@@ -25,14 +26,9 @@ export interface ImportSettingsToCheck {
   columnsThatAreEmpty: number[];
   linesLeftOut: number[];
 }
-export function importDestinationSort(open: ImportOfAFile): ImportDestinationSort {
-  if (importDestinationOf(open).kind === 'sheet' && !isImportPlanComing(open) && open.intoSheet !== null) return 'changesToASheet';
-  return !isImportPlanComing(open) && open.newSheet?.hasRoom === false ? 'changesToASheet' : 'sheetToCome';
-}
 export function importColumnsComingInCount(open: ImportOfAFile) {
   let { plan } = importPlanSoFar(open);
-  let leftOutCount = importColumnsLeftOut(open, plan).length + columnsLeftOutOfSheetChanges(open).length;
-  return plan.columns.length - leftOutCount;
+  return plan.columns.length - importColumnsLeftOut(open, plan).length;
 }
 export function openColumnQuestions(open: ImportOfAFile): ImportColumnQuestion[] {
   let { plan } = importPlanSoFar(open);
@@ -108,7 +104,7 @@ export function importSettingsToCheck(open: ImportOfAFile): ImportSettingsToChec
         open.byHand.columns[columnIndex]?.reading === undefined && betterReadingForTextColumn(open.kinds[columnIndex]) !== null,
     ),
   );
-  let isChangesToASheet = importDestinationSort(open) === 'changesToASheet';
+  let isChangesToASheet = isImportWithoutRoom(open);
   let linesLeftOut = plan.linesLeftOut.filter((line) => line > (plan.headerLine ?? 0));
   let columnsLeftOutSorted = [...columnsLeftOut].toSorted((first, second) => first - second);
   return {
@@ -131,8 +127,6 @@ export function importSettingsToCheck(open: ImportOfAFile): ImportSettingsToChec
     linesLeftOut,
   };
 }
-export const columnsLeftOutOfSheetChanges = (open: ImportOfAFile): ImportIntoSheetChanges['columnsLeftOut'] =>
-  importDestinationOf(open).kind === 'sheet' && open.intoSheet?.kind === 'changes' ? open.intoSheet.columnsLeftOut : [];
 export const questionsNotAboutColumns = (questions: ImportColumnQuestion[], columnIndexes: number[]) =>
   questions.filter(
     ({ columns }) => !columns.some((columnIndex) => columnIndexes.includes(columnIndex)),

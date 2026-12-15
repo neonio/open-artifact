@@ -13,7 +13,7 @@ import { avatarColor, initials } from '../../../../lib/format.ts';
 import { t } from '../../../../lib/i18n.ts';
 import { sortedGuests } from '../../../model.ts';
 import { useBoot, useShell } from '../../../store.ts';
-import { Label, ROW } from '../parts.tsx';
+import { Label, OutLink, ROW } from '../parts.tsx';
 
 /** One change of who may open it, as `artifact.share` takes it. Resolves `false` when it failed. */
 export type ShareChange = (change: Omit<ShareRequest, 'id'>) => Promise<boolean>;
@@ -71,8 +71,8 @@ export function CloudOwnerRow({ cloud }: { cloud: ShareCloudView }) {
  * One person, address, domain or group it is shared with: their role menu and Remove access. One of a kind the site no
  * longer shares with (`kinds`) is greyed, says so, and offers Remove only: the site keeps them and gives them nothing.
  */
-export function MemberRow({ member, canManage, change, kinds }: { member: CloudMember; canManage: boolean; change: ShareChange; kinds?: readonly SitePeopleKind[] }) {
-  return <SharedMemberRow member={member} canManage={canManage} share={useRowShare(change)} {...(kinds ? { kinds } : {})} />;
+export function MemberRow({ member, canManage, change, kinds, inherited }: { inherited?: boolean; member: CloudMember; canManage: boolean; change: ShareChange; kinds?: readonly SitePeopleKind[] }) {
+  return <SharedMemberRow member={member} canManage={canManage} share={useRowShare(change)} {...(inherited ? { removeBody: t('inheritedRemoval') } : {})} {...(kinds ? { kinds } : {})} />;
 }
 
 /**
@@ -116,10 +116,36 @@ export function PeopleBlock({ view, change, roles, kinds }: { view: ShareView; c
       <Label>{t('peopleWithAccess')}</Label>
       <CloudOwnerRow cloud={cloud} />
       {cloud.members.map((member) => (
-        <MemberRow key={member.id} member={member} canManage={cloud.canManage} change={change} {...(kinds ? { kinds } : {})} />
+        <MemberRow key={member.id} member={member} canManage={cloud.canManage} change={change}
+          inherited={!!cloud.inherited?.some((source) => source.members.some((person) => person.id === member.id))} {...(kinds ? { kinds } : {})} />
       ))}
-      {!cloud.members.length ? <div className="pb-0.5 pt-1.5 text-xs text-fg-muted">{t('noMembers')}</div> : null}
-      <Guests view={view} change={change} empty={false} />
+      {cloud.canManage && !cloud.members.length && !cloud.inherited?.length && !cloud.shared && !view.guests?.length ? (
+        <div className="pb-0.5 pt-1.5 text-xs text-fg-muted">{t('noMembers')}</div>
+      ) : null}
+      {cloud.inherited?.length ? (
+        <section data-share-inherited="">
+          <Label>{t('folderInherited')}</Label>
+          {cloud.inherited.map((source) => (
+            <div key={source.id ?? 'hidden'} className="mb-1.5">
+              <div className="break-words text-sm font-medium">
+                {source.canManage && source.name && source.id ? (
+                  <OutLink href={new URL('/f/' + encodeURIComponent(source.id), cloud.url).href}>
+                    {t('folderInheritedFrom', { name: source.name })}
+                  </OutLink>
+                ) : source.name ? t('folderInheritedFrom', { name: source.name }) : t('unknownFolderAccess')}
+              </div>
+              {source.members.map((member) => (
+                <MemberRow key={member.id} member={member} canManage={false} change={change} />
+              ))}
+              {source.link && source.name ? (
+                <div className="text-xs text-fg-muted">{t('folderInheritedLink', { name: source.name })}</div>
+              ) : null}
+            </div>
+          ))}
+          <p className="mb-0 mt-1 text-xs text-fg-muted">{t('inheritedNote')}</p>
+        </section>
+      ) : null}
+      {cloud.canManage ? <Guests view={view} change={change} empty={false} /> : null}
     </section>
   );
 }

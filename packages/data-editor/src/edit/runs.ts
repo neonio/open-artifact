@@ -14,7 +14,7 @@ export type InlineRefRun = { ref: Node; runs?: InlineRun[]; link?: LinkAttribute
 export type InlineFormatTag = 'b' | 'i';
 export type InlineFormatRun = { tag: InlineFormatTag; runs: InlineRun[] };
 export type InlineLinkRun = { tag: 'a'; href: string; runs: InlineRun[] };
-export type InlineTagRun = InlineFormatRun | InlineLinkRun;
+export type InlineTagRun = InlineFormatRun | InlineLinkRun | { tag: 'br'; runs: InlineRun[] };
 /** One run of a text block: plain text, a kept node, or a new wrapper. */
 export type InlineRun = string | InlineRefRun | InlineTagRun;
 
@@ -51,9 +51,19 @@ export function linkAttributesFor(href: string): LinkAttributes {
 /** An http(s) address from what was typed (a bare host gets https://), or null. */
 export function normalizeHttpUrl(input: string): string | null {
   const trimmed = input.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const host = trimmed.split(/[/?#]/, 1)[0] ?? '';
+    if (!host || host.includes('@') || host.startsWith('.') || host.endsWith('.')) return null;
+    if (!host.includes('.') && !/^localhost(?::\d+)?$/i.test(host) && !trimmed.startsWith(host + '/')) return null;
+  }
   let url = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   url = url.replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase());
-  return /^https?:\/\/\S+$/.test(url) && url.length <= MAX_LINK_LENGTH ? url : null;
+  if (!/^https?:\/\/[^/?#\s]\S*$/.test(url) || url.length > MAX_LINK_LENGTH) return null;
+  try {
+    return new URL(url).hostname ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A link's address as the page keeps it: `#id` within the page, or http(s); other schemes are refused. */
@@ -71,7 +81,7 @@ export function pushInlineRun(runs: InlineRun[], run: InlineRun): void {
     else if (run !== '') runs.push(run);
     return;
   }
-  if (typeof last === 'object' && 'tag' in last && 'tag' in run && last.tag === run.tag && (last.tag !== 'a' || run.tag !== 'a' || last.href === run.href)) {
+  if (typeof last === 'object' && 'tag' in last && 'tag' in run && last.tag === run.tag && last.tag !== 'br' && (last.tag !== 'a' || run.tag !== 'a' || last.href === run.href)) {
     for (const child of run.runs) pushInlineRun(last.runs, child);
     return;
   }
@@ -141,6 +151,13 @@ export function inlineFormatRunFor(element: Element, runs: InlineRun[], inLink: 
   return href !== null ? { tag: 'a', href, runs } : tag !== undefined ? { tag, runs } : null;
 }
 
+function hasContentAfter(line: Element, block: Element): boolean {
+  const rest = block.ownerDocument.createRange();
+  rest.selectNodeContents(block);
+  rest.setStartAfter(line);
+  return rest.toString().trim() !== '' || rest.cloneContents().querySelector('svg, img, ' + FORM_CONTROL_SELECTOR) !== null;
+}
+
 /** The runs of edited (live) words, with the stored nodes they came from kept by reference. */
 export function collectWordsRuns(words: Element, storedOf: (live: Node | null) => Element | null): InlineRun[] {
   const storedWords = storedOf(words);
@@ -155,8 +172,9 @@ export function collectWordsRuns(words: Element, storedOf: (live: Node | null) =
       if (kept !== null) {
         if (isInlineWrapper(kept) && !isWordsAtom(kept)) collectWrapper(child, kept, runs, inLink);
         else runs.push({ ref: kept });
-      } else if (child.localName === 'br') pushInlineRun(runs, child.nextSibling === null ? '' : ' ');
-      else if (!child.matches(WORDS_SKIP_SELECTOR)) {
+      } else if (child.localName === 'br') {
+        if (hasContentAfter(child, words)) runs.push({ tag: 'br', runs: [] });
+      } else if (!child.matches(WORDS_SKIP_SELECTOR)) {
         const inner = collect(child, inLink || child.localName === 'a');
         const wrapper = inlineFormatRunFor(child, inner, inLink);
         if (wrapper === null) for (const run of inner) pushInlineRun(runs, run);

@@ -11,7 +11,7 @@ import { focusKeys } from './focus-keys.ts';
 import { useEditor } from './format.ts';
 import { baseNodeViews } from './node-views.ts';
 import { type EditorActions, docPlugins } from './plugins.ts';
-import { schema } from './schema.ts';
+import { isSuggestionMark } from './schema.ts';
 
 /** Once a tab's saving has stopped, what is typed would be lost: the text is no longer editable. */
 const savingGoes = (tab: string) => useDocs.getState().saving[tab] !== 'stopped' && !useDocs.getState().outdated;
@@ -37,7 +37,7 @@ export function editorNodeViews(): Record<string, NodeViewConstructor> {
 const kept = new Map<string, { state: EditorState; writable: boolean }>();
 
 function withoutSuggestions(node: PMNode): PMNode {
-  if (node.isText) return node.mark(node.marks.filter(mark => mark.type !== schema.marks.suggestIns && mark.type !== schema.marks.suggestDel));
+  if (node.isText) return node.mark(node.marks.filter(mark => !isSuggestionMark(mark)));
   const content: PMNode[] = [];
   node.forEach(child => content.push(withoutSuggestions(child)));
   return node.copy(Fragment.from(content));

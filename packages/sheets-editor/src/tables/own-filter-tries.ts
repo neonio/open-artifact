@@ -105,6 +105,4 @@ export const isSameSelectionPlace = (place: SelectionPlace, other: SelectionPlac
   isSameCell(place.activeCell, other.activeCell) &&
   isSameCell(place.selectionCorner, other.selectionCorner) &&
   place.otherRanges === other.otherRanges;
-export const wasOwnFilterTryUndone = (before: PageState, after: PageState): boolean =>
-  before.ownFilterTried !== null && after.ownFilterTried === null && isSameSelectionPlace(selectionPlaceOf(after), before.ownFilterTried.placeBefore);
 export const ownFiltersBeforeTryCache = new WeakMap<OwnFilterTried, OwnFiltersBeforeTryCached>();

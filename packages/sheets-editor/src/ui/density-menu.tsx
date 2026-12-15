@@ -1,22 +1,20 @@
-import { Menu, type MenuItemProps } from '../kit/menu.tsx';
+import { Menu } from '../kit/menu.tsx';
 import { Combobox } from '../kit/combobox.tsx';
 import { Separator } from '../kit/separator.tsx';
 import type { CellDensity } from '../grid/cell-metrics-values.ts';
 import * as React from 'react';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { preventMouseDownDefault } from './dom-events.ts';
-import { blockRepeatedEnterOrSpace, blockRepeatedTyping } from './repeated-key-guards.ts';
+import { blockRepeatedTyping, Layers } from './repeated-key-guards.tsx';
 export interface DensitySubmenuProps {
   density: CellDensity;
   onDensityChosen: (density: CellDensity) => void;
-  /** Wraps what a chosen row does into the row's click handler. */
-  picked: (onChosen: () => void) => MenuItemProps['onClick'];
 }
-export function DensitySubmenu({ density, onDensityChosen, picked }: DensitySubmenuProps) {
-  return <Menu.Submenu><Menu.SubmenuTrigger hint={densityLabel(density)}>{sheetMessages.layout()}</Menu.SubmenuTrigger><Menu.Popup onMouseDown={preventMouseDownDefault} onKeyDownCapture={blockRepeatedEnterOrSpace}><Menu.Group aria-label={sheetMessages.layout()}>{DENSITIES.map(
+export function DensitySubmenu({ density, onDensityChosen }: DensitySubmenuProps) {
+  return <Menu.Submenu><Menu.SubmenuTrigger hint={densityLabel(density)}>{sheetMessages.layout()}</Menu.SubmenuTrigger><Layers.Submenu onMouseDown={preventMouseDownDefault}><Menu.Group aria-label={sheetMessages.layout()}>{DENSITIES.map(
             (choice) =>
-              <Menu.Item key={choice} checkedRole="radio" checked={choice === density} onClick={picked(() => onDensityChosen(choice))}>{densityLabel(choice)}</Menu.Item>,
-          )}</Menu.Group></Menu.Popup></Menu.Submenu>;
+              <Menu.Item key={choice} checkedRole="radio" checked={choice === density} onClick={() => onDensityChosen(choice)}>{densityLabel(choice)}</Menu.Item>,
+          )}</Menu.Group></Layers.Submenu></Menu.Submenu>;
 }
 export interface DensityPickerProps {
   density: CellDensity;

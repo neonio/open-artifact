@@ -9,7 +9,7 @@ export interface ScorePlayer {
   /** Once the film is ready, with its sound as played: `clips`, the clips whose own sound plays. */
   prepare(score: PlayedScore | null, narration: NarrationReport | null, duration: PlaySeconds, clips?: readonly ClipSoundUse[]): Promise<void>;
   /** Called from a click, which a browser asks for before it makes a sound. */
-  start(t: PlaySeconds): void;
+  start(t: PlaySeconds, rate?:number): void;
   stop(): void;
   /** Played time by the sound's own clock while it plays, which the picture follows; null while silent. */
   now(): PlaySeconds | null;

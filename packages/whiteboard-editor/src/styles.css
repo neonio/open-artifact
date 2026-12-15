@@ -97,6 +97,12 @@
   --wb-accent-text: #184f95;
   
   --wb-port: #827dbd;
+  --wb-pen-body: #fbfaf7;
+  --wb-pen-band: #e9e6df;
+  --wb-pen-edge: rgb(30 28 24 / 0.5);
+  --wb-pen-metal: #d9d7d0;
+  --wb-pen-wood: #efd6b0;
+  --wb-pen-rubber: #f4b3ae;
   --wb-side-l: env(safe-area-inset-left, 0px);
   --wb-side-r: env(safe-area-inset-right, 0px);
 }
@@ -110,6 +116,12 @@
     --wb-select-soft: rgb(96 165 250 / 0.16);
     --wb-accent-text: #8ab4f8;
     --wb-port: #a7a2e0;
+    --wb-pen-body: #6d6b66;
+    --wb-pen-band: #5c5a55;
+    --wb-pen-edge: rgb(0 0 0 / 0.55);
+    --wb-pen-metal: #b3b1aa;
+    --wb-pen-wood: #d8bb90;
+    --wb-pen-rubber: #e59a97;
   }
 }
 
@@ -121,6 +133,12 @@
   --wb-select-soft: rgb(96 165 250 / 0.16);
   --wb-accent-text: #8ab4f8;
   --wb-port: #a7a2e0;
+  --wb-pen-body: #6d6b66;
+  --wb-pen-band: #5c5a55;
+  --wb-pen-edge: rgb(0 0 0 / 0.55);
+  --wb-pen-metal: #b3b1aa;
+  --wb-pen-wood: #d8bb90;
+  --wb-pen-rubber: #e59a97;
 }
 
 html,
@@ -166,6 +184,30 @@ body {
   background: var(--wb-paper);
 }
 
+/* Files the board can take hover over it. */
+.wb-surface.wb-drop-over::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px var(--color-chrome-accent);
+}
+
+/* The board's entry stop lies over the board without taking presses; the board's edge shows while it has the keyboard. */
+.wb-stop {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  outline: none;
+}
+
+.wb-stop:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--color-chrome-accent);
+}
+
 .wb-grid {
   position: absolute;
   inset: 0;
@@ -178,6 +220,21 @@ body {
     linear-gradient(90deg, var(--wb-grid) 1px, transparent 1px),
     linear-gradient(var(--wb-grid-goes) 1px, transparent 1px),
     linear-gradient(90deg, var(--wb-grid-goes) 1px, transparent 1px);
+}
+
+/* Snap to grid for everyone shows the grid it snaps to. */
+.wb-grid[data-snaps] {
+  --wb-grid: rgba(0, 0, 0, 0.07);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wb-grid[data-snaps] {
+    --wb-grid: rgba(255, 255, 255, 0.11);
+  }
+}
+
+:root[data-theme="dark"] .wb-grid[data-snaps] {
+  --wb-grid: rgba(255, 255, 255, 0.11);
 }
 
 @supports (color: color-mix(in srgb, red calc(1 * 100%), blue)) {
@@ -233,6 +290,17 @@ body {
   outline: 1px solid var(--color-chrome-accent);
   outline-offset: -1px;
 }
+/* High contrast: drag boxes are a Highlight frame over nothing, so what they cover stays readable. */
+@media (forced-colors: active) {
+  .wb-zoom-box {
+    background: transparent;
+    outline-color: Highlight;
+  }
+  .wb-sel-marquee rect {
+    fill-opacity: 0;
+    stroke: Highlight;
+  }
+}
 
 .wb-surface.wb-tool-hand {
   cursor: grab;
@@ -245,6 +313,19 @@ body {
 .wb-surface.wb-commenting[data-wb-space-pan]:not([data-wb-grabbing]),
 .wb-surface.wb-commenting[data-wb-space-pan]:not([data-wb-grabbing]) :not([data-wb-chrome], [data-wb-chrome] *) {
   cursor: grab !important;
+}
+/* Aiming from the item menu: the board's cursor says what a click does. */
+.wb-surface[data-wb-aim-cursor='crosshair']:not([data-wb-grabbing]),
+.wb-surface[data-wb-aim-cursor='crosshair']:not([data-wb-grabbing]) :not([data-wb-chrome], [data-wb-chrome] *) {
+  cursor: crosshair !important;
+}
+.wb-surface[data-wb-aim-cursor='pointer']:not([data-wb-grabbing]),
+.wb-surface[data-wb-aim-cursor='pointer']:not([data-wb-grabbing]) :not([data-wb-chrome], [data-wb-chrome] *) {
+  cursor: pointer !important;
+}
+.wb-surface[data-wb-aim-cursor='grabbing'],
+.wb-surface[data-wb-aim-cursor='grabbing'] :not([data-wb-chrome], [data-wb-chrome] *) {
+  cursor: grabbing !important;
 }
 .wb-surface.wb-tool-hand:active,
 .wb-surface[data-wb-grabbing],
@@ -261,7 +342,7 @@ body {
   cursor: text;
 }
 .wb-surface.wb-tool-pen {
-  cursor: crosshair;
+  cursor: var(--wb-nib-cursor, crosshair);
 }
 .wb-surface.wb-tool-sticker {
   cursor: crosshair;
@@ -302,6 +383,77 @@ body {
 
 /* ---- Floating chrome ------------------------------------------------------ */
 
+/* The selection strip and its folded controls share the same sizing. */
+.wb-selection-bar {
+  --wb-control: 28px;
+  --wb-hit: 1px;
+  box-shadow: 0 0 0 1px var(--wbc-line), 0 0 16px rgb(0 0 0 / 0.08);
+}
+
+.wb-selection-bar button {
+  position: relative;
+  height: var(--wb-control);
+  min-width: var(--wb-control);
+  width: auto;
+}
+
+/* Keep the space around the smaller controls clickable. */
+.wb-selection-bar button::before {
+  content: "";
+  position: absolute;
+  inset: -4px calc(-1 * var(--wb-hit));
+}
+
+.wb-selection-bar button svg:where(:not([data-swatch-chip] > svg)),
+.wb-selection-bar [data-swatch-chip] {
+  width: 20px;
+  height: 20px;
+}
+
+.wb-selection-bar [data-swatch-chip] {
+  border-color: color-mix(in srgb, var(--wbc-fg) 22%, transparent);
+}
+
+.wb-selection-bar button svg[stroke-width="2"] {
+  stroke-width: 1.5;
+}
+
+/* The icon starts 5px in. Its 20px box, 1px gap and 8px caret leave 6px at the end. */
+.wb-selection-bar .wb-caret-button {
+  padding-inline: 5px 6px;
+}
+
+.wb-selection-bar button [data-caret] {
+  width: 8px;
+  height: 12px;
+  opacity: 0.65;
+}
+
+.wb-selection-bar .wb-lines-caret {
+  width: 12px;
+  min-width: 0;
+}
+
+.wb-selection-bar .wb-lines-caret::before {
+  inset-inline: -2px;
+}
+
+@media (pointer: coarse) {
+  .wb-selection-bar {
+    --wb-control: 32px;
+    --wb-hit: 4px;
+  }
+
+  .wb-selection-bar .wb-caret-button {
+    padding-inline-start: 4px;
+  }
+
+  .wb-selection-bar [data-fold-card-row] {
+    padding: 6px;
+    gap: 8px;
+  }
+}
+
 /* The bottom stack: a tray (pen colors, shapes) above the tool bar. */
 .wb-foot {
   position: absolute;
@@ -323,6 +475,16 @@ body {
   pointer-events: auto;
 }
 
+/* In comment mode, the annotation tools in the tool bar's place, as wide as the board allows (they fold as it narrows). */
+.wb-annotate-foot {
+  position: absolute;
+  z-index: 30;
+  left: 8px;
+  right: 8px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  pointer-events: none;
+}
+
 .wb-fbar,
 .wb-pill,
 .wb-tray {
@@ -331,12 +493,7 @@ body {
   gap: 4px;
 }
 
-.wb-fbar {
-  padding: 4px;
-  max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: center;
-}
+/* The tool bar (a FoldToolbar) keeps its own widest; its row carries the padding and, on a narrow touch screen, scrolls. */
 
 .wb-tray {
   padding: 4px;
@@ -350,6 +507,269 @@ body {
   from {
     opacity: 0;
     transform: translateY(6px);
+  }
+}
+
+/*
+ * The drawing tools' case: a well the pens stand in (they rise out of its
+ * top, clipped at its floor), and under it a lip holding the pen's options,
+ * a sliver while they are shut. Sizes are in case units (--wb-case-u), a
+ * 400th of the case's width.
+ */
+.wb-tray.wb-case {
+  --wb-case-u: calc(min(400px, 100cqw - 32px) / 400);
+  display: block;
+  padding: 0;
+  overflow: visible;
+  opacity: 0;
+  transform-origin: 50% 100%;
+  animation: none;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .wb-tray.wb-case {
+    --wb-case-u: calc(min(366px, 100cqw - 32px) / 400);
+    padding: 0;
+  }
+}
+
+/* The pens stand up to 57 units above the case: the foot keeps that room, so what sits above it clears them. */
+.wb-foot > .wb-tray.wb-case {
+  margin-top: calc(var(--wb-case-u) * 57);
+}
+
+/* The tools for a drawing: the same case, shown at once with its options open under the tools. */
+.wb-tray.wb-case.wb-brush-tray {
+  opacity: 1;
+  animation: wb-tray-in 140ms ease-out;
+}
+
+.wb-case-box {
+  position: relative;
+  width: calc(var(--wb-case-u) * 400);
+  height: calc(var(--wb-case-u) * 30 + var(--wb-case-lip, 12px));
+  border-radius: inherit;
+}
+
+.wb-case-box[data-line='wide'] {
+  width: 28rem;
+}
+
+@media (pointer: coarse) {
+  .wb-case-box[data-line='wide'] {
+    width: 32rem;
+  }
+}
+
+.wb-case-reach {
+  position: absolute;
+  inset: auto 0 0;
+  pointer-events: none;
+}
+
+.wb-case-well,
+.wb-case-stand {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--wb-case-u) * 30);
+}
+
+.wb-case-well {
+  border-radius: inherit;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  background: var(--color-chrome-hover);
+}
+
+.wb-case-stand {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-evenly;
+  padding-inline: calc(var(--wb-case-u) * 10);
+  clip-path: inset(-150px -40px 0);
+}
+
+.wb-case-box[data-line='wide'] .wb-case-stand {
+  inset-inline: calc(50% - var(--wb-case-u) * 200);
+}
+
+.wb-case-box[data-busy] .wb-case-stand {
+  pointer-events: none;
+}
+
+.wb-case-slot {
+  position: relative;
+  display: block;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  outline: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wb-case-slot:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px 1px;
+  border-radius: 8px;
+  outline: 2px solid var(--color-chrome-focus, var(--wb-select));
+}
+
+.wb-case-tool {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform-origin: 50% 68%;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.14));
+  pointer-events: none;
+}
+
+.wb-case-art {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  color: var(--wb-pen-rubber);
+}
+
+.wb-case-art :is(path, rect) {
+  transition: fill 0.28s, stroke 0.28s;
+}
+
+.wb-case-shade {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(var(--wb-case-u) * 21);
+  height: calc(var(--wb-case-u) * 9);
+  background: linear-gradient(to top, rgb(0 0 0 / 0.1), transparent);
+  pointer-events: none;
+}
+
+.wb-case-lip {
+  position: absolute;
+  inset: calc(var(--wb-case-u) * 30) 0 0;
+  overflow: hidden;
+  border-top: 0.5px solid var(--color-chrome-line);
+}
+
+.wb-case-lip[data-shut] {
+  cursor: pointer;
+}
+
+.wb-case-options {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 4px;
+  padding: 4px;
+  opacity: 0;
+  translate: 0 6px;
+  transition: opacity 0.12s, translate 0.2s;
+}
+
+.wb-case-options:not([inert]) {
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity 0.26s 0.07s, translate 0.4s cubic-bezier(0.22, 1, 0.3, 1);
+}
+
+.wb-case-options [role='radiogroup'] {
+  justify-content: center;
+}
+
+.wb-case-box[data-line] .wb-case-options > * {
+  flex: none;
+}
+
+.wb-case-options [role='radiogroup'] {
+  gap: 0;
+}
+
+.wb-case-options button {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 0;
+  padding: 0;
+}
+
+.wb-case-options .wb-case-split {
+  margin-inline: 4px;
+}
+
+.wb-case-box[data-line='wide'] .wb-case-options {
+  gap: 0;
+}
+
+.wb-case-box[data-line='wide'] .wb-case-inks [role='radiogroup'] {
+  min-width: 17.5rem;
+  justify-content: space-between;
+}
+
+@media (pointer: coarse) {
+  .wb-case-options button {
+    width: 2rem;
+    height: 2rem;
+  }
+  .wb-case-box[data-line='wide'] .wb-case-inks [role='radiogroup'] {
+    min-width: 20rem;
+  }
+}
+
+@container wb (max-width: 22rem) {
+  .wb-case-options {
+    gap: 0;
+  }
+  .wb-case-options button {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+  .wb-case-options .wb-case-split {
+    display: none;
+  }
+}
+
+.wb-case-any {
+  display: flex;
+}
+
+.wb-case-any[data-worn] button:not(:focus-visible) {
+  background: var(--color-chrome-pressed);
+  box-shadow: inset 0 0 0 1.5px var(--wb-select);
+}
+
+.wb-case-nib {
+  display: block;
+  box-sizing: border-box;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+  transition: background-color 0.26s;
+}
+
+.wb-case-face {
+  display: inline-flex;
+  animation: wb-case-face 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes wb-case-face {
+  from {
+    opacity: 0;
+    scale: 0.6;
+    rotate: -14deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-case :is(.wb-case-options, .wb-case-art *),
+  .wb-case-face {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -371,11 +791,86 @@ body {
   gap: 2px;
 }
 
+/* Size the card to its button. The page name uses .wb-root for its container units. */
+.wb-pages {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  left: 12px;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  padding: 4px;
+  max-width: calc(100% - 200px);
+}
+
+.wb-pages > * {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.wb-pages-panel {
+  position: absolute;
+  z-index: 31;
+  left: 12px;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  width: min(260px, calc(100% - 24px));
+}
+
+/* A page row's buttons show while the row is pointed at, focused, or its menu is open. */
+.wb-prow:not(:hover, :focus-within, :has([data-wb-page-menu]:is([data-popup-open], [aria-expanded='true']))) .wb-prow-act {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* A row keeps its picked look while its menu is open. */
+.wb-prow:has([data-wb-page-menu]:is([data-popup-open], [aria-expanded='true'])) {
+  background: var(--color-chrome-hover);
+  color: var(--color-chrome-fg);
+}
+
+.wb-pages-panel[data-wb-dragging] .wb-prow:not([data-on]) {
+  background: transparent;
+}
+
 @media (pointer: coarse) {
-  .wb-fbar,
+  .wb-fbar > [data-fold-row],
   .wb-pill,
   .wb-tray {
     padding: 5px;
+  }
+}
+
+/*
+ * On a narrow touch screen the editor's tool bar drops its dividers unless
+ * the window has room for them (less with Ask at the end), and with Ask
+ * on a very narrow one its buttons close up.
+ */
+@media (pointer: coarse) and (max-width: 599px) {
+  .wb-fbar > [data-fold-row],
+  .wb-tray {
+    padding: 4px;
+  }
+  .wb-fbar .wb-divider {
+    margin-inline: 0;
+  }
+  .wb-fbar[data-wb-editor] .wb-divider {
+    display: none;
+  }
+  @container wb (max-width: 21.44rem) {
+    .wb-fbar[data-wb-editor]:has([data-wb-ask]) > [data-fold-row] {
+      gap: 0;
+    }
+  }
+  @container wb (min-width: 19.5625rem) {
+    .wb-fbar[data-wb-editor]:not(:has([data-wb-ask])) .wb-divider {
+      display: block;
+    }
+  }
+  @container wb (min-width: 22.125rem) {
+    .wb-fbar[data-wb-editor] .wb-divider {
+      display: block;
+    }
   }
 }
 
@@ -709,7 +1204,7 @@ body {
   }
 }
 
-html[data-frame-capture] :is(.wb-foot, .wb-pill, .wb-grid, .wb-timer-glow) {
+html[data-frame-capture] :is(.wb-foot, .wb-pill, .wb-pages, .wb-pages-panel, .wb-grid, .wb-timer-glow) {
   display: none;
 }
 
@@ -762,6 +1257,82 @@ html[data-frame-capture] :is(.wb-foot, .wb-pill, .wb-grid, .wb-timer-glow) {
   letter-spacing: 0.01em;
 }
 
+/* Drawn stickers (ui/DrawnSticker.tsx): lines draw themselves in, then the
+   whole picture moves once; a pixel pose shows while it moves. */
+.wb-sticker-drawn > svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.wb-drawn-pose {
+  visibility: hidden;
+}
+.wb-sticker-drawn[data-phase="arrive"] [data-ink] {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: wb-drawn-ink 320ms ease-out forwards;
+}
+.wb-sticker-drawn[data-phase="arrive"] [data-fill] {
+  opacity: 0;
+  animation: wb-drawn-fade 300ms ease-out 600ms forwards;
+}
+.wb-sticker-drawn[data-kind="pixels"][data-phase="arrive"] .wb-drawn-frame {
+  animation: wb-drawn-rows 800ms steps(12, end) both;
+}
+.wb-sticker-drawn[data-kind="pixels"][data-phase="arrive"] [data-fill] {
+  opacity: 1;
+  animation: none;
+}
+/* Longhands: a shorthand without a name is read as `none` and loses the timing. */
+.wb-sticker-drawn[data-phase="move"] > svg {
+  animation-duration: 900ms;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: both;
+  transform-origin: 50% 60%;
+}
+.wb-sticker-drawn[data-phase="move"] .wb-drawn-pose {
+  animation: wb-drawn-pose-on 900ms linear both;
+}
+.wb-sticker-drawn[data-phase="move"]:has(.wb-drawn-pose) .wb-drawn-frame {
+  animation: wb-drawn-pose-off 900ms linear both;
+}
+.wb-sticker-drawn[data-phase="move"][data-move="hop"] > svg { animation-name: wb-drawn-hop; transform-origin: 50% 100%; }
+.wb-sticker-drawn[data-phase="move"][data-move="bob"] > svg { animation-name: wb-drawn-bob; }
+.wb-sticker-drawn[data-phase="move"][data-move="swing"] > svg { animation-name: wb-drawn-swing; transform-origin: 50% 0%; }
+.wb-sticker-drawn[data-phase="move"][data-move="nod"] > svg { animation-name: wb-drawn-nod; transform-origin: 50% 100%; }
+.wb-sticker-drawn[data-phase="move"][data-move="sway"] > svg { animation-name: wb-drawn-sway; transform-origin: 50% 100%; }
+.wb-sticker-drawn[data-phase="move"][data-move="spin"] > svg { animation-name: wb-drawn-spin; transform-origin: 50% 50%; }
+.wb-sticker-drawn[data-phase="move"][data-move="turn"] > svg { animation-name: wb-drawn-turn; transform-origin: 50% 50%; }
+.wb-sticker-drawn[data-phase="move"][data-move="beat"] > svg { animation-name: wb-drawn-beat; transform-origin: 50% 50%; }
+.wb-sticker-drawn[data-phase="move"][data-move="shake"] > svg { animation-name: wb-drawn-shake; }
+.wb-sticker-drawn[data-phase="move"][data-move="rattle"] > svg { animation-name: wb-drawn-rattle; transform-origin: 50% 50%; }
+.wb-sticker-drawn[data-phase="move"][data-move="flicker"] > svg { animation-name: wb-drawn-flicker; }
+.wb-sticker-drawn[data-phase="move"][data-move="scuttle"] > svg { animation-name: wb-drawn-scuttle; transform-origin: 50% 100%; }
+.wb-sticker-drawn[data-phase="move"][data-move="flutter"] > svg { animation-name: wb-drawn-flutter; transform-origin: 50% 50%; }
+.wb-sticker-drawn[data-phase="move"][data-move="sparkle"] > svg { animation-name: wb-drawn-sparkle; transform-origin: 50% 50%; }
+
+@keyframes wb-drawn-ink { to { stroke-dashoffset: 0; } }
+@keyframes wb-drawn-fade { to { opacity: 1; } }
+@keyframes wb-drawn-rows { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
+@keyframes wb-drawn-pose-on { 0%, 24%, 50%, 74%, 100% { visibility: hidden; } 25%, 49%, 75%, 99% { visibility: visible; } }
+@keyframes wb-drawn-pose-off { 0%, 24%, 50%, 74%, 100% { visibility: visible; } 25%, 49%, 75%, 99% { visibility: hidden; } }
+@keyframes wb-drawn-hop { 0%, 40%, 80%, 100% { transform: none; } 20% { transform: translateY(-14%) scale(1.02, 0.98); } 60% { transform: translateY(-8%); } }
+@keyframes wb-drawn-bob { 0%, 100% { transform: none; } 25% { transform: translateY(-6%); } 75% { transform: translateY(4%); } }
+@keyframes wb-drawn-swing { 0%, 100% { transform: none; } 25% { transform: rotate(12deg); } 50% { transform: rotate(-9deg); } 75% { transform: rotate(5deg); } }
+@keyframes wb-drawn-nod { 0%, 100% { transform: none; } 30% { transform: rotate(-9deg); } 60% { transform: rotate(4deg); } }
+@keyframes wb-drawn-sway { 0%, 100% { transform: none; } 25% { transform: rotate(-7deg); } 75% { transform: rotate(7deg); } }
+@keyframes wb-drawn-spin { from { transform: none; } to { transform: rotate(360deg); } }
+@keyframes wb-drawn-turn { 0%, 100% { transform: none; } 50% { transform: scaleX(-1); } }
+@keyframes wb-drawn-beat { 0%, 40%, 100% { transform: none; } 15% { transform: scale(1.16); } 55% { transform: scale(1.1); } }
+@keyframes wb-drawn-shake { 0%, 100% { transform: none; } 15%, 55% { transform: translateX(-7%); } 35%, 75% { transform: translateX(7%); } }
+@keyframes wb-drawn-rattle { 0%, 100% { transform: none; } 10%, 30%, 50%, 70% { transform: rotate(-5deg); } 20%, 40%, 60%, 80% { transform: rotate(5deg); } }
+@keyframes wb-drawn-flicker { 0%, 100% { opacity: 1; } 20%, 60% { opacity: 0.35; } 40%, 80% { opacity: 1; } }
+@keyframes wb-drawn-scuttle { 0%, 100% { transform: none; } 20% { transform: translate(-6%, -3%); } 40% { transform: translate(5%, 0); } 60% { transform: translate(-4%, -3%); } 80% { transform: translate(3%, 0); } }
+@keyframes wb-drawn-flutter { 0%, 100% { transform: none; } 20%, 60% { transform: scale(1, 0.86) rotate(-4deg); } 40%, 80% { transform: scale(1, 1.06) rotate(4deg); } }
+.wb-drawn-twinkles path { fill: none; stroke: #e8a317; stroke-width: 2.5; stroke-linecap: round; transform: scale(0); animation: wb-drawn-twinkle 520ms ease-out both; }
+@keyframes wb-drawn-twinkle { 0% { transform: scale(0) rotate(-40deg); } 45% { transform: scale(1.1) rotate(0deg); } 100% { transform: scale(0) rotate(20deg); } }
+@keyframes wb-drawn-sparkle { 0%, 100% { transform: none; filter: none; } 30% { transform: scale(1.12) rotate(-6deg); filter: brightness(1.25); } 60% { transform: scale(0.96) rotate(4deg); } }
+
 /* ---- Formatted text editing (elements/TextEditor.tsx, ui/FormatBar.tsx) ---- */
 
 /* The editing surface keeps a nested list right after its item, not inside
@@ -796,7 +1367,7 @@ html[data-frame-capture] :is(.wb-foot, .wb-pill, .wb-grid, .wb-timer-glow) {
   right: 12px;
   top: calc(60px + env(safe-area-inset-top, 0px));
   bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-  width: min(340px, calc(100% - 24px));
+  width: min(336px, calc(100% - 24px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -891,6 +1462,20 @@ html[data-frame-capture] :is(.wb-history-panel, .wb-history-preview) {
 .wb-paused-media { display: grid; place-items: center; border: 1px dashed currentColor; opacity: .7; }
 .wb-corner-zoom { position: absolute; z-index: 30; right: 12px; bottom: 12px; padding: 4px; }
 .wb-pill:empty { display: none; }
+html:not([data-frame-capture]) .wb-surface[data-wb-arrives] {
+  animation: wb-arrives 0.18s ease-out;
+}
+@keyframes wb-arrives {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-surface[data-wb-arrives] {
+    animation: none;
+  }
+}
+
 .wb-veil {
   position: absolute;
   inset: 0;
@@ -902,4 +1487,114 @@ html[data-frame-capture] :is(.wb-history-panel, .wb-history-preview) {
   background: var(--wb-paper);
   color: var(--wbc-muted);
   font-size: 12px;
+}
+
+/* Page suggestions while typing `@`, and "Show as" by a link to a page. */
+.wb-looks,
+.wb-mentions {
+  position: fixed;
+  z-index: 40;
+  padding: 4px;
+}
+.wb-mentions {
+  z-index: 48;
+  width: 260px;
+  flex-direction: column;
+  align-items: stretch;
+  font-size: 14px;
+}
+.wb-mentions-list {
+  max-height: 216px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+.wb-mentions-head {
+  padding: 8px 8px 4px;
+  font-size: 12px;
+  color: var(--color-chrome-muted);
+}
+.wb-mentions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--color-chrome-muted);
+  cursor: default;
+}
+.wb-mentions-row[aria-selected='true'] {
+  background: var(--color-chrome-hover);
+}
+.wb-mentions-row > span:last-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wb-mentions-row bdi {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wb-mentions-row bdi:first-child {
+  color: var(--color-chrome-fg);
+}
+.wb-mentions-row bdi + bdi {
+  font-size: 11.5px;
+  line-height: 15px;
+}
+.wb-looks {
+  width: 200px;
+}
+.wb-looks > * {
+  flex: 1;
+}
+
+/* ---- Printing ------------------------------------------------------------- */
+
+/* The width the board had on screen, fitted to the paper (services/print.ts). */
+@property --wb-paper-width {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@media print {
+  /* What only helps while editing: the grid, selection marks and handles, guides, hover marks, other people's cursors and picks. */
+  .wb-grid,
+  .wb-overlay > :not(.wb-collab-overlay),
+  .wb-collab-overlay :is(.wb-cursor, .wb-cursor-chat, .wb-peer-ring, .wb-peer-sketch),
+  .wb-comment-hover,
+  .wb-hover-dots {
+    display: none !important;
+  }
+
+  /* The editor around the board: toolbars, bars, panels, menus and notices. */
+  [data-wb-chrome],
+  [data-base-ui-portal],
+  [data-toast],
+  .wb-follow,
+  .wb-done,
+  [data-wb-follow-agent-banner],
+  .wb-veil {
+    display: none !important;
+  }
+
+  /* Notes, tables and a dark board keep their colors on paper. */
+  .wb-note,
+  .wb-table,
+  :root[data-theme='dark'] .wb-surface {
+    print-color-adjust: exact;
+  }
+
+  html[data-wb-print-as-shown] body {
+    --wb-paper-width: 100vw;
+    width: var(--wb-shown-width);
+    transform-origin: 0 0;
+    /* paper ÷ shown, as a number: never larger than on screen. */
+    scale: min(1, tan(atan2(var(--wb-paper-width), var(--wb-shown-width))));
+  }
+  html[data-wb-print-as-shown]:dir(rtl) body {
+    transform-origin: 100% 0;
+  }
 }

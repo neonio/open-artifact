@@ -8,6 +8,7 @@
  * offers, and how a weight is named.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { familyList, formatFamilies, type DeckFace } from '@openartifactsai/slides-core';
 
 /** The generic family a face falls back to. */
@@ -62,9 +63,9 @@ export const GOOGLE_FONTS: readonly GoogleFont[] = [
 
 /** Generic entries of the Font menu: their label and the stack they write. */
 export const GENERIC_CHOICES: ReadonlyArray<{ key: string; label: string; css: string }> = [
-  { key: 'sans-serif', label: 'Sans-serif', css: 'sans-serif' },
-  { key: 'serif', label: 'Serif', css: 'serif' },
-  { key: 'monospace', label: 'Monospace', css: 'monospace' },
+  { key: 'sans-serif', label: uiText('Sans-serif'), css: 'sans-serif' },
+  { key: 'serif', label: uiText('Serif'), css: 'serif' },
+  { key: 'monospace', label: uiText('Monospace'), css: 'monospace' },
   { key: 'helvetica', label: 'Helvetica', css: formatFamilies(['Helvetica', 'Arial', 'sans-serif']) },
 ];
 
@@ -122,29 +123,25 @@ export interface FontVariant {
   italic: boolean;
 }
 
-const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900];
-const NAMES: Record<number, string> = {
-  100: 'Thin',
-  200: 'Extra light',
-  300: 'Light',
-  400: 'Regular',
-  500: 'Medium',
-  600: 'Semibold',
-  700: 'Bold',
-  800: 'Extra bold',
-  900: 'Black',
-};
+const WEIGHT_LABELS = [
+  uiText('Thin'), uiText('Extra light'), uiText('Light'),
+  uiText('Regular'), uiText('Medium'), uiText('Semibold'),
+  uiText('Bold'), uiText('Extra bold'), uiText('Black'),
+];
+const WEIGHTS = WEIGHT_LABELS.map((_, index) => (index + 1) * 100);
 
 /** A weight rounded to the nearest hundred, 100–900. */
 export function normalizeWeight(weight: number): number {
-  return Math.min(900, Math.max(100, Math.round(weight / 100) * 100));
+  if (Number.isNaN(weight)) return 400;
+  return WEIGHTS.find(step => weight < step + 50) ?? WEIGHTS.at(-1)!;
 }
 
 /** "Semibold", "Semibold italic", "Italic" (regular italic). */
 export function variantLabel({ weight, italic }: FontVariant): string {
-  const name = NAMES[normalizeWeight(weight)] ?? String(weight);
+  const normalized = normalizeWeight(weight);
+  const name = WEIGHT_LABELS[normalized / 100 - 1] ?? String(weight);
   if (!italic) return name;
-  return normalizeWeight(weight) === 400 ? 'Italic' : `${name} italic`;
+  return normalized === 400 ? uiText('Italic') : uiFormat`${name} italic`;
 }
 
 /** The menu key of a variant: `600`, `600i`. */

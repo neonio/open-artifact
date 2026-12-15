@@ -4,7 +4,7 @@
  * on show and the second of it, so a frame pulled for an export shows the same as the stage.
  */
 
-import { handTitleShows, parseHandTitles, type HandTitle } from '@openartifactsai/motion-core';
+import { fitTitleTimes, handTitleShows, parseHandTitles, titlesOnScene, type HandTitle } from '@openartifactsai/motion-core';
 import { fittedSize, rgbText, titleBox, titleEdge, titlePlate } from './place.ts';
 
 export const TITLE_LAYER_ATTRIBUTE = 'data-film-title';
@@ -31,9 +31,12 @@ export interface TitleBox {
 
 export interface TitleLayer {
   /** Shows the titles of `scene` that are up at its second `local`; none when `scene` is null. */
-  draw(scene: string | null, local: number, stage: HTMLElement, width: number, height: number, display: string): void;
+  /** `length`: the scene's whole length, its own seconds; titles past its end are brought in to end with it. */
+  draw(scene: string | null, local: number, stage: HTMLElement, width: number, height: number, display: string, length?: number): void;
   /** The size of each title on show, in the film's pixels. */
   boxes(): TitleBox[];
+  /** The element of the title `id` while it is on show. */
+  el(id: string): HTMLElement | null;
   remove(): void;
 }
 
@@ -108,8 +111,13 @@ export function titleLayer(text: string | null): TitleLayer {
   };
 
   return {
-    draw(scene, local, stage, width, height, display) {
-      const next = scene === null ? [] : titles.filter((title) => title.scene === scene && handTitleShows(title, local));
+    el: (id) => {
+      const node = nodes.get(id);
+      return node !== undefined && node.parentNode === layer ? node : null;
+    },
+    draw(scene, local, stage, width, height, display, length) {
+      const shows = (title: HandTitle): boolean => handTitleShows(length === undefined ? title : fitTitleTimes(title, length, titlesOnScene(titles, title)), local);
+      const next = scene === null ? [] : titles.filter((title) => title.scene === scene && title.hidden !== true && shows(title));
       if (next.length === 0 && shown.length === 0 && layer.parentNode === null) return;
       seat(stage);
       layer.style.cssText = important(`${KEEP_PLAIN};position:absolute;left:0;top:0;width:${width}px;height:${height}px;z-index:2147483647;pointer-events:none;overflow:visible`);

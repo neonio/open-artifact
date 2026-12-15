@@ -12,7 +12,9 @@
  *   link that opens in a new tab) and Copy link.
  */
 
-import { Check, Copy, ExternalLink, Pencil, Unlink } from 'lucide-react';
+import { useControlLabels } from './control-language.ts';
+import { uiText } from './language.ts';
+import { Check, Copy, ExternalLink, Pencil, Unlink, X } from 'lucide-react';
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type MouseEvent } from 'react';
 import { IconButton } from './button.tsx';
 import { cn } from './cn.ts';
@@ -21,7 +23,6 @@ import { isComposingKey } from './keys.ts';
 import {
   canOpenLink,
   LINK_COPIED_MS,
-  LINK_CARD_SETTLE_MS,
   linkAddressParts,
   linkCardPlace,
   MAX_SHOWN_ADDRESS_CHARS,
@@ -34,13 +35,13 @@ import {
 import { Tooltip } from './tooltip.tsx';
 
 /** Said once the address is on the clipboard. */
-export const LINK_COPIED_MESSAGE = 'Link copied';
+export const LINK_COPIED_MESSAGE = uiText('Link copied');
 /** Said when copying the address failed. */
-export const LINK_COPY_FAILED_MESSAGE = 'The link couldn’t be copied. Try again.';
+export const LINK_COPY_FAILED_MESSAGE = uiText('The link couldn\u2019t be copied. Try again.');
 /** Under an address the card can't open. */
-export const LINK_BLOCKED_MESSAGE = 'This link can’t be opened from here.';
+export const LINK_BLOCKED_MESSAGE = uiText('This link can\u2019t be opened from here.');
 /** What the address link does, for screen readers. */
-export const LINK_OPENS_NEW_TAB = 'Opens in a new tab';
+export const LINK_OPENS_NEW_TAB = uiText('Opens in a new tab');
 /** The size a card is taken to have before it is measured. */
 export const LINK_CARD_ESTIMATE = { w: 500, h: 44 } as const;
 /** The card starts this far left of the link (screen pixels), so its address lines up with the link's text. */
@@ -59,6 +60,8 @@ export interface LinkCardProps {
   /** Shown under an address `normalize` refused. */
   invalidMessage?: string;
   onCopy(target: string): void;
+  /** Let the editor handle links within the current document. */
+  onOpen?: (href: string) => void;
   /** Writes a new address into the link; returns false when it could not. */
   onEdit(target: string): boolean;
   onRemove(): void;
@@ -73,12 +76,16 @@ export interface LinkCardProps {
   avoid?: () => ScreenBox | null;
   /** Open on the address input rather than the address (the card asked for to change the link). */
   editOnOpen?: boolean;
+  /** Show a Save link button for pointer and touch users. */
+  saveLabel?: string;
+  onCancelEdit?(changed: boolean): void;
   className?: string;
 }
 
 const keepTextFocus = (event: MouseEvent): void => event.preventDefault();
 
-export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not a link address', onCopy, onEdit, onRemove, onReturn, above = false, avoid, editOnOpen = false, className }: LinkCardProps) {
+export function LinkCard({ link, target, href, normalize, invalidMessage, onCopy, onOpen, onEdit, onRemove, onReturn, above = false, avoid, editOnOpen = false, saveLabel, onCancelEdit, className }: LinkCardProps) {
+  const { uiText } = useControlLabels();
   const card = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(editOnOpen);
   const [draft, setDraft] = useState(editOnOpen ? target : '');
@@ -106,7 +113,7 @@ export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not 
       window.removeEventListener('resize', measure);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [link, editing, above]);
+  }, [link, editing, above, invalid]);
 
   const startEdit = () => {
     setDraft(target);
@@ -128,15 +135,19 @@ export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not 
     <div
       ref={card}
       role="dialog"
-      aria-label="Link"
+      aria-label={uiText('Link')}
       data-link-card=""
+      data-link-mode={editing && saveLabel ? '' : undefined}
       className={cn('fixed z-50 flex max-w-[min(420px,calc(100vw-12px))] items-center gap-1 rounded-control border border-line bg-surface p-1 text-[12px] shadow-lg', className)}
       style={place ? { top: place.top, left: place.left } : { top: -9999, left: -9999 }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !isComposingKey(event.nativeEvent)) {
           event.preventDefault();
           event.stopPropagation();
-          if (editing) setEditing(false);
+          if (editing) {
+            onCancelEdit?.(draft.trim() !== target.trim());
+            setEditing(false);
+          }
           onReturn();
         }
       }}
@@ -145,7 +156,11 @@ export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not 
         <>
           <input
             autoFocus
-            aria-label="Link address"
+            inputMode="url"
+            dir="ltr"
+            autoComplete="off"
+            placeholder={saveLabel ? uiText('Paste a link') : undefined}
+            aria-label={uiText('Link address')}
             aria-invalid={invalid || undefined}
             value={draft}
             spellCheck={false}
@@ -160,7 +175,17 @@ export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not 
               save();
             }}
           />
-          {invalid ? <span role="alert" className="px-1 text-danger">{invalidMessage}</span> : null}
+          {saveLabel && (
+            <>
+              <IconButton size="sm" label={saveLabel} icon={<Check className="size-3.5" />} onClick={save} />
+              <IconButton size="sm" label={uiText('Remove link')} icon={<Unlink className="size-3.5" />} onMouseDown={keepTextFocus} onClick={onRemove} />
+              <IconButton size="sm" label={uiText('Cancel link')} icon={<X className="size-3.5" />} onClick={() => {
+                onCancelEdit?.(draft.trim() !== target.trim());
+                onReturn();
+              }} />
+            </>
+          )}
+          {invalid ? <span role="alert" className={cn('px-1 text-danger', saveLabel && 'absolute top-full start-0 mt-1 max-w-full rounded-control bg-surface p-2 shadow-popup')}>{invalidMessage ?? uiText('Not a link address')}</span> : null}
         </>
       ) : (
         <>
@@ -169,11 +194,11 @@ export function LinkCard({ link, target, href, normalize, invalidMessage = 'Not 
             <span className="text-fg-subtle">{shown.rest}</span>
           </span>
           {openable ? (
-            <IconButton size="sm" label="Open link" icon={<ExternalLink className="size-3.5" />} onMouseDown={keepTextFocus} onClick={() => window.open(href, '_blank', 'noopener,noreferrer')} />
+            <IconButton size="sm" label={uiText('Open link')} icon={<ExternalLink className="size-3.5" />} onMouseDown={keepTextFocus} onClick={() => onOpen ? onOpen(href) : window.open(href, '_blank', 'noopener,noreferrer')} />
           ) : null}
-          <IconButton size="sm" label="Copy link" icon={<Copy className="size-3.5" />} onMouseDown={keepTextFocus} onClick={() => onCopy(target)} />
-          <IconButton size="sm" label="Edit link" icon={<Pencil className="size-3.5" />} onClick={startEdit} />
-          <IconButton size="sm" label="Remove link" icon={<Unlink className="size-3.5" />} onMouseDown={keepTextFocus} onClick={onRemove} />
+          <IconButton size="sm" label={uiText('Copy link')} icon={<Copy className="size-3.5" />} onMouseDown={keepTextFocus} onClick={() => onCopy(target)} />
+          <IconButton size="sm" label={uiText('Edit link')} data-edit-address="" icon={<Pencil className="size-3.5" />} onClick={startEdit} />
+          <IconButton size="sm" label={uiText('Remove link')} icon={<Unlink className="size-3.5" />} onMouseDown={keepTextFocus} onClick={onRemove} />
         </>
       )}
     </div>
@@ -219,8 +244,7 @@ function cardStops(card: HTMLElement): HTMLElement[] {
  * end; a site too long for the card is cut from its start), and Copy link.
  * The address is a link that opens in a new tab; one that can't be opened
  * from here is greyed out and says so under it. It sits above the link,
- * 6px away, or below it when above does not fit, and
- * takes no clicks for {@link LINK_CARD_SETTLE_MS} after it lands somewhere.
+ * 6px away, or below it when above does not fit.
  */
 export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(function LinkDetailsCard(
   { href, anchor, avoid = null, openable = canOpenLink(href), onOpen, onCopy, onClose, onTabOut, className, style, onKeyDown, ...rest },
@@ -231,7 +255,6 @@ export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(
   const [place, setPlace] = useState<LinkCardPlace>(() =>
     linkCardPlace(anchor, LINK_CARD_ESTIMATE, { w: window.innerWidth, h: window.innerHeight }, avoid, LINK_CARD_SHIFT_X_PX),
   );
-  const [settling, setSettling] = useState(true);
   const [copied, setCopied] = useState(false);
   const [cut, setCut] = useState(false);
   const parts = linkAddressParts(href, { trimWww: true, dropControls: true });
@@ -244,13 +267,6 @@ export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(
     const shown = address.current;
     setCut([...fullText].length > MAX_SHOWN_ADDRESS_CHARS || (shown !== null && [...shown.querySelectorAll<HTMLElement>('[data-link-part]')].some((part) => part.scrollWidth > part.clientWidth)));
   }, [anchor.x, anchor.y, anchor.w, anchor.h, avoid?.x, avoid?.y, avoid?.w, avoid?.h, href]);
-
-  // A card that just landed somewhere takes no clicks for a moment.
-  useEffect(() => {
-    setSettling(true);
-    const timer = setTimeout(() => setSettling(false), LINK_CARD_SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, [place.x, place.y]);
 
   useEffect(() => {
     if (!copied) return;
@@ -305,7 +321,7 @@ export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(
     </a>
   );
 
-  const cardStyle: CSSProperties = { ...style, top: place.y, left: place.x, pointerEvents: settling ? 'none' : style?.pointerEvents };
+  const cardStyle: CSSProperties = { ...style, top: place.y, left: place.x };
   return (
     <div
       ref={(node) => {
@@ -314,7 +330,7 @@ export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(
         else if (ref) ref.current = node;
       }}
       role="group"
-      aria-label="Link details"
+      aria-label={uiText('Link details')}
       data-link-details=""
       data-side={place.side}
       className={cn('fixed z-50 flex max-w-[min(500px,calc(100vw-16px))] flex-col rounded-control border border-line bg-surface p-1 shadow-lg', className)}
@@ -325,7 +341,7 @@ export const LinkDetailsCard = forwardRef<HTMLDivElement, LinkDetailsCardProps>(
       <div className="flex min-w-0 items-center gap-1">
         {cut ? <Tooltip label={fullText}>{row}</Tooltip> : row}
         <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-line" />
-        <IconButton size="sm" label="Copy link" icon={copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} onClick={() => void copy()} />
+        <IconButton size="sm" label={uiText('Copy link')} icon={copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} onClick={() => void copy()} />
       </div>
       {!openable ? <p className="px-1.5 pb-0.5 text-[12px] text-fg-subtle">{LINK_BLOCKED_MESSAGE}</p> : null}
     </div>

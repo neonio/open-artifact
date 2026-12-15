@@ -75,13 +75,13 @@ describe('the command line', () => {
 });
 
 describe('agents', () => {
-  it('maps the agents the setting names; pi, omp and hermes never', () => {
+  it('maps the agents the setting names; pi, omp, opencode and hermes never', () => {
     assert.equal(harnessOf('claude'), 'claude-code');
     assert.equal(harnessOf('claude-agent-teams'), 'claude-code');
     assert.equal(harnessOf('codex', { agents: 'claude' }), null);
-    assert.equal(harnessOf('opencode'), null);
-    assert.equal(harnessOf('opencode', { otherAgents: true }), 'orca');
-    for (const kind of ['pi', 'omp', 'hermes']) assert.equal(harnessOf(kind, { otherAgents: true }), null);
+    assert.equal(harnessOf('gemini'), null);
+    assert.equal(harnessOf('gemini', { otherAgents: true }), 'orca');
+    for (const kind of ['pi', 'omp', 'opencode', 'hermes']) assert.equal(harnessOf(kind, { otherAgents: true }), null);
   });
 
   it('only local workspaces', () => {

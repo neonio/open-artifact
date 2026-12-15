@@ -1611,6 +1611,94 @@ impl Dates {
     }
 }
 
+/// A pattern as an XLSX file writes it: `m/d/yyyy` and `m/d` written as the locale shows them
+/// (`dd.mm.yyyy`, `d.m` in German), as [`localize_dates`] shows them, in every section; quoted text, escaped signs
+/// and brackets are kept as they are.
+pub fn written_for(pattern: &str, locale: &Locale) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let is_code = |c: char| matches!(c.to_ascii_lowercase(), 'y' | 'm' | 'd' | 'h' | 's' | 'e' | 'b' | 'g');
+    // The next code letter at or after `i`, past literals, quotes, escapes and brackets other than elapsed time.
+    let next_code = |mut i: usize| -> Option<char> {
+        while i < chars.len() {
+            match chars[i] {
+                '"' => {
+                    i += 1;
+                    while i < chars.len() && chars[i] != '"' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                '\\' => i += 2,
+                '[' => {
+                    let end = chars[i..].iter().position(|&c| c == ']').map_or(chars.len(), |e| i + e);
+                    if let Some(c) = chars.get(i + 1).filter(|c| matches!(c.to_ascii_lowercase(), 'h' | 'm' | 's')) {
+                        return Some(c.to_ascii_lowercase());
+                    }
+                    i = end + 1;
+                }
+                ';' => return None,
+                c if is_code(c) => return Some(c.to_ascii_lowercase()),
+                _ => i += 1,
+            }
+        }
+        None
+    };
+    let mut out = String::with_capacity(pattern.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '"' => {
+                let end = chars[i + 1..].iter().position(|&c| c == '"').map_or(chars.len(), |e| i + 1 + e + 1);
+                out.extend(&chars[i..end.min(chars.len())]);
+                i = end;
+                continue;
+            }
+            '\\' => {
+                out.extend(&chars[i..(i + 2).min(chars.len())]);
+                i += 2;
+                continue;
+            }
+            '[' => {
+                let end = chars[i..].iter().position(|&c| c == ']').map_or(chars.len(), |e| i + e + 1);
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        let lower = |k: usize| chars.get(k).map(|c| c.to_ascii_lowercase());
+        let before_ok = i == 0 || !(is_code(chars[i - 1]) || chars[i - 1] == '/');
+        if before_ok && lower(i) == Some('m') && lower(i + 1) == Some('/') && lower(i + 2) == Some('d') {
+            // `m/d/yyyy` (three or more `y`), or `m/d`, with no code or slash right after.
+            let mut end = i + 3;
+            let mut short = None;
+            if lower(end) == Some('/') && lower(end + 1) == Some('y') {
+                let mut y = end + 1;
+                while lower(y) == Some('y') {
+                    y += 1;
+                }
+                if y - (end + 1) >= 3 {
+                    short = Some(y);
+                }
+            }
+            let (shape, after) = match short {
+                Some(y) => (Some(locale.short_date.pattern()), y),
+                None => (Some(locale.month_and_day.pattern()), end),
+            };
+            end = after;
+            let dangling = chars.get(end).is_some_and(|&c| is_code(c) || c == '/');
+            if let Some(shape) = shape.filter(|_| !dangling && next_code(end) != Some('s')) {
+                out.push_str(&shape);
+                i = end;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

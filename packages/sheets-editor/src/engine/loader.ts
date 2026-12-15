@@ -44,23 +44,26 @@ export type SheetsEngineLoad =
 
 export type WorkerStarter = (modulePromise: Promise<WebAssembly.Module>) => Promise<StartedWorker | null>;
 
-export async function fetchWithTimeout(path: string | URL, fetcher: AssetFetcher, skipsCache: boolean): Promise<FetchAnswer> {
-  let controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    let options: RequestInit = {
-      signal: controller.signal,
+/** How long a fetch may go without bytes coming, and how long it may take in all. */
+export interface FetchTimeLimits {
+  silenceMs: number;
+  wholeMs: number;
+}
+
+/** A fetch under way, whose answer is awaited within time limits. */
+interface BodyFetch {
+  answerWithin(limits: FetchTimeLimits): Promise<FetchAnswer>;
+}
+
+export function fetchWithTimeout(path: string | URL, fetcher: AssetFetcher, skipsCache: boolean): Promise<FetchAnswer> {
+  return bodyFetchedWithin((signal) =>
+    fetcher.fetch(path instanceof URL ? path : new URL(path, import.meta.url), {
+      signal,
       ...(skipsCache && {
         cache: 'reload',
       }),
-    };
-    let response = await fetcher.fetch(path instanceof URL ? path : new URL(path, import.meta.url), options);
-    return response.ok ? await response.arrayBuffer() : response.status;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+    }),
+  ).answerWithin(FETCH_TIMEOUT_MS);
 }
 export function fetchAssetWithRetry(
   path: string | URL,
@@ -257,6 +260,53 @@ export function memoizeEngineLoad(
       return loaded;
     }));
 }
+
+/** Fetches a file's body, as long as bytes keep coming and the whole fetch stays within its time. */
+function bodyFetchedWithin(startFetch: (signal: AbortSignal) => Promise<Response>): BodyFetch {
+  let controller = new AbortController();
+  /** Set once the fetch is given its times: puts off the silence timer. */
+  let noteBytesCame = (): void => {};
+  let chunks: Uint8Array[] = [];
+  let readAll = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> => {
+    let read = await reader.read();
+    if (read.done) return;
+    noteBytesCame();
+    chunks.push(read.value);
+    return readAll(reader);
+  };
+  let answer = (async (): Promise<FetchAnswer> => {
+    try {
+      let response = await startFetch(controller.signal);
+      noteBytesCame();
+      if (!response.ok) return response.status;
+      if (response.body === null) return await response.arrayBuffer();
+      await readAll(response.body.getReader());
+      let bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+      let at = 0;
+      for (let chunk of chunks.splice(0)) {
+        bytes.set(chunk, at);
+        at += chunk.length;
+      }
+      return bytes.buffer;
+    } catch {
+      return null;
+    }
+  })();
+  return {
+    answerWithin({ silenceMs, wholeMs }) {
+      let wholeTimer = setTimeout(() => controller.abort(), wholeMs);
+      let silenceTimer = setTimeout(() => controller.abort(), silenceMs);
+      noteBytesCame = () => {
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(() => controller.abort(), silenceMs);
+      };
+      return answer.finally(() => {
+        clearTimeout(wholeTimer);
+        clearTimeout(silenceTimer);
+      });
+    },
+  };
+}
 export { WORKER_STARTED_MESSAGE, NO_TRANSFER, withCellsOfReadings } from './worker-line.ts';
 import { WORKER_STARTED_MESSAGE, NO_TRANSFER, withCellsOfReadings } from './worker-line.ts';
 export const parseWorkerJson: (text: string) => MessageToPage = JSON.parse;
@@ -267,7 +317,10 @@ export const workerLine = (worker: Worker): WorkerLine<MessageToHost, MessageToP
 });
 export const RETRYABLE_STATUSES = new Set<number>([401, 403, 408, 429, 502, 503, 504]);
 export const FETCH_RETRY_DELAYS = [1500, 6000];
-export const FETCH_TIMEOUT_MS = 30000;
+export const FETCH_TIMEOUT_MS: FetchTimeLimits = {
+  silenceMs: 30000,
+  wholeMs: 180000,
+};
 export const defaultAssetFetcher: AssetFetcher = {
   fetch: (path, options) => fetch(path, options),
   wait: (ms) => new Promise<void>((resolve) => void setTimeout(resolve, ms)),

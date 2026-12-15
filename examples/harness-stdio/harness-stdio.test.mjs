@@ -139,14 +139,51 @@ describe('the Python host against a real daemon', { skip: skip ?? false }, () =>
     };
   });
 
-  after(() => {
-    child?.kill('SIGKILL');
+  /** Whether a process is still there. */
+  function alive(pid) {
     try {
-      const { pid } = JSON.parse(readFileSync(join(dir, 'home', 'daemon.json'), 'utf8'));
-      if (pid) process.kill(pid, 'SIGTERM');
-    } catch {
-      // no daemon came up
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
     }
+  }
+
+  /** Resolves once the process is gone (true), or false after `ms`. */
+  async function gone(pid, ms) {
+    const end = Date.now() + ms;
+    while (alive(pid) && Date.now() < end) await new Promise((done) => setTimeout(done, 20));
+    return !alive(pid);
+  }
+
+  /** Resolves once the process is gone: asked with SIGTERM, then SIGKILL if it is still there after 15 s. */
+  async function stopped(pid) {
+    for (const [signal, ms] of [['SIGTERM', 15_000], ['SIGKILL', 5_000]]) {
+      if (!alive(pid)) return;
+      try {
+        process.kill(pid, signal);
+      } catch {
+        return;
+      }
+      if (await gone(pid, ms)) return;
+    }
+  }
+
+  // The daemon goes before its folder does: a stopping daemon still writes its log and removes daemon.json and its
+  // lock, and a write landing while the folder is removed leaves it not empty (ENOTEMPTY).
+  after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((done) => child.once('exit', done));
+      child.kill('SIGKILL');
+      await exited;
+    }
+    let pid;
+    try {
+      ({ pid } = JSON.parse(readFileSync(join(dir, 'home', 'daemon.json'), 'utf8')));
+    } catch {
+      // no daemon came up, or it has already gone
+    }
+    if (pid) await stopped(pid);
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -197,6 +234,7 @@ describe('the Python host against a real daemon', { skip: skip ?? false }, () =>
     const old = await readDaemon(env.OPEN_ARTIFACTS_HOME);
     process.kill(old.pid, 'SIGTERM');
     await Promise.race([lineOf('state disconnected', 15_000, mark), died]);
+    assert.ok(await gone(old.pid, 15_000), 'the first daemon did not stop');
     assert.match(await Promise.race([lineOf('reattached', 45_000, mark), died]), /^reattached py-1 inbox=0/);
     const state = await readDaemon(env.OPEN_ARTIFACTS_HOME);
     assert.notEqual(state.pid, old.pid, 'a new daemon');

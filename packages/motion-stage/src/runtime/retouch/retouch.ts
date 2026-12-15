@@ -1,13 +1,16 @@
 import type { RetouchedRecord } from '@openartifactsai/motion-core';
 import { inOwnColors } from '../snapshot/serialize.ts';
 import { stageParts } from '../stage.ts';
-import { ART } from '../layers/parts.ts';
+import { ART, pictured } from '../layers/parts.ts';
 import type { Entry, ReadMemo, Seat, Told, Verdict } from './entry.ts';
 import { boxes, judge, marksOf } from './judge.ts';
 import { partsOf } from './parts.ts';
 import { find, kinOf, lineOf, peers, printOf, seat, wordsOf } from './seat.ts';
 import type { LineMemo } from './seat.ts';
-import { LAID, LAPSED, MARK, basis, beaten, entriesOf, home, rulesText, state, takes, toldAt, unmark } from './state.ts';
+import { markInkBoundaries, LAID, LAPSED, MARK, basis, beaten, entriesOf, home, rulesText, state, takes, toldAt, unmark } from './state.ts';
+import { wakePainted } from '../fx/painted.ts';
+import { bend, outlineKeyOf } from './bend.ts';
+import { drawCopy, keepCopies } from './copies.ts';
 
 /**
  * Draws a moment of the stretch, in its own seconds. true: drawn; false: the film threw there; null: nothing more can
@@ -32,6 +35,8 @@ export function setRecord(record: RetouchedRecord | null): void {
     for (const e of state.list) known.set(basis(e), e.told);
   }
   state.list = record ? entriesOf(record) : [];
+  if (state.list.some((e) => e.points !== null)) wakePainted();
+  keepCopies(new Set(state.list.filter((e) => e.copy).map((e) => e.id)));
   for (const e of state.list) {
     const was = known.get(basis(e));
     if (was) e.told = was;
@@ -153,20 +158,38 @@ export function apply(scene: string | null, lo: number): void {
   const out = beaten(scene, lo);
   const memo: ReadMemo = {};
   const on = new Map<Element, Entry>();
+  const copies: Array<{ e: Entry; i: number; el: Element; laid: string; lapsed: string }> = [];
+  const bends: Array<{ el: Element; pulls: string }> = [];
   state.list.forEach((e, i) => {
     const told = e.scene === scene ? toldAt(e, lo) : null;
     const el = told && !out.includes(e) ? find(stage, e, told.seat, memo) : null;
     if (!told || !el) return;
+    if (e.copy) {
+      copies.push({ e, i, el, laid: told.laid, lapsed: told.lapsed });
+      return;
+    }
+    // Pulled points count while the film draws the outline as it did.
+    const pulled = e.points !== null && outlineKeyOf(el) === e.points.was && !pictured(el, new Map());
+    if (pulled) bends.push({ el, pulls: e.points!.v });
     // In a film that makes its nodes anew two entries seated on two nodes may meet on one.
     const w = on.get(el);
     if (w && !takes(e, w, lo)) return;
+    if (e.pairs.ink?.all) inOwnColors(() => markInkBoundaries(el));
     el.setAttribute(MARK, String(i));
-    el.setAttribute(LAID, told.laid);
+    el.setAttribute(LAID, pulled ? (told.laid ? told.laid + ' points' : 'points') : told.laid);
     if (told.lapsed) el.setAttribute(LAPSED, told.lapsed);
     else el.removeAttribute(LAPSED);
     if (!w) state.marked.push(el);
     on.set(el, e);
   });
+  for (const { el, pulls } of bends) bend(el, pulls);
+  for (const { e, i, el, laid, lapsed } of copies) {
+    const copy = drawCopy(el, e.id, i, laid, lapsed, e.says);
+    if (copy === null) continue;
+    if (e.pairs.ink?.all) inOwnColors(() => markInkBoundaries(copy));
+    state.marked.push(copy);
+    on.set(copy, e);
+  }
 }
 
 /** The entries whose own moment lies in the stretch and whose thing could not be told then, or is another entry's. */

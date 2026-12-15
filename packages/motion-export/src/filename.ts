@@ -2,6 +2,25 @@ export const FALLBACK_FILE_STEM = 'video';
 const MAX_STEM_CHARS = 60;
 /** A downloaded file's name, less its extension, in code points. */
 const MAX_NAME_CODE_POINTS = 120;
+/** A downloaded file's name with its extension and dot, in UTF-8 bytes, under what file systems allow. */
+const MAX_NAME_BYTES = 240;
+
+const utf8 = new TextEncoder();
+
+/** `text` cut to whole characters (graphemes where the runtime knows them) that fit in `points` code points and `bytes` UTF-8 bytes. */
+function fitName(text: string, points: number, bytes: number): string {
+  const pieces = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter().segment(text), (piece) => piece.segment) : Array.from(text);
+  let kept = '';
+  let [pointsLeft, bytesLeft] = [points, bytes];
+  for (const piece of pieces) {
+    pointsLeft -= Array.from(piece).length;
+    bytesLeft -= utf8.encode(piece).length;
+    if (pointsLeft < 0 || bytesLeft < 0) break;
+    kept += piece;
+  }
+  return kept;
+}
+
 /**
  * What a file name leaves out: control, format and other invisible characters, lone surrogates, line and paragraph
  * separators, and a few that draw blank or not at all (the blank Braille pattern, the object replacement character,
@@ -30,7 +49,8 @@ export function exportFileStem(title: string): string {
 /**
  * The title as a downloaded file's name, then the extension. Case, letters of any script and spaces are kept; what a
  * file name cannot hold or would not show goes, whitespace runs become one space, leading and trailing dots and spaces
- * go, and the name is cut to 120 code points. A title with nothing left is named `video`.
+ * go, and the name is cut, on whole characters, to 120 code points, and to 240 UTF-8 bytes with the dot and extension.
+ * A title with nothing left is named `video`.
  */
 export function downloadFileName(title: string, extension: string): string {
   const kept = title
@@ -39,7 +59,7 @@ export function downloadFileName(title: string, extension: string): string {
     .replace(RESERVED, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[\s.]+|[\s.]+$/g, '');
-  const name = Array.from(kept).slice(0, MAX_NAME_CODE_POINTS).join('').replace(/[\s.]+$/, '');
+  const name = fitName(kept, MAX_NAME_CODE_POINTS, MAX_NAME_BYTES - 1 - utf8.encode(extension).length).replace(/[\s.]+$/, '');
   return (name === '' ? FALLBACK_FILE_STEM : name) + '.' + extension;
 }
 

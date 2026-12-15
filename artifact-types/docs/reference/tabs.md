@@ -50,6 +50,16 @@ one nested under it.
 
 ## Tabs
 
+On desktop, the top-left menu has the **Show on page** switch. Use the pinned list or, when it is hidden,
+the menu with the current tab's name to switch or create tabs. Each tab's **⋯** menu includes **Import file…**
+and **Deleted tabs**. Creating or duplicating a second tab in the desktop editor turns on **Show on page**
+when `display.tabsLocation` is unset.
+
+The outline includes a heading in the first block and subsequent level 1–3 headings. It appears with at least
+two tabs or two such headings in the current tab. It marks the reader's position as they scroll. With
+**Show on page** enabled and enough room, drag the sidebar's edge to resize it and click the active tab
+to toggle its headings. Otherwise, hover over or click the short lines at the left to see the expanded outline.
+
 - The first tab is born as `Tab 1`. Once a doc has a second tab, name the first for what it holds (`Plan`,
   `Overview`), not the doc's title.
 - `create file`'s `name` is a file name: no `/`, no spaces at the ends (`bad_name`). A tab shown with a slash
@@ -61,7 +71,8 @@ one nested under it.
   mention chips to it then lead nowhere, so mend them. It takes the tab (its `file`), never its body as a `node` (`tab_body`), and the last tab
   stays (`last_tab`): to start a tab over, replace what it holds. When open comment threads hang on the tab the
   delete is refused (`anchors_affected`, naming the threads): resolve or move them, or send `"payload":
-  {"allowDetach": true}` to delete it anyway.
+  {"allowDetach": true}` to delete it anyway. The deleted tab's own subtabs are not deleted: they move up to the
+  top level, so tell the person where they went.
 - A deleted tab comes back with its name, body, history, comments and the subtabs deleted with it. `open-artifacts
   batch <root> '[{"verb": "read", "ref": {"object": "project", "id": "<doc id>"}, "payload": {"kind": "deleted"}}]'`
   lists them; `open-artifacts batch <root> '[{"verb": "create", "object": "file", "payload": {"undelete": "<tab id>"}}]'`
@@ -75,14 +86,15 @@ one nested under it.
 each entry `{"op": "set", "path": [...], "value": …}` or `{"op": "delete", "path": [...]}`. The doc's id is `id`
 in `read <root>` (or `$lid:p`).
 
-- `["name"]` renames the doc.
+- `["name"]` renames the doc. Rename it only when the person asks to. When the tab opens with a heading that reads
+  as the old title, change that heading in the same turn.
 - `["tabs", <tab>, "name"]` renames a tab; `["tabs", <tab>, "subtabOf"]` nests it under another (`delete` that
   path, or set `null`, to un-nest); `["tabs", <tab>, "order"]` moves it. Tabs sort by `order` as strings, and an
   order is letters and digits that does not end in `0`: to put a tab between two others, pick a key that sorts
   between theirs (between `V` and `k`: `a`; after `k`: `kV`).
-- `["display", "tabsLocation"]` set to `"left"` lists the tabs beside the text, as "Show on page" in the page's
-  tabs menu does (`delete` it to put them back in the menu). The page's font and page-width controls write
-  `headingFont`, `textFont` and `pageWidth` there too; `read <root>` shows the record as `display`. Each font is
+- Set `["display", "tabsLocation"]` to `"left"` to turn on **Show on page**. Set it to `"menu"` or `delete`
+  it to turn it off. The page's font and page-width controls write
+  `headingFont`, `textFont` and `pageWidth` (`"wide"`, or `"default"`; set it only when asked) there too; `read <root>` shows the record as `display`. Each font is
   `sans`, `serif` or `mono`, or one most computers have: `arial`, `courier`, `georgia`, `helvetica`, `times`,
   `verdana`. `headingFont` sets headings 1 to 3; headings 4 to 6 and the body use `textFont`, on the page and in Word,
   PDF and HTML exports alike.

@@ -196,11 +196,11 @@ ${READ_TYPED_AND_DATA_TOOL_INSTRUCTION}`,
           kind: 'stopped',
         };
       let code = isNonNullObject(refusal) ? refusal.code : null;
-      let replyToMend = mendsReplies !== false && code === 'invalid_json' && isNonNullObject(refusal) ? refusal.text : null;
+      let replyToMend = mendsReplies && code === 'invalid_json' && isNonNullObject(refusal) ? refusal.text : null;
       let answerStart = data === null ? 0 : progress.beforeTheData;
       let mendedAnswer =
         typeof replyToMend === 'string' && answerStart !== null
-          ? (typeof mendsReplies === 'function' ? mendsReplies : parseMendedJson)(replyToMend.slice(answerStart))
+          ? parseMendedJson(replyToMend.slice(answerStart))
           : undefined;
       if (mendedAnswer !== undefined)
         return {

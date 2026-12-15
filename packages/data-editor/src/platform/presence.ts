@@ -17,6 +17,7 @@ import {
   sanitizePresenceContext,
   type DashboardFile,
   type Dataset,
+  type DesignSystemState,
   type PresenceContextPair,
   type PresenceRunReport,
   type PresenceSelectionPoint,
@@ -139,6 +140,7 @@ export interface DashboardPresenceInput {
   filters: string[];
   /** The format told to the agent (`null`: not told). */
   form: string | null;
+  designSystem: DesignSystemState | null;
   /** The shown draft's id (`null`: the stored dashboard). */
   draft: string | null;
   /** What the page shows when it isn't the dashboard itself (`drafts/<id>`, `history/<n>`). */
@@ -178,23 +180,23 @@ export function useDashboardPresence(input: DashboardPresenceInput): {
 
   const hooks = useMemo(() => collectPagePresenceHooks(input.files), [input.files]);
   const blurReports = useRef(false);
-  const { loading, report, sources, data, dirty, shown, filters, form, draft, showing = null, writeTo = null } = input;
+  const { loading, report, sources, data, dirty, shown, filters, form, designSystem, draft, showing = null, writeTo = null } = input;
   useEffect(() => {
     if (!hasRoom || loading) return;
     const send = (): void =>
       reporter.current?.report(
-        buildDashboardPresenceContext(report(), hooks, sources, { data, dirty, place, pointed, shown, filters, form, draft, showing, writeTo }),
+        buildDashboardPresenceContext(report(), hooks, sources, { data, dirty, place, pointed, shown, filters, form, designSystem, draft, showing, writeTo }),
       );
     send();
     // While the agent is told a format, a draft or an earlier version, the context stays when the window loses focus.
     blurReports.current ||= form !== null || draft !== null || showing !== null || writeTo !== null;
-    if (blurReports.current) window.addEventListener('blur', send);
+    if (designSystem || blurReports.current) window.addEventListener('blur', send);
     const unsubscribe = useDocument.subscribe(send);
     return () => {
       window.removeEventListener('blur', send);
       unsubscribe();
     };
-  }, [hasRoom, loading, report, hooks, sources, data, dirty, place, pointed, shown, filters, form, draft, showing, writeTo]);
+  }, [hasRoom, loading, report, hooks, sources, data, dirty, place, pointed, shown, filters, form, designSystem, draft, showing, writeTo]);
 
   return { onLink: setPlace, onPoint: hasRoom ? onPoint : undefined };
 }

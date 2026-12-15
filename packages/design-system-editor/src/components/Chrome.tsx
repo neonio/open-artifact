@@ -3,36 +3,100 @@
  * the conflict bar, the read-only notice and the composer.
  */
 
-import { Bot, GitCompare, Loader2, Lock, Redo2, RefreshCw, Send, Undo2, Wrench, Workflow, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { Button, Dialog, IconButton, ScrollBody, cn, diffLines, isComposingKey } from '@openartifactsai/ui';
-import { useFiles, type Conflict } from '../state/files.ts';
+import { itemLabel, sectionName } from '../i18n/items.ts';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { Bot, ChevronDown, GitCompare, Keyboard, Loader2, Lock, Redo2, RefreshCw, Send, Undo2, Wrench, Workflow, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Button, Dialog, IconButton, Menu, MenuItem, ScrollBody, cn, diffLines, isComposingKey } from '@openartifactsai/ui';
+import { stepHistory } from '../services/announce.ts';
+import { useTransfer } from '../services/transfer.ts';
+import { isDirty, useFiles } from '../state/files.ts';
 import { useModel } from '../state/model.ts';
 import { useView } from '../state/view.ts';
 import { REQUESTS, sendPrepared, sendToAgent, useAgent } from '../services/agent.ts';
-import { keepMine, saveMineAsCopy, takeTheirs } from '../services/sync.ts';
+import { retrySync, keepMine, saveMineAsCopy, takeTheirs } from '../services/sync.ts';
 import { maybeSession } from '../services/session.ts';
-import { systemComments, useComments } from '../services/comments.ts';
+import { canComment, systemComments, useComments } from '../services/comments.ts';
 import { changesSinceSync, useHistory, type SyncChange } from '../services/history.ts';
+import { AgentIndicator } from './Activity.tsx';
 import { HistoryButton, PeerAvatars } from './Collab.tsx';
-import { MOD } from '@openartifactsai/editor-kit';
-import { CommentsButton, useShellDraw } from '@openartifactsai/editor-kit/react';
+import { ALT, MOD, SHIFT, storedJson } from '@openartifactsai/editor-kit';
+import { CommentsButton, ShortcutsSheet, useShellDraw, type SheetGroup } from '@openartifactsai/editor-kit/react';
 
 const SAVE_LABEL = {
-  saved: 'Saved',
-  dirty: 'Unsaved changes',
-  saving: 'Saving…',
-  offline: 'Offline — retrying',
-  readonly: 'View only',
+  saved: uiText('Saved'),
+  dirty: uiText('Unsaved changes'),
+  saving: uiText('Saving\u2026'),
+  offline: uiText('Offline \u2014 retrying'),
+  readonly: uiText('View only'),
 } as const;
+
+/** Only advertise commands the current viewer can use. */
+function KeyboardHelp() {
+  const open = useView((s) => s.shortcuts);
+  const editable = useFiles((s) => !s.readOnly && !s.preview);
+  const comments = useComments((s) => s.available) && canComment();
+  const setOpen = (shortcuts: boolean) => useView.setState({ shortcuts });
+  const title = uiText('Keyboard shortcuts');
+  const chord = `${MOD}/`;
+  const groups: SheetGroup[] = [{
+    title: uiText('General'),
+    rows: [
+      ...(editable ? [
+        { label: uiText('Undo'), keys: [`${MOD}Z`] },
+        { label: uiText('Redo'), keys: [`${MOD}${SHIFT}Z`] },
+        { label: uiText('Save'), keys: [`${MOD}S`] },
+      ] : []),
+      { label: uiText('Find'), keys: [`${MOD}F`] },
+      ...(comments ? [{ label: uiText('Comment'), keys: [`${MOD}${ALT}M`] }] : []),
+      ...(maybeSession()?.isOwner ? [{ label: uiText('Send to agent'), keys: [`${MOD}'`] }] : []),
+      { label: uiText('Next region'), keys: ['F6'] },
+      { label: title, keys: [chord] },
+    ],
+  }];
+  if (editable) groups.push({
+    title: uiText('Text'),
+    rows: [
+      { label: uiText('Bold'), keys: [`${MOD}B`] },
+      { label: uiText('Italic'), keys: [`${MOD}I`] },
+      { label: uiText('Link'), keys: [`${MOD}K`] },
+      { label: uiText('Bulleted list'), keys: [`${MOD}${SHIFT}8`] },
+      { label: uiText('Numbered list'), keys: [`${MOD}${SHIFT}7`] },
+    ],
+  });
+  return <>
+    <IconButton label={title} shortcut={chord} className="max-sm:hidden" icon={<Keyboard className="size-4" />} onClick={() => setOpen(true)} />
+    <ShortcutsSheet open={open} title={title} onOpenChange={setOpen} groups={groups} />
+  </>;
+}
+
+/** Keep both steps at hand, even after a step changes which one is available. */
+function HistoryCommands() {
+  const undo = useFiles((state) => state.undo.length > 0);
+  const redo = useFiles((state) => state.redo.length > 0);
+  const label = uiText('Undo or redo');
+  const whyUndo = !undo ? uiText('Nothing to undo yet') : undefined;
+  const whyRedo = !redo ? uiText('Nothing to redo') : undefined;
+  return (
+    <Menu align="end" trigger={
+      <Button size="sm" variant="ghost" className="gap-0.5 px-1" aria-label={label} title={label}>
+        <Undo2 className="size-4" /><ChevronDown className="size-3" />
+      </Button>
+    }>
+      <MenuItem stays icon={<Undo2 className="size-4" />} keys={{ mod: true, key: 'z' }}
+        disabled={!undo} title={whyUndo} description={whyUndo} onSelect={() => stepHistory(false)}>{uiText('Undo')}</MenuItem>
+      <MenuItem stays icon={<Redo2 className="size-4" />} keys={{ mod: true, shift: true, key: 'z' }}
+        disabled={!redo} title={whyRedo} description={whyRedo} onSelect={() => stepHistory(true)}>{uiText('Redo')}</MenuItem>
+    </Menu>
+  );
+}
 
 /** The top bar. */
 export function TopBar() {
   const model = useModel();
   const save = useFiles((s) => s.save);
-  const canUndo = useFiles((s) => s.undo.length > 0 && !s.readOnly);
-  const canRedo = useFiles((s) => s.redo.length > 0 && !s.readOnly);
-  const status = useAgent((s) => s.status);
+  const paused = useTransfer((s) => s.paused || s.disconnected);
+  const editable = useFiles((s) => !s.readOnly && !s.preview);
   const openComposer = useView((s) => s.openComposer);
   const commentsAvailable = useComments((s) => s.available);
   const s = maybeSession();
@@ -41,84 +105,119 @@ export function TopBar() {
   // In a Shell its bar shows the title, the save state and the agent: the page keeps only its own controls.
   const shellSaved = useShellDraw(s?.shell, 'saved');
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+    <header data-system-tools="" className="flex min-h-12 shrink-0 items-center gap-1 border-b border-line bg-surface px-2 sm:gap-2 sm:px-3">
       {shellSaved ? (
-        <div className="min-w-0 flex-1 truncate text-[11px] text-fg-subtle">{model.index.lastChange ? `Last change by ${model.index.lastChange.by}` : null}</div>
+        <div className="min-w-0 flex-1 truncate text-[11px] text-fg-subtle">{model.index.lastChange ? uiFormat`Last change by ${model.index.lastChange.by}` : null}</div>
       ) : (
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[14px] font-semibold text-fg">{model.index.title || 'Design system'}</div>
+          <div className="truncate text-[14px] font-semibold text-fg">{model.index.title || uiText('Design system')}</div>
           <div className="flex items-center gap-1.5 text-[11px] text-fg-subtle">
             <span className={cn('size-1.5 rounded-full', save === 'saved' ? 'bg-success' : save === 'offline' ? 'bg-warning' : save === 'readonly' ? 'bg-fg-subtle' : 'bg-accent')} />
-            {SAVE_LABEL[save]}
-            {model.index.lastChange ? <span className="truncate">· last change by {model.index.lastChange.by}</span> : null}
+            {save === 'offline' && paused ? uiText('Saving paused') : SAVE_LABEL[save]}
+            {model.index.lastChange ? <span className="hidden truncate sm:block">{uiFormat`\xb7 last change by ${model.index.lastChange.by}`}</span> : null}
           </div>
         </div>
       )}
       <PeerAvatars />
+      <KeyboardHelp />
       {/* Outside a Shell the page offers its own Comments and History buttons. */}
       {commentsAvailable && !inShell ? <CommentsButton comments={systemComments} /> : null}
       {!inShell ? <HistoryButton /> : null}
-      <IconButton label="Undo" shortcut={`${MOD}Z`} icon={<Undo2 className="size-4" />} disabled={!canUndo} onClick={() => useFiles.getState().undoStep()} />
-      <IconButton label="Redo" shortcut={`${MOD}⇧Z`} icon={<Redo2 className="size-4" />} disabled={!canRedo} onClick={() => useFiles.getState().redoStep()} />
-      {inShell ? null : (
-        <span
-          title={status.available ? (status.busy ? `${status.name} is working` : `${status.name} is connected`) : 'No agent connected'}
-          className={cn('mx-1 size-2 rounded-full', status.available ? (status.busy ? 'animate-pulse bg-accent' : 'bg-success') : 'bg-fg-subtle/50')}
-        />
-      )}
+      {editable && <HistoryCommands />}
+      {inShell ? null : <AgentIndicator />}
       {owner ? (
-        <Button variant="primary" icon={<Bot className="size-3.5" />} onClick={() => openComposer()}>
-          Send to agent
+        <Button aria-label={uiText('Send to agent')} title={uiText('Send to agent')} className="max-sm:px-2" variant="primary" icon={<Bot className="size-3.5" />} onClick={() => openComposer()}>
+          <span className="max-sm:sr-only">{uiText('Send to agent')}</span>
         </Button>
       ) : null}
     </header>
   );
 }
 
+/** Explain what has reached disk and what still depends on this tab. */
+export function TransferBar() {
+  const { refresh, missingListing, draft, disconnected, paused, waiting } = useTransfer();
+  const readOnly = useFiles((s) => s.readOnly);
+  const preview = useFiles((s) => s.preview);
+  const save = useFiles((s) => s.save);
+  const pending = useFiles(isDirty);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (refresh !== 'reading') { setSlow(false); return; }
+    const id = setTimeout(() => setSlow(true), 500);
+    return () => clearTimeout(id);
+  }, [refresh]);
+  if (preview !== null) return null;
+  const failed = refresh === 'failed' || missingListing;
+  const message = failed ? uiText('The latest content failed to load. Click to retry.')
+    : readOnly && pending ? uiText('Your last changes have not been saved.')
+    : disconnected ? uiText('Not saved yet. The server couldn\u2019t be reached.')
+    : paused ? uiText('Saving stopped after an error.')
+    : save === 'offline' ? uiText('Changes are waiting to save.')
+    : waiting ? uiText('Saving is taking longer than usual.')
+    : slow && refresh === 'reading' ? uiText('Loading the latest content\u2026') : null;
+  if (!message) return null;
+  const recover = draft === 'stored' ? uiText('This tab can recover your draft for up to 3 days. Keep it open until the save finishes.')
+    : uiText('Your edit is kept only while this tab stays open. Copy what you need before you reload.');
+  const retry = failed || (!readOnly && (save === 'offline' || paused || disconnected));
+  return (
+    <div role="status" className="flex items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-[12px]">
+      <span className="min-w-0 flex-1">{message} {pending ? recover : null}</span>
+      {retry ? <Button size="sm" onClick={() => void retrySync()}>{uiText('Retry')}</Button> : null}
+    </div>
+  );
+}
+
 /** Notice for systems the page must not edit, with what the owner can do about it. */
 export function ReadOnlyBar() {
   const reason = useFiles((s) => s.readOnlyReason);
+  const caution = useId();
+  const busy = useAgent((s) => s.status.busy);
   const readOnly = useFiles((s) => s.readOnly);
   const previewing = useFiles((s) => s.preview !== null);
   const historyAvailable = useHistory((s) => s.available);
   const [sent, setSent] = useState(false);
+  const revoked = useTransfer((s) => s.accessLost);
   const [diffOpen, setDiffOpen] = useState(false);
   if (!readOnly || previewing) return null;
   const s = maybeSession();
   const role = s?.viewer.role;
   const owner = Boolean(s?.isOwner && s.agent);
-  const text =
-    reason === 'index'
-      ? 'Editing is paused until design-system.json has a valid files index and creation or conversion marker.'
+  const text = revoked ? uiText('You can no longer edit this design system.')
+    : reason === 'index'
+      ? uiText('Editing is paused until design-system.json has a valid files index and creation or conversion marker.')
       : reason === 'code'
-      ? 'This design system is synced from code. Change it in the code and sync again.'
+      ? uiText('This design system is synced from code. Change it in the code and sync again.')
       : reason === 'off'
-        ? 'Editing is turned off until this design system is set up and cleaned up.'
+        ? uiText('Editing is turned off until this design system is set up and cleaned up.')
         : role === 'commenter'
-          ? 'You can view and comment on this design system.'
-          : 'You can view this design system but not change it.';
+          ? uiText('You can view and comment on this design system.')
+          : uiText('You can view this design system but not change it.');
   const request = async (prepared: string): Promise<void> => {
     const result = await sendPrepared(prepared);
     if (result && result.status !== 'failed') setSent(true);
   };
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface-2 px-4 py-1.5 text-[12px] text-fg-muted">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-1.5 text-[12px] text-fg-muted">
       <Lock className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">{text}</span>
       {reason === 'code' && historyAvailable ? (
         <Button size="sm" variant="ghost" icon={<GitCompare className="size-3.5" />} onClick={() => setDiffOpen(true)}>
-          Changes since last sync
+          {uiText('Changes since last sync')}
         </Button>
       ) : null}
       {reason === 'code' && owner ? (
         <Button size="sm" icon={<RefreshCw className="size-3.5" />} disabled={sent} onClick={() => void request(REQUESTS.resyncFromCode)}>
-          {sent ? 'Resync requested' : 'Resync from code'}
+          {sent ? uiText('Resync requested') : uiText('Resync from code')}
         </Button>
       ) : null}
-      {reason === 'off' && owner ? (
-        <Button size="sm" variant="primary" icon={<Wrench className="size-3.5" />} disabled={sent} onClick={() => void request(REQUESTS.finishSetup)}>
-          {sent ? 'Sent to the agent' : 'Finish setting up'}
-        </Button>
+      {reason === 'off' && owner && !revoked ? (
+        <>
+          <span id={caution}>{uiText('Setup can replace existing files. Review the changes before sharing.')}</span>
+          <Button size="sm" aria-describedby={caution} variant="primary" icon={<Wrench className="size-3.5" />} disabled={sent || busy} onClick={() => void request(REQUESTS.finishSetup)}>
+            {sent ? uiText('Sent to the agent') : uiText('Finish setting up')}
+          </Button>
+        </>
       ) : null}
       {diffOpen ? <SyncDiffDialog onClose={() => setDiffOpen(false)} /> : null}
     </div>
@@ -140,14 +239,14 @@ function SyncDiffDialog({ onClose }: { onClose(): void }) {
         if (!result)
           setState({
             loading: false,
-            title: 'No sync from code is in the history yet.',
+            title: uiText('No sync from code is in the history yet.'),
             files: [],
           });
         else {
           const when = new Date(result.since.at).toLocaleString();
           setState({
             loading: false,
-            title: result.later ? `Changed since the sync of ${when} (version ${result.since.n})` : `What the sync of ${when} changed (nothing changed since)`,
+            title: result.later ? uiFormat`Changed since the sync of ${when} (version ${result.since.n})` : uiFormat`What the sync of ${when} changed (nothing changed since)`,
             files: result.files,
           });
         }
@@ -168,8 +267,8 @@ function SyncDiffDialog({ onClose }: { onClose(): void }) {
     <Dialog
       open
       onOpenChange={(open) => !open && onClose()}
-      title="Changes since last sync"
-      description={state.loading ? 'Reading the history…' : state.title}
+      title={uiText('Changes since last sync')}
+      description={state.loading ? uiText('Reading the history\u2026') : state.title}
       className="w-[min(56rem,calc(100vw-2rem))]"
     >
       {state.loading ? (
@@ -180,7 +279,7 @@ function SyncDiffDialog({ onClose }: { onClose(): void }) {
             <div key={file.path} className="rounded-lg border border-line">
               <div className="border-b border-line bg-surface-2 px-2 py-1 font-mono text-[12px] text-fg">
                 {file.path}
-                {file.before === null ? ' (added)' : file.after === null ? ' (deleted)' : ''}
+                {file.before === null ? uiText(' (added)') : file.after === null ? uiText(' (deleted)') : ''}
               </div>
               <pre className="overflow-x-auto p-2 font-mono text-[11px] leading-relaxed">
                 {diffLines(file.before, file.after)
@@ -201,20 +300,50 @@ function SyncDiffDialog({ onClose }: { onClose(): void }) {
   );
 }
 
+/** An editable import may still need a final review. A system that explicitly
+ * locks editing instead uses the permanent setup action in ReadOnlyBar. */
+export function SetupNotice() {
+  const { index } = useModel();
+  const owner = maybeSession();
+  const readOnly = useFiles((s) => s.readOnly);
+  const busy = useAgent((s) => s.status.busy);
+  const [sent, setSent] = useState(false);
+  const caution = useId();
+  const store = storedJson(`open-artifacts:design-system:${owner?.artifact.id}:setup`, (value) => value === true, () => window.sessionStorage);
+  const [dismissed, setDismissed] = useState(() => store.read());
+  const source = index.source as { app?: unknown; upgradedAt?: unknown } | undefined;
+  const imported = typeof source?.app === 'string' && source.app.length > 0;
+  if (!owner?.isOwner || !owner.agent || readOnly || !imported || dismissed || index.upgraded != null || source?.upgradedAt != null) return null;
+  const finish = async () => {
+    const answer = await sendPrepared(REQUESTS.finishImport);
+    if (answer && answer.status !== 'failed') setSent(true);
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2 text-[12px] text-fg">
+      <span className="min-w-0 flex-1 basis-48" id={caution}>{uiText('Review this imported system. Finishing setup may replace files.')}</span>
+      <Button size="sm" icon={<Wrench className="size-3.5" />} aria-describedby={caution} disabled={sent || busy} onClick={() => void finish()}>
+        {sent ? uiText('Sent to the agent') : uiText('Finish setting up')}
+      </Button>
+      <IconButton size="sm" label={uiText('Dismiss setup notice')} icon={<X className="size-3.5" />} onClick={() => { store.write(true); setDismissed(true); }} />
+    </div>
+  );
+}
+
 /** A banner while the last change came from a pipeline (CI): edits here will be overwritten by its next run. */
 export function PipelineBanner() {
-  const via = useModel().index.lastChange?.via ?? '';
-  const by = useModel().index.lastChange?.by ?? '';
-  const [hidden, setHidden] = useState(false);
-  if (hidden || !/^ci\b/i.test(via)) return null;
+  const { lastChange } = useModel().index;
+  const via = lastChange?.via ?? '';
+  const by = lastChange?.by ?? '';
+  const stamp = JSON.stringify(lastChange);
+  const [hidden, setHidden] = useState('');
+  if (hidden === stamp || !/^ci\b/i.test(via)) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface-2 px-4 py-1.5 text-[12px] text-fg-muted">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-1.5 text-[12px] text-fg-muted">
       <Workflow className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
-        Last updated by a pipeline ({via}
-        {by ? `, ${by}` : ''}). Changes made here may be replaced on its next run; change the source it reads instead.
+        {uiFormat`Last updated by a pipeline (${by ? `${via}, ${by}` : via}). Changes here may be replaced on its next run. Edit the source to keep them.`}
       </span>
-      <IconButton size="sm" label="Dismiss" icon={<X className="size-3.5" />} onClick={() => setHidden(true)} />
+      <IconButton size="sm" label={uiText('Dismiss pipeline notice')} icon={<X className="size-3.5" />} onClick={() => setHidden(stamp)} />
     </div>
   );
 }
@@ -245,7 +374,10 @@ function lineDiff(a: string, b: string): { kind: 'same' | 'mine' | 'theirs'; tex
 /** The conflict bar: one row per file both sides changed. */
 export function ConflictBar() {
   const conflicts = useFiles((s) => s.conflicts);
-  const [diff, setDiff] = useState<Conflict | null>(null);
+  const readOnly = useFiles((s) => s.readOnly);
+  const texts = useFiles((s) => s.texts);
+  const [selected, setDiff] = useState<string | null>(null);
+  const diff = conflicts.find((item) => item.path === selected) ?? null;
   if (!conflicts.length) return null;
   return (
     <div className="flex shrink-0 flex-col gap-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-[12px] text-fg">
@@ -253,20 +385,22 @@ export function ConflictBar() {
         <div key={conflict.path} className="flex flex-wrap items-center gap-2">
           <GitCompare className="size-3.5 shrink-0 text-warning" />
           <span className="min-w-0 flex-1">
-            <span className="font-mono">{conflict.path}</span> {conflict.recovered ? 'has unsaved edits recovered from this tab.' : conflict.theirs === null ? 'was deleted elsewhere while you were editing it.' : 'was changed elsewhere while you were editing it.'}
+            {conflict.recovered ? uiFormat`${conflict.path} has unsaved edits recovered from this tab.`
+              : conflict.theirs === null ? uiFormat`${conflict.path} was deleted elsewhere while you were editing it.`
+                : uiFormat`${conflict.path} was changed elsewhere while you were editing it.`}
           </span>
-          <Button size="sm" variant="ghost" onClick={() => setDiff(conflict)}>
-            See changes
+          <Button size="sm" variant="ghost" onClick={() => setDiff(conflict.path)}>
+            {uiText('See changes')}
           </Button>
           <Button size="sm" onClick={() => takeTheirs(conflict.path)}>
-            Use theirs
+            {uiText('Use theirs')}
           </Button>
-          <Button size="sm" onClick={() => keepMine(conflict.path)}>
-            Keep mine
+          <Button size="sm" disabled={readOnly} onClick={() => keepMine(conflict.path)}>
+            {uiText('Keep mine')}
           </Button>
-          {conflict.mine !== null ? (
+          {!readOnly && typeof texts[conflict.path] === 'string' ? (
             <Button size="sm" onClick={() => saveMineAsCopy(conflict.path)}>
-              Keep as copy
+              {uiText('Keep as copy')}
             </Button>
           ) : null}
         </div>
@@ -274,14 +408,14 @@ export function ConflictBar() {
       <Dialog
         open={diff !== null}
         onOpenChange={(open) => !open && setDiff(null)}
-        title={diff ? `Changes to ${diff.path}` : ''}
-        description="Lines marked − are only in your version; lines marked + only in theirs."
+        title={diff ? uiFormat`Changes to ${diff.path}` : ''}
+        description={uiText('Lines marked \u2212 are only in your version; lines marked + only in theirs.')}
         className="w-[min(56rem,calc(100vw-2rem))]"
       >
         {diff ? (
           <ScrollBody className="max-h-[60vh] overflow-auto rounded-lg bg-surface-2 p-2">
             <pre className="font-mono text-[12px] leading-relaxed">
-              {lineDiff(diff.mine ?? '', diff.theirs ?? '').map((line, index) => (
+              {lineDiff(texts[diff.path] ?? '', diff.theirs ?? '').map((line, index) => (
                 <div key={index} className={cn(line.kind === 'mine' && 'bg-danger/10 text-danger', line.kind === 'theirs' && 'bg-success/10 text-success')}>
                   {line.kind === 'mine' ? '− ' : line.kind === 'theirs' ? '+ ' : '  '}
                   {line.text}
@@ -299,8 +433,7 @@ export function ConflictBar() {
 function useSubject(): string {
   const focus = useView((s) => s.focus);
   const section = useView((s) => s.section);
-  if (focus) return `${focus.kind} “${focus.name}”`;
-  return section.startsWith('family:') ? section.slice('family:'.length) : section;
+  return focus ? itemLabel(focus) : sectionName(section);
 }
 
 /** The "Send to agent" composer. */
@@ -342,15 +475,15 @@ export function Composer() {
         <div className="flex items-center gap-2 px-1 pb-1.5 text-[12px] text-fg-muted">
           <Bot className="size-3.5" />
           <span className="flex-1 truncate">
-            About <span className="text-fg">{subject}</span>
+            {uiText('About')} <span className="text-fg">{subject}</span>
           </span>
-          <IconButton size="sm" label="Close" icon={<X className="size-3.5" />} onClick={close} />
+          <IconButton size="sm" label={uiText('Close')} icon={<X className="size-3.5" />} onClick={close} />
         </div>
         <textarea
           ref={area}
           value={text}
           rows={3}
-          placeholder={status.available ? 'Describe the change you want…' : 'No agent is connected. Your request will wait until one checks this design system.'}
+          placeholder={status.available ? uiText('Describe the change you want\u2026') : uiText('No agent is connected. Your request will wait until one checks this design system.')}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (isComposingKey(event.nativeEvent)) return;
@@ -365,9 +498,9 @@ export function Composer() {
           className="block w-full resize-none rounded-lg border border-line bg-surface-2 p-2 text-[13px] text-fg outline-none placeholder:text-fg-subtle focus:border-accent"
         />
         <div className="flex items-center justify-between gap-2 pt-1.5">
-          <span className="px-1 text-[11px] text-fg-subtle">{MOD}Enter to send</span>
+          <span className="px-1 text-[11px] text-fg-subtle">{MOD}{uiText('Enter to send')}</span>
           <Button variant="primary" icon={<Send className="size-3.5" />} disabled={!text.trim() || sending} onClick={() => void submit()}>
-            {sending ? 'Sending…' : 'Send'}
+            {sending ? uiText('Sending\u2026') : uiText('Send')}
           </Button>
         </div>
       </div>

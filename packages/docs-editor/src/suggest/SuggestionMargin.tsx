@@ -4,6 +4,7 @@
  * With a margin column drawn, the cards join it instead (SuggestionColumnFeed); where there is neither, the looked-at
  * card floats over the page (SuggestionFloat).
  */
+import { cn } from '@openartifactsai/ui';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDocs } from '../app/store.ts';
 import { headingPos } from '../editor/fold.ts';
@@ -17,6 +18,9 @@ import { CARD_OFFSET, CARD_WIDTH, marginFits } from './layout.ts';
 import { useOpenSuggestions } from './model.ts';
 import { setSuggest, useSuggest } from './store.ts';
 import { SuggestionCardView } from './SuggestionCard.tsx';
+import { SuggestGlyph } from './SuggestGlyph.tsx';
+import { linesOf, markerSaid, nextOnLine } from './line-markers.ts';
+import { revealSuggestion } from './decide.ts';
 import { useFoldedSuggestions } from './use-folded.ts';
 
 interface Measured {
@@ -46,7 +50,8 @@ export function useStackFocus(): string | null {
 
 export function SuggestionMargin(): ReactNode {
   const column = useMarginColumn(state => state.mode !== 'off');
-  return column ? null : <BesideText />;
+  const shown = useSuggest(state => state.cardsShown);
+  return column || !shown ? null : <BesideText />;
 }
 
 function BesideText(): ReactNode {
@@ -184,6 +189,7 @@ function BesideText(): ReactNode {
     };
   }, [cards, folded, measured, heights, active]);
 
+  if (tab && !fits && measured) return <LineMarkers anchors={new Map(cards.flatMap(card => (measured.anchors.has(card.id) ? [[card.id, measured.anchors.get(card.id)!] as const] : [])))} right={measured.left - CARD_OFFSET} />;
   if (!tab || !fits || !measured || !(placed.cards.length || placed.groups.length)) return null;
   const at = (top: number) => ({ left: measured.left, top, width: CARD_WIDTH, transition: 'top 150ms ease-out' });
   return (
@@ -203,6 +209,43 @@ function BesideText(): ReactNode {
       ))}
       {placed.groups.map(({ group, id, top }) => (
         <FoldedSuggestionsCard key={id} ref={track(id)} group={group} className="absolute" style={at(top)} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * With no room beside the text, a mark at the end of each line that holds suggestions: it says how many, and opens
+ * their card (the next one of them on each press).
+ */
+function LineMarkers({ anchors, right }: { anchors: ReadonlyMap<string, number>; right: number }): ReactNode {
+  const focused = useDocs(state => state.focusedSuggestion);
+  const lines = useMemo(() => linesOf(anchors), [anchors]);
+  if (!lines.length) return null;
+  return (
+    <div className="pointer-events-none absolute inset-0 z-20" data-suggest-markers="">
+      {lines.map(line => (
+        <button
+          key={line.ids.join(' ')}
+          type="button"
+          data-suggest-marker=""
+          data-suggestions={line.ids.join(' ')}
+          aria-label={markerSaid(line.ids.length)}
+          title={markerSaid(line.ids.length)}
+          className={cn(
+            'pointer-events-auto absolute flex h-[26px] min-w-[22px] items-center justify-center rounded-[8px] px-1 text-[11px] tabular-nums text-chrome-muted hover:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-chrome-focus',
+            focused && line.ids.includes(focused) && 'bg-chrome-hover text-chrome-fg',
+          )}
+          style={{ top: line.top - 3, left: right + 4 }}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const id = nextOnLine(line.ids, useDocs.getState().focusedSuggestion);
+            if (id) revealSuggestion(id);
+          }}
+        >
+          <SuggestGlyph className="size-3.5" />
+          {line.ids.length > 1 ? <span className="ml-0.5">{line.ids.length}</span> : null}
+        </button>
       ))}
     </div>
   );

@@ -242,6 +242,12 @@ export interface ArtifactRow {
   type: string;
   typeRelease: string | null;
   title: string;
+  /** A title's own version, independent of edits to other files. Omitted on an untouched artifact. */
+  titleVersion?: number;
+  /** The title in a page's source when it was named by hand. */
+  titleSource?: string;
+  /** A rename between its content write and catalog commit (or interrupted there). */
+  titlePending?: { title: string; until: string };
   ownerUser: string;
   workspaceId: string | null;
   generalAccess: GeneralAccess;

@@ -1,3 +1,4 @@
+import { PEOPLE_LIST_GROUP_LABELS } from '../chips/dropdown-presets.ts';
 import type { LimitRefusalKind } from '../model/refusals.ts';
 import type {
   EditRefusedOnPage,
@@ -26,7 +27,10 @@ import { namedRangeMessages } from '../messages/named-ranges.ts';
 import { cellProtectedText, protectionRefusalText, tooManyProtectionsText } from '../messages/protection.ts';
 import type { WrittenValueLimits } from '../messages/defaults-and-limits.ts';
 import { outsideLimitsText, defaultsAndLimitsMessages, defaultsRefusalText, tooManyDefaultsText } from '../messages/defaults-and-limits.ts';
-import { connectedTableMessages } from '../tables/connected-table-messages.ts';
+import { connectedTableMessages, csvIncludesHiddenWords } from '../tables/connected-table-messages.ts';
+import { dropdownPaneMessages } from './format-labels.ts';
+import { ungroupLinesLabel } from '../messages/line-groups.ts';
+import { sheetMessages } from './sheet-messages.ts';
 import { joinAsUnitList } from '../tables/sort-filter-labels.ts';
 /** The modifier key to press instead of a menu command, or null when there is no keyboard. */
 export type KeyInstead = Exclude<CopyRefused['keyInstead'], 'sameInAMoment'>;
@@ -336,6 +340,16 @@ export function editRefusedText(refusal: EditRefusedOnPage['why'], act: AskedKin
         defaultMessage: 'There isn’t room to paste that here. Insert more rows or columns, or paste nearer the top left.',
         id: 'FsUAiJUkq6',
       });
+    case 'optionHoldsComma':
+      return translateMessage(
+        {
+          defaultMessage: 'Options can’t include commas while {label} is on.',
+          id: 'pu9hdmOOjA',
+        },
+        {
+          label: dropdownPaneMessages.multipleOptions(),
+        },
+      );
     case 'isNoOptionOfDropdown':
       return act === 'otherEdit'
         ? translateMessage({
@@ -349,11 +363,6 @@ export function editRefusedText(refusal: EditRefusedOnPage['why'], act: AskedKin
     case 'mergedCellsOverlap':
     case 'pasteCutsMergedCells':
       if (act === 'duplicateOfSheet') return duplicateMergedCellsText();
-      if (act === 'import')
-        return translateMessage({
-          defaultMessage: 'Nothing was imported, because some merged cells are in the way. Unmerge them first, or import to a new sheet.',
-          id: 'Gb+iI+KKwL',
-        });
       if (act === 'pasteOfCut')
         return translateMessage({
           defaultMessage:
@@ -393,24 +402,29 @@ export function editRefusedText(refusal: EditRefusedOnPage['why'], act: AskedKin
     case 'sortColumnFilledFromOutsideTheCells':
       return translateMessage({
         defaultMessage: 'Nothing was sorted, because formulas outside the selected cells fill that column. Sort the whole table instead.',
-        id: 'TYBcc5fRnu',
+        id: 'cJDt132RJL',
       });
     case 'tooManyGroups':
       if (act !== 'sort' && act !== 'sortOfRange') return noRoomInWorkbookText();
       return translateMessage({
-        defaultMessage: 'Nothing was sorted, because this Sheet has too many hidden or grouped rows to sort. Use Ungroup rows on some of them first.',
-        id: 'NnaGGdNsuF',
-      });
+        defaultMessage:
+            'Nothing was sorted, because this Sheet has too many hidden or grouped rows to sort. Use {item} on some of them first.',
+        id: 'FyWiOlJ+GW',
+      },
+        {
+          item: ungroupLinesLabel('rows'),
+        },
+      );
     case 'tooManyFormulasReadMovedCells':
       if (act === 'moveOfColumnsOfTablePastOne')
         return translateMessage({
           defaultMessage: 'Nothing was moved, because too many formulas use this table’s cells.',
-          id: 'CyGkEoPcWQ',
+          id: 'wbU0HehCbx',
         });
       if (act === 'moveOfColumnsOfTable')
         return translateMessage({
           defaultMessage: 'Nothing was moved, because too many formulas use this table’s cells. Moving past fewer columns may work.',
-          id: 'O3rbxMvKDh',
+          id: 'ztdcsIoUd+',
         });
       return translateMessage({
         defaultMessage: 'Nothing was moved, because too many formulas use those cells. Moving fewer cells may help.',
@@ -449,23 +463,23 @@ export function editRefusedText(refusal: EditRefusedOnPage['why'], act: AskedKin
     case 'pivotTableSourceHasNoRecords':
       return translateMessage({
         defaultMessage: 'This table has no rows to summarize.',
-        id: 'oYczPij74P',
+        id: 'Vwz2317CDG',
       });
     case 'pivotTableSourceRecordsNotClear':
       return translateMessage({
         defaultMessage:
           'It isn’t clear which rows belong to this table. Unmerge cells, remove repeated headings, and make sure any total covers all the rows. Then try again.',
-        id: 'QIVqFV1gZn',
+        id: 'VhxqvtAqnm',
       });
     case 'pivotTableSourceHasSectionsOrSubtotals':
       return translateMessage({
         defaultMessage: 'This table has sections or subtotals that would be counted twice. Remove them or copy the rows to a new sheet.',
-        id: 'o5nVRBVjJR',
+        id: 'f9efRsNlLd',
       });
     case 'pivotTableColumnNotOfSource':
       return translateMessage({
         defaultMessage: 'That column isn’t part of the table anymore.',
-        id: 'qEdh4Viz3f',
+        id: 'nO4CbPglIS',
       });
     case 'pivotTableTotalNeedsNumbers':
       return translateMessage({
@@ -571,8 +585,14 @@ export function editsDroppedText(why: WhyEditsDropped): string {
     case 'tooManyFilledCells':
       return translateMessage({
         defaultMessage:
-          'This Sheet is full, so some of your changes were undone. To make room, clear cells you don’t need. Deleting rows, columns, or sheets doesn’t make room.',
-        id: 'mDoPpUWWND',
+          'This Sheet is full, so some of your changes were undone. To make room, clear cells or delete sheets you don’t need. Deleting rows or columns doesn’t make room.',
+        id: 'SE7NtfvY80',
+      });
+    case 'tooMuchInDeletedSheets':
+      return translateMessage({
+        defaultMessage:
+          'This Sheet is keeping too much from deleted sheets, so some changes were undone. You can clear cells or duplicate the whole Sheet and use the copy.',
+        id: 'J0VhptsIQz',
       });
     case 'tooManyDistinctFormulas':
       return translateMessage({
@@ -635,7 +655,7 @@ export function editsDroppedText(why: WhyEditsDropped): string {
     case 'readOnly':
       return translateMessage({
         defaultMessage: 'You can no longer edit this Sheet, so some of your changes were undone. Ask an owner for edit access.',
-        id: 'AcuydwD8Vm',
+        id: 'xjzoj+rJFe',
       });
     case 'tooLargeForOneEdit':
       return translateMessage({
@@ -725,10 +745,15 @@ export function pasteFromMenuHint(keyKind: KeyInstead): string {
 }
 export function pasteValuesFromMenuHint(copied: string | null, keyKind: KeyInstead): string {
   if (copied === 'copiedCells')
-    return translateMessage({
-      defaultMessage: 'The copied cells’ values can’t be pasted on their own. Use Paste instead.',
-      id: 'Iag9Gjf18r',
-    });
+    return translateMessage(
+      {
+        defaultMessage: 'The copied cells’ values can’t be pasted on their own. Use {item} instead.',
+        id: 'NqAmo9iDNM',
+      },
+      {
+        item: sheetMessages.paste(),
+      },
+    );
   if (copied === 'cutCells')
     return translateMessage({
       defaultMessage: 'To paste values only, copy the cells instead of cutting them.',
@@ -794,6 +819,16 @@ export function oneRangeNeededText(act: OneRangeAct): string {
       return translateMessage({
         defaultMessage: 'Select just one group of cells to cut.',
         id: 'oGCvi1s5qU',
+      });
+    case 'copy':
+      return translateMessage({
+        defaultMessage: 'To copy several groups of cells, select them in the same columns.',
+        id: 'QjfJ+roz0F',
+      });
+    case 'paste':
+      return translateMessage({
+        defaultMessage: 'Select just one group of cells to paste this.',
+        id: '4vFYoix5Uh',
       });
     case 'fill':
       return translateMessage({
@@ -920,11 +955,10 @@ export function noticeText(notice: NoticeTold): string | undefined {
       return oneRangeNeededText(notice.act);
     case 'rowsOutOfViewInTheWay':
       return filterHidesRowsRefusal(notice.act);
+    case 'csvHoldsLinesOutOfSight':
+      return csvIncludesHiddenWords(notice.lines);
     case 'linkHeldByCommentMode':
-      return translateMessage({
-        defaultMessage: 'Links don’t open while commenting is on. Turn commenting off, then try again.',
-        id: 'SfKM/14KGG',
-      });
+      return PEOPLE_LIST_GROUP_LABELS.linkHeldByCommentMode();
     case 'editRefused':
       return editRefusedText(notice.why, notice.asked, notice.mergedCells, notice.limits);
     case 'cellHoldsNoMorePeople':
@@ -933,6 +967,17 @@ export function noticeText(notice: NoticeTold): string | undefined {
           defaultMessage:
             '{count, plural, one {Nobody was added, because a cell can hold up to # person. Remove someone first.} other {Nobody was added, because a cell can hold up to # people. Remove someone first.}}',
           id: 'tI2ngpp1AV',
+        },
+        {
+          count: notice.most,
+        },
+      );
+    case 'cellHoldsNoMoreOptions':
+      return translateMessage(
+        {
+          defaultMessage:
+            '{count, plural, one {A cell can have up to # option.} other {A cell can have up to # options.}}',
+          id: 'RDKP+c03hB',
         },
         {
           count: notice.most,
@@ -1091,11 +1136,48 @@ export function noticeText(notice: NoticeTold): string | undefined {
           id: 'lgs2kcrdmk',
         });
       return notice.asked === 'cut' ? cutFailedText(notice.keyInstead) : copyFailedText(notice.keyInstead);
+    case 'tooManyCellsToCopy':
+      return notice.asked === 'cut'
+        ? translateMessage(
+            {
+              defaultMessage:
+                'Nothing was cut, because you can cut up to {most, number} cells at a time. Select fewer cells.',
+              id: 'hetQvEFW+f',
+            },
+            {
+              most: notice.most,
+            },
+          )
+        : translateMessage(
+            {
+              defaultMessage:
+                'Nothing was copied, because you can copy up to {most, number} cells at a time. Select fewer cells.',
+              id: 'Qo42PmDG/T',
+            },
+            {
+              most: notice.most,
+            },
+          );
     case 'chartNotCut':
       return translateMessage({
         defaultMessage: 'Charts can’t be cut yet. You can copy a chart and delete the original.',
         id: 'F8MPM8U4pO',
       });
+    case 'imageNotPasted':
+      return translateMessage({
+        defaultMessage: 'Images can’t be pasted into a sheet yet. You can paste a link to the image instead.',
+        id: '3DlZR8Jtl+',
+      });
+    case 'pastedAsValuesOnly':
+      return translateMessage(
+        {
+          defaultMessage: 'Pasted as values only. Paste fewer than {most, number} cells to keep formatting.',
+          id: 'bFJmtHof0E',
+        },
+        {
+          most: notice.most,
+        },
+      );
     case 'chartsBeingCopied':
       return notice.copiedFor === 'pasteOfChart'
         ? translateMessage({
@@ -1247,17 +1329,6 @@ export const allChangesSavedText = (): string =>
     defaultMessage: 'All changes saved',
     id: 'LTJBQYLROX',
   });
-export const agentMissedMessageText = (): string =>
-  translateMessage({
-    defaultMessage:
-      'Agent didn’t get that because the message box wasn’t selected. Click the message box and try again, or press Esc to go back to the cells.',
-    id: 'Dl+OZNW/Px',
-  });
-export const agentMissedMessageWithChatCoveredText = (): string =>
-  translateMessage({
-    defaultMessage: 'Agent didn’t get that because the message box is hidden behind this Sheet. Press Esc or click a cell to type in the Sheet again.',
-    id: 'mIH38oq69F',
-  });
 export const savingChangesText = (): string =>
   translateMessage({
     defaultMessage: 'Saving changes…',
@@ -1353,6 +1424,9 @@ export const formatTooMixedText = (): string =>
       'That change wasn’t made, because the selected cells have too much mixed formatting to update at once. Select fewer cells, then format the rest.',
     id: '1oJkmXRCQn',
   });
+
+/** The text without its final full stop, in any script. */
+export const withoutFinalStop = (text: string): string => text.replace(/[.。।]$/u, '');
 export const undoableDoneText = (done: string): string =>
   translateMessage(
     {
@@ -1360,7 +1434,7 @@ export const undoableDoneText = (done: string): string =>
       id: 'g+64YWsVKT',
     },
     {
-      done: done.replace(/\.$/, ''),
+      done: withoutFinalStop(done),
     },
   );
 export const matchesNotReplacedText = (count: number): string =>

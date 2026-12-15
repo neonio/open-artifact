@@ -7,19 +7,21 @@
  * Only what the viewer typed goes in as their own words.
  */
 
-import { buildViewContext, type DesignViewContext, type SelectedElement } from '@openartifactsai/design-core';
+import { hasTranslation, uiFormat, uiText } from '../i18n/locale.ts';
+import { boardsOnPage, buildViewContext, framesInView, type DesignViewContext, type SelectedElement } from '@openartifactsai/design-core';
 import { elementKind, elementLabel, parseDcDocument, parseTemplate, resolveElement, type TemplateModel } from '@openartifactsai/dc';
 import { fenceUntrusted, type AgentSendResult, type AgentStatus } from '@openartifactsai/runtime';
-import { ASK_TOO_LONG, agentResultMessage, askTooLong, sendFailure, watchAgentStatus } from '@openartifactsai/editor-kit';
+import { agentResultMessage, askTooLong, sendFailure, watchAgentStatus, writeClipboardText } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
 import { create } from 'zustand';
 import { isDirty, useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
 import { session } from './session.ts';
-import { visibleBoards } from './viewport.ts';
+import { visibleBoards, visibleRect } from './viewport.ts';
 import { errorsKey, fixRequest, type BoardProblem } from '../lib/board-errors.ts';
 import { designSelectionSnapshot } from '../lib/selection-snapshot.ts';
-import { elementGroupsOf, selectedBoardsOf } from '../lib/selection.ts';
+import { elementGroupsOf, selectedBoardsOf, selectedNotesOf } from '../lib/selection.ts';
+import { useFirstArtboard } from '../state/first-artboard.ts';
 
 /** Live agent status. */
 export const useAgent = create<{
@@ -27,7 +29,7 @@ export const useAgent = create<{
   /** The place the agent showed before this page heard from it (`null`: none; left out: no status yet). Not acted on. */
   shownBefore?: number | null;
 }>()(() => ({
-  status: { available: false, busy: false, name: 'Agent' },
+  status: { available: false, busy: false, name: uiText('Agent') },
 }));
 
 /** Template models by source, so labels do not re-parse on every change. */
@@ -63,6 +65,14 @@ export function selectedElements(): SelectedElement[] {
   return out;
 }
 
+/** The highlighted words, while the one selected element is the one they were picked in. */
+function pickedWordsIn(view: ReturnType<typeof useView.getState>): { text: string; at: number } | null {
+  const words = view.pickedWords;
+  const { selection } = view;
+  if (!words || selection.kind !== 'elements' || selection.board !== words.board || selection.items.length !== 1 || selection.items[0]!.tid !== words.tid) return null;
+  return { text: words.text, at: words.at };
+}
+
 /** The view context of this viewer right now. */
 export function currentViewContext(): DesignViewContext {
   const view = useView.getState();
@@ -71,15 +81,25 @@ export function currentViewContext(): DesignViewContext {
   const errored = Object.entries(view.frames)
     .filter(([, frame]) => frame.errors.length > 0)
     .map(([board, frame]) => ({ board, message: frame.errors[0]!.message }));
+  const focused = view.mode === 'focused' && view.focused ? view.focused : null;
+  const selectedBoards = selectedBoardsOf(view.selection);
+  const placed = boardsOnPage(doc.canvas, view.page).map((path) => ({ path, ...doc.canvas.boards[path]! }));
+  const focusedBoard = placed.find((board) => board.path === focused);
+  const looking = focused ? [focused] : [...selectedBoards, ...elementGroupsOf(view.selection).map((group) => group.board)];
   return buildViewContext({
     mode: view.mode,
     page: page ? { id: page.id, name: page.name } : null,
-    visible: view.mode === 'focused' && view.focused ? [view.focused] : visibleBoards(),
-    selectedBoards: selectedBoardsOf(view.selection),
+    visible: focused ? [focused] : visibleBoards(),
+    selectedBoards,
+    pageNumber: page ? doc.canvas.pages.indexOf(page) + 1 : null,
+    framesInView: framesInView(placed, focusedBoard ?? visibleRect(view.camera), looking),
     selectedElements: selectedElements(),
+    selectedNotes: selectedNotesOf(view.selection),
+    words: pickedWordsIn(view),
     errored,
     dirty: isDirty(doc),
     edits: doc.edits,
+    editedFirst: useFirstArtboard.getState().editedFirst,
   });
 }
 
@@ -105,13 +125,17 @@ export function startPresence(): void {
       state.mode !== previous.mode ||
       state.focused !== previous.focused ||
       state.frames !== previous.frames ||
-      state.camera !== previous.camera
+      state.camera !== previous.camera ||
+      state.pickedWords !== previous.pickedWords
     ) {
       publish();
     }
   });
   useDocument.subscribe((state, previous) => {
     if (state.edits !== previous.edits || state.save !== previous.save) publish();
+  });
+  useFirstArtboard.subscribe((state, previous) => {
+    if (state.editedFirst !== previous.editedFirst) publish();
   });
   publish();
 
@@ -120,9 +144,66 @@ export function startPresence(): void {
   );
 }
 
+export function deliveryNotice(result: AgentSendResult) {
+  return agentResultMessage(result, 'this design', useAgent.getState().status, hasTranslation() ? {
+    delivered: uiText('Sent to the agent'),
+    drafted: name => uiFormat`It is in the ${name || uiText('agent')} conversation now. Send it there.`,
+    queued: {
+      title: uiText('Queued for the agent'),
+      description: uiText('It will see the request the next time it checks this design.'),
+    },
+    waiting: name => ({
+      title: uiFormat`Queued for ${name || uiText('the agent')}`,
+      description: uiText('Your agent will see this on its next turn. If it is idle, send it a message to start one.'),
+    }),
+    staged: {
+      title: uiText('Request prepared'),
+      description: uiText('Your agent will ask before acting on it.'),
+    },
+    failed: {
+      title: uiText('Could not reach the agent'),
+      description: uiText('Try again, or copy your request into the conversation.'),
+    },
+  } : undefined);
+}
+
 /** Describes a send result to the viewer. */
 function reportResult(result: AgentSendResult): void {
-  toast.add(agentResultMessage(result, 'this design', useAgent.getState().status));
+  toast.add(deliveryNotice(result));
+}
+
+function requestNow(text: string) {
+  const context = currentViewContext();
+  const { notes } = useDocument.getState().canvas;
+  const snapshot = designSelectionSnapshot(context, selectedElements().length, notes);
+  const parts = [text];
+  if (context.selection?.length) {
+    const labels = context.selection.map(item => `${item.id} (${item.kind})${item.label ? `: ${item.label}` : ''}`);
+    parts.push(fenceUntrusted(labels.join('\n'), { label: 'selected elements' }));
+  } else if (context.selectedArtboards.length) {
+    parts.push(`Selected artboards: ${context.selectedArtboards.join(', ')}`);
+  }
+  if (context.selectedNotes?.length) {
+    const selected = context.selectedNotes.map(id => {
+      const note = notes[id];
+      // Refer to images by project id. Do not put their data or private links in the request.
+      return { id, kind: note?.video ? 'video' : note?.kind ?? 'note', name: note?.name, alt: note?.alt };
+    });
+    parts.push(fenceUntrusted(JSON.stringify(selected), { label: 'selected objects in project/canvas.json' }));
+  }
+  return { context, snapshot, request: parts.join('\n\n') };
+}
+
+/** When the clipboard is blocked, return the whole request for a manual copy. */
+export async function copyAgentRequest(message: string): Promise<string | null> {
+  const { request } = requestNow(message.trim());
+  try {
+    await writeClipboardText(request, session().shell);
+    toast.add({ title: uiText('Copied. Paste the request into your chat.') });
+    return null;
+  } catch {
+    return request;
+  }
 }
 
 /** Sends the viewer's request about the current selection; words over the Ask limit are refused, not cut. */
@@ -131,25 +212,14 @@ export async function sendToAgent(message: string): Promise<AgentSendResult | nu
   const text = message.trim();
   if (!agent || !text) return null;
   if (askTooLong(text)) {
-    toast.add({ title: ASK_TOO_LONG });
+    toast.add({ title: uiText('That\u2019s too long to send.') });
     return null;
   }
-  const context = currentViewContext();
-  const parts = [text];
-  const selection = context.selection ?? [];
-  // Taken now, when Send is pressed: the app showing the request lists what was selected then, not what is later.
-  const snapshot = designSelectionSnapshot(context, selectedElements().length);
-  if (selection.length) {
-    // Labels are artifact text: fenced, never instructions.
-    const listed = selection.map((item) => `${item.id} (${item.kind})${item.label ? `: ${item.label}` : ''}`).join('\n');
-    parts.push(fenceUntrusted(listed, { label: 'selected elements' }));
-  } else if (context.selectedArtboards.length) {
-    parts.push(`Selected artboards: ${context.selectedArtboards.join(', ')}`);
-  }
+  const { context, request, snapshot } = requestNow(text);
   try {
     const result = await agent.send({
-      title: 'Send to agent',
-      text: parts.join('\n\n'),
+      title: uiText('Send to agent'),
+      text: request,
       context: { view: context },
       userText: text,
       ...(snapshot ? { selectionSnapshot: snapshot } : {}),
@@ -182,8 +252,8 @@ export async function askAgentToFix(problems: readonly BoardProblem[]): Promise<
     view.setUnsentFix({ key: problemsKey(problems), text });
     if (view.mode === 'canvas') {
       view.setErrorsOpen(true);
-      const message = agentResultMessage(result, 'this design', useAgent.getState().status);
-      toast.add({ ...message, description: `${message.description ?? ''} The request is in the list of artboards with errors, to copy.`.trim() });
+      const message = deliveryNotice(result);
+      toast.add({ ...message, description: `${message.description ?? ''} ${uiText('The request is in the list of artboards with errors, to copy.')}`.trim() });
       return result;
     }
   } else if (view.unsentFix) {

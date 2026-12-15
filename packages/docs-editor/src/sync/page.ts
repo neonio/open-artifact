@@ -3,7 +3,7 @@
  * and characters carry none. The editor's schema writes exactly these names, so `node.toJSON()` is a page doc and a
  * page doc is what the editor reads.
  */
-import { type Atom, type AtomType, type Block, type DocState, type Inline, isAtom, MARK_ORDER, type Marks, PARAGRAPH_STYLES, type Proposal, applyMark, sameMarks, sameProposal, STYLE_MARKS, TABLE_STYLES } from '@openartifactsai/docs-core';
+import { type Atom, type AtomType, type Block, type DocState, footnoteKeyOf, type Inline, isAtom, MARK_ORDER, type Marks, PARAGRAPH_STYLES, type Proposal, applyMark, sameMarks, sameProposal, STYLE_MARKS, TABLE_STYLES } from '@openartifactsai/docs-core';
 
 export type PageAttrs = Record<string, unknown>;
 
@@ -23,12 +23,34 @@ export interface PageNode {
 /** The marks an open suggestion draws: words proposed to go in, and words proposed to go. */
 export const SUGGEST_INS = 'suggestIns';
 export const SUGGEST_DEL = 'suggestDel';
+export const SUGGEST_FORMAT = 'suggestFormat';
+export const SUGGEST_SETTING = 'suggestSetting';
+const FORMAT_PREFIX = 'fmt:';
+const SETTING_PREFIX = 'set:';
+
+/** A suggestion's mark on the page: an addition, a strike, or a format change with its `change`. */
+function suggestMark(suggest: Proposal): PageMark {
+  if (suggest.op.startsWith(FORMAT_PREFIX)) return { type: SUGGEST_FORMAT, attrs: { suggestId: suggest.id, change: suggest.op.slice(FORMAT_PREFIX.length) } };
+  if (suggest.op.startsWith(SETTING_PREFIX)) return { type: SUGGEST_SETTING, attrs: { suggestId: suggest.id, change: suggest.op.slice(SETTING_PREFIX.length) } };
+  return { type: suggest.op === 'ins' ? SUGGEST_INS : SUGGEST_DEL, attrs: { suggestId: suggest.id } };
+}
+
+/** The suggestion a page mark stands for, or null when it is not a suggestion's. */
+function proposalOfMark(mark: PageMark): Proposal | null {
+  const id = mark.attrs?.suggestId;
+  if (typeof id !== 'string' || !id) return null;
+  if (mark.type === SUGGEST_INS) return { id, op: 'ins' };
+  if (mark.type === SUGGEST_DEL) return { id, op: 'del' };
+  if (mark.type === SUGGEST_FORMAT && typeof mark.attrs?.change === 'string' && mark.attrs.change) return { id, op: `${FORMAT_PREFIX}${mark.attrs.change}` };
+  if (mark.type === SUGGEST_SETTING && typeof mark.attrs?.change === 'string' && mark.attrs.change) return { id, op: `${SETTING_PREFIX}${mark.attrs.change}` };
+  return null;
+}
 
 export const TEXT_BLOCKS = new Set(['paragraph', 'codeBlock']);
-export const ATOMS = new Set<string>(['hardBreak', 'mention', 'date', 'dropdown', 'media']);
+export const ATOMS = new Set<string>(['hardBreak', 'mention', 'date', 'dropdown', 'media', 'footnote']);
 
 /** The attrs a picture keeps on the page; any others stay on the server as they are. */
-export const MEDIA_ATTRS = ['blob', 'src', 'url', 'alt', 'name', 'mime', 'dims', 'crop', 'width'] as const;
+export const MEDIA_ATTRS = ['blob', 'src', 'url', 'alt', 'name', 'mime', 'dims', 'crop', 'width', 'align'] as const;
 
 const isRecord = (value: unknown): value is PageAttrs => typeof value === 'object' && value !== null && !Array.isArray(value);
 const present = (value: unknown) => value !== null && value !== undefined;
@@ -58,6 +80,7 @@ function blockAttrsOf(block: Block): PageAttrs {
   switch (block.type) {
     case 'paragraph':
       if (typeof a.heading === 'number') out.heading = a.heading;
+      if (footnoteKeyOf(a.footnote) !== null) out.footnote = footnoteKeyOf(a.footnote);
       pick(...PARAGRAPH_STYLES);
       break;
     case 'table':
@@ -69,6 +92,7 @@ function blockAttrsOf(block: Block): PageAttrs {
       break;
     case 'listItem':
       if (a.checked !== undefined && a.checked !== null) out.checked = a.checked === true;
+      if (a.toggle === true) out.toggle = true;
       break;
     case 'codeBlock':
       pick('language');
@@ -81,7 +105,7 @@ function blockAttrsOf(block: Block): PageAttrs {
       out.intent = String(a.intent ?? '');
       break;
     case 'embed':
-      // An embed is drawn from what it holds, never edited on the page: its attrs ride as one value.
+      // The view keeps an embed’s content reference and layout together.
       out.data = Object.fromEntries(Object.entries(a).filter(([, value]) => present(value)));
       break;
     default:
@@ -101,7 +125,7 @@ export function marksToPage(marks: Marks | undefined, suggest?: Proposal): PageM
     else if (key === 'fontSize' || key === 'fontFamily' || key === 'baseline') out.push({ type: key, attrs: { [STYLE_MARKS[key]]: value } });
     else out.push({ type: key });
   }
-  if (suggest) out.push({ type: suggest.op === 'ins' ? SUGGEST_INS : SUGGEST_DEL, attrs: { suggestId: suggest.id } });
+  if (suggest) out.push(suggestMark(suggest));
   return out;
 }
 
@@ -129,6 +153,9 @@ export function atomAttrsOf(atom: AtomType, a: PageAttrs): PageAttrs {
       break;
     case 'media':
       for (const key of MEDIA_ATTRS) if (present(a[key])) out[key] = a[key];
+      break;
+    case 'footnote':
+      out.footnote = footnoteKeyOf(a.footnote);
       break;
   }
   return out;
@@ -171,9 +198,8 @@ export function marksFromPage(marks: readonly PageMark[] | undefined): { marks?:
   let out: Marks | undefined;
   let suggest: Proposal | undefined;
   for (const mark of marks ?? []) {
-    if (mark.type === SUGGEST_INS || mark.type === SUGGEST_DEL) {
-      const id = mark.attrs?.suggestId;
-      if (typeof id === 'string' && id) suggest = { id, op: mark.type === SUGGEST_INS ? 'ins' : 'del' };
+    if (mark.type === SUGGEST_INS || mark.type === SUGGEST_DEL || mark.type === SUGGEST_FORMAT || mark.type === SUGGEST_SETTING) {
+      suggest = proposalOfMark(mark) ?? suggest;
       continue;
     }
     const spec = mark.type === 'highlight' ? { type: 'highlight', attrs: { color: mark.attrs?.color ?? '' } } : mark;
@@ -213,7 +239,8 @@ export function itemsToJson(items: readonly PageItem[]): PageAttrs[] {
   const out: PageAttrs[] = [];
   const markJson = (item: PageItem) => {
     const marks: PageAttrs[] = marksToPage(item.marks).map(mark => ({ ...mark }));
-    if (item.suggest?.op === 'ins') marks.push({ type: 'suggest', attrs: { suggestId: item.suggest.id, op: 'ins' } });
+    // Struck words carry their mark only where the diff kept it: words of a suggestion an undo brings back.
+    if (item.suggest?.op === 'ins' || item.suggest?.op === 'del') marks.push({ type: 'suggest', attrs: { suggestId: item.suggest.id, op: item.suggest.op } });
     return marks;
   };
   for (const item of items) {
@@ -253,6 +280,7 @@ const withoutSuggest = (item: PageItem): PageItem => {
 
 const DEFAULTS: Record<string, PageAttrs> = {
   list: { kind: 'bullet', start: 1 },
+  listItem: { toggle: false },
   cell: { header: false, colspan: 1, rowspan: 1, align: 'left' },
 };
 

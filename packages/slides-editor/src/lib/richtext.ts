@@ -7,51 +7,120 @@
 
 import {
   cleanMarks,
+  cleanWordsLook,
   countMarks,
   isSafeHref,
+  linkedHtml,
   LIMITS,
   LIST_LEVELS,
   normalizeRuns,
   parseColor,
   runsLength,
   sliceRuns,
+  WORDS_LOOK_PROPERTIES,
+  formatStyle,
   type ListNode,
   type Marks,
   type Run,
   type TextBlock,
   type TextNode,
+  type WordsLook,
+  type WordsLookProperty,
 } from '@openartifactsai/slides-core';
 
 const escape = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** HTML of runs (marks nested href › color › b › i › u, `\n` as `<br>`). */
 export function runsToHtml(runs: readonly Run[]): string {
-  let html = '';
-  for (const run of runs) {
+  let html = linkedHtml(runs, (run) => {
     let inner = escape(run.text).replace(/\n/g, '<br>');
     const m = run.marks;
     if (m?.u) inner = `<u>${inner}</u>`;
     if (m?.i) inner = `<i>${inner}</i>`;
     if (m?.b) inner = `<b>${inner}</b>`;
+    if (m?.look) inner = wordsSpan(m.look, inner);
     const span = [m?.color ? `color:${escape(m.color)}` : '', m?.regular && !m.b ? 'font-weight:400' : ''].filter(Boolean);
     if (span.length) inner = `<span style="${span.join(';')}">${inner}</span>`;
-    if (m?.href) inner = `<a href="${escape(m.href)}">${inner}</a>`;
-    html += inner;
-  }
+    return inner;
+  });
   // A trailing break needs a second one to show the empty line.
   if (runs.length && runs[runs.length - 1]!.text.endsWith('\n')) html += '<br>';
   return html || '<br>';
 }
 
+/** `<span data-words>` around `inner`: the look is shown by its style and kept whole in the attribute. */
+function wordsSpan(look: WordsLook, inner: string): string {
+  const style = WORDS_LOOK_PROPERTIES.filter((property) => look[property]).map((property) => `${property}:${look[property]}`).join(';');
+  return `<span data-words="${escape(JSON.stringify(look))}" style="${escape(style)}">${inner}</span>`;
+}
+
+/** The look a `<span data-words>` in the editable text gives its words. */
+function wordsLookOf(el: HTMLElement): WordsLook | undefined {
+  const kept = el.getAttribute('data-words');
+  if (kept) {
+    try {
+      const look = cleanWordsLook(JSON.parse(kept) as WordsLook);
+      if (look) return look;
+    } catch {
+      // Fall back to the style.
+    }
+  }
+  const look: WordsLook = {};
+  for (const property of WORDS_LOOK_PROPERTIES) {
+    const value = el.style.getPropertyValue(property).trim();
+    if (value) look[property] = value;
+  }
+  return cleanWordsLook(look);
+}
+
 /** HTML of the items of a list. */
 export function itemsToHtml(list: ListNode): string {
   // Nested items are typed into flat, each with its level (Tab / Shift+Tab move it).
-  return list.items.map((item) => `<li${levelAttrs(item.level)}>${runsToHtml(item.runs)}</li>`).join('') || '<li><br></li>';
+  const attrs = typedItemAttributes(list, list.items.map(item => item.level ?? 0));
+  return list.items.map((item, i) => {
+    const { level, value, style } = attrs[i]!;
+    const index = value == null ? '' : ` value="${value}"`;
+    const indent = level ? ` data-level="${level}"` : '';
+    return `<li${indent}${index}${style ? ` style="${escape(style)}"` : ''}>${runsToHtml(item.runs)}</li>`;
+  }).join('') || '<li><br></li>';
 }
 
-/** The attributes of a typed-into item at a nesting level. */
-export function levelAttrs(level: number | undefined): string {
-  return level ? ` data-level="${level}" style="--open-artifacts-level:${level}"` : '';
+function typedItemAttributes(list: ListNode, levels: number[]) {
+  const counters: number[] = [];
+  const start = list.start ?? (list.reversed ? levels.filter(n => !n).length : 1);
+  const mixed = levels.some(n => n > 0);
+  return levels.map(level => {
+    const ordered = (list.levelTags?.[level] ?? list.tag) === 'ol';
+    const number = counters[level] ?? (level ? 1 : start);
+    counters.length = level + 1;
+    counters[level] = number + (!level && list.reversed ? -1 : 1);
+    const value = mixed && ordered ? number : null;
+    const gap = list.levelMargins?.[level];
+    const color = list.markerColors?.[level];
+    const css: string[] = [];
+    if (level) {
+      const nested = list.levels?.[level];
+      const fallback = ordered ? (level === 1 ? 'lower-alpha' : 'lower-roman') : (level === 1 ? 'circle' : 'square');
+      css.push(`--open-artifacts-level:${level}`, formatStyle({ 'list-style-type': fallback, ...nested }));
+    }
+    if (color) css.push(`--open-artifacts-marker:${color}`);
+    if (gap) css.push(`--open-artifacts-item-top:${gap.top}px;--open-artifacts-item-bottom:${gap.bottom}px`);
+    return { value, level, style: css.join(';') };
+  });
+}
+
+export function refreshListItems(element: HTMLElement, list: ListNode): void {
+  const lines = [...element.children].filter((el): el is HTMLLIElement => el.tagName === 'LI');
+  const attrs = typedItemAttributes(list, lines.map(itemLevel));
+  lines.forEach((line, index) => {
+    const { style, value } = attrs[index]!;
+    if (style !== (line.getAttribute('style') ?? '')) {
+      if (style) line.setAttribute('style', style);
+      else line.removeAttribute('style');
+    }
+    if (value === null) line.removeAttribute('value');
+    else if (line.value !== value || !line.hasAttribute('value')) line.value = value;
+  });
 }
 
 /** The nesting level an item element carries (0–8). */
@@ -60,31 +129,59 @@ export function itemLevel(li: Element): number {
   return Number.isInteger(level) ? Math.max(0, Math.min(LIST_LEVELS - 1, level)) : 0;
 }
 
-/** Moves the items the caret or selection touches one level in (+1) or out (-1). */
-export function indentItems(list: HTMLElement, by: 1 | -1): boolean {
+/** The branch following the last selected parent travels with it. No level ever clips independently. */
+export function shiftedList(levels: number[], first: number, last: number, by: 1 | -1, styled: boolean): number[] {
+  const base = levels[last];
+  if (first < 0 || base === undefined || first > last) return levels;
+  if (styled && by === 1 && (first === 0 || levels[first - 1]! < levels[first]!)) return levels;
+  while (last + 1 < levels.length && levels[last + 1]! > base) last++;
+  const moved = levels.map((level, index) => index >= first && index <= last ? level + by : level);
+  return moved.some(level => level < 0 || level >= LIST_LEVELS) ? levels : moved;
+}
+
+function beforeContent(item: HTMLElement, node: Node, at: number): boolean {
+  if (!item.contains(node)) return false;
+  const range = document.createRange();
+  range.selectNodeContents(item);
+  range.setEnd(node, at);
+  return !range.toString().replace(/\u200b/g, '') && !range.cloneContents().querySelector('br');
+}
+
+export function startsNestedItem(list: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (!selection?.isCollapsed || !selection.anchorNode) return false;
+  const item = selection.anchorNode.parentElement?.closest('li') ?? (selection.anchorNode instanceof HTMLLIElement ? selection.anchorNode : null);
+  return !!item && list.contains(item) && itemLevel(item) > 0 && beforeContent(item, selection.anchorNode, selection.anchorOffset);
+}
+
+/** The editor keeps its items flat so a move keeps the caret and selection intact. */
+export function indentItems(list: HTMLElement, by: 1 | -1, styled = false): boolean {
   const selection = window.getSelection();
   if (!selection?.rangeCount) return false;
   const range = selection.getRangeAt(0);
-  const items = [...list.children].filter((c): c is HTMLElement => c.tagName === 'LI' && range.intersectsNode(c));
-  if (items.length === 0) return false;
-  for (const li of items) {
-    const level = Math.max(0, Math.min(LIST_LEVELS - 1, itemLevel(li) + by));
-    if (level === 0) {
-      li.removeAttribute('data-level');
-      li.style.removeProperty('--open-artifacts-level');
-    } else {
-      li.setAttribute('data-level', String(level));
-      li.style.setProperty('--open-artifacts-level', String(level));
-    }
-  }
+  const items = Array.from(list.children).filter((item): item is HTMLLIElement => item instanceof HTMLLIElement);
+  const hits = items.filter(item => range.intersectsNode(item) && (range.collapsed || !beforeContent(item, range.endContainer, range.endOffset)));
+  if (!hits.length) return false;
+  const levels = items.map(itemLevel);
+  const moved = shiftedList(levels, items.indexOf(hits[0]!), items.indexOf(hits.at(-1)!), by, styled);
+  if (moved === levels) return false;
+  setListLevels(list, moved);
   return true;
+}
+
+export function setListLevels(list: HTMLElement, levels: readonly number[]): void {
+  Array.from(list.children).forEach((item, i) => {
+    const level = levels[i];
+    if (!level) item.removeAttribute('data-level');
+    else item.setAttribute('data-level', String(level));
+  });
 }
 
 /** HTML of a text box's blocks. */
 export function blocksToHtml(blocks: readonly TextBlock[]): string {
   if (blocks.length === 0) return '<p><br></p>';
   return blocks
-    .map((block) => (block.kind === 'text' ? `<${block.tag}>${runsToHtml(block.runs)}</${block.tag}>` : `<${block.tag}>${itemsToHtml(block)}</${block.tag}>`))
+    .map((block) => (block.kind === 'text' ? `<${block.tag}>${runsToHtml(block.runs)}</${block.tag}>` : `<${block.tag} style="${escape(formatStyle(block.style))}"${block.reversed ? ' reversed' : ''}${block.start !== undefined ? ` start="${block.start}"` : ''}>${itemsToHtml(block)}</${block.tag}>`))
     .join('');
 }
 
@@ -93,15 +190,30 @@ const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI'
 /** The marks an element adds. */
 function marksOf(el: HTMLElement, marks: Marks): Marks {
   const next: Marks = { ...marks };
+  if (el.tagName === 'SPAN' && el.hasAttribute('data-words')) {
+    const look = wordsLookOf(el);
+    if (look) next.look = { ...next.look, ...look };
+    const color = el.style.color ? parseColor(el.style.color) : undefined;
+    if (color) next.color = color;
+    if (/underline/.test(el.style.textDecorationLine || '')) next.u = true;
+    return next;
+  }
   switch (el.tagName) {
+    case 'S':
+    case 'STRIKE':
+    case 'DEL':
+      next.look = { ...next.look, 'text-decoration-line': 'line-through' };
+      break;
     case 'B':
     case 'STRONG':
       next.b = true;
       delete next.regular;
+      if (next.look) next.look = withoutLook(next.look, 'font-weight');
       break;
     case 'I':
     case 'EM':
       next.i = true;
+      if (next.look) next.look = withoutLook(next.look, 'font-style');
       break;
     case 'U':
       next.u = true;
@@ -133,9 +245,18 @@ function marksOf(el: HTMLElement, marks: Marks): Marks {
     } else if (weight && Number(weight) < 600) delete next.b;
     if (style.fontStyle === 'italic') next.i = true;
     else if (style.fontStyle === 'normal') delete next.i;
-    if (/underline/.test(style.textDecoration || style.textDecorationLine || '')) next.u = true;
+    const decoration = style.textDecoration || style.textDecorationLine || '';
+    if (/underline/.test(decoration)) next.u = true;
+    if (/line-through/.test(decoration)) next.look = { ...next.look, 'text-decoration-line': 'line-through' };
   }
   return next;
+}
+
+/** A look without one property, or `undefined` when nothing is left. */
+function withoutLook(look: WordsLook, property: WordsLookProperty): WordsLook | undefined {
+  const rest = { ...look };
+  delete rest[property];
+  return cleanWordsLook(rest);
 }
 
 /** Reads the runs of an element; nested blocks become line breaks. */

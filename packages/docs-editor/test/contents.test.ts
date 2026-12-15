@@ -66,8 +66,8 @@ describe('table of contents on the page', () => {
     assert.deepEqual(state.doc.content.content.map(node => node.type.name), ['paragraph', 'codeBlock', 'paragraph']);
     assert.equal(isPageContents(state.doc.child(1)), true);
     assert.equal(state.selection.$from.parent, state.doc.child(2));
-    assert.deepEqual(slashItems('toc', { inTable: false, inQuoteOrItem: false, canPickImage: true }).map(item => item.label), ['Table of contents']);
-    assert.ok(!slashItems('', { inTable: true, inQuoteOrItem: false, canPickImage: true }).some(item => item.id === 'toc'));
+    assert.deepEqual(slashItems('toc', { inTable: false, inQuoteOrItem: false, canPickImage: true, canFootnote: true }).map(item => item.label), ['Table of contents']);
+    assert.ok(!slashItems('', { inTable: true, inQuoteOrItem: false, canPickImage: true, canFootnote: true }).some(item => item.id === 'toc'));
   });
 
   it('is offered by no language list, but named in the bar', () => {

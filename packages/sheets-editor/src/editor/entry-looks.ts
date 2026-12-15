@@ -1,44 +1,14 @@
 import type { Entry, ListLine } from '@openartifactsai/sheets-core';
 import { isOverByteLimit } from '../agent/prompt-text.ts';
-import {
-  doLooksFitText,
-  withMarkSet,
-  plainLooks,
-  hasLists,
-  looksFromRichText,
-  stepLooksHistory,
-  pushLooksHistory,
-  isWholeLookMarked,
-  looksAfterTyping,
-  FONT_MARKS,
-  marksAtCaret as marksAtCaretImported,
-  toggleMarkInLooks,
-  marksAcross,
-  withEntryText,
-  diffTexts,
-  NO_LIST,
-  toggleListKind,
-  listKindAcross,
-  leadingWord,
-  listOfStarter,
-  lineRangeOf,
-  listAtCaret,
-  indentLists,
-  clearListAt,
-  setListAt,
-  toggleCheckboxAt,
-  withMarkSetEverywhere,
-  fontMarkFormat,
-  areSameLookLines,
-  richTextFromLooks,
-  fontMarksOfStyle,
-} from './text-looks.ts';
+import { doLooksFitText, withMarkSet, plainLooks, hasLists, looksFromRichText, stepLooksHistory, pushLooksHistory, isWholeLookMarked, looksAfterTyping, FONT_MARKS, marksAtCaret as marksAtCaretImported, toggleMarkInLooks, marksAcross, withEntryText, diffTexts, NO_LIST, toggleListKind, listKindAcross, leadingWord, listOfStarter, lineRangeOf, listAtCaret, indentLists, clearListAt, setListAt, toggleCheckboxAt, withMarkSetEverywhere, fontMarkFormat, areSameLookLines, richTextFromLooks, fontMarksOfStyle, withLinkSet } from './text-looks.ts';
 import { MARK_SIGN_CHARS } from './entry-looks-values.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
 import { activeAnchorCell } from '../selection/model.ts';
 import { isOneLineEditor, withNoEffects } from '../state/transitions.ts';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
 import { cellRefOf } from '../model/workbook.ts';
+import { encodedLinkUrl, safeLinkUrl } from '../links/cell-links.ts';
+import { runsWithLinksOnWords } from '../links/text-links.ts';
 import { isMentionText } from '../chips/people-typing.ts';
 import { TEXT_PREFIX_QUOTE } from '../model/cell-text.ts';
 import { readsWithUnansweredEntries } from './unanswered-entries.ts';
@@ -243,7 +213,7 @@ export function looksWithRangeCut({ stretches, lists }: EntryLooks, from: number
 export function doesRichTextFit(text: string, { stretches }: EntryLooks): boolean {
   let lineBreaks =
     text.split(`
-`).length - 1;
+  `).length - 1;
   let linkLength = stretches.reduce(
     (total, { link }: Partial<Look> = {}) => total + (link?.length ?? 0) * (lineBreaks + 1),
     0,
@@ -997,6 +967,49 @@ export function entryInputWithLooks(state: PageState, reads: WorkbookReads, cell
   if (reads.cellOf(cell)?.input.kind !== 'richText' && isWholeLookMarked(looks, fontMarksOfCell(reads, cell))) return plainInput;
   return richTextOfEntry(text, looksAfterTyping(looks, mode.text, text));
 }
+
+export function linksMarkedInText(text: string, plain: EntryLooks): Pick<TypedMarksRead, 'text' | 'looks'> | null {
+  if (isTextWithoutMarks(text) || isOverByteLimit(text, RICH_TEXT_BYTE_LIMIT)) return null;
+  let isInCode = makeInCodeCheck(),
+    [textNow, looks, linkCount] = [text, plain, 0],
+    linksNotSpelled = new Set<string>();
+  for (let { 0: written, 1: label = '', 2: address = '', index } of text.matchAll(MARKDOWN_LINK_PATTERN)) {
+    let link = encodedLinkUrl(safeLinkUrl(address)),
+      labelSpelled = label
+        .normalize('NFKC')
+        .replaceAll(/[*~\p{Cf}\p{Mn}\p{Default_Ignorable_Code_Point}]/gu, '')
+        .replaceAll(/[。｡٠۔܁܂·ꓸ꘎]/gu, '.');
+    if (link === null || label.trim() === '' || isInCode(text, index)) continue;
+    let isLabelTheAddress = [labelSpelled, `https://${labelSpelled}`].some((spelled) => safeLinkUrl(spelled) === safeLinkUrl(address));
+    if (LOOKS_LIKE_LINK_PATTERN.test(labelSpelled) && !isLabelTheAddress) continue;
+    if (((linkCount += 1), linkCount > MAX_TYPED_MARKS)) return null;
+    if (!isLabelTheAddress) linksNotSpelled.add(link);
+    let from = index - (text.length - textNow.length),
+      to = from + label.length;
+    ((looks = looksWithRangeCut(looks, to + 1, from + written.length)),
+      (looks = withLinkSet(looksWithRangeCut(looks, from, from + 1), from, to, link)),
+      (textNow = textNow.slice(0, from) + label + textNow.slice(from + written.length)));
+  }
+  if (linkCount === 0 || isTextWithoutMarks(textNow) || !doesRichTextFit(textNow, looks)) return null;
+  let end = 0,
+    runs = looks.stretches.map(
+      ({ length, marks, link }) => (
+        (end += length),
+        {
+          text: textNow.slice(end - length, end),
+          marks: [...marks],
+          link,
+        }
+      ),
+    ),
+    linksOnWords = new Set(runsWithLinksOnWords(textNow, runs).map(({ link }) => link));
+  return [...linksNotSpelled].every((link) => linksOnWords.has(link))
+    ? {
+        text: textNow,
+        looks,
+      }
+    : null;
+}
 export const TYPED_MARK_SIGNS: readonly (readonly [sign: string, mark: FontMark])[] = [
   ['**', 'bold'],
   ['~~', 'strikethrough'],
@@ -1024,6 +1037,10 @@ export const isTextWithoutMarks = (text: string): boolean =>
 export const MAX_TYPED_MARKS = 100;
 export const MAX_MARK_SIGNS_LOOKED_AT = 2000;
 export const RICH_TEXT_BYTE_LIMIT = 32767;
+
+export const MARKDOWN_LINK_PATTERN = /(?<![!\\])\[([^[\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gi;
+
+export const LOOKS_LIKE_LINK_PATTERN = /:\/\/|[\p{L}\p{N}]\.\p{L}{2}|\d\.\d+\.\d+\.\d/u;
 export const DATE_LIKE_WORDS =
   'january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday am pm e st nd rd th true false r s'.split(
     ' ',

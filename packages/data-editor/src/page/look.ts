@@ -47,16 +47,13 @@ export const STYLE_FONTS: Readonly<Record<string, string>> = {
 export const TEXT_SIZE_SCALES: Readonly<Record<StyleTextSize, number>> = { small: 0.9, large: 1.15 };
 export const BASE_TEXT_SIZES: Readonly<Record<LookSize, number>> = { caption: 12, body: 14, heading: 15, title: 22 };
 
-/** The type's own colors, standing under the tweaks of a page with no look of its own. */
+/** The type's own colors, standing under the tweaks of a page with no look of its own; status colors stay the theme's. */
 export const DEFAULT_LIGHT_LOOK: Readonly<Record<string, string>> = {
   ground: '#f9f9f9',
   card: '#ffffff',
   text: '#1a1a1a',
   muted: '#888888',
   border: '#ebebeb',
-  good: '#006c10',
-  warning: '#794c02',
-  bad: '#a42528',
 };
 
 export const DEFAULT_DARK_LOOK: Readonly<Record<string, string>> = {
@@ -65,9 +62,6 @@ export const DEFAULT_DARK_LOOK: Readonly<Record<string, string>> = {
   text: '#efefef',
   muted: '#797979',
   border: '#282828',
-  good: '#53c556',
-  warning: '#e49c06',
-  bad: '#f17778',
 };
 
 const asRecord = (value: unknown): Record<string, unknown> =>

@@ -9,7 +9,9 @@ let phase: ErrorPhase = 'load';
 let loadFailed = false;
 let seen = new Set<string>();
 /** Set while a script runs under tryScript: what it throws is kept for the caller instead of reported. */
-let guard: { error: unknown } | null = null;
+let guard: { error: unknown; line: number | null } | null = null;
+/** The line the page gave for what the last guarded script threw, or null. */
+let lastLine: number | null = null;
 /** In a film made of scenes, who hears what deferred code throws while the film loads, instead of the film failing. */
 let lateTo: ((error: unknown) => void) | null = null;
 
@@ -41,16 +43,20 @@ export function reportError(at: ErrorPhase, error: unknown): void {
   say({ type: 'error', phase: at, message, stack });
 }
 
+/** Where the last script run under a guard threw, as the page's error event gave it. */
+export const thrownLine = (): number | null => lastLine;
+
 /** Runs `run` and gives back what it threw through the window's error event, or null. Guards nest. */
 export function guarded(run: () => void): unknown {
   const outer = guard;
-  const mine = { error: null as unknown };
+  const mine: { error: unknown; line: number | null } = { error: null, line: null };
   guard = mine;
   try {
     run();
   } finally {
     guard = outer;
   }
+  lastLine = mine.line;
   return mine.error;
 }
 
@@ -81,6 +87,7 @@ export function catchErrors(): void {
     const error: unknown = event.error ?? new Error(String(event.message));
     if (guard) {
       guard.error = error;
+      guard.line = event.lineno > 0 ? event.lineno : null;
       event.preventDefault();
       return;
     }

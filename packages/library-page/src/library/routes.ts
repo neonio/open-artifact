@@ -26,6 +26,8 @@ export const latestOf = (updates: readonly { latest: string }[]): string =>
 
 /** One site an artifact is shared on, as a list shows it (the daemon's `ShareTargetSummary`). */
 export interface PageShare {
+  /** Effective access beyond the owner. Null means unconfirmed, absent on older daemons. */
+  shared?: boolean | null;
   /** The site's id: `local` (this computer's network), `official` (the built-in site), or the name the person gave it. */
   site: string;
   /** `snapshot` (people see the revision last sent) or `live`. */
@@ -78,6 +80,10 @@ export interface PageArtifact {
   thumbnail: string | null;
   /** Its thumbnail is one the person chose: the host does not take a picture of its page. */
   picked?: boolean;
+  /** Its page names a picture for the dark scheme too: `thumbnailUrl(…, 'dark')` gives it. */
+  darkThumbnail?: boolean;
+  /** What its page says it is (a page's `<meta name="description">`): the search matches it too. */
+  description?: string;
   /** Its type is installed: the page can start. */
   openable: boolean;
   /** The Shell's address (`<daemon>/a/<id>`): the link to copy. */
@@ -153,10 +159,13 @@ export class RouteError extends Error {
    * by the move (a site's library), or the sites it publishes to or takes off (this computer's). A host passes the error body's `preview` on as it is ({@link errorPreview} reads it).
    */
   readonly preview: FolderMovePreview | undefined;
-  constructor(message: string, code?: string, details?: { preview?: unknown }) {
+  /** The host's HTTP status, when the request went over HTTP. */
+  readonly status: number | undefined;
+  constructor(message: string, code?: string, details?: { preview?: unknown; status?: number }) {
     super(message);
     this.name = 'RouteError';
     this.code = code || undefined;
+    this.status = details?.status;
     this.preview = movePreview(details?.preview);
   }
 }

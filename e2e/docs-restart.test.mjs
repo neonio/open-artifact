@@ -145,7 +145,10 @@ describe('a doc open in the Shell while the daemon restarts', { skip: skip() }, 
     const type = async () => {
       await clickFramed(page, "[...document.querySelectorAll('.doc-text p')].at(-1)");
       await page.press('End');
-      await page.type(` ${typed}`);
+      // After a restart the server can reject the first keystroke and lock the page before the next one.
+      // Commit the whole phrase as one browser edit. While offline we can exercise a queue of individual keys.
+      if (whileDown) await page.type(` ${typed}`);
+      else await page.cdp('Input.insertText', { text: ` ${typed}` });
     };
     try {
       assert.ok(await until(() => framed(page, "document.querySelector('.doc-text')?.innerText.includes('Written before the restart.') || undefined"), 20000), 'the doc did not show');
@@ -169,6 +172,10 @@ describe('a doc open in the Shell while the daemon restarts', { skip: skip() }, 
       assert.match(words, /This page is out of date, so it can’t save/);
       assert.doesNotMatch(words, /keep it open/);
       assert.equal(await framed(page, "document.querySelector('.doc-text')?.isContentEditable ? 'editable' : 'not editable'"), 'not editable', 'nothing more is typed into a page that can’t save');
+      const draft = await framed(page, "document.querySelector('.doc-text')?.innerText");
+      assert.ok(draft?.includes(typed), `the old page stopped editing before accepting the full draft: ${draft}`);
+      await page.type('x');
+      assert.equal(await framed(page, "document.querySelector('.doc-text')?.innerText"), draft, 'the locked page refused a further keystroke');
       assert.ok(!(await docText(made.url)).includes(typed), 'nothing was saved yet');
 
       await clickFramed(page, `[...${BANNER}.querySelectorAll('button')].find(b => b.textContent.trim() === 'Reload')`);

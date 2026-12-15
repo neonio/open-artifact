@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/locale.ts';
+
 /**
  * Keeping an export under the download limit: when a file comes out too
  * large at the picture quality asked for, the export runs again at a lower
@@ -17,7 +19,7 @@ export class OverLimit extends Error {
   readonly limit: number;
 
   constructor(projected: number, limit: number) {
-    super('The file would be too large.');
+    super(uiText('The file would be too large.'));
     this.name = 'OverLimit';
     this.projected = projected;
     this.limit = limit;

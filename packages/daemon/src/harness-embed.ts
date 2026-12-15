@@ -25,6 +25,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { localTypeOrigin } from '@openartifactsai/protocol/local-names';
 import {
   MAX_HOST_DESTINATIONS,
   MAX_HOST_TEXT,
@@ -120,8 +121,11 @@ export interface EmbedOriginsInput {
   port: number;
   /** The installed types: their id and entry (`kind`, and `url` for URL and server entries). */
   types: Array<{ id: string; entry: { kind: string; url?: string | null | undefined } | null | undefined }>;
-  /** The local type servers running now, by type: their base address. */
-  running: Array<{ type: string; base: string }>;
+  /**
+   * The local type servers running now, by type: their base address, and whether they answer by name through the
+   * daemon's port (`<label>.type.localhost:<port>` for their pages, `<id>.frame.localhost:<port>` for artifacts').
+   */
+  running: Array<{ type: string; base: string; named?: boolean }>;
 }
 
 /** The `embed.origins` answer for a daemon in this state. */
@@ -148,6 +152,11 @@ export function embedOrigins(input: EmbedOriginsInput): EmbedOriginsResult {
     // A local server may give each artifact an origin of its own on its port (frame-host does for original types).
     const port = new URL(origin).port;
     if (isLoopbackOrigin(origin) && port) add({ pattern: `http://*.frame.localhost:${port}`, kind: 'frame', type: server.type, remote: false });
+    // The same pages by name on the daemon's port, where the Shell frames them.
+    if (server.named) {
+      add({ origin: localTypeOrigin(server.type, String(input.port)), kind: 'server', type: server.type, remote: false });
+      add({ pattern: `http://*.frame.localhost:${input.port}`, kind: 'frame', type: server.type, remote: false });
+    }
   }
   return { origins: entries.map((e) => (e.origin ?? e.pattern)!), entries };
 }

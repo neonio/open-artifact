@@ -27,7 +27,8 @@ import {
   revealInSidePane,
   PaneTableButton,
 } from '../../ui/side-pane/side-pane.tsx';
-import { whenBlurredToNothing } from '../../grid/focus-left.ts';
+import { whenBlurredToNothing } from '../../grid/focus-left.tsx';
+import { isAddressComposing } from '../../ui/address-field.tsx';
 import {
   controlWithChoiceLabel,
   CONDITIONAL_FORMATTING_WORDS,
@@ -44,11 +45,12 @@ import {
 } from '../../messages/conditional-format.ts';
 import { SheetDateInput } from '../../chips/date-input.tsx';
 import { fillPaintStyle } from '../../grid/cell-drawing.tsx';
-import { shownCellColor } from '../cell-colors.ts';
-import { colorsEqual, colorKey, NO_COLOR, STANDARD_HUE_COLORS } from '../../model/colors.ts';
+import { shownCellColor, isCellPaletteRefreshed } from '../cell-colors.ts';
+import { InFormatMenuContext } from '../../ui/toolbar-tooltip.tsx';
+import { colorsEqual, colorKey, NO_COLOR, STANDARD_HUE_COLORS, GRAYSCALE_COLORS } from '../../model/colors.ts';
 import { optionColorName } from '../../i18n/chip-labels.ts';
-import { cellColorName, dropdownPaneMessages, colorButtonLabel } from '../../i18n/format-labels.ts';
-import { blockRepeatedEnterOrSpace } from '../../ui/repeated-key-guards.ts';
+import { cellColorName, dropdownPaneMessages, fillOrCellColorLabel, colorToolLabel } from '../../i18n/format-labels.ts';
+import { Layers } from '../../ui/repeated-key-guards.tsx';
 import { popupPropsUnderHeader } from '../../shell/bottom-insets.ts';
 import { COLOR_POPUP_PADDING, SheetColorPicker } from '../color-picker.tsx';
 import { ruleFormatSampleProps, colorScaleStripes } from './rule-samples.tsx';
@@ -57,7 +59,23 @@ import { sheetMessages, textStyleLabel } from '../../i18n/sheet-messages.ts';
 import { TEXT_TOGGLE_ICONS } from '../../ui/search-menu/bar-commands.tsx';
 import { useFocusRescue } from '../../ui/focus-rescue.ts';
 import { WordsWithColumnNames } from '../../ui/card-rows.tsx';
+import { ANNOUNCEMENT_HOLD_MS } from '../../agent/agent-said-announcer.tsx';
+import {
+  WORK_LINES_LAST_MS,
+  useWorkingLineIndex,
+  runAgentCursorMotion,
+  AgentWordsCrossfade,
+} from '../../agent/agent-at-work.tsx';
+import type { WorkLineShown } from '../../agent/agent-at-work.tsx';
+import { LiveAnnouncer } from '../../ui/live-announcer.tsx';
+import { agentWaitLabels, agentBubbleTips, agentIsWorkingText } from '../../i18n/agent-turn-labels.ts';
+import { useCoarsePointer } from '../../app/media-queries.ts';
+import { useReducedMotion } from '../../kit/platform.ts';
+import { frameSchedulerOf } from '../../grid/frame-scheduler.ts';
+import { DROPDOWN_CHIP_SHADE } from '../../chips/dropdown-colors.ts';
+import { WaitOnPersonContext } from '../../kit/wait-on-person.ts';
 import { SearchMatchesAnnouncer } from '../../ui/search-announcer.tsx';
+import { ruleColorChoicesOfShade } from './rule-editor-values.ts';
 /** What the color picker of the page offers, read when it opens. */
 type ColorPickerShows = () => ColorPickerChoices;
 interface RuleTextFieldProps {
@@ -118,6 +136,11 @@ interface ColorScaleStopFieldsProps {
   whatColorPickerShows: ColorPickerShows;
   onAct: ActInRulesPane;
 }
+interface RuleEditorCursorProps {
+  isCursorShown: boolean;
+}
+/** What is said of the agent's wait while the rule editor waits on it: that it waits on the person, or takes long. */
+type AgentWaitSaid = 'held' | 'late';
 interface ConditionalRuleEditorProps {
   editor: RuleEditorView;
   whatColorPickerShows: ColorPickerShows;
@@ -157,7 +180,7 @@ export function RuleTextField({
               }),
           );
       }} onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation();
+        if (isAddressComposing(event.nativeEvent)) return event.stopPropagation();
         if (event.key === 'Enter') {
           event.preventDefault();
           return onAct({
@@ -331,37 +354,40 @@ export function RuleColorChooser({
   let [openPicker, setOpenPicker] = React.useState<'list' | 'picker' | null>(null);
   let swatchesRef = React.useRef<HTMLButtonElement>(null);
   let isOpenChangeSwallowedRef = React.useRef(false);
+  let pickerId = React.useId();
   let colorChoices = ruleColorChoicesOfShade(shade);
+  let isInFormatMenu = React.useContext(InFormatMenuContext);
   let colorChoiceName = (namedColor: Color) =>
     namedColor.kind === 'standard' && colorChoices.some((colorChoice) => colorsEqual(colorChoice, namedColor))
       ? optionColorName(namedColor)
-      : cellColorName(property, namedColor);
+      : cellColorName(property, namedColor, isInFormatMenu);
   return <><Menu.Root open={openPicker === 'list'} onOpenChange={(isOpen) => {
           let isSwallowed = isOpenChangeSwallowedRef.current;
           isOpenChangeSwallowedRef.current = false;
           if (!isSwallowed) setOpenPicker(isOpen ? 'list' : null);
         }}><Menu.Trigger render={form === 'field'
                 ? <button ref={swatchesRef} type="button" aria-label={name} disabled={isOff} className={`${PANE_SELECT_TRIGGER_CLASSES.className} ${PANE_SELECT_HEIGHT_CLASSES.className}`}><RuleColorSwatch property={property} color={color} /><span className="min-w-0 flex-1 truncate">{colorChoiceName(color)}</span><PaneSelectCaret /></button>
-                : <Button ref={swatchesRef} variant="ghost" iconOnly aria-label={name} tooltip={colorChoiceName(color)} disabled={isOff} className="sheet-button-of-swatch-at-rows-end" icon={<RuleColorSwatch property={property} color={color} />} />} /><Menu.Popup align={form === 'field' ? 'start' : 'end'} {...(form === 'field' && {
+                : <Button ref={swatchesRef} variant="ghost" iconOnly aria-label={name} tooltip={colorChoiceName(color)} disabled={isOff} className="sheet-button-of-swatch-at-rows-end" icon={<RuleColorSwatch property={property} color={color} />} />} /><Layers.Menu align={form === 'field' ? 'start' : 'end'} {...(form === 'field' && {
               className: 'min-w-[var(--anchor-width)]',
-            })} onKeyDownCapture={blockRepeatedEnterOrSpace}><Menu.Group aria-label={nameOfPicker}>{colorChoices.map(
+            })}><Menu.Group aria-label={nameOfPicker}>{colorChoices.map(
                   (colorChoice) =>
                     <Menu.Item key={colorKey(colorChoice)} label={colorChoiceName(colorChoice)} checked={colorsEqual(color, colorChoice)} checkedRole="radio" checkPosition="trailing" onClick={() => onChosen(colorChoice)}><span className="flex min-w-32 items-center gap-2"><RuleColorSwatch property={property} color={colorChoice} />{colorChoiceName(colorChoice)}</span></Menu.Item>,
                 )}</Menu.Group><Menu.Separator /><Menu.Item onClick={() => {
                   isOpenChangeSwallowedRef.current = true;
                   setOpenPicker('picker');
-                }}><span className="flex items-center gap-2"><span className="grid w-4 place-items-center"><Icon name="Palette" size="sm" /></span>{dropdownPaneMessages.moreColors()}</span></Menu.Item></Menu.Popup></Menu.Root><Popover.Root open={openPicker === 'picker'} onOpenChange={(isOpen) => {
+                }}><span className="flex items-center gap-2"><span className="grid w-4 place-items-center"><Icon name="Palette" size="sm" /></span>{dropdownPaneMessages.moreColors()}</span></Menu.Item></Layers.Menu></Menu.Root><Popover.Root open={openPicker === 'picker'} onOpenChange={(isOpen) => {
           if (!isOpen) setOpenPicker(null);
-        }}><Popover.Popup {...popupPropsUnderHeader()} anchor={swatchesRef} side="bottom" align={form === 'field' ? 'start' : 'end'} padding={COLOR_POPUP_PADDING} aria-label={nameOfPicker} finalFocus={() => swatchesRef.current ?? true}><SheetColorPicker property={property} color={color} whatIsColored={{
+        }}><Layers.Card mode="takes" {...popupPropsUnderHeader()} anchor={swatchesRef} side="bottom" align={form === 'field' ? 'start' : 'end'} padding={COLOR_POPUP_PADDING} aria-label={nameOfPicker} finalFocus={() => swatchesRef.current ?? true}><SheetColorPicker property={property} which={pickerId} color={color} whatIsColored={{
               kind: 'cells',
               otherColor,
-            }} whatItShows={whatColorPickerShows} onChosen={onChosen} onDone={() => setOpenPicker(null)} /></Popover.Popup></Popover.Root></>;
+            }} whatItShows={whatColorPickerShows} onChosen={onChosen} onDone={() => setOpenPicker(null)} /></Layers.Card></Popover.Root></>;
 }
 export function RuleFormatSection({
   does: { format, preset },
   whatColorPickerShows,
   onAct,
 }: RuleFormatSectionProps) {
+  let isInFormatMenu = React.useContext(InFormatMenuContext);
   let [fillColor, textColor] = [format.fillColor ?? NO_COLOR, format.font?.color ?? NO_COLOR];
   return <PaneSection title={CONDITIONAL_FORMATTING_WORDS.format()}><PaneRow label={CONDITIONAL_FORMATTING_WORDS.preview()}><span aria-hidden className="sheet-rule-sample sheet-rule-preview" {...ruleFormatSampleProps(format)}>{CONDITIONAL_FORMATTING_WORDS.sample()}</span></PaneRow><PaneRow label={CONDITIONAL_FORMATTING_WORDS.presetsLabel()}><fieldset aria-label={CONDITIONAL_FORMATTING_WORDS.presets()} className="m-0 grid min-w-0 flex-1 grid-cols-6 gap-1 border-0 p-0"><TooltipGroup>{RULE_FORMAT_PRESETS.map(
               (formatPreset) =>
@@ -370,12 +396,12 @@ export function RuleFormatSection({
                           kind: 'choosePreset',
                           preset: formatPreset.key,
                         })}><span aria-hidden>{CONDITIONAL_FORMATTING_WORDS.sample()}</span></button></Tooltip>),
-            )}</TooltipGroup></fieldset></PaneRow><PaneRow label={sheetMessages.cellColor()}><RuleColorChooser property="fillColor" color={fillColor} otherColor={textColor} shade={100} form="field" name={colorButtonLabel('fillColor', fillColor)} nameOfPicker={sheetMessages.cellColor()} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
+            )}</TooltipGroup></fieldset></PaneRow><PaneRow label={fillOrCellColorLabel(isInFormatMenu)}><RuleColorChooser property="fillColor" color={fillColor} otherColor={textColor} shade={100} form="field" name={colorToolLabel('fillColor', fillColor, isInFormatMenu)} nameOfPicker={fillOrCellColorLabel(isInFormatMenu)} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
             onAct({
               kind: 'chooseColor',
               property: 'fillColor',
               color: chosenColor,
-            })} /></PaneRow><PaneRow label={sheetMessages.textColor()}><RuleColorChooser property="textColor" color={textColor} otherColor={fillColor} shade={600} form="field" name={colorButtonLabel('textColor', textColor)} nameOfPicker={sheetMessages.textColor()} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
+            })} /></PaneRow><PaneRow label={sheetMessages.textColor()}><RuleColorChooser property="textColor" color={textColor} otherColor={fillColor} shade={600} form="field" name={colorToolLabel('textColor', textColor, isInFormatMenu)} nameOfPicker={sheetMessages.textColor()} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
             onAct({
               kind: 'chooseColor',
               property: 'textColor',
@@ -406,11 +432,12 @@ export function ColorScaleStopFields({
   whatColorPickerShows,
   onAct,
 }: ColorScaleStopFieldsProps) {
+  let isInFormatMenu = React.useContext(InFormatMenuContext);
   let stopFieldId = React.useId();
   let stopColor = stop?.color ?? NO_COLOR;
   let stopAt = stop?.at ?? null;
   let stopName = (anchorKind: ScaleAnchorKind) => scaleAnchorKindLabel(anchorKind, which, isOfDates);
-  return <><PaneRow label={scaleStopLabel(which)} trailing={<RuleColorChooser property="fillColor" color={stopColor} otherColor={NO_COLOR} shade={SCALE_STOP_SWATCH_SHADE} form="swatch" name={scaleStopControlLabel(which, colorButtonLabel('fillColor', stopColor))} nameOfPicker={scaleStopControlLabel(which, sheetMessages.cellColor())} isOff={stop === undefined} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
+  return <><PaneRow label={scaleStopLabel(which)} trailing={<RuleColorChooser property="fillColor" color={stopColor} otherColor={NO_COLOR} shade={SCALE_STOP_SWATCH_SHADE} form="swatch" name={scaleStopControlLabel(which, colorToolLabel('fillColor', stopColor, isInFormatMenu))} nameOfPicker={scaleStopControlLabel(which, fillOrCellColorLabel(isInFormatMenu))} isOff={stop === undefined} whatColorPickerShows={whatColorPickerShows} onChosen={(chosenColor) =>
             onAct({
               kind: 'chooseStopColor',
               stop: which,
@@ -590,15 +617,48 @@ export function createRecentRuleInput(): RecentRuleInput {
     isOneRecent: () => performance.now() - notedAt < RECENT_RULE_INPUT_MS,
   };
 }
+export function RuleEditorCursor({ isCursorShown }: RuleEditorCursorProps) {
+  let isSaid = React.useContext(InFormatMenuContext) && isCursorShown;
+  let waitOnPerson = React.useContext(WaitOnPersonContext);
+  let isWaitingOnPerson = React.useSyncExternalStore(waitOnPerson.onChanged, waitOnPerson.now, waitOnPerson.now);
+  let [waitSaid, setWaitSaid] = React.useState<AgentWaitSaid | null>(null);
+  let saidRef = React.useRef<Record<AgentWaitSaid, boolean>>({
+    held: false,
+    late: false,
+  });
+  React.useEffect(() => {
+    if (!isWaitingOnPerson) saidRef.current.held = false;
+    if (!isSaid) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let say = (said: AgentWaitSaid) => {
+      if (saidRef.current[said]) return;
+      saidRef.current[said] = true;
+      setWaitSaid(said);
+      timer = setTimeout(() => setWaitSaid(null), ANNOUNCEMENT_HOLD_MS);
+    };
+    let sayWhenLate = () => {
+      let msWorked = waitOnPerson.msWorked();
+      if (msWorked !== null && msWorked >= WORK_LINES_LAST_MS) return say('late');
+      saidRef.current.late = false;
+      timer = setTimeout(sayWhenLate, msWorked === null ? RULE_EDITOR_WAIT_MS : WORK_LINES_LAST_MS - msWorked);
+    };
+    if (isWaitingOnPerson) say('held');
+    else sayWhenLate();
+    return () => {
+      clearTimeout(timer);
+      setWaitSaid(null);
+    };
+  }, [isSaid, isWaitingOnPerson, waitOnPerson]);
+  return <LiveAnnouncer words={waitSaid !== null && agentWaitLabels()[waitSaid]} />;
+}
+export const RULE_EDITOR_WAIT_MS = 5000;
 export const THIS_CELL_TESTED_VALUE = '';
 export const NO_CONDITION_CHOSEN_VALUE = '';
-export const ruleColorChoicesOfShade = (shade: Shade): Color[] => [
-  NO_COLOR,
-  ...STANDARD_HUE_COLORS.filter((hueColor) => hueColor.kind === 'standard' && hueColor.shade === shade),
-];
 export const RULE_TEXT_STYLES: FontMark[] = ['bold', 'italic', 'underline', 'strikethrough'];
 export const COLOR_SCALE_RAMP_STEPS = 33;
 export const NO_MIDDLE_STOP_VALUE: 'none' = 'none';
 export const DEFAULT_SCALE_ANCHOR_CHOICE: ScaleAnchorKind = 'percentile';
 export const SCALE_STOP_SWATCH_SHADE: Shade = 300;
 export const RECENT_RULE_INPUT_MS = 5000;
+export { dropdownChipColorChoices, ruleColorChoicesOfShade } from './rule-editor-values.ts';
+export { RuleEditorAgentBubble } from './rule-editor-bubble.tsx';

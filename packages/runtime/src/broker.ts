@@ -36,6 +36,7 @@ import {
   ArtifactError,
   type AgentCapability,
   type ArtifactCapability,
+  type LinkedArtifact,
   type ArtifactErrorCode,
   type AssetsCapability,
   type CapabilityMap,
@@ -68,14 +69,14 @@ import { shellOrigin } from './shell.ts';
  * listen to `cap_ev`.
  */
 export const BROKERED_METHODS: { readonly [K in CapabilityName]: readonly string[] } = {
-  artifact: ['title', 'list', 'readText', 'readBytes', 'publish'],
+  artifact: ['title', 'list', 'readText', 'readBytes', 'publish', 'info'],
   assets: ['upload'],
   user: ['me'],
   agent: ['send', 'status'],
   room: ['self', 'presence', 'peers', 'participants', 'emit'],
   downloads: ['save', 'check'],
   db: ['get', 'list', 'listing', 'write'],
-  comments: ['list', 'create', 'reply', 'edit', 'react', 'setResolved', 'move', 'remove', 'sendToAgent'],
+  comments: ['list', 'create', 'reply', 'edit', 'react', 'setResolved', 'move', 'remove', 'sendToAgent', 'asset'],
   history: ['list', 'files', 'read', 'readBytes', 'diff', 'restore', 'dismissNotice', 'note'],
   doc: ['session', 'read', 'call', 'history', 'version', 'restore', 'importFile', 'exportFile'],
   mcp: ['callTool', 'listTools'],
@@ -92,6 +93,7 @@ export const BROKERED_METHODS: { readonly [K in CapabilityName]: readonly string
 export const BROKERED_EVENTS = {
   artifact: { onChange: 'files' },
   agent: { onStatus: 'status' },
+  downloads: { onPermission: 'permission' },
   room: { onPeers: 'peers', onMessage: 'message' },
   db: { onChange: 'change' },
   comments: { onChange: 'threads' },
@@ -319,6 +321,7 @@ export function createShellProvider(options: ShellProviderOptions = {}): Capabil
           readBytes: (path) => c('readBytes', [path]),
           publish: (batch) => c('publish', [batch]),
           onChange: (listener) => listen('artifact', BROKERED_EVENTS.artifact.onChange, listener),
+          ...(config.info === true ? { info: (links: readonly string[]) => c<Record<string, LinkedArtifact>>('info', [links]) } : {}),
         };
         return ns;
       }
@@ -390,6 +393,7 @@ export function createShellProvider(options: ShellProviderOptions = {}): Capabil
             const parts = { ...(options?.userText ? { userText: options.userText } : {}), ...(options?.selectionSnapshot ? { selectionSnapshot: options.selectionSnapshot } : {}) };
             return c('sendToAgent', Object.keys(parts).length ? [threadId, parts] : [threadId], true);
           },
+          asset: (threadId, messageId, file) => c('asset', [threadId, messageId, file]),
           onChange: (listener) => listen('comments', BROKERED_EVENTS.comments.onChange, listener),
         };
         return ns;
@@ -436,6 +440,15 @@ export function createShellProvider(options: ShellProviderOptions = {}): Capabil
       case 'downloads': {
         // The Shell says when its host saves in this browser (a cloud host): the page then sends every role's files.
         const ns: DownloadsCapability = { save: (file) => c('save', [file], true), ...(config.browser === true ? { browser: true, check: () => c('check') } : {}) };
+        if (typeof config.allowed === 'boolean') {
+          let allowed = config.allowed;
+          listen('downloads', BROKERED_EVENTS.downloads.onPermission, (value: boolean) => { allowed = value === true; });
+          return {
+            ...ns,
+            get allowed() { return allowed; },
+            onPermission: (listener: (allowed: boolean) => void) => listen('downloads', BROKERED_EVENTS.downloads.onPermission, listener),
+          } satisfies DownloadsCapability;
+        }
         return ns;
       }
       case 'mcp': {

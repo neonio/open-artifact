@@ -1,4 +1,5 @@
-import { getFirstEncodableAudioCodec, getFirstEncodableVideoCodec } from 'mediabunny';
+import { getFirstEncodableVideoCodec } from 'mediabunny';
+import { firstAudioCodec } from '@openartifactsai/editor-kit/video-codecs';
 import type { FilmFacts } from '../frame-source.ts';
 import { EXPORT_AUDIO_BITRATE, planVideoFrames } from '../plan.ts';
 import type { VideoFramePlan, VideoSettings } from '../plan.ts';
@@ -37,7 +38,7 @@ export function describeVideoFormat(videoCodec: ExportVideoCodec, audioCodec: Ex
   return { label: formatLabels.other(videoCodec, audio !== null), note: formatLabels.otherNote(audio !== null), videoCodec, audioCodec: audio };
 }
 
-/** The best codecs this browser encodes at that size; null when it encodes no video at all. */
+/** The best codecs this browser encodes at that size (H.264 with Opus where AAC fails); null when it encodes no video at all. */
 export async function chooseExportCodecs(size: ExportDimensions, bitrate: number): Promise<VideoFormat | null> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
   const asked = { width: size.width, height: size.height, bitrate };
@@ -51,7 +52,7 @@ export async function chooseExportCodecs(size: ExportDimensions, bitrate: number
   const audioCodec =
     typeof AudioEncoder === 'undefined'
       ? null
-      : await getFirstEncodableAudioCodec(videoCodec === 'avc' ? ['aac', 'opus'] : ['opus'], { numberOfChannels: 2, sampleRate: 48_000, bitrate: EXPORT_AUDIO_BITRATE });
+      : await firstAudioCodec(videoCodec === 'avc' ? ['aac', 'opus'] : ['opus'], { numberOfChannels: 2, sampleRate: 48_000, bitrate: EXPORT_AUDIO_BITRATE });
   const format = describeVideoFormat(videoCodec, isAudioCodec(audioCodec) ? audioCodec : null);
   return baselineOnly ? { ...format, baselineOnly: true } : format;
 }

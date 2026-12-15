@@ -14,7 +14,7 @@
 //! A text with looks is written with its runs when one of them is marked, each run's font its cell's with the run's
 //! marks on it; its link is the cell's (`<hyperlink>`), the first of them when its runs do not all have the same one
 //! (`linksOfPartsOfTexts`). A link Excel would not take is left out (`linksOfSomeCells`, see `is_link_taken`), and so
-//! is every one past 65,530 on a sheet. A person is written as their label (`users`).
+//! is every one past 65,530 on a sheet, and the link of a formula's value (`HYPERLINK`'s) written as the value. A person is written as their label (`users`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use hashbrown::{HashMap, HashSet};
@@ -174,7 +174,7 @@ impl Writing<'_> {
         let rows = outline(workbook, &sheet.rows, &sheet.row_groups);
         let columns = outline(workbook, &sheet.columns, &sheet.column_groups);
         let deepest = |o: &[Outline]| o.iter().map(|o| o.level).max().unwrap_or(0);
-        out.push_str("<sheetFormatPr defaultColWidth=\"14.857142857142858\" defaultRowHeight=\"12.75\"");
+        out.push_str("<sheetFormatPr defaultColWidth=\"13\" defaultRowHeight=\"12.75\"");
         if deepest(&rows) > 0 {
             let _ = write!(out, " outlineLevelRow=\"{}\"", deepest(&rows));
         }
@@ -278,6 +278,12 @@ impl Writing<'_> {
                     let shown = sheet.dropdown_option(option_id).map_or(label, |o| &o.label);
                     (Content::Text(shown.clone()), shown.starts_with(['=', '+', '-']))
                 }
+                // Several options are written as the text they read as.
+                Input::DropdownOptions { options } => {
+                    let shown = sheet.picked_text(options);
+                    let quote = shown.starts_with(['=', '+', '-']);
+                    (Content::Text(shown), quote)
+                }
                 Input::User { .. } | Input::Users { .. } => {
                     self.flags.users = true;
                     let text = cell.input.reads_as_text().unwrap_or_default();
@@ -335,6 +341,10 @@ impl Writing<'_> {
                         }
                         None => {
                             self.flags.formulas_written_as_values = true;
+                            // A value shown as a link (`HYPERLINK`'s) is written without it.
+                            if outcome.is_some_and(|o| o.links_to.is_some()) {
+                                self.flags.links_of_some_cells = true;
+                            }
                             (value_content(&value), is_kept_as_text(&value))
                         }
                     }
@@ -446,6 +456,9 @@ impl Writing<'_> {
             }
             out.push_str("</mergeCells>");
         }
+        let (formats, left_out) = super::conditional_formats::part(&workbook.bases, sheet, self.colors, &mut self.styles);
+        out.push_str(&formats);
+        self.flags.conditional_formats |= left_out;
         if !validations.is_empty() {
             let _ = write!(out, "<dataValidations count=\"{}\">", validations.len());
             for v in validations {
@@ -554,7 +567,7 @@ impl Writing<'_> {
                     self.flags.sizes_cut |= cut;
                     (w, true)
                 }
-                None => ("14.857142857142858".to_owned(), false),
+                None => (width(fit::DEFAULT_WIDTH).0, false),
             };
             let _ = write!(attributes, " width=\"{w}\"");
             if let Some(look) = look {

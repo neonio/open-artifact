@@ -11,6 +11,7 @@ import {
   HELD_KEY_GUARD_MAX_MS,
   HELD_KEY_SETTLE_MS,
   isComposingKey,
+  altEnterBreaksLine,
   isRepeatedActivation,
   preventRepeatedActivation,
   shortcutLetter,
@@ -185,11 +186,31 @@ describe('isComposingKey', () => {
     assert.equal(isComposingKey({}), false);
   });
 
+  it('trusts isComposing on Android Chrome only for an Enter after Hangul', () => {
+    const android = { navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile', platform: 'Linux armv81' } };
+    const field = (value: string): EventTarget => Object.assign(new EventTarget(), { ownerDocument: { defaultView: android }, value, selectionStart: value.length });
+    assert.equal(isComposingKey({ isComposing: true, keyCode: 13, key: 'Enter', target: field('abc')}), false);
+    assert.equal(isComposingKey({ isComposing: true, keyCode: 13, key: 'Enter', target: field('안녕')}), true);
+    assert.equal(isComposingKey({ isComposing: true, keyCode: 27, key: 'Escape', target: field('안녕')}), false);
+    assert.equal(isComposingKey({ isComposing: false, keyCode: 229, key: 'Enter', target: field('abc')}), true);
+  });
+
   it("takes the browser's event, not React's, which has no isComposing", () => {
     const reactEvent = { keyCode: 13, nativeEvent: { isComposing: true, keyCode: 13 } };
     // @ts-expect-error React's event would lose isComposing: a handler passes event.nativeEvent.
     assert.equal(isComposingKey(reactEvent), false);
     assert.equal(isComposingKey(reactEvent.nativeEvent), true);
+  });
+});
+
+describe('altEnterBreaksLine', () => {
+  const enter = { key: 'Enter', altKey: true, shiftKey: false, metaKey: false, ctrlKey: false };
+  it('breaks the line on Alt+Enter only', () => {
+    assert.equal(altEnterBreaksLine(enter), true);
+    assert.equal(altEnterBreaksLine({ ...enter, metaKey: true }), false, '⌘⌥↩ does nothing');
+    assert.equal(altEnterBreaksLine({ ...enter, ctrlKey: true }), false);
+    assert.equal(altEnterBreaksLine({ ...enter, altKey: false }), false);
+    assert.equal(altEnterBreaksLine({ ...enter, isComposing: true }), false);
   });
 });
 

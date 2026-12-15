@@ -4,16 +4,19 @@
  * shape tray's order.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { isApplePlatform } from '@openartifactsai/editor-kit';
 import { SHAPE_KIND_LABELS, type ShapeKind } from '@openartifactsai/whiteboard-core';
+import { SLOT_NAMES, type PenSlot } from './pen-kit.ts';
 
 /** Every tool. `shape` carries a kind in {@link ToolPick}. */
 export type ToolName = 'select' | 'hand' | 'text' | 'note' | 'pen' | 'arrow' | 'sticker' | 'container' | 'shape' | 'table';
 
-/** A tool choice: a tool, plus the shape kind for `shape`. */
+/** A tool choice: a tool, plus the shape kind for `shape` and the pen in hand for `pen`. */
 export interface ToolPick {
   tool: ToolName;
   kind?: ShapeKind;
+  pen?: PenSlot;
 }
 
 /** A single-key tool shortcut. */
@@ -34,30 +37,37 @@ export const DRAW_TOOLS: readonly ToolName[] = ['pen', 'arrow'];
 
 /** Single-key shortcuts, first match wins (the first entry per tool is the one shown). */
 export const TOOL_SHORTCUTS: readonly ToolShortcut[] = [
-  { key: 'V', tool: 'select', label: 'Select' },
-  { key: 'H', tool: 'hand', label: 'Hand' },
-  { key: 'T', tool: 'text', label: 'Text' },
-  { key: 'S', tool: 'note', label: 'Note' },
-  { key: 'P', tool: 'pen', label: 'Pen' },
-  { key: 'E', tool: 'sticker', label: 'Sticker' },
-  { key: 'A', tool: 'container', label: 'Section' },
-  { key: 'R', tool: 'shape', kind: 'rounded', label: SHAPE_KIND_LABELS.rounded },
-  { key: 'O', tool: 'shape', kind: 'ellipse', label: SHAPE_KIND_LABELS.ellipse },
-  { key: 'D', tool: 'shape', kind: 'diamond', label: 'Diamond' },
-  { key: 'L', tool: 'arrow', label: 'Arrow' },
-  { key: 'shift+T', tool: 'table', label: 'Table' },
-  { key: 'N', tool: 'note', label: 'Note' },
-  { key: 'shift+L', tool: 'arrow', label: 'Arrow' },
-  { key: 'X', tool: 'arrow', label: 'Arrow' },
-  { key: 'F', tool: 'container', label: 'Section' },
-  { key: 'shift+S', tool: 'container', label: 'Section' },
-  { key: 'M', tool: 'pen', label: 'Pen' },
-  { key: 'shift+P', tool: 'pen', label: 'Pen' },
+  { key: 'V', tool: 'select', label: uiText('Select') },
+  { key: 'H', tool: 'hand', label: uiText('Hand') },
+  { key: 'T', tool: 'text', label: uiText('Text') },
+  { key: 'S', tool: 'note', label: uiText('Note') },
+  { key: 'P', tool: 'pen', pen: 'pen', label: uiText('Pen') },
+  { key: 'E', tool: 'sticker', label: uiText('Sticker') },
+  { key: 'A', tool: 'container', label: uiText('Section') },
+  { key: 'R', tool: 'shape', kind: 'rect', label: uiText(SHAPE_KIND_LABELS.rect) },
+  { key: 'O', tool: 'shape', kind: 'ellipse', label: uiText(SHAPE_KIND_LABELS.ellipse) },
+  { key: 'D', tool: 'shape', kind: 'diamond', label: uiText('Diamond') },
+  { key: 'L', tool: 'arrow', label: uiText('Arrow') },
+  { key: 'shift+T', tool: 'table', label: uiText('Table') },
+  { key: 'N', tool: 'note', label: uiText('Note') },
+  { key: 'shift+L', tool: 'arrow', label: uiText('Arrow') },
+  { key: 'X', tool: 'arrow', label: uiText('Arrow') },
+  { key: 'F', tool: 'container', label: uiText('Section') },
+  { key: 'shift+S', tool: 'container', label: uiText('Section') },
+  { key: 'M', tool: 'pen', pen: 'pen', label: uiText('Pen') },
+  { key: 'shift+P', tool: 'pen', pen: 'pen', label: uiText('Pen') },
+  { key: 'U', tool: 'pen', pen: 'highlighter', label: SLOT_NAMES.highlighter },
+  { key: 'W', tool: 'pen', pen: 'eraser', label: SLOT_NAMES.eraser },
 ];
 
 /** The shortcut shown for a tool (when single keys are on). */
 export function toolShortcutKey(tool: ToolName, keysOn: boolean, kind?: ShapeKind): string | undefined {
   return keysOn ? TOOL_SHORTCUTS.find((shortcut) => shortcut.tool === tool && shortcut.kind === kind)?.key : undefined;
+}
+
+/** The shortcut shown for a pen of the drawing tools (when single keys are on). */
+export function penShortcutKey(pen: PenSlot, keysOn: boolean): string | undefined {
+  return keysOn ? TOOL_SHORTCUTS.find((shortcut) => shortcut.tool === 'pen' && shortcut.pen === pen)?.key : undefined;
 }
 
 /** The tool a key press picks, if single keys are on and the viewer may use it. */
@@ -69,11 +79,13 @@ export function toolShortcutOf(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | '
   return !options.readOnly || READ_ONLY_TOOLS.includes(shortcut.tool) ? shortcut : undefined;
 }
 
-/** Shape kinds offered first in the Shapes tray (after Text). */
-export const BASIC_SHAPE_KINDS: readonly ShapeKind[] = ['rounded', 'ellipse'];
+/** Every shape kind the Shapes menu and tray offer, in order (a rounded rectangle is offered as the plain one). */
+export const SHAPE_MENU_KINDS: readonly ShapeKind[] = ['rect', 'ellipse', 'pill', 'diamond', 'hexagon', 'parallelogram', 'database', 'queue', 'document', 'cloud', 'person'];
 
-/** The rest of the Shapes tray. */
-export const MORE_SHAPE_KINDS: readonly ShapeKind[] = ['pill', 'diamond', 'rect', 'hexagon', 'parallelogram', 'database', 'queue', 'document', 'cloud', 'person'];
+/** The kind a shape is shown and spoken as: a rounded rectangle reads as a rectangle. */
+export function shownShapeKind(kind: ShapeKind): ShapeKind {
+  return kind === 'rounded' ? 'rect' : kind;
+}
 
 /** Tools grouped under the Shapes button (the section moves there on touch). */
 export function shapesButtonTools(touch: boolean): readonly ToolName[] {
@@ -83,6 +95,23 @@ export function shapesButtonTools(touch: boolean): readonly ToolName[] {
 /** The pick a shape-tray entry makes (`text` is the text tool). */
 export function toolPickForShapeKind(kind: ShapeKind | 'text'): ToolPick {
   return kind === 'text' ? { tool: 'text' } : { tool: 'shape', kind };
+}
+
+/**
+ * Where an arrow key moves focus in a grid of `count` items laid `across`
+ * to a row: Left and Right one item (mirrored right to left), Up and Down a
+ * row (one item when they all fit on one row). Down onto a short last row
+ * lands on its last item. `undefined` past the ends or for another key.
+ */
+export function gridStep(at: number, count: number, across: number, key: string, rtl = false): number | undefined {
+  const row = count > across ? across : 1;
+  const steps: Record<string, number> = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1, ArrowDown: row, ArrowUp: -row };
+  const step = steps[key];
+  if (step === undefined || at < 0 || at >= count) return undefined;
+  const next = at + step;
+  if (next >= 0 && next < count) return next;
+  const lastRow = Math.floor((count - 1) / across);
+  return step === across && Math.floor(at / across) < lastRow ? count - 1 : undefined;
 }
 
 /** Same pick. */

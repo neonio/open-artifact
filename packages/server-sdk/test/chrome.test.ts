@@ -268,7 +268,7 @@ describe('a Chrome that starts itself again', () => {
       assert.throws(() => process.kill(browser!, 0), { code: 'ESRCH' }, `browser ${browser} still running`);
     } finally {
       for (const line of browsersOn(profile)) process.kill(Number(line.trim().split(/\s+/)[0]), 'SIGKILL');
-      rmSync(profile, { recursive: true, force: true });
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -300,7 +300,7 @@ describe('a Chrome that starts itself again', () => {
       // A failed run must not leave its browser behind either.
       const profile = profileOf();
       for (const line of profile ? browsersOn(profile) : []) process.kill(Number(line.trim().split(/\s+/)[0]), 'SIGKILL');
-      if (profile) rmSync(profile, { recursive: true, force: true });
+      if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -1,0 +1,11 @@
+{
+  "v": 3, "createdOnFiles": {"v":1,"at":"2026-12-12T18:00:00Z"}, "title": "Print shop",
+  "launch": {"view":"canvas"}, "pages": [],
+  "boards": {
+    "Main.dc.html": {"x":0,"y":0,"w":390,"h":844,"is_interactive":true},
+    "Home.dc.html": {"x":480,"y":0,"w":390,"h":844},
+    "Detail.dc.html": {"x":960,"y":0,"w":390,"h":844},
+    "Cart.dc.html": {"x":1440,"y":0,"w":390,"h":844}
+  },
+  "order": ["Main.dc.html","Home.dc.html","Detail.dc.html","Cart.dc.html"], "notes": {}, "designSystems": []
+}

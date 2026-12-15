@@ -14,6 +14,7 @@ export type ReferencePatch = PaneRect & Pick<HuedReference, 'hue'>;
 export interface FormulaBarReferenceHuesProps {
   text: string;
   references: readonly HuedReference[];
+  hasBadges: boolean;
   brackets: BracketPair | null;
   box: React.RefObject<HTMLElement | null>;
 }
@@ -84,7 +85,7 @@ export function useFollowScrollOfBox(
     return () => scroller.removeEventListener('scroll', follow);
   });
 }
-export function FormulaBarReferenceHues({ text, references, brackets, box }: FormulaBarReferenceHuesProps) {
+export function FormulaBarReferenceHues({ text, references, hasBadges, brackets, box }: FormulaBarReferenceHuesProps) {
   let mirroredText = `${text}
 `;
   let fillLayerRef = React.useRef<HTMLDivElement>(null);
@@ -141,7 +142,11 @@ export function FormulaBarReferenceHues({ text, references, brackets, box }: For
       );
       let ownerDocument = field.ownerDocument;
       fillLayer.replaceChildren(
-        ...referencePatchElements(widenReferencePatches(patches), ownerDocument, 'sheet-fill-under-reference'),
+        ...referencePatchElements(
+          hasBadges ? widenReferencePatches(patches) : [],
+          ownerDocument,
+          'sheet-fill-under-reference',
+        ),
         ...bracketPatches.map((patch) => patchElementOfBox(patch, ownerDocument, 'sheet-fill-under-bracket')),
       );
       hueLayer.replaceChildren(...referencePatchElements(patches, ownerDocument, 'sheet-hue-over-reference'));
@@ -160,7 +165,7 @@ export function FormulaBarReferenceHues({ text, references, brackets, box }: For
       field.removeEventListener('blur', placeLayers);
       field.ownerDocument.fonts.removeEventListener('loadingdone', placeLayers);
     };
-  }, [box, text, references, brackets]);
+  }, [box, text, references, hasBadges, brackets]);
   useFollowScrollOfBox(box, [fillLayerRef, hueLayerRef]);
   return <><div aria-hidden translate="no" className="sheet-entry-in-hues sheet-hues-in-formula-bar" data-draws="fills"><span ref={mirrorRef}>{mirroredText}</span><div ref={fillLayerRef} className="sheet-patches-on-entry" /></div><div aria-hidden translate="no" className="sheet-entry-in-hues sheet-hues-in-formula-bar" data-draws="hues"><div ref={hueLayerRef} className="sheet-patches-on-entry" /></div></>;
 }

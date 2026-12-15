@@ -19,7 +19,7 @@ use crate::ids::{split_id, IdRun, LineId};
 use crate::workbook::layout::{written, CellIds, RangeIds};
 use crate::workbook::load::Op;
 use crate::workbook::objects::{CellCondition, Color, Effect, Embed, InputOfAWidget, OffsetOfAPlacement};
-use crate::workbook::{Input, Sheet, Workbook};
+use crate::workbook::{Sheet, Workbook};
 
 pub(crate) mod conditional_formats;
 pub(crate) mod dropdowns;
@@ -70,7 +70,23 @@ pub enum Edit {
     RemoveConditionalFormat { sheet_id: String, conditional_format_id: String },
     MakeDropdown { cells: dropdowns::CellsInRows, options: Vec<dropdowns::OptionToMake> },
     #[serde(rename_all = "camelCase")]
-    AddDropdownOption { sheet_id: String, cell: CellIds, label: String, color: Color },
+    AddDropdownOption {
+        sheet_id: String,
+        cell: CellIds,
+        label: String,
+        color: Color,
+        /// Whether the option is added to those the cell holds, in a dropdown that allows several.
+        #[serde(default)]
+        keeps_what_cell_holds: bool,
+    },
+    /// Whether a dropdown allows a cell several of its options, and an option added to or taken from those a cell
+    /// holds.
+    #[serde(rename_all = "camelCase")]
+    SetWhetherDropdownAllowsSeveral { sheet_id: String, dropdown_id: String, allows_several: bool },
+    #[serde(rename_all = "camelCase")]
+    AddOptionToCell { sheet_id: String, cell: CellIds, option_id: String },
+    #[serde(rename_all = "camelCase")]
+    RemoveOptionFromCell { sheet_id: String, cell: CellIds, option_id: String },
     #[serde(rename_all = "camelCase")]
     SetDropdownOptions {
         sheet_id: String,
@@ -167,8 +183,17 @@ pub fn make(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, 
             conditional_formats::remove(workbook, sheet_id, conditional_format_id)
         }
         Edit::MakeDropdown { cells, options } => dropdowns::make_dropdown(workbook, cells, options, code),
-        Edit::AddDropdownOption { sheet_id, cell, label, color } => {
-            dropdowns::add_option(workbook, sheet_id, cell, label, color, code)
+        Edit::AddDropdownOption { sheet_id, cell, label, color, keeps_what_cell_holds } => {
+            dropdowns::add_option(workbook, sheet_id, cell, label, color, keeps_what_cell_holds, code)
+        }
+        Edit::SetWhetherDropdownAllowsSeveral { sheet_id, dropdown_id, allows_several } => {
+            dropdowns::set_allows_several(workbook, sheet_id, dropdown_id, allows_several, code)
+        }
+        Edit::AddOptionToCell { sheet_id, cell, option_id } => {
+            dropdowns::add_option_to_cell(workbook, sheet_id, cell, option_id)
+        }
+        Edit::RemoveOptionFromCell { sheet_id, cell, option_id } => {
+            dropdowns::remove_option_from_cell(workbook, sheet_id, cell, option_id)
         }
         Edit::SetDropdownOptions { sheet_id, dropdown_id, options, applies_to } => {
             dropdowns::set_options(workbook, sheet_id, dropdown_id, options, applies_to, code)
@@ -298,10 +323,8 @@ fn ids_named(op: &Op) -> Vec<(&str, &'static str)> {
             .collect(),
         Op::SetCells { cells, .. } => cells
             .iter()
-            .filter_map(|c| match &c.input {
-                Some(Input::DropdownOption { option_id, .. }) => Some((option_id.as_str(), "opt")),
-                _ => None,
-            })
+            .filter_map(|c| c.input.as_ref())
+            .flat_map(|input| crate::typing::option_ids(input).map(|id| (id, "opt")))
             .collect(),
         Op::SetPlacements { placements, .. } => placements.iter().map(|p| (p.placement_id.as_str(), "plc")).collect(),
         Op::SetViews { views } => views
@@ -335,8 +358,13 @@ fn check(workbook: &Workbook, ops: &[Op]) -> Result<(), Refused> {
                 }
             }
             Op::SetDropdowns { dropdowns, .. } => {
-                for options in dropdowns.iter().filter_map(|d| d.options.as_ref()) {
+                for d in dropdowns {
+                    let Some(options) = &d.options else { continue };
                     dropdowns::check_limits(&options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>())?;
+                    // After the limits, a label with a comma in a dropdown that allows several.
+                    if d.allows_several && options.iter().any(|o| o.label.contains(',')) {
+                        return Err(Refused::Because("dropdownOptionHoldsComma"));
+                    }
                 }
             }
             Op::SetPlacements { placements, .. } => {

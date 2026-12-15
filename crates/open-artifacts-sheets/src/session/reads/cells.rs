@@ -166,6 +166,15 @@ fn text_to_edit(workbook: &Workbook, s: usize, at: (LineId, LineId), locale: &Lo
                 label.clone()
             }
         }
+        // Several options are edited as the text they read as, as one is.
+        Input::DropdownOptions { options } => {
+            let text = sheet.picked_text(options);
+            if !edited::has_a_dropdown(sheet, at) && edited::text_is_edited_after_the_mark(&text, locale) {
+                format!("'{text}")
+            } else {
+                text
+            }
+        }
         Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
             let text = cell.input.reads_as_text().unwrap_or_default();
             if edited::text_is_edited_after_the_mark(&text, locale) { format!("'{text}") } else { text }

@@ -1,39 +1,26 @@
 import * as React from 'react';
 import { flushSync } from 'react-dom';
 import type { CellWrittenFromAnInteractive } from '@openartifactsai/sheets-core';
-import { Button } from '../kit/button.tsx';
 import { Skeleton } from '../kit/skeleton.tsx';
-import { Toolbar } from '../kit/toolbar.tsx';
 import { asThemeMode, VIEWER_FONT_ATTRIBUTE } from '../shell/root-theme.ts';
 import { useDocumentElementAttribute } from '../dom/use-document-element-attribute.ts';
-import { pageInputHoldBack } from '../debug/input-hold-back.ts';
-import { HAS_PERSON_ATTRIBUTE, holdFocusLeftChecksForATick } from '../grid/focus-left.ts';
+import { HAS_PERSON_ATTRIBUTE, holdFocusLeftChecksForATick } from '../grid/focus-left.tsx';
 import { zoomedStyle } from '../grid/zoom.ts';
-import { useCoarseBarIconSize } from '../ui/bar-buttons.tsx';
 import { stripFrameTimestampParams } from '../shell/frame-token.ts';
 import type { InteractiveSheet } from '../state/places.ts';
-import {
-  interactiveFixAsk,
-  interactiveSheetMessages,
-  interactiveTroubleWords,
-  type InteractiveTroubleWhy,
-} from '../messages/import.ts';
+import { interactiveFixAsk, type InteractiveTroubleWhy } from '../messages/import.ts';
+import { interactiveNotShownText, INTERACTIVE_SHEET_WORDS } from '../messages/line-groups.ts';
+import { chartMessages } from '../messages/charts.ts';
 import type { ChartInputs, ChartLook } from '../chart-frame/messages.ts';
 import type { PageKeyFromInteractive, PageToInteractive } from '../interactive-frame/messages.ts';
 import type { ChartCodeSource, WhyNoChartCode } from './chart-code.ts';
 import type { ChartFrameDocumentSource } from './frame-document.ts';
 import { CHART_FRAME_PORT_MESSAGE, type ChartFrameFault } from './frame-messages.ts';
 import { createEmbedKeyboard, type EmbedKeyboard } from './embed-keyboard.ts';
-import {
-  createInteractiveWrites,
-  parseInteractiveFrameReply,
-  type InteractiveWrites,
-  deferInteractiveTrouble,
-  INTERACTIVE_PROBLEM_DELAY_MS,
-  INTERACTIVE_ACTIVATION_WAIT_MS,
-} from './interactive-frame-talk.ts';
-import { PlacedViewFixContext, PlacedViewFixOffer, type PlacedViewFix } from './fix-of-placed-view.tsx';
+import { createInteractiveWrites, parseInteractiveFrameReply, type InteractiveWrites, deferInteractiveTrouble, INTERACTIVE_PROBLEM_DELAY_MS, INTERACTIVE_ACTIVATION_WAIT_MS } from './interactive-frame-talk.ts';
+import { PlacedViewFixContext, PlacedViewFixOffer, type PlacedViewFix, ChartCaretButton } from './fix-of-placed-view.tsx';
 import { DateInputLocaleContext } from '../chips/date-input.tsx';
+import { activeSheetLocaleNow } from '../i18n/messages.ts';
 import type { InteractiveBeingStarted } from '../store/kept-place.ts';
 import type { NoChartWhy } from './placed-views.ts';
 
@@ -126,7 +113,6 @@ export const INTERACTIVE_CHECK_EVERY_MS = 1000;
 export const INTERACTIVE_CHECKS_UNANSWERED = 10;
 export const INTERACTIVE_CHECKS_TO_DRAW = 40;
 export const INTERACTIVE_LEFT_WAIT_MS = 100;
-export const INTERACTIVE_ACTIVATION_LASTS_MS = 60000;
 export const INTERACTIVE_TOUCH_LASTS_MS = 1500;
 export const INTERACTIVE_MESSAGES_PER_CHECK = 500;
 export const isUserActivationActive = (): boolean => canTellUserActivation() && navigator.userActivation.isActive;
@@ -170,9 +156,10 @@ export function InteractiveFrame({
       look,
       canWrite,
       locale,
+      language: activeSheetLocaleNow(),
     }),
   );
-  let canWriteNow = React.useEffectEvent(() => canWrite && !pageInputHoldBack.isHeldBack());
+  let canWriteNow = React.useEffectEvent(() => canWrite);
   let write = React.useEffectEvent(onWrite);
   let cellShown = React.useEffectEvent(onCellShown);
   let cellShownAtAct = React.useEffectEvent(onCellShownAtAct);
@@ -199,21 +186,28 @@ export function InteractiveFrame({
     let fail = (fault: InteractiveFault) => {
       if (!isGone) flushSync(() => failed(fault));
     };
-    let pressed = (at: number) => {
-      let ageMs = Math.max(0, Date.now() - at);
-      if (keyboard.reported(INTERACTIVE_EMBED_ID, performance.now() - ageMs, ageMs)) keyboard.enter(INTERACTIVE_EMBED_ID);
+    let pressed = () => {
       noteActivation();
       if (canWriteNow() && isActivationFresh()) talkRef.current?.writes.release();
     };
-    let [activatedAt, touchedAt] = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
-    let isActivationAwaited = false;
-    let noteActivation = () => {
-      if (keyboard.owner() !== INTERACTIVE_EMBED_ID || !document.hasFocus()) return;
-      touchedAt = performance.now();
-      if (isUserActivationActive()) activatedAt = touchedAt;
+    let pressedAged = (ageMs: number) => {
+      if (keyboard.reported(INTERACTIVE_EMBED_ID, performance.now() - ageMs, ageMs))
+        keyboard.enter(INTERACTIVE_EMBED_ID);
+      pressed();
     };
-    let isActivationFresh = () =>
-      performance.now() - activatedAt < INTERACTIVE_ACTIVATION_LASTS_MS && performance.now() - touchedAt < INTERACTIVE_TOUCH_LASTS_MS;
+    let pressedAt = (at: number) => pressedAged(Math.max(0, Date.now() - at));
+    let activatedAt = false;
+    let touchedAt = Number.NEGATIVE_INFINITY;
+    let isActivationAwaited = false;
+    let isTouchFresh = () => performance.now() - touchedAt < INTERACTIVE_TOUCH_LASTS_MS;
+    let noteActivation = () => {
+      let hasKeyboard = keyboard.owner() === INTERACTIVE_EMBED_ID;
+      if (!hasKeyboard && !isTouchFresh()) activatedAt = false;
+      if (!hasKeyboard || !document.hasFocus()) return;
+      touchedAt = performance.now();
+      if (isUserActivationActive()) activatedAt = true;
+    };
+    let isActivationFresh = () => activatedAt && isTouchFresh();
     let cellShownAtActSoon = deferInteractiveTrouble(INTERACTIVE_PROBLEM_DELAY_MS, () => {
       if (!isGone && keyboard.owner() === INTERACTIVE_EMBED_ID && document.hasFocus() && isUserActivationActive())
         cellShownAtAct();
@@ -254,8 +248,8 @@ export function InteractiveFrame({
           return fail(reply.fault);
         case 'pressed': {
           isActivationAwaited = !isUserActivationActive();
-          if (!isActivationAwaited) pressed(reply.at);
-          else setTimeout(() => !isGone && isUserActivationActive() && pressed(reply.at), INTERACTIVE_ACTIVATION_WAIT_MS);
+          if (!isActivationAwaited) pressedAt(reply.at);
+          else setTimeout(() => !isGone && isUserActivationActive() && pressedAt(reply.at), INTERACTIVE_ACTIVATION_WAIT_MS);
           return;
         }
         case 'keyboardLost':
@@ -361,16 +355,16 @@ export function InteractiveFrame({
 interface InteractiveTroubleProps {
   notShown: InteractiveNotShown;
   count?: (event: InteractiveCount) => void;
-  onRunAgain?: () => void;
+  onAgain?: () => void;
 }
 
-export function InteractiveTrouble({ notShown: { why, countedAs }, count, onRunAgain }: InteractiveTroubleProps) {
-  let { title, advice } = interactiveTroubleWords(why);
+export function InteractiveTrouble({ notShown: { why, countedAs }, count, onAgain }: InteractiveTroubleProps) {
   let fixOffer = PlacedViewFixOffer(interactiveFixAsk(why));
   let shown = React.useEffectEvent((event: InteractiveCount) => count?.(event));
   React.useEffect(() => shown('interactive_not_shown'), []);
   React.useEffect(() => shown(countedAs), [countedAs]);
-  return <div className="flex size-full flex-col items-center justify-center gap-sm p-md text-center"><output className="flex flex-col gap-xs"><span className="text-body font-medium text-primary">{title}</span>{fixOffer === null && <span className="text-footnote text-secondary">{advice}</span>}</output>{fixOffer}{onRunAgain !== undefined && <Button variant="secondary" size="sm" onClick={onRunAgain}>{interactiveSheetMessages.runAgain()}</Button>}</div>;
+  return <div className="flex size-full flex-col items-center justify-center gap-sm p-md text-center"><output className="flex flex-col gap-xs"><span className="text-body font-medium text-primary">{interactiveNotShownText(why)}</span>{why === 'notLoaded' &&
+            onAgain === undefined && <span className="text-footnote text-secondary">{INTERACTIVE_SHEET_WORDS.reloadPage()}</span>}</output>{fixOffer}{onAgain !== undefined && <ChartCaretButton onClick={onAgain}>{why === 'stopped' ? INTERACTIVE_SHEET_WORDS.runAgain() : chartMessages.retry()}</ChartCaretButton>}</div>;
 }
 
 /** What the section and the running interactive are given alike. */
@@ -474,7 +468,8 @@ export function InteractiveRunning({
     enterRef.current = isDrawn ? enter : null;
     return () => void (enterRef.current = null);
   }, [enterRef, isDrawn, keyboard, sectionRef]);
-  let artifactToRun = artifact !== null && trouble === null && typeof frameDocument === 'object' && frameDocument !== null ? artifact : null;
+  let artifactToRun =
+    artifact !== null && trouble === null && typeof frameDocument === 'object' && frameDocument !== null ? artifact : null;
   React.useLayoutEffect(() => {
     if (artifactToRun === null) return;
     beingStarted.starts(nodeId);
@@ -491,7 +486,12 @@ export function InteractiveRunning({
     if (isDrawn) count?.('interactive_shown');
   }, [isDrawn, count]);
   React.useEffect(() => (onDrawnOrNot(isDrawn), () => onDrawnOrNot(false)), [isDrawn, onDrawnOrNot]);
-  if (compiled.kind === 'none') return <InteractiveTrouble notShown={INTERACTIVE_CODE_TROUBLES[compiled.why]} count={count} />;
+  let askAgain = () => {
+    focusSection();
+    code.askAgainIfItDidNotCome();
+    frameDocumentSource.askAgainIfItDidNotCome();
+  };
+  if (compiled.kind === 'none') return <InteractiveTrouble notShown={INTERACTIVE_CODE_TROUBLES[compiled.why]} count={count} onAgain={compiled.why === 'notFetched' ? askAgain : undefined} />;
   if (trouble !== null) {
     let runAgainSoon = () =>
       setStand({
@@ -505,9 +505,11 @@ export function InteractiveRunning({
       focusSection();
       runAgainSoon();
     };
-    return <InteractiveTrouble notShown={INTERACTIVE_FRAME_TROUBLES[trouble]} count={count} onRunAgain={canRunAgain ? runAgain : undefined} />;
+    return <InteractiveTrouble notShown={INTERACTIVE_FRAME_TROUBLES[trouble]} count={count} onAgain={canRunAgain ? runAgain : undefined} />;
   }
-  if (frameDocument === 'notFetched' || !stripFrameTimestampParams())
+  if (frameDocument === 'notFetched')
+    return <InteractiveTrouble notShown={INTERACTIVE_MISSING_FRAME} count={count} onAgain={askAgain} />;
+  if (!stripFrameTimestampParams())
     return <InteractiveTrouble notShown={INTERACTIVE_MISSING_FRAME} count={count} />;
   return <>{artifact !== null &&
       frameDocument !== null &&
@@ -525,7 +527,7 @@ export function InteractiveRunning({
             of: artifact,
             stands: fault,
             failedWith: inputs,
-          })} onGoneWithKeyboard={onGoneWithKeyboard} />}{!isDrawn && <InteractiveOnItsWay />}</>;
+          })} onGoneWithKeyboard={onGoneWithKeyboard} />}{!isDrawn && <InteractiveOnItsWay comesAtOnce={artifact === null || frameDocument === null} />}</>;
 }
 
 interface InteractiveSheetSectionProps extends InteractiveSheetShared {
@@ -546,37 +548,18 @@ export function InteractiveSheetSection({ onKeyDown, fix, wasKeyPressedLast, ...
         return onKeyDown(event);
       event.preventDefault();
       return enterSoon(event.timeStamp);
-    }} onFocus={() => setIsFocusByKey(wasKeyPressedLast())} onKeyUp={({ key }) => (key === 'Tab' || key === 'Escape') && setIsFocusByKey(true)} onClick={(event) => event.target === sectionRef.current && enterSoon(event.timeStamp)}><div id={sectionId} role="tabpanel" ref={sectionRef} className="sheet-interactive" tabIndex={0} aria-label={interactive.name} aria-roledescription={interactiveSheetMessages.interactive()} aria-describedby={wayInId} data-is-focus-by-key={isFocusByKey}><span id={wayInId} hidden>{interactiveSheetMessages.wayIn()}</span><PlacedViewFixContext value={fix}>{code.kind === 'none'
-          ? <InteractiveTrouble notShown={INTERACTIVE_READ_TROUBLES[code.why]} count={runsOn?.count} />
+    }} onFocus={() => setIsFocusByKey(wasKeyPressedLast())} onKeyUp={({ key }) => (key === 'Tab' || key === 'Escape') && setIsFocusByKey(true)} onClick={(event) => event.target === sectionRef.current && enterSoon(event.timeStamp)}><div id={sectionId} role="tabpanel" ref={sectionRef} className="sheet-interactive" tabIndex={0} aria-label={interactive.name} aria-roledescription={INTERACTIVE_SHEET_WORDS.interactive()} aria-describedby={wayInId} data-is-focus-by-key={isFocusByKey}><span id={wayInId} hidden>{INTERACTIVE_SHEET_WORDS.wayIn()}</span><PlacedViewFixContext value={fix}>{code.kind === 'none'
+          ? <InteractiveTrouble notShown={INTERACTIVE_NOT_SHOWN_REASONS[code.why]} count={runsOn?.count} />
           : runsOn === null
-            ? <InteractiveOnItsWay />
-            : React.createElement(InteractiveRunning, {
-                ...rest,
-                key: code.nodeId,
-                runsOn,
-                nodeId: code.nodeId,
-                inputs: code.inputs,
-                sectionId,
-                enterRef,
-              })}</PlacedViewFixContext></div></div>;
+            ? <InteractiveOnItsWay comesAtOnce />
+            : <InteractiveRunning key={code.nodeId} {...rest} runsOn={runsOn} nodeId={code.nodeId} inputs={code.inputs} sectionId={sectionId} enterRef={enterRef} />}</PlacedViewFixContext></div></div>;
 }
 
-/** What the person chose on the interactive sheet's bar. */
-export type InteractiveSheetBarChoice = 'reset' | 'saveAsDefault' | 'undoAll';
-
-interface InteractiveSheetBarProps {
-  ref?: React.Ref<HTMLDivElement>;
-  /** How many cells of the interactive's inputs differ from their defaults. */
-  countOfCellsToReset: number;
-  hasDefaultsToSave: boolean;
-  hasChangesToUndo: boolean;
-  comment: React.ReactNode;
-  onChosen: (kind: InteractiveSheetBarChoice) => void;
-  onKeyDown: React.KeyboardEventHandler<HTMLDivElement>;
-}
-
-export function InteractiveSheetBar({ ref, countOfCellsToReset, hasDefaultsToSave, hasChangesToUndo, comment, onChosen, onKeyDown }: InteractiveSheetBarProps) {
-  return <div className="sheet-context-bar" data-stands="footBar"><div className="sheet-scroller" data-size={useCoarseBarIconSize()}><div ref={ref} role="presentation" className="sheet-row-of-tools w-max min-w-full" onKeyDown={onKeyDown}><Toolbar flush className="py-0" label={interactiveSheetMessages.bar()} divider={false}>{countOfCellsToReset > 0 && <span className="flex flex-none items-center px-sm text-footnote text-secondary">{interactiveSheetMessages.changedFromDefault(countOfCellsToReset)}</span>}<Button variant="ghost" disabled={countOfCellsToReset === 0} onClick={() => onChosen('reset')}>{interactiveSheetMessages.reset()}</Button><Button variant="ghost" disabled={!hasDefaultsToSave} onClick={() => onChosen('saveAsDefault')}>{interactiveSheetMessages.saveAsDefault()}</Button><Button variant="ghost" disabled={!hasChangesToUndo} onClick={() => onChosen('undoAll')}>{interactiveSheetMessages.undoYourChanges()}</Button>{comment !== null && <span data-before="end" data-after="end" className="flex flex-none">{comment}</span>}</Toolbar></div></div></div>;
+export function InteractiveOnItsWay({ comesAtOnce }: { comesAtOnce: boolean }) {
+  let [comesAtOnceFirst] = React.useState(comesAtOnce);
+  return <div aria-hidden className="sheet-interactive-on-its-way" data-comes-at-once={comesAtOnceFirst}><Skeleton decorative width="45%" height={16} className="col-span-full my-xs" /><Skeleton decorative height={128} className="col-span-full rounded-card" />{[1, 2, 3, 4].map((placeholder) =>
+        <div key={placeholder} className="flex flex-col gap-sm"><Skeleton decorative width="50%" height={14} /><Skeleton decorative height={20} /></div>,
+      )}</div>;
 }
 
 export const INTERACTIVE_CODE_TROUBLES: Record<WhyNoChartCode, InteractiveNotShown> = {
@@ -631,20 +614,24 @@ export const INTERACTIVE_FRAME_TROUBLES: Record<InteractiveFault, InteractiveNot
     countedAs: 'not_shown_docs_only',
   },
   tookTooLong: {
-    why: 'stoppedAnswering',
+    why: 'stopped',
     countedAs: 'not_shown_too_slow',
   },
   tookCaret: {
-    why: 'tookKeyboard',
+    why: 'stopped',
     countedAs: 'not_shown_took_keyboard',
   },
   leftRunning: {
-    why: 'stoppedAnswering',
+    why: 'stopped',
     countedAs: 'not_shown_left_running',
   },
 };
 export const INTERACTIVE_TROUBLES_FROM_DATA: ReadonlySet<InteractiveFault> = new Set<InteractiveFault>(['threw', 'inputMissing', 'tooManyRows']);
-export const INTERACTIVE_READ_TROUBLES: Record<NoChartWhy, InteractiveNotShown> = {
+export const INTERACTIVE_MISSING_FRAME: InteractiveNotShown = {
+  why: 'notLoaded',
+  countedAs: 'not_shown_frame_missing',
+};
+export const INTERACTIVE_NOT_SHOWN_REASONS: Record<NoChartWhy, InteractiveNotShown> = {
   tooMuchToRead: {
     why: 'tooMuchData',
     countedAs: 'not_shown_too_much_data',
@@ -658,9 +645,4 @@ export const INTERACTIVE_READ_TROUBLES: Record<NoChartWhy, InteractiveNotShown> 
     countedAs: 'not_shown_unknown_view',
   },
 };
-export const INTERACTIVE_MISSING_FRAME: InteractiveNotShown = {
-  why: 'notLoaded',
-  countedAs: 'not_shown_frame_missing',
-};
-export const InteractiveOnItsWay = () => <div aria-hidden className="sheet-interactive-on-its-way"><Skeleton decorative width="30%" className="text-heading" /><Skeleton decorative width="60%" /><Skeleton decorative width="45%" /></div>;
 

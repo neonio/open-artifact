@@ -12,9 +12,23 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stopChild } from '@openartifactsai/server-sdk/child';
 import { closeBrowserAt, removeProfile, waitForDevTools } from '@openartifactsai/server-sdk/chrome';
-import { BAND_TRACKS, documentsInViewRatio, filmExtraRatios, FILM_COLLECTIONS, isPlainObject, readFilmVersions, VERSION_COLLECTIONS, versionFilmDocuments, type JsonObject } from '@openartifactsai/motion-core';
+import {
+  BAND_TRACKS,
+  parseFilmAsset,
+  documentsInViewRatio,
+  filmExtraRatios,
+  FILM_COLLECTIONS,
+  isPlainObject,
+  readFilmVersions,
+  sameShape,
+  shapeOfRatio,
+  VERSION_COLLECTIONS,
+  versionFilmDocuments,
+  type JsonObject,
+} from '@openartifactsai/motion-core';
 import type { RenderMode } from './protocol.ts';
 import type { SceneLevels, ScoreReport, ToolsFiles, ToolsLoad, ToolsLogLine } from './tools/types.ts';
+import { flashFoundLine, LOOK_FLASH_SECONDS, type FlashScan } from './tools/flash-spans.ts';
 
 /** A stills request that cannot be met: printed as it is, without a stack. */
 export class StillsError extends Error {}
@@ -49,6 +63,8 @@ export interface StillsJson {
   score: ScoreReport | null;
   /** The band's levels per scene; null for a score with no band, or when they could not be measured. */
   levels: SceneLevels[] | null;
+  heard?: string[];
+  holds?: string[];
   log: ToolsLogLine[];
 }
 
@@ -100,7 +116,12 @@ export function readStillsFilm(root: string, warn: (line: string) => void = () =
     if (!path.startsWith('assets/')) continue;
     let ref = '';
     try {
-      ref = String((JSON.parse(text) as { ref?: unknown }).ref ?? '');
+      const data: unknown = JSON.parse(text);
+      const asset = parseFilmAsset(path.slice(7), data);
+      if (asset?.local) {
+        if (asset.local.copies === false || !asset.local.preview) continue;
+        ref = asset.local.preview.ref;
+      } else ref = isPlainObject(data) && typeof data.ref === 'string' ? data.ref : '';
     } catch {
       continue;
     }
@@ -137,10 +158,14 @@ export function stillsDocumentsFor(documents: Readonly<Record<string, string>>, 
     throw new StillsError(ids.length === 0 ? 'The film has no other versions.' : `No version ${version}: the film's other versions are ${ids.join(', ')}.`);
   }
   const film = versionFilmDocuments(stored, version, versions);
-  const ratio = view.ratio ?? null;
+  let ratio = view.ratio ?? null;
   if (ratio !== null) {
-    const listed = filmExtraRatios(film).map((shape) => shape.ratio);
-    if (!listed.includes(ratio)) throw new StillsError(listed.length === 0 ? 'The film is laid out in its own aspect ratio only.' : `The film is not laid out in ${ratio}: it lists ${listed.join(', ')}.`);
+    const shapes = filmExtraRatios(film);
+    const asked = shapeOfRatio(ratio);
+    const found = asked === null ? undefined : shapes.find((shape) => sameShape(shape, asked));
+    if (found === undefined)
+      throw new StillsError(shapes.length === 0 ? 'The film is laid out in its own aspect ratio only.' : `The film is not laid out in ${ratio}: it lists ${shapes.map((shape) => shape.ratio).join(', ')}.`);
+    ratio = found.ratio;
   }
   const drawn = documentsInViewRatio(film, { version, ratio });
   return Object.fromEntries([...drawn].filter(([path]) => isFilm(path)).map(([path, value]) => [path, JSON.stringify(value)]));
@@ -201,6 +226,8 @@ const CHROMIUM_ARGS = [
   '--force-color-profile=srgb',
   '--font-render-hinting=none',
   '--disable-lcd-text',
+  // Use the same antialiasing at rotated 2D edges across fresh processes. WebGL stays available.
+  '--disable-accelerated-2d-canvas',
   '--window-size=1920,1080',
   '--host-resolver-rules=MAP * ^NOTFOUND',
   '--proxy-server=http://127.0.0.1:9',
@@ -287,10 +314,63 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 const signed = (db: number): string => (db > 0 ? '+' : '') + String(db);
 const seconds = (t: number): string => String(Math.round(t * 100) / 100);
 
+/** What an error line names before its first ": ", or null when it has no such head. */
+function errorHead(text: string): string | null {
+  const colon = text.indexOf(':');
+  return colon > 0 && text[colon + 1] === ' ' ? text.slice(0, colon) : null;
+}
+
+const within = (part: string, most: number): boolean => part.length >= 1 && part.length <= most;
+const isWordChars = (part: string): boolean => /^\w+$/.test(part);
+/** A file of the film: up to 80 letters, digits, `_`, `.` or `-`, then `.js`. */
+const isScriptFile = (head: string): boolean => head.endsWith('.js') && within(head.slice(0, -3), 80) && /^[\w.-]+$/.test(head.slice(0, -3));
+
+/** `kit.move: <what> must …`: the call itself was wrong, not the film. */
+function isMoveMisuse(rest: string): boolean {
+  const space = rest.search(/\s/);
+  return space > 0 && rest.startsWith(' must ', space);
+}
+
+/** The most seconds a look spends reading how a reel uses its frame. */
+const LOOK_SPACE_SECONDS = 45;
+
+const CHECK_PLACES = ['words over content', 'words cut off', 'screen cut off', 'empty space', 'small main thing', 'nothing moves'];
+/** Lines listed late, by how they start: a picture that failed, an empty card, small crowding, a file that is not there. */
+const LATE_STARTS: readonly (readonly [string, number])[] = [
+  ["a picture didn't load ", 3],
+  ['an empty card ', 4],
+  ...['text over text ', 'words touch an edge ', 'words crowd an edge ', 'words leave their shape '].map((start) => [start, 5] as const),
+  ['kit.assets: no asset', 6],
+];
+
 /**
- * One scene's levels as a line: `levels dawn 0-2.5s: all -1 dB; drums -4 (loudest -1), keys -12 (loudest -9)`, every
- * number in dB against the whole band's average over the film.
+ * How early a logged error is listed (lower first): the film's own errors, then what the checks found, a file that
+ * is not there last.
  */
+export function lookErrorRank(text: string): number {
+  const head = errorHead(text);
+  const rest = head === null ? '' : text.slice(head.length + 2);
+  if (head !== null) {
+    if (head === 'render' || head === 'kit.motifs' || isScriptFile(head)) return 0;
+    if (head.startsWith('scene ') && within(head.slice('scene '.length), 80)) return 0;
+    if (head === 'kit.motifs.join' && ['chapter ', 'chapters ', 'the join at '].some((start) => rest.startsWith(start))) return 2.2;
+    if (head.startsWith('kit.motifs.') && isWordChars(head.slice('kit.motifs.'.length))) return 1;
+    if (head === 'kit.move') return isMoveMisuse(rest) ? 1 : 4.5;
+  }
+  if (text.startsWith('text over text from ')) return 1.5;
+  if (text.startsWith('words stacked at ')) return 2.2;
+  for (const what of ['words', 'numbers']) for (const where of ['from', 'in the film']) if (text.startsWith(`too many ${what} ${where}`)) return 1.6;
+  const place = CHECK_PLACES.find((each) => text.startsWith(`${each} from `));
+  if (place !== undefined) return place.startsWith('words') || place.startsWith('screen') ? 2.2 : 4.5;
+  return LATE_STARTS.find(([start]) => text.startsWith(start))?.[1] ?? 2;
+}
+
+/** The film's log in the order a look lists it: errors by {@link lookErrorRank}, in the order they came within a rank, then the rest. */
+export function orderLookLog<T extends { level: string; text: string }>(log: readonly T[]): T[] {
+  const rank = (entry: T): number => (entry.level === 'error' ? lookErrorRank(entry.text) : 10);
+  return [...log.entries()].sort(([a, left], [b, right]) => rank(left) - rank(right) || a - b).map(([, entry]) => entry);
+}
+
 export function levelsLine(scene: SceneLevels): string {
   const tracks = BAND_TRACKS.flatMap((track) => {
     const level = scene.tracks[track];
@@ -341,9 +421,11 @@ export async function drawStills(request: StillsRequest, toolsPage: string, say:
     const { width, height, fps, duration, scenes } = loaded.meta;
     report.film = { width, height, fps, duration, scenes };
     line(JSON.stringify(report.film));
-    for (const t of request.times) {
+    for (const [index, t] of request.times.entries()) {
       try {
-        const png = await browser.evaluate<string>('window.filmTools.frame(' + String(t) + ', { scale: ' + String(request.scale) + ' })');
+        // Each frame is checked as a look checks it; what it finds comes back in the film's log.
+        const ask = { scale: request.scale, check: true, toDraw: request.times.slice(index + 1) };
+        const png = await browser.evaluate<string>('window.filmTools.frame(' + String(t) + ', ' + JSON.stringify(ask) + ')');
         const file = join(out, stillFileName(t));
         writeFileSync(file, Buffer.from(png.slice(png.indexOf(',') + 1), 'base64'));
         report.stills.push({ t, file });
@@ -356,9 +438,32 @@ export async function drawStills(request: StillsRequest, toolsPage: string, say:
     report.score = await browser.evaluate<ScoreReport | null>('window.filmTools.scoreReport()');
     line('score: ' + JSON.stringify(report.score));
     // Levels are extra: a page that cannot measure them leaves them out and the stills stand.
-    report.levels = await browser.evaluate<SceneLevels[] | null>('window.filmTools.soundLevels?.() ?? null').catch(() => null);
+    const mix = await browser
+      .evaluate<{ levels: SceneLevels[] | null; faults: string[] } | null>('window.filmTools.sound?.() ?? null')
+      .catch(() => null);
+    report.levels = mix
+      ? mix.levels
+      : await browser.evaluate<SceneLevels[] | null>('window.filmTools.soundLevels?.() ?? null').catch(() => null);
+    if (mix?.faults.length) {
+      report.heard = mix.faults;
+      for (const note of mix.faults) line('sound \u00b7 ' + note);
+    }
+    if (request.times.length > 1) {
+      const notes = await browser.evaluate<string[]>('window.filmTools.holds?.(3500) ?? []').catch(() => []);
+      if (notes.length) {
+        report.holds = notes;
+        for (const note of notes) line('picture \u00b7 ' + note);
+      }
+    }
     for (const scene of report.levels ?? []) line(levelsLine(scene));
-    report.log = (await browser.evaluate<ToolsLogLine[]>('window.filmTools.consoleLog()')).filter((entry) => entry.level !== 'log');
+    // A look over a reel made with the motifs also reads how it uses its frame, start to end; what it finds is logged.
+    if (request.times.length > 1) await browser.evaluate('window.filmTools.space(' + String(LOOK_SPACE_SECONDS * 1000) + ')').catch(() => null);
+    report.log = orderLookLog((await browser.evaluate<ToolsLogLine[]>('window.filmTools.consoleLog()')).filter((entry) => entry.level !== 'log'));
+    // A look at more than one moment is a look over the film: it also scans the film for flashing, for a few seconds.
+    if (request.times.length > 1) {
+      const scan = await browser.evaluate<FlashScan>('window.filmTools.flashes(' + String(LOOK_FLASH_SECONDS * 1000) + ')').catch(() => null);
+      if (scan?.found) report.log.unshift({ level: 'error', text: flashFoundLine(scan.found) });
+    }
     for (const entry of report.log) line('film ' + entry.level + ': ' + entry.text);
     if (json) say(JSON.stringify(report));
     return 0;

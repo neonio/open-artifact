@@ -1,21 +1,19 @@
 import type { SheetsHost } from '../host/sheets-host.ts';
+import { installGridTapStops } from '../ui/grid-tap-stops.ts';
+import { holdFocusEventsDuringTyping } from '../ui/toolbar-tooltip.tsx';
 import type { ConnectionListeners, ConnectionPage } from '../store/sheet-connection.ts';
 import type { PlaceholderNotice } from '../placeholder/sheet-placeholder.tsx';
 import type { OpenedWorkbook } from '../engine/worker-workbook.ts';
 import type { ChartsForXlsx } from '../export/xlsx-chart-descriptions.ts';
 import { NO_FILES_FOR_AGENT, createFilesForAgent } from '../agent/files-for-agent.ts';
 import { watchTabVisibility } from './tab-visibility.ts';
-import {
-  createKeysOffCellsGuard,
-  setCellsTakeNoText,
-  noteSomethingKeptOff,
-  releaseOwedKeptOffNotice,
-  keepSheetFieldTapsInside,
-  makeKeepKeysOffCells,
-} from './keys-off-cells.ts';
+import { setKeysOffCellsState, keepSheetFieldTapsInside, awaitBoxThenKeys } from './keys-off-cells.ts';
+import { keepKeysOffCellsOnFrame } from '../shell/frame-title.ts';
 import { isGridOrGridPopupTrigger } from '../dom/grid-role.ts';
-import { hasBottomSafeArea } from '../shell/bottom-insets.ts';
-import { createPersonInputWatch } from './input-watch.ts';
+import { loadFunctionWords } from '../shell/bottom-insets.ts';
+import { watchInputOfPerson } from './input-watch.ts';
+import { watchPlaceholderCellPresses, placeholderCellPressOf, chartKindNameOrAny } from '../charts/chart-words.ts';
+import { setRefreshedCellPalette } from '../format/cell-colors.ts';
 import { stopReplayedKeydowns } from './replayed-keys.ts';
 import { yieldF6ToToasts } from './f6-guard.ts';
 import { hasInteractiveToast, setUpUiRootElement } from '../shell/ui-root.tsx';
@@ -26,13 +24,13 @@ import { createWordsOfLoad } from '../shell/load-announcer.ts';
 import { createSheetPlaceholder } from '../placeholder/sheet-placeholder.tsx';
 import { reportErrorSoftly, loadSheetsEngineOnce, reportErrorsSoftlyAt } from '../engine/loader.ts';
 import { readStoredZoom } from '../grid/zoom.ts';
-import { installPageGuards, offerOverlayClosing } from './page-guards.ts';
+import { installPageGuards, closeTopOverlayOnEscape } from './page-guards.ts';
 import { throttleViewChanges } from '../shell/view-throttle.ts';
 import { mountSheetStatusAnnouncer, sheetProblemSummary, sheetStatusOf } from '../shell/sheet-status.ts';
 import { createConnectionNews, type ConnectionNews } from '../shell/connection-news.ts';
 import { openSheetConnection } from '../store/sheet-connection.ts';
 import { openSheetStream } from '../store/sheet-stream.ts';
-import { browserTimeZone, browserLocales } from './browser-locale.ts';
+import { browserTimeZone } from './browser-locale.ts';
 import { isConnectionNewsCoveredBySaveCard } from '../ui/save-status.tsx';
 import { createFrameChrome } from '../shell/frame-chrome.ts';
 import { setTopLayerCloseOfferer } from '../shell/top-layer-close.ts';
@@ -42,19 +40,20 @@ import { createCsvExport, type FileExportDeps } from '../export/file-export.ts';
 import { createXlsxDownload } from '../export/xlsx-download.ts';
 import { deflateRawCompressor } from '../export/zip.ts';
 import { createAgentSampler, askSamplingPermission, isSamplingGranted } from '../agent/sampling.ts';
-import { mendCommandsReply } from '../ui/commands-from-words.ts';
+import { makeAskForCommands } from '../ui/ask-for-commands.ts';
 import { createChatWithAgent } from '../agent/chat-with-agent.ts';
 import { createHostComments, commentsForOtherSheet } from '../comments/agent-ai-comments.ts';
 import { createChangesByAgentTracker } from '../agent/changes-by-agent.ts';
 import { createChartCodeStore, waitForChartCode } from '../charts/chart-code.ts';
-import { createVersionHistoryReader, createVersionSummaries } from '../history/history-reader.ts';
+import { batchRevisionsRead, createVersionHistoryReader, createVersionSummaries } from '../history/history-reader.ts';
+import { untilWorkbookSaved } from '../export/csv.ts';
 import { createEarlierVersionLooks, createChartSends } from '../history/earlier-version.ts';
 import { createChartWidgetNodes } from '../charts/widget-nodes.ts';
-import { chartKindNameOrAny } from '../charts/chart-words.ts';
 import { createChartEditsByAgent, createChartNodeCopier } from '../charts/agent-edits.ts';
 import { createStockChartMaker, createChartWriterByAgent, NO_CHART_MAKER } from '../charts/new-charts.ts';
 import { createTurnChangesTracker, withTurnTakeBackGuard } from '../agent/turn-changes.ts';
-import { createWorkbookPainter } from './workbook-painter.ts';
+import { createWorkbookPainter, preferredLocales } from './workbook-painter.ts';
+import { makeRefreshesHeard } from '../ui/cell-menu/handyman.tsx';
 import { afterNextFrameOrTimeout } from '../utils/next-frame.ts';
 import { inertRoomPresence } from '../presence/selections.ts';
 import { createPeopleDirectory } from '../presence/people.ts';
@@ -72,6 +71,7 @@ import { isOnPhone } from './media-queries.ts';
 import { muteSyntheticGridTouch } from './synthetic-grid-touch.ts';
 import { measureSheetTextUnits } from '../view/device-pixels.ts';
 import { createInteractiveRunHistory } from '../store/kept-place.ts';
+import { putOptionsStartingWithTypedFirst } from '../ui/list-under-cell.tsx';
 
 export interface BootOptions {
   host: SheetsHost;
@@ -87,19 +87,23 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
   const people = createPeopleDirectory(host.page);
   const otherViewers = createRoomPresence(window, host.page, people);
   const agentActivity = createAgentActivityWatcher(host, window);
+  installGridTapStops();
+  holdFocusEventsDuringTyping(window);
   // Whether motion is to be reduced comes from the browser's own setting.
   followFrameMotion(window, app.ownerDocument.documentElement);
-  let keepKeysOffCells = createKeysOffCellsGuard(window, {
-    isField: (element) =>
-      element instanceof HTMLElement && (element.isContentEditable || element.matches('input, textarea')) && !isGridOrGridPopupTrigger(element),
-    isOfCells: (element) => element === document.body || (element instanceof Element && isGridOrGridPopupTrigger(element)),
-    cellsTakeNoText: setCellsTakeNoText,
-    somethingWasKeptOff: noteSomethingKeptOff,
-    noticeNeedNotWait: releaseOwedKeptOffNotice,
+  let keepKeysOffCells = keepKeysOffCellsOnFrame(window, {
+    // A key on the cells, or on a cell's popup trigger that holds no typed text, is one the chat box may take.
+    isOfCells: (element) =>
+      element === document.body ||
+      (element instanceof Element && isGridOrGridPopupTrigger(element) && typedValueOf(element) === ''),
+    boxIsAwaited: setKeysOffCellsState,
     hasKeyboard: () => document.hasFocus(),
-    isBoxInSight: () => hasBottomSafeArea() === true,
   });
-  let actsHeard = createPersonInputWatch(window, () => performance.now());
+  let actsHeard = watchInputOfPerson(window, () => performance.now());
+  let clicksWhileLoading = watchPlaceholderCellPresses(window, placeholderCellPressOf, ({ isTrusted }) => isTrusted);
+  // The newer cell palette is always the one drawn, and lists always put the options that start with what is typed first.
+  setRefreshedCellPalette(true);
+  putOptionsStartingWithTypedFirst(true);
   stopReplayedKeydowns(window, (target) => target instanceof Element && isGridOrGridPopupTrigger(target));
   yieldF6ToToasts(window, () => hasInteractiveToast(app.ownerDocument));
   let isIosInFrame = window.parent !== window && CSS.supports('-webkit-touch-callout', 'none');
@@ -137,12 +141,14 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
     null,
     () => readStoredZoom(() => sessionStorage),
   );
-  installPageGuards(window);
+  // Links dropped on the page outside a field are refused.
+  installPageGuards(window, () => true);
   let showSheetStatus = throttleViewChanges(mountSheetStatusAnnouncer(app), window);
   let page: ConnectionPage | null = null;
   let takesConnectedTables = false;
   let pageAsShownListeners = new Set<() => void>();
   let guideFromAgent = createGuideFromStream(() => sessionStorage);
+  let refreshesAskedByAgent = makeRefreshesHeard();
   host.onWalkthrough((walkthrough) => guideFromAgent.heardOnStream({ phase: 'guide', guide: walkthrough }));
   let stopConnection: (() => void) | null = null;
   let connect = () => {
@@ -154,6 +160,7 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
           onEvent(event) {
             if (event.kind === 'frame') {
               guideFromAgent.heardOnStream(event.frame);
+              refreshesAskedByAgent.heardOnStream(event.frame);
               tableRefreshes.heard(event.frame);
             }
             options.onEvent(event);
@@ -173,25 +180,29 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
         streamChanged() {
           changesByAgent.streamChanged();
           turnChanges.streamChanged();
+          sheetsChangedByAgent.streamChanged();
         },
         editByAgentStreamed(...args: Parameters<ConnectionListeners['editByAgentStreamed']>) {
           changesByAgent.editByAgentStreamed(...args);
           // The turn tracker takes the first two arguments only.
           (turnChanges.editByAgentStreamed as ConnectionListeners['editByAgentStreamed'])(...args);
+          sheetsChangedByAgent.editByAgentStreamed(...args);
         },
         editsOfOthersMade(...args: Parameters<ConnectionListeners['editsOfOthersMade']>) {
           changesByAgent.editsOfOthersMade(...args);
           turnChanges.editsOfOthersMade(...args);
+          sheetsChangedByAgent.editsOfOthersMade(...args);
         },
         revisionStated: turnChanges.revisionStated,
         changesMayBeMissed: turnChanges.changesMayBeMissed,
         caughtUpByLoad(load) {
           changesByAgent.caughtUpByLoad(load);
           turnChanges.caughtUpByLoad(load);
+          sheetsChangedByAgent.caughtUpByLoad(load);
         },
       },
       browserTimeZone(),
-      () => (agentActivity.hasShellAnswered() && !agentActivity.isWorking() ? browserLocales() : null),
+      () => (agentActivity.hasShellAnswered() && !agentActivity.isWorking() ? preferredLocales() : null),
       undefined,
       {
         ...chartCode,
@@ -225,6 +236,8 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
     let placeholderProblem = problemToShow(pageState);
     let partLoaded = pageState?.workbook.kind === 'opening' ? pageState.workbook.partLoaded : null;
     let isPlaceholderShown = painter.state() !== 'drawn' && placeholder.show(placeholderProblem, partLoaded);
+    // A press on the placeholder's cells is not taken to the cells once the placeholder says something went wrong.
+    if (isPlaceholderShown && placeholderProblem !== null) clicksWhileLoading.forget();
     let problemSummary = pageState === null ? null : sheetProblemSummary(pageState);
     let isStatusShownElsewhere =
       isPlaceholderShown ||
@@ -256,9 +269,11 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
   createRoot(peersMount).render(createElement(SheetPeers, { host, chrome: frameChrome }));
   host.bridge.startShell();
   if (host.shell) watchPeersHere(host.page, (peers) => frameChrome.peersHere(peers));
-  offerOverlayClosing(stage, frameChrome);
+  closeTopOverlayOnEscape(stage, frameChrome);
   // With the Shell round the page, history is in its header and the placeholder draws no view tools.
   placeholderMount.toggleAttribute('data-has-no-view-tools', frameChrome.drawsHistory() && !isOnPhone());
+  // The cells keep their zoom in the bar under them, so the placeholder draws none, except on a phone.
+  placeholderMount.toggleAttribute('data-has-no-zoom', !isOnPhone());
   setTopLayerCloseOfferer((closeOffer) => frameChrome.offerCloseOfTopLayer('ofPage', closeOffer));
   let sheetLinks = createSheetAnchorLinks(window, () => sessionStorage, host.shell);
   let reportSoftly = reportErrorsSoftlyAt(null);
@@ -272,15 +287,22 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
     agent: host.caps.agent === null ? null : host,
   });
   let agentForImport = createAgentSampler(getPage, reportSoftly);
+  const askForCommands = host.caps.sample === null ? null : makeAskForCommands(createAgentSampler(getPage, reportSoftly));
   let agentForConditionalFormats = createAgentSampler(getPage, reportSoftly, { mendsReplies: true });
   let agentForRowsAskedFor = createAgentSampler(getPage, reportSoftly, { mendsReplies: true });
   let agentForFormulas = createAgentSampler(getPage, reportSoftly);
   let agentForNamesOfColumns = createAgentSampler(getPage, reportSoftly);
   let agentForFixes = createAgentSampler(getPage, reportSoftly);
-  let agentForCommands = createAgentSampler(getPage, reportSoftly, { mendsReplies: mendCommandsReply });
   let chatWithAgent = createChatWithAgent(getPage, reportSoftly, () => frameChrome.saysLeaveLosesWork());
   let hostComments = createHostComments(getPage, reportSoftly, () => keepKeysOffCells(true));
   let changesByAgent = createChangesByAgentTracker(agentActivity);
+  // The sheets the agent changed, kept until the cells are drawn to hear of them.
+  let tellSheetsChanged: ((sheetIds: SheetId[]) => void) | null = null;
+  let sheetsChangedUnheard: SheetId[] = [];
+  let sheetsChangedByAgent = batchRevisionsRead((sheetIds) => {
+    if (tellSheetsChanged !== null) tellSheetsChanged(sheetIds);
+    else sheetsChangedUnheard = [...new Set([...sheetsChangedUnheard, ...sheetIds])];
+  });
   let chartCode = createChartCodeStore({ newOpId: () => crypto.randomUUID(), wait });
   let versionHistoryReader = createVersionHistoryReader({ newOpId: () => crypto.randomUUID(), wait });
   let agentForVersionSummaries = createAgentSampler(getPage, reportSoftly, { mendsReplies: true });
@@ -300,19 +322,7 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
     },
     isChartBeingSent: () => chartSends.isSending(),
     timesChartsWereSent: () => chartSends.timesSent(),
-    untilSaved: (workbook) =>
-      new Promise<void>((resolve) => {
-        if (!workbook.hasUnsavedEdits()) return resolve();
-        let finish = () => {
-          stopWatching();
-          clearTimeout(timer);
-          resolve();
-        };
-        let stopWatching = workbook.onSavingChanged(() => {
-          if (!workbook.hasUnsavedEdits()) finish();
-        });
-        let timer = setTimeout(finish, UNTIL_SAVED_TIMEOUT_MS);
-      }),
+    untilSaved: untilWorkbookSaved,
   });
   let chartsRunOn = { code: chartCode, frameDocument: createChartFrameDocumentSource() };
   let interactivesRunOn = {
@@ -360,6 +370,7 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
               if (painter.state() !== 'drawn' || !cellsMount.hasChildNodes()) return;
               wordsOfLoad.cellsAreDrawn();
               areCellsShown = true;
+              loadFunctionWords().catch(() => {});
               frameChrome.cellsHoldSomething(lastCellsHoldSomething);
             });
           },
@@ -373,7 +384,21 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
           xlsxFileCanBeWritten: xlsxDownload.offer,
           agentActivity,
           links: sheetLinks,
-          changesByAgent: workbook === ownWorkbook() ? changesByAgent : { onChanged: () => () => {} },
+          changesByAgent:
+            workbook === ownWorkbook()
+              ? changesByAgent
+              : { onChanged: () => () => {}, onConnectedTableAdded: () => () => {} },
+          onSheetsChangedByAgent(listener) {
+            if (workbook !== ownWorkbook()) return () => {};
+            tellSheetsChanged = listener;
+            if (sheetsChangedUnheard.length > 0) listener(sheetsChangedUnheard);
+            sheetsChangedUnheard = [];
+            return (unseen) => {
+              if (tellSheetsChanged !== listener) return;
+              tellSheetsChanged = null;
+              sheetsChangedUnheard = unseen;
+            };
+          },
           changedInTurnOfAgent: turnChanges.changedInTurn,
           isSheetJustMade: () => page?.isSheetJustMade() === true,
           viewer: () => page?.viewer ?? null,
@@ -385,12 +410,12 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
             },
           },
           agentForImport,
+          askForCommands,
           agentForConditionalFormats,
           agentForRowsAskedFor,
           agentForNamesOfColumns,
           agentForFormulas,
           agentForFixes,
-          agentForCommands,
           chartsAreDescribedBy: {
             agent: createAgentSampler(getPage, reportSoftly),
             viewerAllowsAgent: askSamplingPermission(getPage),
@@ -417,7 +442,9 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
           chartNodes: createChartNodeCopier(chartWidgetNodes, reportErrorsSoftlyAt('charts')),
           viewShownByAgent: NO_VIEW_SHOWN_BY_AGENT,
           guideFromAgent,
-          keepKeysOffCells: makeKeepKeysOffCells(() => keepKeysOffCells(true, true)),
+          refreshesAskedByAgent,
+          isPolishOn: { now: () => true },
+          awaitBoxOfAgentAi: awaitBoxThenKeys(() => keepKeysOffCells(true)),
           connectionNews,
           isRefreshOffered: {
             now: () => takesConnectedTables,
@@ -428,6 +455,7 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
           },
           wordsOfLoad,
           actsHeard,
+          clicksWhileLoading,
           oncePlaceholderIsOff: (whenOff) => placeholder.onceOff(whenOff),
           keepPlaceholderOn: () => placeholder.keepOn(),
         },
@@ -441,4 +469,6 @@ export async function bootSheetsPage({ host, app }: BootOptions): Promise<void> 
   connect();
 }
 
-export const UNTIL_SAVED_TIMEOUT_MS = 3000;
+/** The text typed into a field, or nothing for an element that takes none. */
+const typedValueOf = (element: Element): string =>
+  'value' in element && typeof element.value === 'string' ? element.value : '';

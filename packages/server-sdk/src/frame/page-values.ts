@@ -1,4 +1,6 @@
 /** Data shared by page capabilities and the frame host. */
+import type { CommentAnnotation } from '@openartifactsai/protocol';
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export type JsonObject = { [key: string]: Json };
@@ -53,6 +55,8 @@ export interface CommentMessage {
   text: string;
   at: string;
   editedAt?: string;
+  /** Save key of a Page comment posted and sent in a single call, for a lost response. */
+  submission?: string;
   /** Who the message asks, as the page named them (`agent` asks the agent). */
   to?: string[];
   reactions?: MessageReaction[];
@@ -60,6 +64,8 @@ export interface CommentMessage {
   joined?: boolean;
   /** A person's message that assigned the thread to this person; `null`: it left the thread unassigned. */
   assignee?: string | null;
+  /** What the person drew with it; its picture is under `_comments/<id>/` (`annotation.picture` names the files). */
+  annotation?: CommentAnnotation;
 }
 
 export interface ThreadAgentState {
@@ -74,12 +80,16 @@ export interface ThreadAgentState {
 
 export interface Thread {
   id: string;
+  /** The thread's stable number (`#12`): from the file's `next` counter, never reused. */
+  n?: number;
   anchor: string;
   label: string;
   detail?: string;
   location: Record<string, unknown>;
   status: 'open' | 'resolved';
   agent?: ThreadAgentState;
+  /** Latest Page send. Kept separate from the agent state until the host confirms the handoff. */
+  delivery?: { operation: string; sender: string; commentId: string; state: 'unknown' | 'failed' | 'inbox' | 'delivered' };
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;

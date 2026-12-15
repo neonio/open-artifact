@@ -77,7 +77,7 @@ export type { VoiceBus, VoiceOutput } from './synth/nodes.ts';
 export { BAND_LIMITER, BAND_TRIM_DB, createMasterBus, fadeLevel, masterGain, setNormalization, softClipCurve } from './mixer.ts';
 export type { MasterBus } from './mixer.ts';
 export { REVERB_SECONDS, reverbImpulseSamples } from './reverb.ts';
-export { createScoreSession, deeperDuck } from './session.ts';
+export { createScoreSession, deeperDuck, isEffectsPatch } from './session.ts';
 export type { ScoreSession, SessionOptions } from './session.ts';
 
 export {
@@ -116,7 +116,7 @@ export type { NarrationPlan } from './narration/plan.ts';
 export { DUCK_ATTACK_SECONDS, DUCK_RELEASE_SECONDS, duckEnvelope, sampleEnvelope } from './narration/duck.ts';
 export type { DuckPoint } from './narration/duck.ts';
 export { voicePeaks } from './narration/peaks.ts';
-export { placeSpeech } from './narration/speech.ts';
+export { placeSpeech, unhushedSpans, type SpeechHush } from './narration/speech.ts';
 export type { DecodedNarration, Speech, SpeechClip, TakeIssue } from './narration/speech.ts';
 export {
   CUT_FADE_SECONDS,
@@ -141,6 +141,8 @@ export {
   measureScoreGain,
   measureSpeechGain,
   renderFilmAudio,
+  mixExcerpt,
+  renderScoreAlone,
 } from './offline.ts';
 export type { FilmAudioRender, FilmSound, FilmSoundInput, RenderOptions } from './offline.ts';
 
@@ -151,7 +153,7 @@ export type { FilmSoundPlayerOptions, SoundPlayerState } from './player.ts';
 
 export { FOOTAGE_DUCK_DB, lowerOf, placeFootage, samplesOf, useWithin } from './clips/footage.ts';
 export type { BufferMaker, Footage, FootagePiece } from './clips/footage.ts';
-export { footageGain, loadFootage } from './clips/load.ts';
+export { footageGain, loadFootage, MOST_FOOTAGE_FILE_BYTES } from './clips/load.ts';
 export type { FootageOptions } from './clips/load.ts';
 export { stretchChannels } from './clips/stretch.ts';
 export { hasVoices } from './offline.ts';

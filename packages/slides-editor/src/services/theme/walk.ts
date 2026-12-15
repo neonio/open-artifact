@@ -158,7 +158,30 @@ function mapNode(node: SlideNode, on: string, ctx: Walk): SlideNode {
       if (runs !== node.runs) patch({ runs } as Partial<SlideNode>);
       break;
     }
+    case 'shape': {
+      if (node.label) {
+        const label = mapNode(node.label, ground, ctx) as typeof node.label;
+        if (label !== node.label) patch({ label });
+      }
+      break;
+    }
     case 'list': {
+      if (node.markerColors) {
+        let markers = node.markerColors;
+        for (const [depth, color] of Object.entries(node.markerColors)) {
+          const value = mapValueColors(color, (hex, raw) => ctx.visit({ prop: 'text', value: hex, on: ground }, raw));
+          if (value !== color) markers = { ...markers, [Number(depth)]: value };
+        }
+        if (markers !== node.markerColors) patch({ markerColors: markers });
+      }
+      if (node.levels) {
+        let levels = node.levels;
+        for (const [depth, value] of Object.entries(node.levels)) {
+          const nested = mapStyle(value, ground, 'fill', ctx).style;
+          if (nested !== value) levels = { ...levels, [Number(depth)]: nested };
+        }
+        if (levels !== node.levels) patch({ levels });
+      }
       let items = node.items;
       node.items.forEach((item, i) => {
         const runs = mapRuns(item.runs, ground, ctx);

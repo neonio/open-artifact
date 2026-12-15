@@ -40,6 +40,7 @@ export {
   type RuntimeRecord,
   type RuntimesFile,
 } from './runtimes.ts';
+export { copiedFromRuntime, isWholeRuntime, keepRuntimeCopy, publishFolder, sharedCopyOf, stagingFolder } from './runtime-copy.ts';
 export {
   DEFAULT_HOME,
   DEFAULT_HOME_WORKSPACE,
@@ -89,8 +90,23 @@ export { MCP_REFUSAL_CODES, type McpCallContext, type McpOptions } from './mcp.t
 export type { HarnessMcpCallToolParams, HarnessMcpListToolsParams, HarnessMcpListToolsResult, HarnessMcpServer, PageMcpToolResult } from '@openartifactsai/protocol';
 /** The shapes of `session.start` and `session.models` (a new session of the app, and the models it can run on). */
 export type { SessionModelChoice, SessionModelEffort, SessionModelsResult, SessionStartParams, SessionStartResult } from '@openartifactsai/protocol';
-/** A wake's structured copy: `source.requests[]` carry `userText` and `selectionSnapshot` (`wake.request.parts`). */
-export type { SelectionSnapshot, SelectionSnapshotItem, WakeSource, WakeSourceRequest } from '@openartifactsai/protocol';
+/**
+ * A wake's structured copy: `source.requests[]` carry `userText` and `selectionSnapshot` (`wake.request.parts`);
+ * `source.threads[]` and `source.requests[]` of a comment carry its number `n`, its `target` and `space`, its newest
+ * `annotation` (marks in words for the app to show) and its `picture`, a PNG on this computer (`wake.comment.marks`).
+ */
+export type {
+  AgentAnnotation,
+  AnnotationMark,
+  AnnotationSpace,
+  AnnotationTarget,
+  SelectionSnapshot,
+  SelectionSnapshotItem,
+  WakeSource,
+  WakeSourceComment,
+  WakeSourceRequest,
+  WakeSourceThread,
+} from '@openartifactsai/protocol';
 export { remoteGate, remotePolicyOf, type AllowRemote, type RemotePage, type RemotePagePolicy, type RemotePageRequest } from './embed/remote.ts';
 export { CONTEXT_HEADER, MAX_CONTEXT_CHARS, contextBlock, readContext, type ArtifactContext } from './context.ts';
 export { commands, installSkill, keepSkillInstalled, localSkill, renderSkill, type InstallSkillOptions, type InstallSkillResult } from './skill.ts';

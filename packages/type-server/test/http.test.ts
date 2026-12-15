@@ -27,6 +27,11 @@ describe('byteRange', () => {
 });
 
 describe('mimeOf', () => {
+  it('serves saved mail with the correct type and maps the type back to a file extension', () => {
+    assert.equal(mimeOf('assets/Inbox/Brief.MSG'), 'application/vnd.ms-outlook');
+    assert.equal(extensionOf('application/vnd.ms-outlook'), 'msg');
+  });
+
   it('serves 3D models as their model types', () => {
     assert.equal(mimeOf('assets/models/chair.glb'), 'model/gltf-binary');
     assert.equal(mimeOf('a/B.FBX'), 'model/x-fbx');

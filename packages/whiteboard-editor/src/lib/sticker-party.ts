@@ -1,7 +1,7 @@
 /**
  * The sticker party: when the shared timer runs out, every animated emoji
- * sticker in view plays its Noto animation once (stickers are still art the
- * rest of the time).
+ * sticker in view plays its Noto animation once and every drawn sticker in
+ * view makes its move once (stickers are still art the rest of the time).
  *
  * The animated art is a looping WebP. To play it once, its bytes are fetched
  * (ahead of time, while the timer runs), its loop count is set to one and
@@ -12,7 +12,7 @@
 
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
-import type { BoardElement, ElementId, StickerElement } from '@openartifactsai/whiteboard-core';
+import { stickerDrawingOf, type BoardElement, type ElementId, type StickerElement } from '@openartifactsai/whiteboard-core';
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { notoEmojiArt, stickerEmoji } from './noto-emoji.ts';
@@ -81,7 +81,7 @@ export function loadOnceArt(url: string): Promise<OnceArt | undefined> {
 
 /** The animated art URL of a sticker, if it has one. */
 export function stickerAnimation(element: BoardElement): string | undefined {
-  if (element.type !== 'sticker') return undefined;
+  if (element.type !== 'sticker' || stickerDrawingOf(element) !== undefined) return undefined;
   const emoji = stickerEmoji(element);
   return emoji === undefined ? undefined : notoEmojiArt(emoji)?.animated;
 }
@@ -100,7 +100,7 @@ function reducedMotion(): boolean {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** The animated emoji stickers in view (or all of them when the view is unknown). */
+/** The animated emoji stickers and drawn stickers in view (or all of them when the view is unknown). */
 function stickersInView(): StickerElement[] {
   const { camera, width, height } = useCamera.getState();
   const left = camera.x;
@@ -111,15 +111,18 @@ function stickersInView(): StickerElement[] {
   const inView = (element: StickerElement) => !known || (element.x < right && element.x + element.w > left && element.y < bottom && element.y + element.h > top);
   return useBoard
     .getState()
-    .board.content.elements.filter((element): element is StickerElement => element.type === 'sticker' && stickerAnimation(element) !== undefined && inView(element));
+    .board.content.elements.filter((element): element is StickerElement => element.type === 'sticker' && (stickerAnimation(element) !== undefined || stickerDrawingOf(element) !== undefined) && inView(element));
 }
 
 /** Fetches the animations of the stickers in view, so the party starts on time. */
 export function warmStickerParty(): void {
-  for (const element of stickersInView()) void loadOnceArt(stickerAnimation(element)!);
+  for (const element of stickersInView()) {
+    const url = stickerAnimation(element);
+    if (url !== undefined) void loadOnceArt(url);
+  }
 }
 
-/** Every animated emoji sticker in view plays once. */
+/** Every animated emoji sticker in view plays once, and every drawn one moves once. */
 export function startStickerParty(): void {
   if (reducedMotion()) return;
   const stickers = stickersInView();
@@ -147,7 +150,8 @@ export function useStickerPlay(element: BoardElement): string | undefined {
   useEffect(() => {
     if (round === undefined) return;
     if (url === undefined) {
-      stickerPlayed(element.id, round);
+      // A drawn sticker plays its own move and says when it is done.
+      if (element.type !== 'sticker' || stickerDrawingOf(element) === undefined) stickerPlayed(element.id, round);
       return;
     }
     let live = true;

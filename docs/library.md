@@ -8,6 +8,10 @@ home page of a [site you run](hosting.md) are the same page. This guide covers *
 way to sort a long list of artifacts into places, on your computer and [on a site](#folders-on-a-site), where a folder
 can also be shared with other people. For the page's **Settings** tab see [Settings](settings.md#settings-on-the-home-page).
 
+In a browser, the library, Settings and the toolbar around each artifact follow the browser language.
+Portuguese (`pt`, including `pt-BR` and `pt-PT`) uses Brazilian Portuguese, Chinese (`zh`) uses Simplified Chinese,
+and other languages use English. Each editor handles its own interface language. Your content stays as written.
+
 ## What a folder is
 
 A library folder is a way to organize the list. It is **not** a folder on your disk.
@@ -22,6 +26,15 @@ A library folder is a way to organize the list. It is **not** a folder on your d
 
 Elsewhere in these docs "an artifact's folder" means its folder on disk. This page says **library folder** (or just
 folder) for the ones the library page makes.
+
+## Rename an artifact
+
+On the home page or in a folder, open the card's **More actions → Rename**. You can also rename an open artifact
+from its title menu. The name changes in the library and in the editor, including the default name for exports.
+The folder on disk, the address and the links you shared stay the same. A locked document must be unlocked first.
+
+For a [page](types/page.md), the library keeps the name you choose without editing the HTML. A later change to
+the page's `<title>` can name it again. Editing the body alone keeps your name.
 
 ## Make a folder
 
@@ -45,6 +58,19 @@ you can bookmark it or reload the page and stay in it. A folder's menu has **Cop
 The top level lists the folders at the top and the artifacts that are in none, together, in the order of the filter
 menu; pinned folders come first.
 
+In the browser, opening an artifact from a folder and clicking **×** takes you back to that list, even if you
+moved the artifact in the meantime. **All artifacts** still goes to the top level. **Share…** on a card opens
+the artifact with its Share panel already open. Refreshing the page won't reopen the panel.
+
+Click the artifact's title to open its current library folder, if you have access, or choose **Move to…**.
+On a site, only the artifact's owner can move it or choose **Move to trash**. A folder visitor without an
+account can use **All contents** to return to the shared list. A link to one artifact alone gives no access
+to its folder.
+
+Deleting an artifact from the title menu asks first. Back in the list you have ten seconds to **Undo**, just
+as when deleting from a card. On this computer the files stay on disk, and any web share stays live. On a site,
+you can also restore it later from **Settings → Trash**.
+
 ## Put artifacts in a folder, and take them out
 
 - **Move to** in an artifact's card menu opens a list of your folders. Search for one by name, pick it, or pick **No
@@ -56,6 +82,11 @@ menu; pinned folders come first.
 
 A move shows at once; if it cannot be done (the artifact moved somewhere else in the meantime, the folder is gone or
 full), the page puts it back and says why.
+
+When you choose **Make a copy** in **Import from link…**, the library remembers the folder you started in.
+If moving the copy there needs a sharing decision, review it first. If you cancel the move or the folder
+can no longer take the copy, the notice tells you where to find it. You can retry the move without downloading
+the artifact again.
 
 ## Move, rename, pin and delete a folder
 
@@ -200,14 +231,21 @@ site you share to that takes folders.
 
 - **Share** on a card asks first, with what the command line says: **Live** or **Snapshots** when the site takes both,
   what is uploaded or published and what is used as it is, that its subfolders go with it, what is left out and why,
-  who can open it (on a live site, **General access** and the role the link gives), **Allow copies** and **Update
-  automatically** (snapshots), and how many of your shares on the site it uses. A computer not signed in to the site
+  who can open it (on a live site, **General access** and the role the link gives), **Allow copies** (snapshots) and **Update
+  automatically** (both ways), and how many of your shares on the site it uses. A computer not signed in to the site
   for that way signs in from there.
 - While it goes, the card shows the upload (**Uploading 1 of 3…**, then **Sending the folder…**). Shared, it has the
-  folder's link with **Copy link** and **Open**, when it was sent, whether it is **Up to date** or what is not sent
+  folder's address with **Copy folder address** (**Copy link** for a snapshot) and **Open**, when it was sent, whether it is **Up to date** or what is not sent
   yet with **Send now**, the switches, what did not go and why, what is **Not shared with the folder** (each with
   **Share with the folder**), and **Stop sharing**, which asks first. A share the site ended says so, and the card
   offers to share it again.
+- For a live folder, select a role when adding someone by email or change a member's role in the list.
+  Existing domain and group grants appear there too. **Copy viewer invitation** gives access to the whole folder.
+  Choose a higher role's invitation explicitly. **Update automatically** can send new artifacts filed by a
+  source set to `auto`. Choosing **Move only** still leaves the artifact waiting for you to send it.
+  For live folders, `folder share <id> --status` gives the address separately from a confirmed viewer invitation.
+  The role switches are independent. The initial `--role` selects the invitation to send. Both the text output
+  and `--json` omit the other roles' invitation URLs.
 - The folder's card and its page say **Shared**.
 - **Do not share with the folder** in the menu of an artifact on the folder's page leaves it out from the next send
   (its card is marked **Not shared**); **Share with the folder** puts it back. With more than one site, each has its
@@ -262,9 +300,12 @@ can be **shared**, and what is in a shared folder follows it.
 - **Your own folders.** Each signed-in person has their own tree of folders, kept by the site. The folders on your
   computer and the ones on a site are separate: neither is copied to the other, and publishing an artifact files it at
   the top level of the site's list.
-- **Where things start.** **New** on the site has **New folder** only: an artifact comes onto a site by **Upload** (or
-  by an agent publishing it), and it starts at the top level. Put it in a folder with **Move to** or by dragging.
-- **A folder's address** is `/f/<id>` on the site (`https://artifacts.example.com/f/fld_…`). **Copy link** in the
+- **Where uploads go.** **New** on the site offers **New folder**. Choose **Upload** or drop a ZIP inside a
+  folder to file it there. If the move would change who has access, review the change first. Uploads made at
+  the top level, in a folder you can't add to, or when you cancel the move stay at the top level. Use **Move to**
+  or drag the card to file them later. Opening a folder from the library uses the list address (`?list`) so that
+  a refresh keeps the list. Open an artifact from this list to keep the folder's tree beside it.
+- **A folder's address** is `/f/<id>` on the site (`https://artifacts.example.com/f/fld_…`). **Copy address** in the
   folder's menu copies it. Without a home page (below), the folder's page in the library opens there, a reload stays in
   it, and the browser's Back button goes back to the list. Someone who is not signed in and has no guest standing is
   taken to sign in first and comes back to it. Someone who has no access to the folder, or when there is no such
@@ -290,13 +331,13 @@ What the menu offers follows the person's role on the artifact:
 
 | Item | Who gets it |
 | --- | --- |
-| **Pin** / **Unpin**, **Copy link**, **Share…** | Everyone with a role on the artifact (pinning is each person's own). |
+| **Pin** / **Unpin**, **Copy address**, **Share…** | Everyone with a role on the artifact (pinning is each person's own). |
 | **Rename** | Editors and the owner. |
 | **Move to**, and dragging onto a folder | The owner. |
 | **Move to trash** | The owner. It asks first, then says it moved the artifact with an **Undo**; **Settings → Trash** restores it. |
 
 A folder's menu follows the role the same way: **Rename**, **Move to…** and **Delete** are the owner's, **Pin** and
-**Copy link** are everyone's, and **Share…** is there for the owner and for anyone a folder is shared with (who sees it
+**Copy address** are everyone's, and **Share…** is there for the owner and for anyone a folder is shared with (who sees it
 as words, below).
 
 ### Share a folder
@@ -311,13 +352,16 @@ Share panel, for a folder:
    by email address only, the field says so and refuses a whole domain before anything is sent; on one that names
    nobody, there is no field. Someone added before whose kind the site no longer allows is greyed, says they no longer
    have access, and offers only Remove.
-2. **General access.** **Restricted**: only the people added can open it. **Anyone with the link**: whoever opens one
+2. **General access.** **Restricted** turns off direct invitations. People added here or with access through a parent folder can still open it. **Anyone with the link**: whoever opens one
    of its links gets that link's role (see [Guests on a folder's link](#guests-on-a-folders-link)). There is no public
    access for a folder.
 3. **Invite links.** With **Anyone with the link**, each role (**Can view**, **Can comment**, **Can edit**) has a link:
    **Copy link**, and in its menu **Turn off link** / **Turn on link** and **Reset link**. Reset gives a new address;
    the old one stops working and the people who joined with it lose access. A link gives at most what the site's
    operator allows (`OA_LINK_MAX_ROLE`).
+
+**Copy folder address** is for people who already have access. **Copy viewer invitation** appears when
+you can pass on an active viewer link. That invitation grants access to the entire folder tree.
 
 Only the folder's owner (and the site's admins) changes this; anyone else who can open the folder sees who has access,
 and "Your role here: …". A signed-in person who opens a folder's link is taken to the folder's page (`/f/<id>`).
@@ -346,6 +390,12 @@ one, and changes only what came from your computer: what others put in it stays.
 deleted folder does (what it holds moves up a level). An artifact you took out of the folder on your computer goes to
 the top level of your library on the site, unless it was moved elsewhere there since. Its sharing is the site's: set it in its Share dialog or from the
 computer. Stopping it makes the folder yours alone again; it stays in your library on the site.
+
+Where an artifact you publish from your computer sits on the site is the site's: publishing it, the updates your
+computer sends and your computer connecting again never move it, so a **Move to** on the site stays. Two things do:
+sending again a folder you shared from your computer puts back in that folder each artifact it still holds on your
+computer, wherever it was moved on the site; and unpublishing an artifact and publishing it again puts it at the top
+level of your library there.
 
 ### What a shared folder gives
 
@@ -396,17 +446,20 @@ else put in goes back to the top level of its owner's list when the folder was a
 - A guest of a folder sees the folder's artifacts but not the library page, search or the **Trash**.
 - Adding someone to a folder does not send them an e-mail, and a plugin that sends invitations is not told (see
   [Plugins](plugins.md#guarded-actions)); tell them the folder's address.
-- Making an artifact from the library page, an agent's `library_folder` and the site's MCP tools do not know folders
-  yet: upload, then move.
+- An agent connected to the site files only your own artifacts, and only into or out of folders that no one else can
+  open: a move (or a new artifact in a folder) that would change who can open the artifact is refused, and you do it
+  with **Move to** in the library, where you see who gains or loses access. An agent does not make, rename, delete or
+  share site folders.
 
 ## Agents
 
 Folders are yours to arrange: an agent does not file artifacts in folders unless you ask. `Artifact {action: "list"}`
-gives each artifact's `library_folder` (its id and its path of names). The agent's `Artifact` tool has one folder
-parameter, `library_folder` (a folder id, `fld_…`), for making an artifact in a folder you named or whose page you made
-it from (`Artifact {action: "publish", type_url, title, library_folder}`); it is not where the files go (that is
-`folder`), it works on this computer's library only (a site's tools do not take it), and a folder that does not exist
-is refused before anything is made. Arranging (making, moving, renaming, describing folders) goes through
+gives each artifact's `library_folder` (its id and its path of names), and `{action: "list", scope: "folders"}` lists
+your folders. The agent files an artifact with `Artifact {action: "move", url, library_folder}` (a folder id, `fld_…`,
+or `top`; `from` makes it move only if the artifact is still where the agent thinks), and makes one in a folder you
+named or whose page you made it from with `Artifact {action: "publish", type_url, title, library_folder}`. This is
+not where the files go (that is `folder`), and a folder that does not exist is refused before anything is made or
+moved. On a site the same calls work, with the limits above. Arranging (making, moving, renaming, describing folders) goes through
 `open-artifacts folder …` or the daemon's Library API (`folders`, `folders.create`, `folders.update`, `folders.delete`,
 `folders.move`, `folders.suggestions`, and `folderId` of `artifacts.create`). Inside an agent's session, sharing a
 folder, stopping it, leaving things out of its share and `follow auto` are refused, a move is never asked and never

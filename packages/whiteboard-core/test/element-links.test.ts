@@ -12,7 +12,7 @@ import {
 import { checkBoardDocuments } from '../src/check.ts';
 import { artifactClipboardHtml, boardClipboardPayload, boardClipboardCopy, parseArtifactClipboardHtml } from '../src/clipboard.ts';
 import { duplicateSelection, linkCardFromPaste, pasteElements } from '../src/edits.ts';
-import { artifactAddressOfUrl, artifactAddressParts, elementAnchorId, normalizeImageHref, normalizeLinkHref } from '../src/links.ts';
+import { artifactAddressOfUrl, artifactAddressParts, elementAnchorId, groupAnchor, groupAnchorId, normalizeImageHref, normalizeLinkHref } from '../src/links.ts';
 import { TEXT_LINK_PATTERN } from '../src/text/inline-markdown.ts';
 import { parseBoardContent } from '../src/normalize.ts';
 import { MAX_BOARD_ELEMENTS, type BoardContent, type BoardElement, type ContainerElement, type LinkElement, type NoteElement, type TableElement } from '../src/schema.ts';
@@ -199,5 +199,15 @@ describe('copies keep their links pointing where they should', () => {
     assert.equal(made?.href, '#element=s1');
     assert.equal(made?.title, 'Payments');
     assert.equal(linkCardFromPaste('#nothing', [], { x: 0, y: 0 }, 24), undefined);
+  });
+});
+
+describe('links to groups of the board', () => {
+  it('reads #group=<id> and nothing else', () => {
+    assert.equal(groupAnchor('g7'), '#group=g7');
+    assert.equal(groupAnchorId('#group=g7'), 'g7');
+    assert.equal(groupAnchorId('#group=..'), undefined);
+    assert.equal(groupAnchorId('#element=g7'), undefined);
+    assert.equal(groupAnchorId(7), undefined);
   });
 });

@@ -1,7 +1,7 @@
 {
   "name": "design-system",
   "title": "Design System",
-  "description": "Design systems as local files: tokens, a README brand book, component previews, fonts and asset groups, browsed and edited in a local page. Built from a code repository, a design file, uploaded brand files or from scratch. Design artifacts install them.",
+  "description": "Create a searchable brand book from code, a design file, brand assets or a blank project. Edit theme tokens, guidelines, previews and grouped assets in the page. Save local files that other artifacts can install.",
   "when": "The person wants a brand or design system recorded for other work to use: colors, type, spacing, components and brand files, built from a codebase, a design file or brand assets.",
   "version": "0.1.0",
   "intents": ["design-system", "brand", "tokens"],
@@ -12,6 +12,7 @@
     "share": true,
     "actions": true
   },
+  "titleFrom": "project/design-system.json#/title",
   "detect": ["project/design-system.json"],
   "openArtifacts": { "style": "project", "projectDir": "project", "store": null, "comments": true }
 }

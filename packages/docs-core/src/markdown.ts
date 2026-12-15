@@ -10,7 +10,9 @@
 import { BLOB_REF } from './blobs.ts';
 import { type IdSource, textToInline } from './content.ts';
 import { isContents } from './contents.ts';
-import { type Atom, type Block, type Inline, type Marks, isAtom, newBlock, textColorOf } from './model.ts';
+import { embedText, type ExportSource } from './export-source.ts';
+import { footnoteAtomKey, footnoteKeyFrom, footnoteNumbers, noteKeyOf } from './footnotes.ts';
+import { type Atom, type Block, footnoteKeyOf, type Inline, type Marks, isAtom, newBlock, textColorOf } from './model.ts';
 
 export type Chip = Record<string, unknown> & { type: string };
 export type Chips = Record<string, Chip>;
@@ -35,6 +37,29 @@ export interface MarkdownContext {
   lenient?: boolean;
   /** What `![alt](src)` shows, as a `media` atom's attrs; null leaves it a link. A `blob/<id>` needs none of this. */
   image?: (alt: string, src: string) => Record<string, unknown> | null;
+  /** The type of the stored file a `blob/<id>` names, so a video written back as `![…](blob/…)` stays a video. */
+  mediaType?: (ref: string) => string | null | undefined;
+  /** Footnote keys the tab already uses: a `[^1]` in the source gets a key of its own beside them. */
+  footnoteKeys?: ReadonlySet<number>;
+}
+
+/** A source's footnote labels (`[^1]`, `[^note]`) and the keys they get. */
+class FootnoteLabels {
+  private keys = new Map<string, number>();
+  private taken: Set<number>;
+  constructor(taken?: ReadonlySet<number>) {
+    this.taken = new Set(taken ?? []);
+  }
+  key(label: string): number {
+    let key = this.keys.get(label);
+    if (key === undefined) {
+      const asNumber = footnoteKeyOf(label);
+      key = asNumber !== null && !this.taken.has(asNumber) ? asNumber : footnoteKeyFrom(label, this.taken);
+      this.keys.set(label, key);
+      this.taken.add(key);
+    }
+    return key;
+  }
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', copy: '©', reg: '®', trade: '™', laquo: '«', raquo: '»', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', middot: '·', times: '×' };
@@ -63,10 +88,17 @@ const HR = /^ {0,3}([-*_])( *\1){2,} *$/;
 const HEADING = /^ {0,3}(#{1,6})(?: +(.*?))?(?: +#+)? *$/;
 const QUOTE = /^ {0,3}> ?(.*)$/;
 const TABLE_SEP = /^ *\|? *:?-{1,}:? *(\| *:?-{1,}:? *)*\|? *$/;
+/** `<details>`, with its `<summary>` on the same line or not: a toggle, which the page keeps as a bullet that folds. */
+const DETAILS_OPEN = /^ {0,3}<details(?:\s[^>]*)?>\s*(.*)$/i;
+const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
+const SUMMARY = /^\s*<summary(?:\s[^>]*)?>(.*?)<\/summary>\s*(.*)$/i;
+/** `[^label]: the note`: a footnote's note, its later lines and paragraphs indented four spaces. */
+const NOTE = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]?(.*)$/;
+const FOOTNOTE_REF = /^\[\^([^\]\s]+)\]/;
 
 export function parseMarkdown(markdown: string, ids: IdSource, chips: Chips = {}, context: MarkdownContext = {}): Block[] {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n').map(expandTabs);
-  return new BlockParser(ids, chips, context).blocks(lines.map(text => ({ text, indent: indentOf(text) })));
+  return new BlockParser(ids, chips, context, new FootnoteLabels(context.footnoteKeys)).blocks(lines.map(text => ({ text, indent: indentOf(text) })));
 }
 
 /** Markdown that must stay inline (a replace of chars, an insert inside a line): one paragraph's content. */
@@ -74,21 +106,49 @@ export function parseMarkdownInline(markdown: string, ids: IdSource, chips: Chip
   const text = markdown.replace(/\r\n?/g, '\n').trim();
   if (/\n\s*\n/.test(text) || /^(#{1,6} |[-*+] |\d+[.)] |> |```|~~~|\|)/m.test(text))
     throw new MarkdownError('markdown_blocks', 'this place takes inline text; to write blocks, target a block (side before/after) or the root');
-  return new InlineParser(ids, chips, context).parse(text);
+  return new InlineParser(ids, chips, context, new FootnoteLabels(context.footnoteKeys)).parse(text);
 }
 
 class BlockParser {
   private ids: IdSource;
   private chips: Chips;
   private context: MarkdownContext;
-  constructor(ids: IdSource, chips: Chips, context: MarkdownContext) {
+  /** The lists made of toggles, so the next toggle joins the one just before it. */
+  private toggleLists = new WeakSet<Block>();
+  private labels: FootnoteLabels;
+  constructor(ids: IdSource, chips: Chips, context: MarkdownContext, labels: FootnoteLabels) {
     this.ids = ids;
     this.chips = chips;
     this.context = context;
+    this.labels = labels;
   }
 
   private inline(text: string): Inline[] {
-    return new InlineParser(this.ids, this.chips, this.context).parse(text);
+    return new InlineParser(this.ids, this.chips, this.context, this.labels).parse(text);
+  }
+
+  /** A footnote's note: its first line's words, and the lines indented under it (blank lines part its paragraphs). */
+  private note(lines: Line[], start: number, out: Block[]): number {
+    const match = NOTE.exec(lines[start]!.text)!;
+    const key = this.labels.key(match[1]!);
+    const paragraphs: string[][] = [[match[2]!.trim()]];
+    let index = start + 1;
+    while (index < lines.length) {
+      const line = lines[index]!;
+      if (line.text.trim() === '') {
+        const next = lines.slice(index).find(entry => entry.text.trim() !== '');
+        if (!next || next.indent < 4) break;
+        while (lines[index]!.text.trim() === '') index++;
+        paragraphs.push([]);
+        continue;
+      }
+      if (line.indent < 4 && (NOTE.test(line.text) || FENCE.test(line.text) || HR.test(line.text) || HEADING.test(line.text) || QUOTE.test(line.text) || LIST_ITEM.test(line.text)))
+        break;
+      paragraphs.at(-1)!.push(line.text.trim());
+      index++;
+    }
+    for (const body of paragraphs) out.push(this.paragraph(joinLines(body), { footnote: key }));
+    return index;
   }
 
   private paragraph(text: string, attrs?: Record<string, unknown>): Block {
@@ -117,6 +177,14 @@ class BlockParser {
           index++;
           continue;
         }
+      }
+      if (DETAILS_OPEN.test(text)) {
+        index = this.toggle(lines, index, out);
+        continue;
+      }
+      if (NOTE.test(text)) {
+        index = this.note(lines, index, out);
+        continue;
       }
       const fence = FENCE.exec(text);
       if (fence) {
@@ -182,13 +250,86 @@ class BlockParser {
       index++;
       while (index < lines.length) {
         const next = lines[index]!;
-        if (blank(next) || FENCE.test(next.text) || HR.test(next.text) || HEADING.test(next.text) || QUOTE.test(next.text) || LIST_ITEM.test(next.text) || CHIP_LINE.test(next.text)) break;
+        if (
+          blank(next) ||
+          FENCE.test(next.text) ||
+          HR.test(next.text) ||
+          HEADING.test(next.text) ||
+          QUOTE.test(next.text) ||
+          LIST_ITEM.test(next.text) ||
+          CHIP_LINE.test(next.text) ||
+          DETAILS_OPEN.test(next.text) ||
+          NOTE.test(next.text)
+        )
+          break;
         body.push(next.text.replace(/^ +/, ''));
         index++;
       }
       out.push(this.paragraph(joinLines(body)));
     }
     return out;
+  }
+
+  /** A `<details>` up to its own `</details>`: one toggle, its summary the first line and the rest its body. */
+  private toggle(lines: Line[], start: number, out: Block[]): number {
+    let rest = DETAILS_OPEN.exec(lines[start]!.text)![1] ?? '';
+    let index = start + 1;
+    let title = '';
+    const body: Line[] = [];
+    const takeSummary = (text: string): string | null => {
+      const summary = SUMMARY.exec(text);
+      if (!summary) return null;
+      title = summary[1] ?? '';
+      return summary[2] ?? '';
+    };
+    let titled = false;
+    const after = rest ? takeSummary(rest) : null;
+    if (after !== null) {
+      titled = true;
+      rest = after;
+    }
+    let depth = 1;
+    const closes = (text: string) => DETAILS_CLOSE.test(text) || /<\/details>\s*$/i.test(text);
+    if (rest && closes(rest)) {
+      rest = rest.replace(/<\/details>\s*$/i, '');
+      depth = 0;
+    }
+    if (rest.trim()) body.push({ text: rest, indent: indentOf(rest) });
+    while (depth > 0 && index < lines.length) {
+      const line = lines[index]!;
+      index++;
+      if (DETAILS_OPEN.test(line.text)) depth++;
+      if (closes(line.text)) {
+        depth--;
+        if (depth === 0) {
+          const before = line.text.replace(/<\/details>\s*$/i, '');
+          if (before.trim()) body.push({ text: before, indent: indentOf(before) });
+          break;
+        }
+      }
+      if (!titled && depth === 1 && line.text.trim()) {
+        const left = takeSummary(line.text);
+        if (left !== null) {
+          titled = true;
+          if (left.trim()) body.push({ text: left, indent: indentOf(left) });
+          continue;
+        }
+      }
+      body.push(line);
+    }
+    const item = newBlock('listItem', this.ids.take(), { toggle: true });
+    item.children = [this.paragraph(title.trim()), ...this.blocks(dedent(body))];
+    // A toggle joins the toggles before it, and a bulleted list it follows line on line (the way a list prints).
+    const last = out[out.length - 1];
+    const close = start > 0 && lines[start - 1]!.text.trim() !== '';
+    if (last && (this.toggleLists.has(last) || (close && last.type === 'list' && last.attrs?.kind === 'bullet'))) last.children!.push(item);
+    else {
+      const list = newBlock('list', this.ids.take(), { kind: 'bullet' });
+      list.children = [item];
+      this.toggleLists.add(list);
+      out.push(list);
+    }
+    return index;
   }
 
   private list(lines: Line[], start: number, out: Block[]): number {
@@ -233,7 +374,16 @@ class BlockParser {
           index++;
           continue;
         }
-        if (!sawBlank && !LIST_ITEM.test(next.text) && !HEADING.test(next.text) && !FENCE.test(next.text) && !QUOTE.test(next.text) && !HR.test(next.text) && !CHIP_LINE.test(next.text)) {
+        if (
+          !sawBlank &&
+          !LIST_ITEM.test(next.text) &&
+          !HEADING.test(next.text) &&
+          !FENCE.test(next.text) &&
+          !QUOTE.test(next.text) &&
+          !HR.test(next.text) &&
+          !CHIP_LINE.test(next.text) &&
+          !DETAILS_OPEN.test(next.text)
+        ) {
           itemLines.push({ text: next.text.trim(), indent: 0 });
           index++;
           continue;
@@ -254,7 +404,11 @@ class BlockParser {
         if (again && again[1]!.length === baseIndent && /\d/.test(again[2]!) === ordered) index = peek;
       }
     }
-    out.push(list);
+    // Bullets right under a toggle carry on its list.
+    const last = out[out.length - 1];
+    const afterToggle = last?.type === 'list' && last.attrs?.kind === 'bullet' && last.children?.at(-1)?.attrs?.toggle === true;
+    if (afterToggle && kind === 'bullet' && start > 0 && lines[start - 1]!.text.trim() !== '') last.children!.push(...list.children!);
+    else out.push(list);
     return index;
   }
 
@@ -314,6 +468,16 @@ class BlockParser {
   }
 }
 
+/** Lines moved left by the indent they all share. */
+function dedent(lines: Line[]): Line[] {
+  const shared = Math.min(...lines.filter(line => line.text.trim()).map(line => line.indent));
+  if (!Number.isFinite(shared) || shared === 0) return lines;
+  return lines.map(line => {
+    const text = line.text.slice(Math.min(shared, line.indent));
+    return { text, indent: indentOf(text) };
+  });
+}
+
 function splitRow(line: string): string[] {
   let text = line.trim();
   if (text.startsWith('|')) text = text.slice(1);
@@ -358,10 +522,12 @@ class InlineParser {
   private chips: Chips;
   private context: MarkdownContext;
   private out: Inline[] = [];
-  constructor(ids: IdSource, chips: Chips, context: MarkdownContext) {
+  private labels: FootnoteLabels;
+  constructor(ids: IdSource, chips: Chips, context: MarkdownContext, labels: FootnoteLabels) {
     this.ids = ids;
     this.chips = chips;
     this.context = context;
+    this.labels = labels;
   }
 
   parse(text: string): Inline[] {
@@ -400,6 +566,13 @@ class InlineParser {
       if (ch === '\\' && index + 1 < text.length && /[\\`*_{}[\]()#+\-.!|~<>=]/.test(text[index + 1]!)) {
         plain += text[index + 1];
         index += 2;
+        continue;
+      }
+      const reference = ch === '[' ? FOOTNOTE_REF.exec(rest) : null;
+      if (reference) {
+        flush();
+        this.out.push({ id: this.ids.take(), atom: 'footnote', attrs: { footnote: this.labels.key(reference[1]!) } });
+        index += reference[0].length;
         continue;
       }
       const chip = CHIP.exec(rest);
@@ -501,7 +674,10 @@ class InlineParser {
 
   /** The attrs of the `media` atom `![alt](src)` makes: the doc's own image by its `blob/<id>`, or what the reader makes of it. */
   private imageAttrs(alt: string, src: string): Record<string, unknown> | null {
-    if (BLOB_REF.test(src)) return { blob: src, ...(alt ? { alt } : {}) };
+    if (BLOB_REF.test(src)) {
+      const mime = this.context.mediaType?.(src);
+      return { blob: src, ...(alt ? { alt } : {}), ...(mime ? { mime } : {}) };
+    }
     return this.context.image?.(alt, src) ?? null;
   }
 
@@ -610,7 +786,7 @@ function findClose(text: string, open: number, delimiter: string): number {
 
 // ---- out -------------------------------------------------------------------------------------------------------
 
-export interface ExportContext {
+export interface ExportContext extends Pick<ExportSource, 'visual'> {
   /** Enum id → option names, for dropdown chips. */
   enums?: Record<string, string[]>;
   /** Principal → display name, for mentions. */
@@ -627,6 +803,8 @@ export interface ExportContext {
    * tab: a `toc` code block.
    */
   contents?: (block: Block) => string | null;
+  /** The footnotes' numbers by key (footnoteNumbers), worked out once for the whole tab. */
+  footnotes?: ReadonlyMap<number, number>;
 }
 
 const escapeMarkdown = (text: string) => text.replace(/([\\`*_[\]<>|~=])/g, '\\$1');
@@ -694,6 +872,10 @@ function atomToMarkdown(item: Atom, context: ExportContext): string {
     }
     case 'media':
       return `![${String(attrs.alt ?? '')}](${String(attrs.blob ?? (typeof attrs.src === 'string' ? attrs.src : attrs.url) ?? '')})`;
+    case 'footnote': {
+      const key = footnoteAtomKey(item);
+      return key === null ? '' : `[^${context.footnotes?.get(key) ?? key}]`;
+    }
   }
 }
 
@@ -718,9 +900,26 @@ export function shownWords(inline: Inline[], context: ExportContext): string {
     .trim();
 }
 
+/** A toggle as the `<details>` it is read from: its first paragraph the summary, the rest its body. */
+function toggleToMarkdown(item: Block, context: ExportContext): string {
+  const [title, ...rest] = item.children ?? [];
+  const summary = title?.type === 'paragraph' ? inlineToMarkdown(title.inline ?? [], context) : '';
+  const body = blocksToMarkdown(title?.type === 'paragraph' ? rest : (item.children ?? []), context);
+  return [`<details><summary>${summary}</summary>`, ...(body ? ['', body, ''] : []), '</details>'].join('\n');
+}
+
 export function blocksToMarkdown(blocks: Block[], context: ExportContext = {}): string {
+  const footnotes = context.footnotes ?? footnoteNumbers(blocks);
+  const shared = context.footnotes ? context : { ...context, footnotes };
   return blocks
-    .map(block => blockToMarkdown(block, context))
+    .map((block, index) => {
+      const key = noteKeyOf(block);
+      if (key === null) return blockToMarkdown(block, shared);
+      // A note's later paragraphs are indented under its first.
+      const text = inlineToMarkdown(block.inline ?? [], shared);
+      const previous = index > 0 ? noteKeyOf(blocks[index - 1]!) : null;
+      return previous === key ? text.replace(/^/gm, '    ') : `[^${footnotes.get(key) ?? key}]: ${text}`;
+    })
     .filter(text => text !== null)
     .join('\n\n');
 }
@@ -742,8 +941,12 @@ function blockToMarkdown(block: Block, context: ExportContext): string | null {
       return '---';
     case 'pending':
       return `<!-- pending: ${String(attrs.intent ?? '')} -->`;
-    case 'embed':
-      return `<!-- embed ${String(attrs.ref ?? '')} -->`;
+    case 'embed': {
+      const words = embedText(block, context);
+      if (words) return `_${escapeMarkdown(words.replace(/\s+/g, ' '))}_`;
+      const safe = typeof attrs.ref === 'string' && /^[\w./-]+$/.test(attrs.ref) && !attrs.ref.includes('--');
+      return safe ? `<!-- embed ${attrs.ref} -->` : '<!-- embed -->';
+    }
     case 'blockquote':
       return blocksToMarkdown(block.children ?? [], context)
         .split('\n')
@@ -754,6 +957,7 @@ function blockToMarkdown(block: Block, context: ExportContext): string | null {
       let number = Number(attrs.start ?? 1);
       return (block.children ?? [])
         .map(item => {
+          if (item.attrs?.toggle === true) return toggleToMarkdown(item, context);
           const marker = kind === 'ordered' ? `${number++}.` : kind === 'check' ? `- [${item.attrs?.checked ? 'x' : ' '}]` : '-';
           const body = blocksToMarkdown(item.children ?? [], context);
           const pad = ' '.repeat(kind === 'ordered' ? marker.length + 1 : 2);

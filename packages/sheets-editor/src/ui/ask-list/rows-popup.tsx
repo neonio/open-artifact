@@ -1,19 +1,11 @@
 /** A row's own rows, shown in a card beside the list. */
 import * as React from 'react';
 import { Popover } from '../../kit/popover.tsx';
+import { Layers } from '../repeated-key-guards.tsx';
 import { MODIFIER_KEYS } from '../../state/escape.ts';
 import { isTouchBelowSm } from '../../app/media-queries.ts';
-import {
-  LIST_CARD_BESIDE_GAP,
-  ListRow,
-  ListboxOfRows,
-  hasRoomForCardBesideList,
-  useListCardHover,
-  watchAncestorStyles,
-  withListTabStops,
-} from '../list-under-cell.tsx';
+import { LIST_CARD_BESIDE_GAP, ListRow, ListboxOfRows, hasRoomForCardBesideList, useListCardHover, watchAncestorStyles } from '../list-under-cell.tsx';
 import { popupCollisionPadding, useBottomInset } from '../../shell/bottom-insets.ts';
-import { swallowRestOfPress } from '../press-swallow.ts';
 import type { ListCardHover } from '../list-under-cell.tsx';
 import type { PopoverPopupProps } from '../../kit/popover.tsx';
 
@@ -143,7 +135,19 @@ export interface ListRowsPopupProps<RowId extends string = string> {
   onPointerInOrOut: (isIn: boolean) => void;
   onRowTaken: (rowId: RowId) => void;
 }
-export function ListRowsPopup<RowId extends string = string>({ id, idOfRow, name, rows, highlighted, card, idOfOpener, marks, onPointedAt, onPointerInOrOut, onRowTaken }: ListRowsPopupProps<RowId>) {
+export function ListRowsPopup<RowId extends string = string>({
+  id,
+  idOfRow,
+  name,
+  rows,
+  highlighted,
+  card,
+  idOfOpener,
+  marks,
+  onPointedAt,
+  onPointerInOrOut,
+  onRowTaken,
+}: ListRowsPopupProps<RowId>) {
   let bottomInset = useBottomInset();
   let anchor = {
     getBoundingClientRect(): DOMRect {
@@ -157,9 +161,9 @@ export function ListRowsPopup<RowId extends string = string>({ id, idOfRow, name
       return new DOMRect(left, top - padding, width, height + 2 * padding);
     },
   };
-  return withListTabStops(
-    <Popover.Root open><Popover.Popup anchor={anchor} side="inline-end" align="end" sideOffset={LIST_CARD_BESIDE_GAP} collisionAvoidance={LIST_ROWS_POPUP_COLLISION} collisionPadding={popupCollisionPadding(bottomInset)} padding="none" initialFocus={false} finalFocus={false} keepFocus role="presentation" data-list-under-cell {...marks} style={{
-          maxWidth: LIST_ROWS_POPUP_MAX_WIDTH,
-        }} onClickCapture={(event: React.MouseEvent<HTMLDivElement>) => swallowRestOfPress(event)} onPointerEnter={() => onPointerInOrOut(true)} onPointerLeave={() => onPointerInOrOut(false)}><ListboxOfRows id={id} label={name}>{rows.map((row, index) => <ListRow key={row.id} id={idOfRow(index)} placeInList={index + 1} rowsInList={rows.length} isHighlighted={index === highlighted} onChosen={() => onRowTaken(row.id)} onPointedAt={() => onPointedAt(index)}>{row.inside}</ListRow>)}</ListboxOfRows></Popover.Popup></Popover.Root>,
-  );
+  return <Popover.Root open><Layers.Card mode="assists" anchor={anchor} side="inline-end" align="end" sideOffset={LIST_CARD_BESIDE_GAP} collisionAvoidance={LIST_ROWS_POPUP_COLLISION} collisionPadding={popupCollisionPadding(bottomInset)} padding="none" role="presentation" data-list-under-cell {...marks} style={{
+        maxWidth: LIST_ROWS_POPUP_MAX_WIDTH,
+      }} onPointerEnter={() => onPointerInOrOut(true)} onPointerLeave={() => onPointerInOrOut(false)}><ListboxOfRows id={id} label={name}>{rows.map((row, index) =>
+          <ListRow key={row.id} id={idOfRow(index)} placeInList={index + 1} rowsInList={rows.length} isHighlighted={index === highlighted} onChosen={() => onRowTaken(row.id)} onPointedAt={() => onPointedAt(index)}>{row.inside}</ListRow>,
+        )}</ListboxOfRows></Layers.Card></Popover.Root>;
 }

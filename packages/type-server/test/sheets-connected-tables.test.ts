@@ -239,6 +239,22 @@ describe('connected tables in the store', () => {
     stores.push(again);
     const csv = again.exportFile('csv', { sheet: 'Customers' });
     assert.match(Buffer.from(csv.bytes).toString('utf8'), /Ann/);
+
+    // The snapshot's edit replays as the log records it, so the version before it can be restored.
+    const restore = store.read({ kind: 'editsThatRestore', revision: 2 }, owner);
+    assert.ok(restore.kind === 'editsToTakeBack' && restore.edits.length > 0, JSON.stringify(restore));
+    const undo = store.read({ kind: 'editsThatUndo', ranges: [{ first: 3, last: 3 }] }, owner);
+    assert.ok(undo.kind === 'editsToTakeBack' && undo.edits.length > 0, JSON.stringify(undo));
+  });
+
+  it('restores the version before a refresh of a table with a formula column', () => {
+    const { store } = withTable();
+    store.agentUpdate({ kind: 'applyEdits', base: 2, edits: [{ kind: 'addFormulaColumnToConnectedTable', sheet: 'Customers', after: 'Id', name: 'Twice', formula: '=[@Id]*2' }] });
+    const digest = store.agentRead({ kind: 'readConnectedTable', sheet: 'Customers' }).callDigest as string;
+    assert.equal(typeof digest, 'string');
+    assert.equal(store.agentRefresh({ sheet: 'Customers', callDigest: digest, records: RECORDS }).revision, 4);
+    const restore = store.read({ kind: 'editsThatRestore', revision: 3 }, owner);
+    assert.ok(restore.kind === 'editsToTakeBack' && restore.edits.length > 0, JSON.stringify(restore));
   });
 
   it('reads a table file of many slices back whole', () => {

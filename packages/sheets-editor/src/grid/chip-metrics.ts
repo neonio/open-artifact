@@ -4,6 +4,8 @@ import { firstLineHeight, CELL_PADDING_BY_DENSITY, GRIDLINE_THICKNESS } from './
 import { MAX_CHIP_BEYOND_LINE, chipBeyondLine } from './cell-metrics.ts';
 import { MAX_ROW_HEIGHT } from '../model/line-sizes.ts';
 import { ceilSheetPixels, toSheetPixels } from '../view/device-pixels.ts';
+/** What a cell's chips stand for: people, or options picked from a dropdown. */
+export type ChipsOf = 'people' | 'options';
 export function rowHeightForPersonChipLines(lineCount: number, fontSize: number, density: CellDensity): number {
   let padding = CELL_PADDING_BY_DENSITY[density];
   let lineGap = PERSON_CHIP_LINE_GAP + chipBeyondLine(padding);
@@ -25,14 +27,12 @@ export const PERSON_AVATAR_SIZE = 16;
 export const PERSON_AVATAR_GAP = 4;
 export const personChipInsetY = (fontSize: number): number =>
   Math.ceil((toSheetPixels(firstLineHeight(fontSize)) + MAX_CHIP_BEYOND_LINE - PERSON_AVATAR_SIZE) / 2);
-export const personChipWidth = (opensList: boolean, fontSize: number): number =>
-  personChipInsetY(fontSize) +
-  PERSON_AVATAR_SIZE +
-  PERSON_AVATAR_GAP +
+export const personChipWidth = (chipsOf: ChipsOf, opensList: boolean, fontSize: number): number =>
+  (chipsOf === 'people' ? personChipInsetY(fontSize) + PERSON_AVATAR_SIZE + PERSON_AVATAR_GAP : PERSON_CHIP_END_PADDING) +
   (opensList ? PERSON_AVATAR_GAP + DROPDOWN_ARROW_WIDTH + PERSON_CHIP_ARROW_GAP : PERSON_CHIP_END_PADDING);
 export const PERSON_CHIP_GAP = 4;
 export const PERSON_CHIP_LINE_GAP = 4;
-export const personChipsWidth = (count: number, opensList: boolean, fontSize: number): number =>
-  personChipWidth(opensList, fontSize) + (count - 1) * (PERSON_CHIP_GAP + personChipWidth(false, fontSize));
+export const personChipsWidth = (chipsOf: ChipsOf, count: number, opensList: boolean, fontSize: number): number =>
+  personChipWidth(chipsOf, opensList, fontSize) + (count - 1) * (PERSON_CHIP_GAP + personChipWidth(chipsOf, !1, fontSize));
 export const dropdownChipExtraWidth = (isOption: boolean, hasArrow: boolean): number =>
   (isOption ? DROPDOWN_PILL_PADDING : 0) + (isOption || hasArrow ? DROPDOWN_ARROW_GAP : 0) + (hasArrow ? DROPDOWN_ARROW_WIDTH : 0);

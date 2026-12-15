@@ -7,13 +7,19 @@
  * (`[]` is the section itself, see ids.ts).
  */
 
+import { connectorBounds, stretchConnector } from './connectors.ts';
 import { isValidId, nodeAt, slideElementIds, type NodePath } from './ids.ts';
 import { unlockedCopy } from './locks.ts';
 import {
   isPinned,
+  editTextSubject,
+  labelProperty,
   type BoxNode,
+  type ConnectorNode,
+  type Coord,
   type Crop,
   type ImageNode,
+  type SvgNode,
   type ListNode,
   type Marks,
   type Run,
@@ -28,7 +34,7 @@ import {
   type VideoSpec,
 } from './model.ts';
 import { cleanMarks, normalizeRuns, plainRuns, withMark } from './text.ts';
-import { LIMITS } from './limits.ts';
+import { LIMITS, SLIDE_HEIGHT, SLIDE_WIDTH } from './limits.ts';
 
 /** A style change: a value sets, `undefined` removes. */
 export type StylePatch = { [K in keyof StyleMap]?: string | undefined };
@@ -229,7 +235,8 @@ export function groupNodes(slide: Slide, paths: readonly NodePath[], options: { 
   if (members.length !== indices.length) return null;
   let style: StyleMap = options.style ?? {};
   if (members.every(isPinned)) {
-    const rects = members.map(pinnedRectOf);
+    const host = parent.length ? pinnedRectOf(nodeAt(slide, parent)!) : null;
+    const rects = members.map((n) => n.kind === 'connector' ? connectorBounds(n, host?.w, host?.h) : pinnedRectOf(n));
     if (rects.every((r): r is Rect => r !== null)) {
       const left = Math.min(...rects.map((r) => r.x));
       const top = Math.min(...rects.map((r) => r.y));
@@ -237,8 +244,9 @@ export function groupNodes(slide: Slide, paths: readonly NodePath[], options: { 
       const bottom = Math.max(...rects.map((r) => r.y + r.h));
       // A pinned box is the containing block of its pinned members, so their
       // offsets become relative to the box's corner.
-      style = { ...style, position: 'absolute', left: pxValue(left), top: pxValue(top), width: pxValue(right - left), height: pxValue(bottom - top) };
+      style = { ...style, position: 'absolute', left: pxValue(left), top: pxValue(top), width: pxValue(Math.max(1, right - left)), height: pxValue(Math.max(1, bottom - top)) };
       members = members.map((node, i) => {
+        if (node.kind === 'connector') return translateConnector(node, -left, -top, host?.w, host?.h, true);
         const r = rects[i]!;
         return { ...node, style: patchStyle(node.style, { left: pxValue(r.x - left), top: pxValue(r.y - top) }) } as SlideNode;
       });
@@ -266,6 +274,7 @@ export function ungroupNode(slide: Slide, path: NodePath): { slide: Slide; paths
   const offset = pinnedRectOf(node);
   const children = node.children.map((child) => {
     if (!offset || !isPinned(child)) return child;
+    if (child.kind === 'connector') return translateConnector(child, offset.x, offset.y, offset.w, offset.h, true);
     const r = pinnedRectOf(child);
     if (!r) return child;
     return { ...child, style: patchStyle(child.style, { left: pxValue(r.x + offset.x), top: pxValue(r.y + offset.y) }) } as SlideNode;
@@ -291,16 +300,79 @@ export function setGroup(slide: Slide, path: NodePath, group: boolean): Slide {
 
 /** A deep copy of a node with element ids renamed to stay unique among `taken` (which is updated). */
 export function cloneNode<T extends SlideNode>(node: T, taken: Set<string>): T {
-  const copy = structuredClone(node) as T;
-  const rename = (n: SlideNode): void => {
-    if (n.id !== undefined) {
-      n.id = uniqueId(n.id, taken);
-      taken.add(n.id);
+  return cloneSelection([node], taken)[0]! as T;
+}
+
+/** Copy all siblings in two passes so a connector may precede its targets. */
+export function cloneSelection(nodes: readonly SlideNode[], taken: Set<string>, keepExternal = true): SlideNode[] {
+  const copies = nodes.map((node) => structuredClone(node));
+  const ids = new Map<string, string>();
+  const edges: ConnectorNode[] = [];
+  const walk = (node: SlideNode): void => {
+    if (node.id) {
+      const old = node.id;
+      node.id = uniqueId(old, taken);
+      ids.set(old, node.id);
+      taken.add(node.id);
     }
-    if (n.kind === 'box') n.children.forEach(rename);
+    if (node.kind === 'box') node.children.forEach(walk);
+    if (node.kind === 'connector') edges.push(node);
   };
-  rename(copy);
-  return copy;
+  copies.forEach(walk);
+  for (const edge of edges) {
+    for (const key of ['startTarget', 'endTarget'] as const) {
+      const target = edge[key];
+      if (!target) continue;
+      const id = ids.get(target.id);
+      if (id) target.id = id;
+      else if (!keepExternal) delete edge[key];
+    }
+  }
+  return copies;
+}
+
+/** Change just the absolute part of an offset, keeping the relationship to its host. */
+function adjustedOffset(value: string, delta: number): string {
+  const mixed = /^calc\(([-\d.]+%) ([+-]) ([\d.]+)px\)$/.exec(value);
+  const percent = mixed?.[1] ?? (value.endsWith('%') ? value : undefined);
+  const before = mixed ? Number(mixed[3]) * (mixed[2] === '-' ? -1 : 1) : percent ? 0 : parseFloat(value);
+  if (!Number.isFinite(before)) return value;
+  const shift = round2(before + delta);
+  if (!percent && shift >= 0) return pxValue(shift);
+  if (shift === 0) return percent ?? '0px';
+  return `calc(${percent ?? '0%'} ${shift < 0 ? '-' : '+'} ${pxValue(Math.abs(shift))})`;
+}
+
+/** A pinned heading can have an automatic height or be anchored to its far edge.
+ * Keep both edges of a stretched layer in step so its size stays the same. */
+export function nudgeLayer(node: SlideNode, dx: number, dy: number, origin?: Pick<Rect, 'x' | 'y'>): SlideNode {
+  if (!isPinned(node) || node.kind === 'connector' || !(dx || dy)) return node;
+  const style = { ...node.style };
+  function shift(start: 'left' | 'top', end: 'right' | 'bottom', delta: number, fallback = 0): void {
+    if (!delta) return;
+    const a = style[start];
+    const b = style[end];
+    if (a && a !== 'auto') style[start] = adjustedOffset(a, delta);
+    if (b && b !== 'auto') style[end] = adjustedOffset(b, -delta);
+    else if (!a || a === 'auto') style[start] = adjustedOffset(pxValue(fallback), delta);
+  }
+  shift('left', 'right', dx, origin?.x);
+  shift('top', 'bottom', dy, origin?.y);
+  return { ...node, style };
+}
+
+/** Translate free endpoints. An endpoint fixed to a target follows that target instead. */
+export function translateConnector(node: ConnectorNode, dx: number, dy: number, w = SLIDE_WIDTH, h = SLIDE_HEIGHT, copy = false): ConnectorNode {
+  const p = node.points;
+  if (!p || (!copy && ((!dx && !dy) || (node.startTarget && node.endTarget)))) return node;
+  const move = (n: Coord, delta: number, dimension: number): Coord =>
+    !delta && !copy ? n : { value: round2((n.unit === '%' ? dimension * n.value / 100 : n.value) + delta), unit: 'px' };
+  const first = copy || !node.startTarget;
+  const last = copy || !node.endTarget;
+  return { ...node, points: {
+    x1: first ? move(p.x1, dx, w) : p.x1, y1: first ? move(p.y1, dy, h) : p.y1,
+    x2: last ? move(p.x2, dx, w) : p.x2, y2: last ? move(p.y2, dy, h) : p.y2,
+  } };
 }
 
 /** `base`, or `base-2`, `base-3`, … — the first not in `taken`. */
@@ -324,14 +396,11 @@ export function duplicateNodes(slide: Slide, paths: readonly NodePath[], nudge =
   const parent = sorted[0]!.slice(0, -1);
   if (!sorted.every((p) => p.length === parent.length + 1 && parent.every((n, i) => p[i] === n))) return { slide, paths: [] };
   const taken = slideElementIds(slide);
-  const copies = sorted
-    .map((p) => nodeAt(slide, p))
-    .filter((n): n is SlideNode => Boolean(n))
-    .map((node) => {
-      const copy = cloneNode(unlockedCopy(node), taken);
-      if (!isPinned(copy)) return copy;
-      const r = pinnedRectOf(copy);
-      return r ? ({ ...copy, style: patchStyle(copy.style, { left: pxValue(r.x + nudge), top: pxValue(r.y + nudge) }) } as SlideNode) : copy;
+  const originals = sorted.map((p) => nodeAt(slide, p)).filter((n): n is SlideNode => Boolean(n));
+  const copies = cloneSelection(originals.map((n) => unlockedCopy(n)), taken, false)
+    .map((copy) => {
+      if (copy.kind === 'connector') return translateConnector(copy, nudge, nudge, undefined, undefined, true);
+      return nudgeLayer(copy, nudge, nudge);
     });
   const after = sorted[sorted.length - 1]![parent.length]! + 1;
   return { slide: insertNodes(slide, parent, after, copies), paths: copies.map((_, i) => [...parent, after + i]) };
@@ -365,8 +434,24 @@ export function pinnedRectOf(node: SlideNode): Rect | null {
   return { x, y, w, h };
 }
 
+/** Stretch a manually grouped set of pinned layers; flow groups still lay themselves out. */
+function resizeGroup(node: BoxNode, w: number, h: number): BoxNode {
+  const old = pinnedRectOf(node);
+  if (!node.group || !old?.w || !old.h || !node.children.every(isPinned) || (old.w === w && old.h === h)) return node;
+  const sx = w / old.w;
+  const sy = h / old.h;
+  const children = node.children.map((child) => {
+    if (child.kind === 'connector') return stretchConnector(child, old.w, old.h, sx, sy);
+    const rect = pinnedRectOf(child);
+    if (!rect) return child;
+    return pinNode(child, { x: rect.x * sx, y: rect.y * sy, w: rect.w * sx, h: rect.h * sy });
+  });
+  return { ...node, children };
+}
+
 /** Pins a node at a rect (position:absolute with px offsets and size). */
-export function pinNode(node: SlideNode, rect: Rect): SlideNode {
+export function pinNode(node: SlideNode, rect: Rect, resizeChildren = true): SlideNode {
+  if (resizeChildren && node.kind === 'box') node = resizeGroup(node, Math.max(1, rect.w), Math.max(1, rect.h));
   return {
     ...node,
     style: patchStyle(node.style, {
@@ -411,7 +496,20 @@ export function rotationOf(node: SlideNode): number {
 /** Patches the style of the node at `path` (`[]` patches the section). */
 export function patchNodeStyle(slide: Slide, path: NodePath, patch: StylePatch): Slide {
   if (path.length === 0) return { ...slide, style: patchStyle(slide.style, patch) };
-  return updateNodeAt(slide, path, (node) => ({ ...node, style: patchStyle(node.style, patch) }) as SlideNode);
+  return updateNodeAt(slide, path, (node) => {
+    if (node.kind === 'box' && node.group && (patch.width || patch.height)) {
+      const size = pinnedRectOf({ ...node, style: patchStyle(node.style, patch) });
+      if (size) node = resizeGroup(node, size.w, size.h);
+    }
+    if (node.kind !== 'shape' || !node.label) return { ...node, style: patchStyle(node.style, patch) } as SlideNode;
+    const ink: StylePatch = {};
+    const face: StylePatch = {};
+    for (const key of Object.keys(patch) as (keyof StyleMap)[]) {
+      if (labelProperty(key) || (key === 'background' && 'background-clip' in patch)) ink[key] = key === 'text-align' && patch[key] === undefined ? 'left' : patch[key];
+      else face[key] = patch[key];
+    }
+    return { ...node, style: patchStyle(node.style, face), label: { ...node.label, style: patchStyle(node.label.style, ink) } };
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -443,6 +541,8 @@ export function setTransition(slide: Slide, transition: Slide['transition']): Sl
 /** Maps every run array a node holds (text, list items, text box blocks, table cells). */
 export function mapRuns(node: SlideNode, fn: (runs: Run[]) => Run[]): SlideNode {
   switch (node.kind) {
+    case 'shape':
+      return editTextSubject(node, (label) => mapRuns(label, fn));
     case 'text':
       return { ...node, runs: normalizeRuns(fn(node.runs)) };
     case 'list':
@@ -458,14 +558,29 @@ export function mapRuns(node: SlideNode, fn: (runs: Run[]) => Run[]): SlideNode 
   }
 }
 
+/** Paragraphs, list items and cells, in the same order as mapRuns. */
+export function runGroups(node: SlideNode): Run[][] {
+  switch (node.kind) {
+    case 'text':
+      return [node.runs];
+    case 'shape':
+      return node.label ? runGroups(node.label) : [];
+    case 'list':
+      return node.items.map((item) => item.runs);
+    case 'textbox':
+      return node.blocks.flatMap(runGroups);
+    case 'table':
+      return node.rows.flatMap((row) => row.cells.map((cell) => cell.runs));
+    case 'box':
+      return node.children.flatMap(runGroups);
+    default:
+      return [];
+  }
+}
+
 /** Every run of a node in reading order. */
 export function allRuns(node: SlideNode): Run[] {
-  const out: Run[] = [];
-  mapRuns(node, (runs) => {
-    out.push(...runs);
-    return runs;
-  });
-  return out;
+  return runGroups(node).flat();
 }
 
 /** True when every non-empty run of the node has the mark. */
@@ -501,6 +616,8 @@ export function setPlainText(node: SlideNode, text: string): SlideNode {
   const marks = allRuns(node)[0]?.marks;
   const runs = (value: string): Run[] => normalizeRuns(marks ? [{ text: value, marks }] : plainRuns(value));
   switch (node.kind) {
+    case 'shape':
+      return editTextSubject(node, (label) => setPlainText(label, text));
     case 'text':
       return { ...node, runs: runs(text) };
     case 'list':
@@ -519,6 +636,11 @@ export function setPlainText(node: SlideNode, text: string): SlideNode {
 export function setRuns(slide: Slide, path: NodePath, runs: readonly Run[], block?: number, item?: number): Slide {
   const clean = normalizeRuns(runs);
   return updateNodeAt(slide, path, (node) => {
+    if (node.kind === 'shape') return editTextSubject(node, (label) => {
+      if (label.kind === 'text') return { ...label, runs: clean };
+      if (label.kind === 'list' && item !== undefined) return { ...label, items: label.items.map((it, i) => i === item ? { ...it, runs: clean } : it) };
+      return label;
+    });
     if (node.kind === 'text') return { ...node, runs: clean };
     if (node.kind === 'list' && item !== undefined) return { ...node, items: node.items.map((it, i) => (i === item ? { ...it, runs: clean } : it)) };
     if (node.kind === 'textbox' && block !== undefined) {
@@ -537,6 +659,10 @@ export function setRuns(slide: Slide, path: NodePath, runs: readonly Run[], bloc
 }
 
 /** Turns a text node into a list (or back), keeping its lines. */
+export function changeList(node: SlideNode, kind: 'ul' | 'ol' | null): SlideNode {
+  return editTextSubject(node, (text) => text.kind === 'text' || text.kind === 'list' ? setListKind(text, kind) : text);
+}
+
 export function setListKind(node: TextNode | ListNode, kind: 'ul' | 'ol' | null): TextNode | ListNode {
   if (node.kind === 'list') {
     if (kind) return node.tag === kind ? node : retagList(node, kind);
@@ -545,7 +671,7 @@ export function setListKind(node: TextNode | ListNode, kind: 'ul' | 'ol' | null)
       if (i > 0) runs.push({ text: '\n' });
       runs.push(...item.runs);
     });
-    const { items: _items, tag: _tag, start: _start, reversed: _reversed, levels: _levels, itemMargin: _itemMargin, ...rest } = node;
+    const { items: _items, tag: _tag, start: _start, reversed: _reversed, levels: _levels, itemMargin: _itemMargin, levelTags: _tags, levelMargins: _margins, markerColors: _colors, ...rest } = node;
     return { ...rest, style: withoutMarkers(rest.style), kind: 'text', tag: 'p', runs: normalizeRuns(runs) };
   }
   if (!kind) return node;
@@ -700,6 +826,79 @@ export function resizeTable(table: TableNode, rows: number, cols: number): Table
   return next;
 }
 
+/** A row or column move in a table: which line, from where, to where. */
+export interface TableLineMove {
+  axis: 'row' | 'column';
+  from: number;
+  to: number;
+}
+
+/** The moves a cell menu offers. */
+export const TABLE_MOVES = ['up', 'down', 'left', 'right'] as const;
+export type TableMove = (typeof TABLE_MOVES)[number];
+
+/**
+ * Where moving the line of `cell` one step goes, or undefined when it cannot:
+ * past an edge, or a body row into the header row.
+ */
+export function tableLineMove(table: TableNode, cell: readonly [number, number], move: TableMove): TableLineMove | undefined {
+  const vertical = move === 'up' || move === 'down';
+  const from = vertical ? cell[0] : cell[1];
+  const to = from + (move === 'up' || move === 'left' ? -1 : 1);
+  const first = vertical && hasHeaderRow(table) ? 1 : 0;
+  const count = vertical ? table.rows.length : tableColumns(table);
+  if (Math.min(from, to) < first || to >= count) return undefined;
+  return { axis: vertical ? 'row' : 'column', from, to };
+}
+
+function moved<T>(items: readonly T[], from: number, to: number): T[] {
+  const out = items.slice();
+  const [item] = out.splice(from, 1);
+  if (item !== undefined) out.splice(to, 0, item);
+  return out;
+}
+
+/** Moves a row or a column from one place to another, its cells and their styles with it. */
+export function moveTableLine(table: TableNode, line: TableLineMove): TableNode {
+  if (line.from === line.to) return table;
+  if (line.axis === 'row') return { ...table, rows: moved(table.rows, line.from, line.to) };
+  return { ...table, rows: table.rows.map((row) => ({ ...row, cells: moved(row.cells, line.from, line.to) })) };
+}
+
+/** Where a line at `index` ends up after `line` moved. */
+export function indexAfterMove(index: number, line: TableLineMove): number {
+  if (index === line.from) return line.to;
+  if (line.from < index && index <= line.to) return index - 1;
+  if (line.to <= index && index < line.from) return index + 1;
+  return index;
+}
+
+/**
+ * The one-step moves that bring `lines` together at the edge `edge` (the edge
+ * before line `edge`), applied in order: the lines before it close up from
+ * below, the lines after it from above.
+ */
+export function gatherMoves(lines: readonly number[], edge: number): [number, number][] {
+  const sorted = [...lines].sort((a, b) => a - b);
+  const before = sorted.filter((line) => line < edge).reverse();
+  const after = sorted.filter((line) => line >= edge);
+  return [
+    ...before.map((line, i): [number, number] => [line, edge - 1 - i]),
+    ...after.map((line, i): [number, number] => [line, edge + i]),
+  ].filter(([from, to]) => from !== to);
+}
+
+/** Removes several rows or columns (at least one stays). */
+export function removeTableLines(table: TableNode, axis: 'row' | 'column', lines: readonly number[]): TableNode {
+  const gone = new Set(lines);
+  if (axis === 'row') {
+    const rows = table.rows.filter((_, i) => !gone.has(i));
+    return rows.length ? { ...table, rows } : table;
+  }
+  if (tableColumns(table) - [...gone].filter((c) => c < tableColumns(table)).length < 1) return table;
+  return { ...table, rows: table.rows.map((row) => ({ ...row, cells: row.cells.filter((_, i) => !gone.has(i)) })) };
+}
+
 /** Makes the first row a header row (`th`) or a body row (`td`). */
 export function setHeaderRow(table: TableNode, header: boolean): TableNode {
   const first = table.rows[0];
@@ -752,14 +951,91 @@ export function countSlideEmbeds(slide: Slide): number {
 
 /** Sets the picture of an image frame (clears any crop when the picture changes). */
 export function setImageSource(node: ImageNode, src: string | undefined, alt?: string): ImageNode {
-  const next: ImageNode = { ...node };
+  const next = src === node.src || node.video ? { ...node } : forNewPicture(node);
+  if (src !== node.src) {
+    delete next.crop;
+    if (next.video?.still) {
+      next.video = { ...next.video };
+      delete next.video.still;
+    }
+  }
   if (src) next.src = src;
   else delete next.src;
   if (alt !== undefined) {
     if (alt) next.alt = alt.slice(0, LIMITS.alt);
     else delete next.alt;
   }
-  if (src !== node.src) delete next.crop;
+  return next;
+}
+
+/** Endings of picture and clip files. */
+const MEDIA_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'jfif', 'pjpg', 'pjpeg', 'pjp', 'gif', 'webp', 'avif', 'apng', 'svg', 'heic', 'heif', 'bmp', 'ico', 'tif', 'tiff', 'jxl', 'mp4', 'm4v', 'webm', 'mov']);
+const endsInMediaExtension = (text: string): boolean => {
+  const dot = text.lastIndexOf('.');
+  return dot >= 0 && MEDIA_EXTENSIONS.has(text.slice(dot + 1).toLowerCase());
+};
+/** What is left once tool words are gone: digits, spaces and date or time punctuation only. */
+const NUMBERING = new Set([...'0123456789()[].,:-']);
+const TOOL_WORDS = /\b(?:screen ?(?:shot|cast)(?: from)?|screen recording|whatsapp (?:image|video)|image|photo|untitled|copy|pxl|at|am|pm)\b|\b(?:img|dsc[fn]?|vid)(?=\d|\b)/g;
+
+/**
+ * An alt text that only names a file: one word ending in a picture or clip
+ * extension, or a camera or screenshot name made of tool words, dates and numbers.
+ */
+export function altIsFileName(alt: string): boolean {
+  const text = alt.trim();
+  if (!endsInMediaExtension(text)) return false;
+  if (!/\s/.test(text)) return true;
+  const words = text.toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/_/g, ' ').replace(TOOL_WORDS, ' ');
+  return [...words].every((char) => NUMBERING.has(char) || char.trim() === '');
+}
+
+/** Nobody described the picture: no alt, or an alt that is only a file name. */
+export function isUndescribed(node: ImageNode): boolean {
+  return node.alt === undefined || altIsFileName(node.alt);
+}
+
+type Picture = ImageNode | SvgNode;
+
+export function canBeDecorative(node: Picture): boolean {
+  return node.kind === 'svg' || (!!node.src && !node.video);
+}
+
+export function isDecorative(node: Picture): boolean {
+  return node.decorative === true && !node.alt && canBeDecorative(node);
+}
+
+export function withTypedAlt<T extends Picture>(node: T, alt: string): T {
+  const next = { ...node };
+  delete next.altKept;
+  delete next.decorative;
+  if (alt.trim()) next.alt = alt.slice(0, LIMITS.alt);
+  else delete next.alt;
+  if (next.kind === 'svg') {
+    if (next.alt) delete next.missingAlt;
+    else next.missingAlt = true;
+  }
+  return next;
+}
+
+export function withDecorative<T extends Picture>(node: T, on: boolean, previous = ''): T {
+  if (on === isDecorative(node) || !canBeDecorative(node)) return node;
+  if (!on) return withTypedAlt(node, node.altKept ?? previous);
+  const next = { ...node };
+  next.decorative = true;
+  next.altKept = node.alt?.trim() ? node.alt : '';
+  next.alt = '';
+  if (next.kind === 'svg') delete next.missingAlt;
+  return next;
+}
+
+/**
+ * A new picture in the frame isn't described yet: the decoration mark goes,
+ * and so does an empty alt or one that only named the old file.
+ */
+export function forNewPicture(node: ImageNode): ImageNode {
+  const { decorative: _decorative, altKept: _kept, ...next } = node;
+  if (next.alt !== undefined && (next.alt === '' || altIsFileName(next.alt))) delete next.alt;
   return next;
 }
 
@@ -786,7 +1062,11 @@ export function setVideo(node: ImageNode, patch: Partial<VideoSpec> | null): Ima
   const video: VideoSpec = { ...node.video, ...patch };
   for (const key of Object.keys(video) as (keyof VideoSpec)[]) if (video[key] === undefined) delete video[key];
   if (video.src === undefined && video.link === undefined) delete next.video;
-  else next.video = video;
+  else {
+    next.video = video;
+    delete next.decorative;
+    delete next.altKept;
+  }
   return next;
 }
 

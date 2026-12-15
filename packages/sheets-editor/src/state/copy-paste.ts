@@ -1,47 +1,58 @@
 import type { CellBlock, CopiedWidgetNode, Edit, SheetId, TextThatNoCellShows } from '@openartifactsai/sheets-core';
 import type { CellId, SheetSummary, WorkbookReads } from '../model/workbook.ts';
 import type { LineSizes, ScrollPosition } from '../model/line-sizes.ts';
-import type { CellArea } from '../selection/model.ts';
+import type { CellArea, CellSelection } from '../selection/model.ts';
 import type { EntryLooks, FontMark, PageState } from './initial-state.ts';
-import type { ChartNodesCopiedFor, IfQueued, PasteChosen } from './event-reducer.ts';
-import type { PageEffect, PageTransition } from './transitions.ts';
+import type { ChartNodesCopiedFor, IfQueued, PageContext, PasteChosen } from './event-reducer.ts';
+import type { PageEffect, PageTransition, QueueEditEffect } from './transitions.ts';
 import type { decodeChartFromClipboard } from '../clipboard/chart-marker.ts';
 import { selectedArea, selectionOfArea, isSameCell } from '../selection/model.ts';
 import { withNoEffects, clearPassingNotice } from './transitions.ts';
-import { refuseWhenSeveralRanges, hasOtherRanges } from '../selection/several-ranges.ts';
+import { refuseWhenSeveralRanges, hasOtherRanges, unionOfRowAlignedRanges, areasOfAllRanges, withoutOtherRanges, allRangesOf, actOnEveryRange } from '../selection/several-ranges.ts';
 import { connectedTableColumnsName, refuseConnectedTableEdit } from '../tables/connected-table-refresh.ts';
 import { refuseIfRowsOutOfViewInTheWay, noticeRowsOutOfViewInTheWay, actOfEdit } from '../edits/rows-out-of-view.ts';
-import { filteredRowRunsIn } from '../tables/filtered-rows.ts';
-import { areaToA1AsStored } from '../formulas/from-words/where.ts';
-import { ownRowOrderOfSheet } from '../model/line-ids.ts';
+import { filteredRowRunsIn, shownRowCountIn } from '../tables/filtered-rows.ts';
+import { areaToA1AsStored, areasToA1AsStored } from '../formulas/from-words/where.ts';
+import { ownRowOrderOfSheet, mergedIndexSpans } from '../model/line-ids.ts';
 import { areaRefBetween, cellRefOf, embedRefsOfView } from '../model/workbook.ts';
-import { shownCellBlockOfCorners, landingRowsSkippingFilters, unbrokenCellBlockOfCorners, rowCountOfRuns } from '../model/cell-blocks.ts';
-import { selectedRangeOf, IF_QUEUED_DEFAULTS, enterEntryEdit, queueEdit } from '../model/edit-effects.ts';
-import { plainerPasteOfAnotherProgram, hasPastedRichText, readMarkdownTables } from '../clipboard/other-programs.ts';
+import { shownCellBlockOfCorners, landingRowsSkippingFilters, unbrokenCellBlockOfCorners, rowCountOfRuns, rowRunsToEndOfSheet } from '../model/cell-blocks.ts';
+import { selectedRangeOf, IF_QUEUED_DEFAULTS, enterEntryEdit, queueEdit, withIfQueued } from '../model/edit-effects.ts';
+import { plainerPasteOfAnotherProgram, hasPastedRichText, readMarkdownTables, isCopyTooBigForOtherPrograms, MAX_CELLS_FOR_OTHER_PROGRAMS } from '../clipboard/other-programs.ts';
 import { isOverByteLimit } from '../agent/prompt-text.ts';
 import { parseTsvCells } from '../clipboard/formats.ts';
-import { sanitizeTypedCellInput } from '../model/cell-text.ts';
+import { sanitizeTypedCellInput, addTextPrefixQuote } from '../model/cell-text.ts';
 import { unescapeClipboardText } from '../clipboard/text-escaping.ts';
 import { markEditByPage } from '../editor/unanswered-entries.ts';
-import { MAX_TYPED_MARKS, readTypedMarks } from '../editor/entry-looks.ts';
+import { MAX_TYPED_MARKS, readTypedMarks, linksMarkedInText } from '../editor/entry-looks.ts';
 import { doesCellReadMarkSigns } from '../editor/start-entry.ts';
-import { fontMarksOfStyle, plainLooks, richTextFromLooks } from '../editor/text-looks.ts';
+import { fontMarksOfStyle, plainLooks, richTextFromLooks, looksAfterTyping } from '../editor/text-looks.ts';
 import { placementById, placementAnchorOf, columnAnchorOf, rowAnchorOf, scrollToPlacedView, selectPlacement } from '../charts/placed-views.ts';
-import { layoutOfView } from '../grid/layout.ts';
+import { layoutOfView, rowsHiddenByOwnFilters } from '../grid/layout.ts';
 import { scrollPositionAtPixel, pixelOfScrollPosition } from '../model/line-sizes.ts';
+import { editsOfQueued } from '../engine/cause-of-error-cache.ts';
 import { MARK_SIGN_CHARS } from '../editor/entry-looks-values.ts';
 import type { ReadsWithTextMeasurer } from './controller.ts';
 import { recordsOfConnectedTable } from '../tables/sort.ts';
 import { recordsShownInViewport } from '../tables/connected-table-view.ts';
 import type { RecordRowSpan } from '../tables/connected-table-messages.ts';
-export function copyOrCutSelection(state: PageState, workbook: ReadsWithTextMeasurer, cutToken: string | null): PageTransition {
+/** Copies or cuts the selection; `isOfEveryRange` copies every range selected, when they line up by rows. */
+export function copyOrCutSelection(
+  state: PageState,
+  workbook: ReadsWithTextMeasurer,
+  cutToken: string | null,
+  isOfEveryRange: boolean = false,
+): PageTransition {
   let area = selectedArea(state, workbook);
   if (area === null) return withNoEffects(state);
-  // On a connected table the cells are told by column names, and cutting is refused.
   let columnsOfTable = connectedTableColumnsName(workbook, state.sheetId, area);
+  let copiesEveryRange = isOfEveryRange && hasOtherRanges(state);
+  let everyRange = copiesEveryRange ? unionOfRowAlignedRanges(state, workbook) : null;
+  let areaCopied = everyRange?.area ?? area;
   let refusal =
     cutToken === null
-      ? null
+      ? copiesEveryRange && everyRange === null
+        ? refuseWhenSeveralRanges(state, 'copy')
+        : null
       : ((columnsOfTable === null ? null : withNoEffects(refuseConnectedTableEdit(state))) ??
         refuseWhenSeveralRanges(state, 'cut') ??
         refuseIfRowsOutOfViewInTheWay(state, workbook, 'cut'));
@@ -54,17 +65,59 @@ export function copyOrCutSelection(state: PageState, workbook: ReadsWithTextMeas
         },
       ],
     };
-  let rowsLeftOut = filteredRowRunsIn(state, workbook, area);
+  let rowsOutOfView = filteredRowRunsIn(state, workbook, areaCopied);
+  let rowsLeftOut = mergedIndexSpans([...rowsOutOfView, ...(everyRange?.rowsBetween ?? [])]);
+  if (isCopyTooBigForOtherPrograms(workbook, state.sheetId, areaCopied, rowsLeftOut))
+    return {
+      state: {
+        ...state,
+        lastDone: null,
+        notice: {
+          kind: 'tooManyCellsToCopy',
+          asked: cutToken === null ? 'copy' : 'cut',
+          most: MAX_CELLS_FOR_OTHER_PROGRAMS,
+        },
+      },
+      effects: [
+        {
+          kind: 'putNothingOnClipboard',
+        },
+      ],
+    };
+  if (everyRange !== null) {
+    let areas = areasOfAllRanges(state, workbook);
+    let leavesRowsOut = areas.some((areaOfRange) => filteredRowRunsIn(state, workbook, areaOfRange).length > 0);
+    return {
+      state: {
+        ...clearPassingNotice(state),
+        lastDone: {
+          what: leavesRowsOut ? 'copiedWithoutRowsOutOfView' : 'copied',
+          cells: areasToA1AsStored(areas, ownRowOrderOfSheet(workbook, state.sheetId)),
+          rangeCount: areas.length,
+        },
+      },
+      effects: [
+        {
+          kind: 'putOnClipboard',
+          sheetId: state.sheetId,
+          area: areaCopied,
+          rowsLeftOut,
+          cutToken,
+          isOfEveryRange: true,
+        },
+      ],
+    };
+  }
   let copiedWhat: CopiedOrCutDone['what'] = rowsLeftOut.length === 0 ? 'copied' : 'copiedWithoutRowsOutOfView';
   let done: CopiedOrCutDone['what'] = cutToken === null ? copiedWhat : 'cut';
   let records = recordsOfConnectedTable(state, workbook);
-  let rowsOfTable = records === null ? null : recordsShownInViewport(records, area);
+  let rowsOfTable = records === null ? null : recordsShownInViewport(records, areaCopied);
   return {
     state: {
       ...clearPassingNotice(state),
       lastDone: {
         what: done,
-        cells: columnsOfTable ?? areaToA1AsStored(area, ownRowOrderOfSheet(workbook, state.sheetId)),
+        cells: columnsOfTable ?? areaToA1AsStored(areaCopied, ownRowOrderOfSheet(workbook, state.sheetId)),
         ...(rowsOfTable !== null && {
           rowsOfTable,
         }),
@@ -74,7 +127,7 @@ export function copyOrCutSelection(state: PageState, workbook: ReadsWithTextMeas
       {
         kind: 'putOnClipboard',
         sheetId: state.sheetId,
-        area,
+        area: areaCopied,
         rowsLeftOut,
         cutToken,
       },
@@ -107,8 +160,14 @@ export function pasteTopLeft(state: PageState, workbook: WorkbookReads): PasteTo
     topLeft,
   };
 }
-export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, paste: PasteChosen, shownToThePerson?: TextThatNoCellShows[]): PageTransition {
-  let queueEditOf = (edit: Edit, ifQueued: IfQueued): PageTransition => ({
+export function pasteIntoSelection(
+  state: PageState,
+  workbook: WorkbookReads,
+  paste: PasteChosen,
+  shownToThePerson: TextThatNoCellShows[] | undefined,
+  isPolishOn: boolean,
+): PageTransition {
+  let queueEditOf = (edit: Edit, ifQueued: IfQueued, effectAlso?: Pick<QueueEditEffect, 'ownRowOrder'>): PageTransition => ({
     state,
     effects: [
       {
@@ -121,24 +180,18 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
         ...(shownToThePerson !== undefined && {
           shownToThePerson,
         }),
+        ...effectAlso,
       },
     ],
   });
-  let {
-    cutToken,
-    copiedCellsAsText,
-    ofAnotherProgram,
-    text,
-    isPlainText,
-    pastedTextIs,
-  } = paste;
+  let { cutToken, copiedCellsAsText, ofAnotherProgram, text, isPlainText, pastedTextIs } = paste;
   let area = state.mode.kind === 'navigating' ? selectedArea(state, workbook) : null;
   let topLeftInView = area === null ? null : pasteTopLeft(state, workbook);
   if (area === null || topLeftInView === null) return withNoEffects(state);
   let { inView, topLeft } = topLeftInView;
   let [{ base: rowBase, first: rowFirst }] = inView.rows;
   let pastesOverSelection = !hasOtherRanges(state) && area.rowCount * area.columnCount > 1;
-  let oneCellLanding: CellBlock = {
+  let oneCellLanding = {
     ...inView,
     rows: [
       {
@@ -149,17 +202,35 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
     ],
     otherColumn: inView.oneColumn,
   };
-  let landing = {
+  let landing: { selected: CellBlock } = {
     selected: pastesOverSelection && paste.landsOnce !== true ? inView : oneCellLanding,
   };
   let queueLandingEdit = (rowCount: number | null, edit: PasteEdit, ifQueued: IfQueued): PageTransition => {
-    let rowsToLandIn = landingRowsSkippingFilters(state, workbook, state.sheetId, topLeft.rowId, rowCount);
-    return rowsToLandIn === null
+    let rowsToEnd =
+      paste.passesRowsOutOfView === true && 'selected' in edit
+        ? rowRunsToEndOfSheet(state, workbook, state.sheetId, topLeft.rowId)
+        : null;
+    if (rowsToEnd !== null)
+      return queueEditOf(
+        {
+          ...edit,
+          mayLandIn: rowsToEnd,
+        },
+        ifQueued,
+        {
+          ownRowOrder: {
+            sheetId: state.sheetId,
+            rows: rowsToEnd,
+          },
+        },
+      );
+    let landingRows = landingRowsSkippingFilters(state, workbook, state.sheetId, topLeft.rowId, rowCount);
+    return landingRows === null
       ? noticeRowsOutOfViewInTheWay(state, actOfEdit(edit))
       : queueEditOf(
           {
             ...edit,
-            ...rowsToLandIn,
+            ...landingRows,
           },
           ifQueued,
         );
@@ -198,7 +269,8 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
     );
   }
   let { cutJustMoved } = state;
-  if (cutJustMoved !== null && cutJustMoved.token === cutToken && isSameCell(cutJustMoved.toTopLeft, topLeft)) return withNoEffects(state);
+  if (cutJustMoved !== null && cutJustMoved.token === cutToken && isSameCell(cutJustMoved.toTopLeft, topLeft))
+    return withNoEffects(state);
   if (paste.valuesOfCopiedCells !== null)
     return queueLandingEdit(
       null,
@@ -223,7 +295,10 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
   if (ownRowOrder !== null) {
     let firstRow = ownRowOrder.seen.indexOf(topLeft.rowId) ?? area.topRowIndex;
     let pastedRowCount = parseTsvCells(text).length;
-    let rowAfter = pastedRowCount === 1 && landing.selected === inView ? area.topRowIndex + area.rowCount : firstRow + pastedRowCount;
+    let rowAfter =
+      pastedRowCount === 1 && landing.selected === inView
+        ? area.topRowIndex + area.rowCount
+        : firstRow + pastedRowCount;
     if (firstRow < ownRowOrder.firstIndex + ownRowOrder.count && ownRowOrder.firstIndex < rowAfter)
       return withNoEffects({
         ...state,
@@ -241,7 +316,6 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
         kind: 'pasteCopiedCells',
         ...landing,
         copiedCellsAsText,
-        copiedColors: 'arePasted',
       },
       {
         ...IF_QUEUED_DEFAULTS,
@@ -278,7 +352,7 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
         },
       },
     );
-  if (isOverByteLimit(text, workbook.mostBytesOfATableToImport()))
+  if (isOverByteLimit(text, workbook.limits.mostBytesOfATableToImport))
     return withNoEffects({
       ...state,
       notice: {
@@ -288,33 +362,65 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
       },
     });
   let markdownTables = paste.markdownIs === undefined ? null : readMarkdownTables(text);
-  let rows: string[][] = (markdownTables?.map(({ cells }: { cells: string[] }) => cells) ?? parseTsvCells(text)).map(
-    (row: string[]) => row.map((cellText: string) => sanitizeTypedCellInput(isPlainText ? unescapeClipboardText(cellText) : cellText)),
+  let rows: string[][] = (markdownTables?.map(({ cells }) => cells) ?? parseTsvCells(text)).map((row) =>
+    row.map((cellText) => sanitizeTypedCellInput(isPlainText ? unescapeClipboardText(cellText) : cellText)),
   );
-  if (rows.length === 0) return withNoEffects(state);
+  if (rows.length === 0)
+    return withNoEffects(
+      isPolishOn && paste.bringsImage === true
+        ? {
+            ...state,
+            lastDone: null,
+            notice: {
+              kind: 'imageNotPasted',
+            },
+          }
+        : state,
+    );
   let isOfAllColumns = area.columnCount === workbook.linesOf(state.sheetId)?.columns.count;
+  // One row or one column pasted over a bigger selection is repeated through it; its marks are not read.
   let isRepeatedOverSelection =
     pastesOverSelection &&
     ((rows.length === 1 && area.rowCount > 1 && !isOfAllRows) ||
-      (rows.every((row: string[]) => row.length <= 1) && area.columnCount > 1 && !isOfAllColumns));
-  let rowsOfTables = rows.map((row: string[], index: number) => (markdownTables?.[index]?.isOfTable === true ? row : []));
+      (rows.every((row) => row.length <= 1) && area.columnCount > 1 && !isOfAllColumns));
+  let rowsOfTables = rows.map((row, index) => (markdownTables?.[index]?.isOfTable === true ? row : []));
+  let topLeftPosition = workbook.positionOfCell(topLeft);
+  let rowsPassed = paste.passesRowsOutOfView === true ? rowsHiddenByOwnFilters(state, workbook, state.sheetId) : [];
+  // The cell a pasted text lands in, past the rows out of view it passes.
+  let cellOfPasted = (down: number, across: number): CellId | null => {
+    if (topLeftPosition === null) return null;
+    let rowIndex = topLeftPosition.rowIndex + down;
+    for (let { firstIndex, count } of rowsPassed) {
+      if (firstIndex > rowIndex) break;
+      if (firstIndex > topLeftPosition.rowIndex) rowIndex += count;
+    }
+    return workbook.cellIdAt(state.sheetId, rowIndex, topLeftPosition.columnIndex + across);
+  };
   let isMarkdownRead = paste.markdownIs === 'read';
-  let marked: MarkedText[] | null =
-    markdownTables === null || isRepeatedOverSelection || isMarkReadingTooMuch(rowsOfTables)
-      ? []
-      : marksOfPastedTexts(workbook, topLeft, rowsOfTables, isMarkdownRead);
-  let editsOfMarks = marked !== null && isMarkdownRead ? editsOfPastedMarks(state, workbook, marked) : [];
+  let readMarks = (areLinksRead: boolean): { withSigns: MarkedText[] | null; looksToGive: Edit[] | null } => {
+    let withSigns =
+      markdownTables === null || isRepeatedOverSelection || isMarkReadingTooMuch(rowsOfTables)
+        ? []
+        : marksOfPastedTexts(workbook, cellOfPasted, rowsOfTables, isMarkdownRead, areLinksRead);
+    let looksToGive = withSigns !== null && isMarkdownRead ? editsOfPastedMarks(state, workbook, withSigns) : [];
+    return {
+      withSigns,
+      looksToGive,
+    };
+  };
+  let marksWithLinks = isPolishOn && isMarkdownRead ? readMarks(true) : null;
+  let { withSigns: marked, looksToGive: editsOfMarks } =
+    marksWithLinks !== null && marksWithLinks.withSigns !== null && marksWithLinks.looksToGive !== null ? marksWithLinks : readMarks(false);
   let isPastedAsTyped = marked === null || editsOfMarks === null;
-  let textsWithoutSigns = new Map<string, string>(marked?.map((cell: MarkedText): [string, string] => [`${cell.down} ${cell.across}`, cell.text]));
+  let textsWithoutSigns = new Map(
+    marked?.filter((cell) => !hasLinksInLooks(cell)).map((cell): [string, string] => [`${cell.down} ${cell.across}`, cell.text]),
+  );
   let edit: Extract<Edit, { kind: 'pasteRowsOfTexts' }> = {
     kind: 'pasteRowsOfTexts',
     ...landingAllRows,
     rows: isPastedAsTyped
       ? rows
-      : rows.map(
-          (row: string[], down: number) =>
-            row.map((cellText: string, across: number) => textsWithoutSigns.get(`${down} ${across}`) ?? cellText),
-        ),
+      : rows.map((row, down) => row.map((text2, across) => textsWithoutSigns.get(`${down} ${across}`) ?? text2)),
     pastedTextIs,
     ...localeOfTextsOption(workbook, paste.localeOfTexts),
   };
@@ -325,21 +431,20 @@ export function pasteIntoSelection(state: PageState, workbook: WorkbookReads, pa
   };
   if (isPastedAsTyped || editsOfMarks!.length === 0) return queueLandingEdit(rows.length, edit, ifQueued);
   let editsThatGoAlong = editsOfMarks!.map(markEditByPage);
-  let pasteQueued = queueLandingEdit(rows.length, edit, {
+  let result = queueLandingEdit(rows.length, edit, {
     ...ifQueued,
-    select: areaOfPastedTexts(workbook, edit) ?? 'placeChanged',
+    select: (rowsPassed.length > 0 ? null : areaOfPastedTexts(workbook, edit)) ?? 'placeChanged',
   });
-  let effects = pasteQueued.effects.map(
-    (effect: PageEffect): PageEffect =>
-      effect.kind === 'queueEdit'
-        ? {
-            ...effect,
-            editsThatGoAlong,
-          }
-        : effect,
+  let effects = result.effects.map((effect): PageEffect =>
+    effect.kind === 'queueEdit'
+      ? {
+          ...effect,
+          editsThatGoAlong,
+        }
+      : effect,
   );
   return {
-    ...pasteQueued,
+    ...result,
     effects,
   };
 }
@@ -353,34 +458,50 @@ export function isMarkReadingTooMuch(rows: readonly string[][]): boolean {
     }
   return false;
 }
-export function marksOfPastedTexts(reads: WorkbookReads, topLeft: CellId, rows: readonly string[][], isMarkdownRead: boolean): MarkedText[] | null {
-  let position = reads.positionOfCell(topLeft);
-  if (position === null) return [];
-  let marked: MarkedText[] = [];
-  let mixedCount: number = 0;
+/** The pasted texts with marks typed in them, read for those marks; `cellOf` tells the cell each lands in, and `areLinksRead` reads links in them too. */
+export function marksOfPastedTexts(
+  reads: WorkbookReads,
+  cellOf: (down: number, across: number) => CellId | null,
+  rows: readonly string[][],
+  isMarkdownRead: boolean,
+  areLinksRead: boolean,
+): MarkedText[] | null {
+  let marked: MarkedText[] = [],
+    mixedCount = 0;
   for (let [down, row] of rows.entries())
     for (let [across, text] of row.entries()) {
-      let cellId = reads.cellIdAt(topLeft.sheetId, position.rowIndex + down, position.columnIndex + across);
+      let cellId = cellOf(down, across);
       if (cellId !== null && !doesCellReadMarkSigns(reads, cellId)) continue;
-      let marksOfCell = cellId === null ? [] : fontMarksOfStyle(reads.formatOf(cellId));
-      let looks = plainLooks(text, marksOfCell);
-      let read = readTypedMarks(text, looks, 0, text.length);
+      let marksOfCell = cellId === null ? [] : fontMarksOfStyle(reads.formatOf(cellId)),
+        plain = plainLooks(text, marksOfCell),
+        withLinks = areLinksRead ? linksMarkedInText(text, plain) : null,
+        read = withLinks === null ? readTypedMarks(text, plain, 0, text.length) : (readTypedMarks(withLinks.text, withLinks.looks, 0, withLinks.text.length) ?? withLinks);
       if (read === null) continue;
-      mixedCount += isOfOneLook(read) ? 0 : 1;
-      if (isMarkdownRead && (cellId === null || mixedCount > MOST_MARKED_PASTED_CELLS)) return null;
+      if (((mixedCount += isOfOneLook(read) ? 0 : 1), isMarkdownRead && (cellId === null || mixedCount > MOST_MARKED_PASTED_CELLS))) return null;
       marked.push({
         down,
         across,
-        cellId,
+        cellId: cellId,
         text: read.text,
         looks: read.looks,
       });
     }
   return marked;
 }
+
+/** The rich text a pasted cell takes: a text with links is kept a text, after the mark that keeps it one. */
+export function richTextOfPaste(text: string, looks: EntryLooks): ReturnType<typeof richTextFromLooks> {
+  if (
+    !hasLinksInLooks({
+      looks,
+    })
+  )
+    return richTextFromLooks(text, looks);
+  let quoted = addTextPrefixQuote(text);
+  return richTextFromLooks(quoted, looksAfterTyping(looks, text, quoted));
+}
 export function editsOfPastedMarks(state: PageState, reads: WorkbookReads, marked: readonly MarkedText[]): Edit[] | null {
-  let cellsInSheet = marked.flatMap(
-    ({ cellId, ...rest }: MarkedText): MarkedTextInSheet[] =>
+  let cellsInSheet = marked.flatMap(({ cellId, ...rest }): MarkedTextInSheet[] =>
       cellId === null
         ? []
         : [
@@ -389,27 +510,27 @@ export function editsOfPastedMarks(state: PageState, reads: WorkbookReads, marke
               ...rest,
             },
           ],
-  );
-  let mixedCells = cellsInSheet.filter((cell: MarkedTextInSheet) => !isOfOneLook(cell));
+    ),
+    mixedCells = cellsInSheet.filter((cell) => !isOfOneLook(cell));
   if (cellsInSheet.length < marked.length || mixedCells.length > MOST_MARKED_PASTED_CELLS) return null;
   let runsByColumnAndMarks = new Map<string, [MarkedTextInSheet, MarkedTextInSheet][]>();
   for (let cell of cellsInSheet.filter(isOfOneLook)) {
-    let key = `${cell.cellId.columnId} ${cell.looks.stretches[0]?.marks.join(' ')}`;
-    let runs = runsByColumnAndMarks.get(key) ?? [];
-    let lastRun = runs.at(-1);
+    let key = `${cell.cellId.columnId} ${cell.looks.stretches[0]?.marks.join(' ')}`,
+      runs = runsByColumnAndMarks.get(key) ?? [],
+      lastRun = runs.at(-1);
     if (lastRun?.[1].down === cell.down - 1) lastRun[1] = cell;
     else runs.push([cell, cell]);
     runsByColumnAndMarks.set(key, runs);
   }
   let edits = [
-    ...[...runsByColumnAndMarks.values()].flatMap((runs: [MarkedTextInSheet, MarkedTextInSheet][]): Edit[] => {
+    ...[...runsByColumnAndMarks.values()].flatMap((runs): Edit[] => {
       let [firstBlock, ...otherBlocks] = runs.flatMap(
-        ([first, last]: [MarkedTextInSheet, MarkedTextInSheet]) => shownCellBlockOfCorners(state, reads, areaRefBetween(first.cellId, last.cellId)) ?? [],
-      );
-      let marks = runs[0]?.[0].looks.stretches[0]?.marks.filter((mark: FontMark) => mark !== 'underline') ?? [];
-      if (firstBlock === undefined) return [];
-      let blockRows = [...firstBlock.rows, ...otherBlocks.flatMap((block: CellBlock) => block.rows)];
-      let font = Object.fromEntries(marks.map((mark: FontMark): [FontMark, boolean] => [mark, true]));
+          ([first, last]) => shownCellBlockOfCorners(state, reads, areaRefBetween(first.cellId, last.cellId)) ?? [],
+        ),
+        marks = runs[0]?.[0].looks.stretches[0]?.marks.filter((mark: FontMark) => mark !== 'underline') ?? [];
+      if (firstBlock === void 0) return [];
+      let blockRows = [...firstBlock.rows, ...otherBlocks.flatMap((block) => block.rows)],
+        font = Object.fromEntries(marks.map((mark: FontMark): [FontMark, boolean] => [mark, !0]));
       return [
         {
           kind: 'formatCells',
@@ -423,7 +544,7 @@ export function editsOfPastedMarks(state: PageState, reads: WorkbookReads, marke
         },
       ];
     }),
-    ...mixedCells.map(({ cellId, text, looks }: MarkedTextInSheet) => enterEntryEdit(cellId, richTextFromLooks(text, looks))),
+    ...mixedCells.map(({ cellId, text, looks }) => enterEntryEdit(cellId, richTextOfPaste(text, looks))),
   ];
   return edits.length > MOST_MARKED_PASTED_CELLS ? null : edits;
 }
@@ -495,14 +616,7 @@ export function finishPasteOfChart(
   copiedNodes: ChartNodeCopies,
 ): PageTransition {
   if (typeof copiedNodes === 'string')
-    return {
-      state: refusePasteOfChart(state, copiedNodes === 'notNow' ? 'chartsNotCopied' : 'chartNeverCopied'),
-      effects: [
-        {
-          kind: 'dropWhatIsHeld',
-        },
-      ],
-    };
+    return withNoEffects(refusePasteOfChart(state, copiedNodes === 'notNow' ? 'chartsNotCopied' : 'chartNeverCopied'));
   return queueEdit(
     state,
     {
@@ -517,7 +631,6 @@ export function finishPasteOfChart(
       ...IF_QUEUED_DEFAULTS,
       select: 'placeChanged',
       done: 'pasted',
-      dropsWhatIsHeld: 'always',
     },
   );
 }
@@ -555,16 +668,84 @@ export function selectPastedChart(state: PageState, workbook: ReadsWithTextMeasu
     },
   };
 }
+
+/** Whether what is pasted fits in every range selected, as rows in view and columns. */
+export function isPasteShapeOfSelection(
+  state: PageState,
+  reads: WorkbookReads,
+  { text, ofAnotherProgram, markdownIs }: Pick<PasteChosen, 'text' | 'ofAnotherProgram' | 'markdownIs'>,
+): boolean {
+  let pastedRows = [(markdownIs === void 0 ? null : readMarkdownTables(text))?.map(({ cells }) => cells) ?? parseTsvCells(text), ofAnotherProgram?.rows ?? []],
+    rowCount = Math.max(...pastedRows.map((rows) => rows.length)),
+    columnCount = pastedRows.flat().reduce((most: number, row) => Math.max(most, row.length), 0);
+  return areasOfAllRanges(state, reads).every((area) => rowCount <= shownRowCountIn(state, reads, area) && columnCount <= area.columnCount);
+}
+
+/** Pastes into every range selected, the same in each; refused when it does not fit them all. */
+export function pasteIntoEachRange(
+  state: PageState,
+  reads: WorkbookReads,
+  paste: PasteChosen,
+  shownToThePerson?: TextThatNoCellShows[],
+): PageTransition {
+  let pasteIntoRange = (range: PageState): PageTransition => pasteIntoSelection(withoutOtherRanges(range), reads, paste, shownToThePerson, !0),
+    pastes = allRangesOf(state).map((range: Omit<CellSelection, 'rangeWalked'>) =>
+      pasteIntoRange({
+        ...state,
+        rangeWalked: null,
+        ...range,
+      }),
+    ),
+    notQueued = pastes.find(({ effects }) => !effects.some(({ kind }) => kind === 'queueEdit')),
+    editCount = pastes
+      .flatMap(({ effects }) => effects)
+      .reduce((count, effect) => count + (effect.kind === 'queueEdit' ? editsOfQueued(effect).length : 0), 0);
+  if (pastes.every((one) => one.effects.length === 0 && one.state.notice === state.notice)) return withNoEffects(state);
+  if (
+    cutBlockToMove(state, reads, paste.cutToken) !== null ||
+    !isPasteShapeOfSelection(state, reads, paste) ||
+    editCount > reads.limits.mostEditsInAStep ||
+    (notQueued !== void 0 && notQueued.state.notice === state.notice)
+  )
+    return refuseWhenSeveralRanges(state, 'paste') ?? withNoEffects(state);
+  if (notQueued !== void 0)
+    return withNoEffects({
+      ...state,
+      lastDone: null,
+      notice: notQueued.state.notice,
+    });
+  let { effects } = actOnEveryRange(state, pasteIntoRange),
+    ifQueued: Partial<IfQueued> = {
+      select: null,
+      isPastedInEveryRange: !0,
+    };
+  return {
+    state,
+    effects: effects.map((effect) => withIfQueued(effect, ifQueued)),
+  };
+}
 export const localeOfTextsOption = (workbook: WorkbookReads, locale: string | null): { localeOfTexts?: string } =>
   locale !== null && workbook.locales()?.includes(locale) === true
     ? {
         localeOfTexts: locale,
       }
     : {};
+
+export let pasteIntoRanges = (
+  state: PageState,
+  { reads, isPolishOn }: Pick<PageContext, 'reads' | 'isPolishOn'>,
+  paste: PasteChosen,
+  shownToThePerson?: TextThatNoCellShows[],
+): PageTransition =>
+  isPolishOn && hasOtherRanges(state) && state.mode.kind === 'navigating'
+    ? pasteIntoEachRange(state, reads, paste, shownToThePerson)
+    : pasteIntoSelection(state, reads, paste, shownToThePerson, isPolishOn);
 export const MOST_MARKED_PASTED_CELLS = 30;
 export const MOST_MARK_READING_WORK = 5e6;
 export const MARK_SIGNS_PATTERN = new RegExp(`[${MARK_SIGN_CHARS}]`, 'g');
-export const isOfOneLook = ({ looks }: Pick<MarkedText, 'looks'>): boolean => looks.stretches.length === 1;
+export const isOfOneLook = ({ looks }: Pick<MarkedText, 'looks'>): boolean => looks.stretches.length === 1 && looks.stretches[0]?.link === null;
+
+export let hasLinksInLooks = ({ looks }: Pick<MarkedText, 'looks'>): boolean => looks.stretches.some(({ link }) => link !== null);
 export const CHART_PASTE_OFFSET = 28;
 export const refusePasteOfChart = (state: PageState, why: ChartPasteRefusal): PageState => ({
   ...state,
@@ -615,6 +796,8 @@ export interface PasteRefusedNotice {
 export interface CopiedOrCutDone {
   what: 'copied' | 'copiedWithoutRowsOutOfView' | 'cut';
   cells: ReturnType<typeof areaToA1AsStored>;
+  /** Copied from every range selected: how many there were. */
+  rangeCount?: number;
   /** On a connected table, the records copied, told with the columns. */
   rowsOfTable?: RecordRowSpan;
 }

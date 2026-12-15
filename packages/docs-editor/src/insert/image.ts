@@ -1,5 +1,5 @@
 /**
- * Pictures from the insert menus: the file picker opens here, and what is chosen goes to the picture feature, which
+ * Pictures and videos from the insert menus: the file picker opens here, and what is chosen goes to the picture feature, which
  * sets itself as the picker. Without one, the menus offer no Image item.
  */
 import type { EditorView } from 'prosemirror-view';
@@ -19,13 +19,16 @@ export const canPickImage = (): boolean => useImagePickerStore.getState().picker
 
 export const useCanPickImage = (): boolean => useImagePickerStore(state => state.picker !== null);
 
-/** Opens the file picker for pictures; what is chosen is put in at the caret. */
-export function chooseImage(view: EditorView): void {
+/** What each picker offers: any picture, the videos the page plays, or either. */
+const ACCEPT = { image: 'image/*', video: 'video/mp4,video/webm', media: 'image/*,video/mp4,video/webm' } as const;
+
+/** Opens the file picker for pictures (or videos); what is chosen is put in at the caret. */
+export function chooseImage(view: EditorView, kind: keyof typeof ACCEPT = 'image'): void {
   const picker = useImagePickerStore.getState().picker;
   if (!picker) return;
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = 'image/*';
+  input.accept = ACCEPT[kind];
   input.multiple = true;
   input.addEventListener(
     'change',

@@ -14,6 +14,10 @@
 // gets the event, signed (Standard Webhooks, checked here with node:crypto's own HMAC), and the artifact's requests
 // say it is taken. Unsubscribing answers, and a second unsubscribe is NotFound.
 //
+// Then marks: a fourth connection D reads the board; the owner draws on the cloud page with the annotation tools and
+// sends it. D's poll gets the event with the thread's number, the mark in words and the picture as its path under the
+// artifact folder; the thread reads back by `#3`, and `Artifact read` of that path says it is a binary file.
+//
 // Skipped (with the reason) with E2E_BROWSER=0, without Chrome, or before `npm run build`.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -23,7 +27,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { findChrome, launch } from './lib/browser.mjs';
 import { freePort } from './lib/cloudflare.mjs';
-import { clickInFrame, clickOn, cookieOf, COMPOSER_TEXTAREA, inFrameLayer, SEND_BOX } from './lib/host-page.mjs';
+import { clickInFrame, clickOn, COMMENTS_BUTTON, cookieOf, COMPOSER_TEXTAREA, inFrameLayer, postMarks, SEND_BOX } from './lib/host-page.mjs';
 import { until } from './lib/http.mjs';
 import { CLIENT, connect, FEEDBACK, mcpClient, signedBy, webhookReceiver } from './lib/mcp-host.mjs';
 import { browserOff, removeTmp, repoRoot, tmpDir } from './lib/target.mjs';
@@ -35,14 +39,15 @@ const TITLE = 'Whiteboard element test';
 const IGNORE = [/favicon\.ico/];
 const COMMENT = 'Make the title bigger, as an event';
 const HOOK_COMMENT = 'Move the legend left, by webhook';
+const MARKS_COMMENT = 'This one, marked on the cloud page';
 const SECRET = `whsec_${randomBytes(32).toString('base64')}`;
 
 /** Comments on the cloud page at `at` (a point of the board's frame, as fractions) with "Send to <agent>" on. */
 async function commentOn(page, text, at = [0.5, 0.5]) {
   const mode = "document.querySelector('header [data-comments-button] button[aria-pressed=true]')";
-  assert.ok(await page.waitFor("document.querySelector('header [data-comments-button] button[aria-label=\"Comments\"]')", 15000), 'no Comments button');
+  assert.ok(await page.waitFor(COMMENTS_BUTTON, 15000), 'no comments button');
   // Comment mode may be on already (the page keeps it): turn it on only when it is off.
-  if (!(await page.evaluate(`!!${mode}`))) await clickOn(page, "document.querySelector('header [data-comments-button] button[aria-label=\"Comments\"]')", 'Comments');
+  if (!(await page.evaluate(`!!${mode}`))) await clickOn(page, COMMENTS_BUTTON, 'Comment or mark');
   assert.ok(await page.waitFor(mode, 15000), 'no comment mode');
   const point = await page.evaluate(`(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left + r.width * ${at[0]}, r.top + r.height * ${at[1]}]; })()`);
   await page.click(...point);
@@ -248,5 +253,52 @@ describe('cloud host: feedback as MCP events', { skip: skip() }, () => {
     const again = await c.call('events/unsubscribe', { name: FEEDBACK, arguments: {}, delivery: { url: receiver.url } });
     assert.equal(again.error?.code, -32023, JSON.stringify(again));
     assert.deepEqual(again.error.data, { kind: 'subscription' });
+  });
+
+  it('a comment with marks reaches a connection with its number, the mark in words and the picture as a path under the artifact folder', T, async () => {
+    const { owner, app, id, session } = ctx;
+    assert.ok(session, 'the first test signed in');
+    const url = `open-artifacts://artifact/${id}`;
+    // D reads the board and notes where its log stands.
+    const d = mcpClient(app, await connect(app, session));
+    assert.equal((await d.tool('Artifact', { action: 'read', url })).url, url);
+    const start = await d.poll(null);
+
+    // The owner draws on the cloud page with the annotation tools (the board offers them there) and sends it.
+    const page = await owner.load(`${app}/a/${id}`, { ready: "location.hostname.endsWith('.content.localhost') && document.getElementById('root')?.childElementCount > 0", ignore: IGNORE });
+    assert.ok(await page.waitFor("location.hostname.endsWith('.content.localhost') && document.querySelector('#wb-e1')", 30000), 'the cloud page did not draw the board');
+    // (Comment mode may still be on from before, the button then reading "Done commenting": the mark is on its holder.)
+    assert.ok(await page.waitFor("!!document.querySelector('header [data-comments-button][data-comments-annotate]')", 15000), 'the Shell does not offer marks on the cloud page');
+    await postMarks(page, MARKS_COMMENT, "document.querySelector('#wb-e1')");
+    await page.close();
+
+    let polled;
+    assert.ok(await until(async () => (polled = await d.poll(start.cursor)).events.some(e => e.data.text.includes(MARKS_COMMENT)), 30000), `no event with the marks:\n${ctx.log.slice(-2000)}`);
+    const event = polled.events.find(e => e.data.text.includes(MARKS_COMMENT));
+    console.log(`# host-mcp-events: the event with marks D polled: ${JSON.stringify(event)}`);
+    const { text, requests } = event.data;
+    // The text the agent reads: the same lines as on a computer; the picture is named under the artifact folder, as
+    // the host keeps it (the host has no folder on the agent's computer).
+    assert.match(text, /\nComment: #3 \(thread c_[A-Za-z0-9_-]+\)\n/);
+    assert.match(text, /\nWhere: Text "Whiteboard element test" \(page p1; /);
+    assert.match(text, /\nMarks \(1\), same units:\n {2}1\. red freehand stroke, /);
+    const picture = /\nPicture: (.+)\n/.exec(text)?.[1];
+    assert.match(picture ?? '', /^_comments\/m_[A-Za-z0-9_-]+\/marked\.png$/, text);
+    // The structured copy: the request that hands the comment over carries the number, the marks and the same path.
+    assert.equal(requests.length, 1, JSON.stringify(requests));
+    assert.equal(requests[0].n, 3);
+    assert.equal(requests[0].picture, picture);
+    assert.deepEqual(requests[0].annotation.marks.map(m => m.kind), ['freehand']);
+    assert.equal(requests[0].space.kind, 'board');
+
+    // What the connection can do with it: the thread reads back by its number with the mark and the same path, and
+    // the picture is a file of the artifact (a PNG), which the site's Artifact read lists but does not show.
+    const read = await d.tool('ArtifactComments', { action: 'read', url, thread_id: '#3' });
+    const [thread] = read.threads;
+    assert.equal(thread.n, 3);
+    assert.equal(thread.messages[0].annotation.picture, picture);
+    const file = await d.tool('Artifact', { action: 'read', url, path: picture });
+    assert.equal(file.binary, true, JSON.stringify(file));
+    assert.ok(file.bytes > 100, JSON.stringify(file));
   });
 });

@@ -7,7 +7,7 @@
  * never mutates its input, so the caller can keep the old one for undo.
  */
 
-import { cleanName, storedTokenList, type ThemedValue } from './tokens.ts';
+import { aliasTarget, cleanName, length, storedTokenList, type ThemedValue } from './tokens.ts';
 
 /** A parsed `tokens.json` (any JSON object). */
 export type RawTokens = Record<string, unknown>;
@@ -88,13 +88,18 @@ export function setThemedValue(raw: RawTokens, family: 'color' | 'shadow', name:
   const entry = familyEntries(raw, family).find((candidate) => cleanName(candidate.name) === name);
   if (!entry) return raw;
   const themes = themeIds(raw);
-  if (!theme || themes.length < 2) return updateEntry(raw, family, name, { value });
   const current = entry.value as ThemedValue | undefined;
+  if (!theme || (themes.length < 2 && !isObject(current))) return updateEntry(raw, family, name, { value });
   const map: Record<string, string> =
     typeof current === 'string' ? { [themes[0]!]: current } : isObject(current) ? { ...(current as Record<string, string>) } : {};
-  map[theme] = value;
-  const values = themes.map((id) => map[id] ?? map[themes[0]!]);
-  const collapsed = values.every((v) => v === values[0]) && Object.keys(map).every((key) => themes.includes(key));
+  // Match the reader: IDs are case-insensitive and the last spelling wins.
+  const ids = new Map(Object.keys(map).map((key) => [key.toLowerCase(), key]));
+  const id = theme.toLowerCase();
+  map[ids.get(id) ?? id] = value;
+  const forTheme = (key: string) => map[ids.get(key) ?? key];
+  const values = themes.map((key) => forTheme(key) ?? forTheme(themes[0]!));
+  const collapsed = values.length > 0 && values[0] !== undefined && values.every((v) => v === values[0])
+    && Object.keys(map).every((key) => themes.includes(key.toLowerCase()));
   return updateEntry(raw, family, name, { value: collapsed ? values[0] : map });
 }
 
@@ -102,19 +107,57 @@ export function setThemedValue(raw: RawTokens, family: 'color' | 'shadow', name:
 export function clearThemeOverride(raw: RawTokens, family: string, name: string, theme: string): RawTokens {
   const themes = themeIds(raw);
   const value = familyEntries(raw, family).find((entry) => cleanName(entry.name) === name)?.value;
-  if (!isObject(value) || !themes.includes(theme) || theme === themes[0] || !Object.hasOwn(value, theme)) return raw;
-  const copy = { ...value };
-  // A later-only value was borrowed by the first theme on read.
-  copy[themes[0]!] ??= themes.map((id) => copy[id]).find((v) => v !== undefined);
-  delete copy[theme];
-  return updateEntry(raw, family, name, { value: Object.keys(copy).length === 1 ? copy[themes[0]!] : copy });
+  const id = theme.toLowerCase();
+  const first = themes[0];
+  if (!first || !isObject(value) || !themes.includes(id) || id === first) return raw;
+  const keys = new Map(Object.keys(value).map((key) => [key.toLowerCase(), key]));
+  if (!keys.has(id)) return raw;
+  const copy = Object.fromEntries(Object.entries(value).filter(([key]) => key.toLowerCase() !== id));
+  // If the first theme borrowed the value we are clearing, make the inherited value explicit.
+  const base = keys.get(first) ?? first;
+  copy[base] ??= themes.map((key) => value[keys.get(key) ?? key]).find((v) => v !== undefined);
+  return updateEntry(raw, family, name, { value: Object.keys(copy).length === 1 ? copy[base] : copy });
 }
 
-/** Adds a token at the end of a family (creating the family if needed). */
+/** Find an insertion point without reordering anything, including unread entries.
+ * Percentages form their own scale. The editor previews an em at 16px. */
+function scalePosition(rows: unknown[], value: unknown): number {
+  const target = length(value);
+  if (!target) return rows.length;
+  const size = (css: string) => parseFloat(css) * (css.endsWith('em') ? 16 : 1);
+  const wanted = size(target);
+  let previous: number | undefined;
+  let ascending = true;
+  let descending = true;
+  let above: number | undefined;
+  let below: number | undefined;
+  let end = rows.length;
+  for (const [i, row] of rows.entries()) {
+    if (!isObject(row)) continue;
+    const css = length(row.value);
+    if (!css || css.endsWith('%') !== target.endsWith('%')) continue;
+    const current = size(css);
+    if (previous !== undefined) {
+      if (current > previous) descending = false;
+      if (current < previous) ascending = false;
+      if (!ascending && !descending) return rows.length;
+    }
+    if (current > wanted) above ??= i;
+    if (current < wanted) below ??= i;
+    previous = current;
+    end = i + 1;
+  }
+  return (ascending ? above : below) ?? end;
+}
+
+/** Adds a token, preserving the direction of ordered spacing and radius scales. */
 export function addEntry(raw: RawTokens, family: ListFamily, entry: RawEntry): RawTokens {
   let next = raw;
   if (family === 'color' && !isObject(raw.color)) next = { ...raw, color: { themes: [{ id: 'light', name: 'Light' }], tokens: [] } };
-  return withEntries(next, family, (entries) => [...entries, entry]);
+  return withEntries(next, family, (entries) => {
+    const at = family === 'spacing' || family === 'radius' ? scalePosition(entries, entry.value) : entries.length;
+    return [...entries.slice(0, at), entry, ...entries.slice(at)];
+  });
 }
 
 /** Removes a token. */
@@ -127,7 +170,7 @@ export function renameEntry(raw: RawTokens, family: ListFamily, from: string, to
   let next = updateEntry(raw, family, from, { name: to });
   if (family !== 'color' && family !== 'shadow') return next;
   const rewrite = (value: unknown): unknown => {
-    if (value === `{${from}}` || value === `{--${from}}`) return `{${to}}`;
+    if (aliasTarget(value) === from) return `{${to}}`;
     if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, rewrite(v)]));
     return value;
   };
@@ -181,10 +224,21 @@ export function setFamilyNote(raw: RawTokens, family: ListFamily, note: string):
   return { ...raw, [family]: next };
 }
 
+/**
+ * All list families share one namespace of CSS properties. An edit in one
+ * family must leave names used by other families alone.
+ */
+export function tokenNames(raw: RawTokens, family?: ListFamily): Set<string> {
+  const keys = new Set(Object.keys(raw));
+  keys.delete('type');
+  if (family) keys.add(family);
+  const entries = [...keys].flatMap((key) => familyEntries(raw, key));
+  return new Set(entries.map((entry) => cleanName(entry.name)).filter((name) => name !== null));
+}
+
 /** A token name not yet used in `family`, built from `stem`. */
 export function freeTokenName(raw: RawTokens, family: ListFamily, stem: string): string {
-  const families = new Set([family, ...Object.keys(raw).filter((key) => key !== 'type')]);
-  const taken = new Set([...families].flatMap((key) => familyEntries(raw, key).map((entry) => cleanName(entry.name))));
+  const taken = tokenNames(raw, family);
   for (let n = 1; ; n++) {
     const name = n === 1 ? stem : `${stem}-${n}`;
     if (!taken.has(name)) return name;

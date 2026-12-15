@@ -1,9 +1,10 @@
 /**
- * `show`: the agent asks the open pages of a design to bring a place into view (artboards, a page, an area of the
+ * `show`: the agent asks open pages to bring a place into view (a dashboard card, artboards, a page, an area of the
  * canvas, or a few words inside one artboard). The request lives on the open artifact, not on disk, and is part of
  * the agent status for {@link SHOW_HOLD_MS}: a page acts on it once, when it arrives.
  */
 
+import { isPlainObject, parseParameters } from '@openartifactsai/data-core';
 import type { AgentView } from '@openartifactsai/runtime/capabilities';
 import type { TypeAction } from './server.ts';
 
@@ -24,7 +25,7 @@ export type ShowPlace = Omit<AgentView, 'n'>;
 export class ShowArgsError extends Error {}
 
 /** The design's own operations the agent can `call`. */
-export const DESIGN_ACTIONS: readonly TypeAction[] = [
+export const DESIGN_ACTIONS = [
   {
     name: 'show',
     title:
@@ -42,7 +43,62 @@ export const DESIGN_ACTIONS: readonly TypeAction[] = [
       },
     },
   },
-];
+] satisfies readonly TypeAction[];
+
+const dataProperties = {
+  at: { type: 'array', items: { type: 'string' }, maxItems: 64, description: 'Show the first visible element with one of these ids.' },
+  in: { type: 'string', description: 'The enclosing tab or section id, if it needs opening first.' },
+  filters: { type: 'object', description: 'Temporary dashboard filters for the owner. Use {} to reset.' },
+};
+const dataTitle = 'Show a dashboard card or section by id, optionally with temporary filters. Use done to stop locating it.';
+
+export function showActions(design: boolean, data: boolean): readonly TypeAction[] {
+  if (!data) return design ? DESIGN_ACTIONS : [];
+  const base = DESIGN_ACTIONS[0]!;
+  const properties = design
+    ? { ...base.schema.properties, ...dataProperties }
+    : { ...dataProperties, done: base.schema.properties.done };
+  return [{
+    ...base,
+    title: design ? base.title + '. ' + dataTitle : dataTitle,
+    schema: { type: 'object', properties },
+  }];
+}
+
+function hasDesignTarget(args: Record<string, unknown>): boolean {
+  return ['page', 'area', 'text', 'present', 'boards'].some(key => Object.hasOwn(args, key));
+}
+
+export function dashboardPlaceOf(args: Record<string, unknown>): ShowPlace {
+  if (hasDesignTarget(args)) throw new ShowArgsError('Use at or in for a dashboard.');
+  const ids = (name: 'at' | 'in'): string[] => {
+    const input = args[name];
+    if (input === undefined) return [];
+    const values = Array.isArray(input) && name === 'at' ? input : [input];
+    if (values.length > 64) throw new ShowArgsError('at takes at most 64 ids.');
+    const names = new Set<string>();
+    for (const value of values) {
+      if (typeof value !== 'string' || !value.trim() || value.length > 256 || /[\s\p{Cc}]/u.test(value))
+        throw new ShowArgsError(`${name} needs an element id of 1 to 256 characters without spaces.`);
+      names.add(value);
+    }
+    return [...names];
+  };
+  const at = ids('at');
+  const [container] = ids('in');
+  const place: ShowPlace = {};
+  if (at.length) place.at = at;
+  if (container) place.in = container;
+  if (args.filters !== undefined) {
+    if (!isPlainObject(args.filters)) throw new ShowArgsError('filters must be a JSON object.');
+    const params = parseParameters(args.filters);
+    if (Object.keys(params).length !== Object.keys(args.filters).length)
+      throw new ShowArgsError('Use valid dashboard filter names with scalar values, lists or null.');
+    place.filters = { ...params };
+  }
+  if (!Object.keys(place).length) throw new ShowArgsError('Name a dashboard element with at, a container with in, or give filters.');
+  return place;
+}
 
 /** Strings given as one string or a list, each with its runs of white space made one space. */
 function strings(value: unknown, what: string, max: number, longest: number): string[] {
@@ -73,6 +129,7 @@ function areaOf(value: unknown): ShowPlace['area'] {
 
 /** Reads the `show` arguments; throws {@link ShowArgsError} with what to change. */
 export function showPlaceOf(args: Record<string, unknown>): ShowPlace {
+  if (isDashboardShow(args)) throw new ShowArgsError('Use boards, page or area for a design.');
   const boards = strings(args.boards, 'boards', MAX_BOARDS, MAX_NAME);
   const page = strings(args.page, 'page', 1, MAX_NAME)[0];
   const area = areaOf(args.area);
@@ -119,9 +176,12 @@ export class ShownPlace {
   }
 }
 
-/** The command line's `show <dir> [artboard…] [--page P] [--text T]… [--area x,y,w,h] [--present] [--done]`, as action args. */
+export const isDashboardShow = (args: Record<string, unknown>): boolean => Object.keys(dataProperties).some(key => Object.hasOwn(args, key));
+
+/** Read the options for either kind of page before looking up the open folder. */
 export function showArgsOf(argv: readonly string[]): { dir: string; args: Record<string, unknown> } {
   const boards: string[] = [];
+  const at: string[] = [];
   const text: string[] = [];
   const args: Record<string, unknown> = {};
   let dir: string | undefined;
@@ -132,7 +192,16 @@ export function showArgsOf(argv: readonly string[]): { dir: string; args: Record
       if (next === undefined) throw new ShowArgsError(`${arg} needs a value.`);
       return next;
     };
-    if (arg === '--page') args.page = value();
+    if (arg === '--json') continue;
+    if (arg === '--at') at.push(value());
+    else if (arg === '--in') args.in = value();
+    else if (arg === '--filters') {
+      try {
+        args.filters = JSON.parse(value());
+      } catch {
+        throw new ShowArgsError('--filters needs a JSON object.');
+      }
+    } else if (arg === '--page') args.page = value();
     else if (arg === '--text') text.push(value());
     else if (arg === '--area') {
       const numbers = value().split(',').map(Number);
@@ -146,7 +215,9 @@ export function showArgsOf(argv: readonly string[]): { dir: string; args: Record
     else boards.push(arg);
   }
   if (dir === undefined) throw new ShowArgsError('Pass the artifact folder: show <dir> [artboard…].');
+  if (at.length) args.at = at;
   if (boards.length) args.boards = boards;
   if (text.length) args.text = text;
+  if (isDashboardShow(args) && hasDesignTarget(args)) throw new ShowArgsError('Choose dashboard options or design options.');
   return { dir, args };
 }

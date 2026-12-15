@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Download, Expand } from 'lucide-react';
-import { saveFile } from '@openartifactsai/editor-kit';
-import { Dialog, IconButton, cn, toast } from '@openartifactsai/ui';
+import { useExportAllowed } from '@openartifactsai/editor-kit/react';
+import { Dialog, IconButton, cn } from '@openartifactsai/ui';
 import {
   cellToString,
   getNonemptyTable,
@@ -12,6 +12,7 @@ import {
   type Table,
   type UnknownRecord,
 } from '@openartifactsai/data-core';
+import { announceDownload, deliverFile } from '../export/delivery.ts';
 import { maybeSession } from '../services/session.ts';
 import { CODE_BOX_CLASS, CollapsibleCodeBlock, CopyButton, HighlightedCode, LabeledField } from './code.tsx';
 import {
@@ -31,8 +32,6 @@ import {
   type ShownDatasetResult,
 } from './result.ts';
 import {
-  DOWNLOADED_MESSAGE,
-  DOWNLOAD_FAILED_MESSAGE,
   DOWNLOAD_LABEL,
   EXPAND_LABEL,
   RESULT_ROWS_LABEL,
@@ -50,14 +49,10 @@ import {
 const ROWS_PER_PAGE = 200;
 const WIDE_DIALOG_CLASS = 'w-[min(56rem,calc(100vw-2rem))]! max-h-[calc(100dvh-2rem)] flex flex-col';
 
-/** Saves a source's rows as CSV through the host's downloads. */
+/** Download the current source with the same retry and permission handling as the dashboard. */
 export async function downloadCsv(filename: string, text: string): Promise<void> {
-  try {
-    await saveFile(maybeSession()?.downloads, filename, new Blob([text], { type: 'text/csv;charset=utf-8' }));
-    toast.add({ title: DOWNLOADED_MESSAGE });
-  } catch {
-    toast.add({ title: DOWNLOAD_FAILED_MESSAGE, type: 'error' });
-  }
+  const saved = await deliverFile(filename, new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  if (saved) announceDownload(filename, saved);
 }
 
 function pickedCell(target: ResultHighlightTarget): { row?: number; field?: string } | null {
@@ -303,7 +298,8 @@ export function DatasetResult({ ds, run, shown, caption, target, edit }: Dataset
   const name = ds.title || ds.id;
   const { table, text } = shown;
   const rows = getSingleRowRecord(table) === null ? table : null;
-  const download = table === null ? null : createCsvDownload(ds.id, table);
+  const mayDownload = useExportAllowed(maybeSession()?.downloads);
+  const download = !mayDownload || table === null ? null : createCsvDownload(ds.id, table);
   const refreshing = run.status === 'running';
   const [expanded, setExpanded] = useState(false);
   const fileName = ds.source.kind === 'file' ? ds.source.name : null;

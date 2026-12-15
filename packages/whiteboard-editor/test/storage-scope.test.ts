@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { rememberCamera } from '../src/lib/camera.ts';
 import { dropLegacyKeys, isLegacyKey, storageScope } from '../src/services/storage-scope.ts';
+import { restoreCamera } from '../src/services/viewport.ts';
+import { useBoard } from '../src/state/board.ts';
+import { useCamera } from '../src/state/camera.ts';
 
 const TOKEN = 'v1.eyJhIjoiYXJ0X3gifQ.c2ln';
 
@@ -34,6 +38,30 @@ describe('board storage scope', () => {
   it('keeps a local path as it is', () => {
     assert.equal(storageScope(undefined, '/a/board/'), '/a/board/');
     assert.equal(storageScope(null, '/'), '/');
+  });
+
+  it('accepts old camera entries but never applies the view of a removed page or another board', () => {
+    const session = memoryStorage();
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    const initial = useCamera.getState().camera;
+    const page = useBoard.getState().page;
+    Object.defineProperty(globalThis, 'sessionStorage', { value: session, configurable: true });
+    try {
+      const camera = { x: 42, y: -80, zoom: 2 };
+      rememberCamera('a', camera, 'deleted');
+      assert.equal(restoreCamera('b'), false);
+      assert.equal(restoreCamera('a'), false);
+      assert.equal(useBoard.getState().page, page);
+      assert.deepEqual(useCamera.getState().camera, initial);
+      session.setItem('wb-camera:a', JSON.stringify(camera));
+      assert.equal(restoreCamera('a'), true);
+      assert.deepEqual(useCamera.getState().camera, camera);
+      assert.equal(useBoard.getState().page, page);
+    } finally {
+      useCamera.setState({ camera: initial });
+      if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+      else Reflect.deleteProperty(globalThis, 'sessionStorage');
+    }
   });
 
   it('finds the keys earlier pages left: path saved copies, and markers under a token', () => {

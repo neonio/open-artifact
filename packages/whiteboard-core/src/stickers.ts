@@ -787,7 +787,8 @@ export function stickerGlyphForArt(art: string): string | undefined {
 }
 
 /** A readable name of a sticker. */
-export function stickerLabel(sticker: { art?: string; glyph: string }): string {
+export function stickerLabel(sticker: { art?: string; glyph: string; title?: string }): string {
+  if (sticker.title !== undefined) return sticker.title;
   if (sticker.art === FACE_STICKER_ART) return 'Vote';
   const icon = iconStickerOf(sticker.art);
   if (icon !== undefined) return icon.label;

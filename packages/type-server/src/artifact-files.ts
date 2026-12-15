@@ -11,12 +11,16 @@ import { existsSync, type Dirent } from 'node:fs';
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
+import { DocStore, docDirOf } from './docs/store.ts';
+import { drawingIds } from './docs/visuals.ts';
 import { ArtifactStore } from './store.ts';
 
 /** Files larger than this are not searched for references (uploads are never referenced from them). */
 const MAX_SEARCHED_BYTES = 16 * 1024 * 1024;
 /** Folders under the artifact root searched for references to an upload. */
 const SEARCHED = ['project', 'db'];
+/** Folders whose own files (not their subfolders) are searched. */
+const SEARCHED_FLAT = ['doc/tabs'];
 /** Files at the root searched too. */
 const SEARCHED_FILES = ['comments.json', '.artifact.json'];
 
@@ -54,7 +58,22 @@ export async function referencesTo(root: string, id: string): Promise<string[]> 
     }
   };
   for (const dir of SEARCHED) await walk(join(root, dir));
+  // A doc's tabs as they are (not their history, nor the deleted ones, which show a placeholder for a file gone).
+  for (const dir of SEARCHED_FLAT) {
+    const entries = await readdir(directory.resolve(join(root, dir)), { withFileTypes: true }).catch(() => [] as Dirent[]);
+    for (const entry of entries) if (entry.isFile()) await visit(join(root, dir, entry.name));
+  }
   for (const name of SEARCHED_FILES) await visit(join(root, name));
+  // The tab names an embed and the embedded chart names the upload.
+  const manifest = 'doc/doc.json';
+  if (existsSync(directory.resolve(manifest))) {
+    const doc = DocStore.open(docDirOf(root), directory);
+    const sources = Object.values(doc.manifest.visuals ?? {}).filter(item => item?.code?.includes(id) || item?.draft?.code?.includes(id));
+    if (sources.length && doc.tabIds().some(tab => {
+      const refs = drawingIds(doc.doc(tab).blocks);
+      return sources.some(item => refs.has(item.id));
+    })) users.push(manifest);
+  }
   return users.sort();
 }
 

@@ -32,8 +32,12 @@ export interface UiState {
   stageBox: PlayerBox | null;
   /** The moment under the pointer on the timeline, for its preview. */
   hoverTime: PlaySeconds | null;
+  /** The playhead slider has the focus from the keyboard: the scene under the playhead shows its name. */
+  playheadKeys: boolean;
   notices: Notice[];
-  openPanel(id: string | null): void;
+  /** Counts the times the side panel was opened from the keyboard (0: never); see `panels/key-focus.ts`. */
+  keyOpened: number;
+  openPanel(id: string | null, byKey?: boolean): void;
   setFocus(focus: boolean): void;
   addNotice(notice: Notice): void;
   dismissNotice(id: string): void;
@@ -47,8 +51,15 @@ export const useUi = create<UiState>()((set) => ({
   playerSize: { width: 0, height: 0 },
   stageBox: null,
   hoverTime: null,
+  playheadKeys: false,
   notices: [],
-  openPanel: (id) => set((state) => ({ panel: id, lastPanel: id ?? state.lastPanel })),
+  keyOpened: 0,
+  openPanel: (id, byKey = false) =>
+    set((state) => ({
+      panel: id,
+      lastPanel: id ?? state.lastPanel,
+      keyOpened: byKey && id !== null && state.panel === null ? state.keyOpened + 1 : state.keyOpened,
+    })),
   setFocus: (focus) => set({ focus }),
   addNotice: (notice) => set((state) => ({ notices: [...state.notices.filter((known) => known.id !== notice.id), notice] })),
   dismissNotice: (id) => set((state) => ({ notices: state.notices.filter((notice) => notice.id !== id) })),

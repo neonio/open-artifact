@@ -1,11 +1,16 @@
 /**
- * Dragging one leg of an elbow arrow sideways to bend its route.
+ * Dragging one leg of an elbow arrow sideways to bend its route, or the
+ * middle of a bowed arrow to curve it.
  *
  * A selected elbow arrow shows a handle on each leg that can move. Dragging
  * it slides the leg across its own direction (neighboring legs stretch) and
  * stores the new route as manual `bends`. A drag that lands back on the
  * automatic route, or on the straight line between the ends, clears the
  * bends instead, so an arrow straightens by being dragged back into line.
+ *
+ * A selected bowed arrow (straight or curved) shows one handle on the middle
+ * of its line; dragging it across the line sets the bow that takes the
+ * middle there, and near the straight line it snaps straight.
  *
  * The leg handle and clearance math runs in WebAssembly
  * (`crates/open-artifacts-wb-geom/src/bend_drag.rs`). The drag itself stays here: it
@@ -15,8 +20,9 @@
 import { wbGeom } from '@openartifactsai/wasm-wb-geom';
 import { encodePoints } from '../geom-codec.ts';
 import { distanceToSegmentSq } from '../hit-test.ts';
-import { MAX_ARROW_BENDS, arrowHeads, type ArrowBends, type ArrowElement } from '../schema.ts';
-import type { ArrowLabelBox } from './labels.ts';
+import { MAX_ARROW_BENDS, MAX_ARROW_BOW, arrowBow, arrowHeads, findArrowSide, type ArrowBends, type ArrowElement } from '../schema.ts';
+import { arrowLineMiddle, curvePoint } from './bow.ts';
+import { ARROW_LABEL_HEIGHT, type ArrowLabelBox } from './labels.ts';
 import {
   NO_ARROW_SPREAD,
   arrowEndAsBox,
@@ -31,6 +37,7 @@ import {
   type BoardIndex,
   type ElementLayoutBoxResolver,
 } from './layout.ts';
+import { partRouting } from './part-ends.ts';
 import {
   ARROW_POINT_SNAP_DISTANCE,
   bendsFromRoute,
@@ -49,9 +56,9 @@ export const BEND_FIT_TOLERANCE = 4;
 /** Handle reach from an arrow end, screen pixels: a leg handle this close to an end moves along the leg. */
 export const ARROW_LEG_HANDLE_REACH = { fine: 24, coarse: 40 } as const;
 
-/** The arrow without a manual route (no `bends` and no `jog`). */
+/** The arrow without a manual route (no `bends`, `jog` or `bow`). */
 function withoutRoute(arrow: ArrowElement): ArrowElement {
-  const { bends: _bends, jog: _jog, ...rest } = arrow;
+  const { bends: _bends, jog: _jog, bow: _bow, bowAt: _bowAt, ...rest } = arrow;
   return rest;
 }
 
@@ -78,6 +85,25 @@ export function arrowEndClearances(arrow: ArrowElement, route: readonly RoutePoi
  * `tolerance` is how close (board units) counts as landing on a route.
  */
 export function bendsForDraggedSegment(
+  arrow: ArrowElement,
+  route: readonly RoutePoint[],
+  leg: number,
+  x: number,
+  y: number,
+  tolerance: number,
+  board: BoardIndex,
+  layoutBox: ElementLayoutBoxResolver,
+): ArrowBends | null | undefined | 'same' {
+  const parts = partRouting(arrow, board, layoutBox);
+  if (parts === undefined) return segmentBends(arrow, route, leg, x, y, tolerance, board, layoutBox);
+  // An arrow to a part of a screen sketch is dragged as routed to the part's band; its bends must still bend it as stored.
+  const routed = parts.arrow === arrow ? undefined : arrowGeometry(parts.arrow, parts.board, layoutBox)?.elbow;
+  const bends = segmentBends(parts.arrow, routed?.length === route.length ? routed : route, leg, x, y, tolerance, parts.board, layoutBox);
+  if (parts.arrow === arrow || bends === null || bends === undefined || bends === 'same') return bends;
+  return arrowGeometry({ ...arrow, bends }, board, layoutBox)?.bent === undefined ? undefined : bends;
+}
+
+function segmentBends(
   arrow: ArrowElement,
   route: readonly RoutePoint[],
   leg: number,
@@ -137,9 +163,9 @@ export function bendsForDraggedSegment(
       (exits) =>
         routeFromBendsOrUndefined(
           arrowEndAsBox(fromEnd),
-          'w' in fromEnd ? arrow.fromSide : undefined,
+          'w' in fromEnd ? findArrowSide(arrow.fromSide) : undefined,
           arrowEndAsBox(toEnd),
-          'w' in toEnd ? arrow.toSide : undefined,
+          'w' in toEnd ? findArrowSide(arrow.toSide) : undefined,
           bendsFit.first,
           bendsFit.at,
           BEND_FIT_TOLERANCE,
@@ -160,22 +186,97 @@ export interface ArrowLegHandle {
   level: boolean;
 }
 
+/** Room a bow handle keeps from a label on the line, past half the label. */
+const BOW_HANDLE_LABEL_ROOM = 18;
+/** Farthest a bow handle slides off the middle for a label, as a share of the way along the line. */
+const BOW_HANDLE_MOST_SLIDE = 0.3;
+
+/** The handle of a bowed arrow drawn as `line`: on the middle of its line, slid back off a label on it; none within `reach` of an end. */
+function bowHandle(line: ArrowGeometry, label: ArrowLabelBox | undefined, reach: number): ArrowLegHandle[] {
+  const from = { x: line.x1, y: line.y1 };
+  const to = { x: line.x2, y: line.y2 };
+  const span = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+  const level = Math.abs(to.x - from.x) >= Math.abs(to.y - from.y);
+  const slide = label?.onLine ? Math.min(BOW_HANDLE_MOST_SLIDE, ((level ? label.w : ARROW_LABEL_HEIGHT) / 2 + BOW_HANDLE_LABEL_ROOM) / span) : 0;
+  const at = curvePoint(from, line.curve?.c ?? arrowLineMiddle(line), to, 0.5 - slide);
+  const nearEnd = [from, to].some((end) => Math.hypot(at.x - end.x, at.y - end.y) < reach);
+  return nearEnd ? [] : [{ leg: 0, x: at.x, y: at.y, level }];
+}
+
 /**
  * The leg handles of a selected arrow drawn as `line`: one at the middle of
  * each leg that can move, slid along the leg off the label and away from the
- * end handles. A straight arrow gets no handle too close to its ends.
+ * end handles. A straight arrow gets no handle too close to its ends. A
+ * bowed arrow has one handle, on the middle of its line.
  *
  * `zoom` is the camera zoom; `coarse` is a touch pointer (wider reach).
  */
 export function arrowLegHandles(arrow: ArrowElement, line: ArrowGeometry, board: BoardIndex, layoutBox: ElementLayoutBoxResolver, label: ArrowLabelBox | undefined, zoom: number, coarse: boolean): ArrowLegHandle[] {
   const elbow = line.elbow;
-  if (!elbow) return [];
-  const clearances = arrowEndClearances(arrow, elbow, board, layoutBox);
   const reach = (coarse ? ARROW_LEG_HANDLE_REACH.coarse : ARROW_LEG_HANDLE_REACH.fine) / zoom;
+  if (!elbow) return arrowBow(arrow) === undefined ? [] : bowHandle(line, label, reach);
+  const clearances = arrowEndClearances(arrow, elbow, board, layoutBox);
   const labelValues = label ? Float64Array.of(1, label.onLine ? 1 : 0, label.x, label.y, label.w, label.h) : new Float64Array(6);
   const lineValues = Float64Array.of(line.x1, line.y1, line.x2, line.y2, line.bent ? 1 : 0);
   const values = wbGeom().arrow_leg_handles(encodePoints(elbow), typeof arrow.from === 'string', typeof arrow.to === 'string', clearances[0], clearances[1], labelValues, reach, zoom, lineValues);
   const handles: ArrowLegHandle[] = [];
   for (let index = 0; index + 3 < values.length; index += 4) handles.push({ leg: values[index]!, x: values[index + 1]!, y: values[index + 2]!, level: values[index + 3] === 1 });
   return handles;
+}
+
+/** How close a dragged bow handle's bow is found. */
+const BOW_FOUND_WITHIN = 0.005;
+/** Least sideways drag of a bow handle that changes the bow, board units. */
+const LEAST_BOW_PULL = 1;
+
+/**
+ * The bow `arrow` takes when its bow handle is dragged by (`dx`, `dy`): the
+ * bow (within {@link MAX_ARROW_BOW}, to two decimals) that takes the middle
+ * of its line as far across the straight line as the handle went; 0 when
+ * that lands within `snap` of the straight line; the bow it has for a drag
+ * along the line. `undefined` for an arrow without a bow, or ends that
+ * cannot be placed.
+ */
+export function bowForDraggedHandle(arrow: ArrowElement, dx: number, dy: number, snap: number, board: BoardIndex, layoutBox: ElementLayoutBoxResolver): number | undefined {
+  const bow = arrowBow(arrow);
+  const straight = arrowGeometry({ ...arrow, bow: 0 }, board, layoutBox);
+  if (bow === undefined || straight === undefined) return undefined;
+  const chord = { x: straight.x2 - straight.x1, y: straight.y2 - straight.y1 };
+  const span = Math.hypot(chord.x, chord.y) || 1;
+  const across = (x: number, y: number): number => (y * chord.x - x * chord.y) / span;
+  const middleAcross = (tried: number): number => {
+    const middle = arrowLineMiddle(arrowGeometry({ ...arrow, bow: tried }, board, layoutBox) ?? straight);
+    return across(middle.x, middle.y);
+  };
+  const pull = across(dx, dy);
+  if (Math.abs(pull) < LEAST_BOW_PULL) return bow;
+  const wanted = middleAcross(bow) + pull;
+  if (Math.abs(wanted - middleAcross(0)) < snap) return 0;
+  let low = -MAX_ARROW_BOW;
+  let high = MAX_ARROW_BOW;
+  while (high - low > BOW_FOUND_WITHIN) {
+    const tried = (low + high) / 2;
+    if (middleAcross(tried) < wanted) low = tried;
+    else high = tried;
+  }
+  return Math.round(((low + high) / 2) * 100) / 100 + 0;
+}
+
+/** Project the dragged handle onto the chord as well as its normal.
+ * The half-way snap is in board units, independent of arrow length. */
+export function curveForDraggedHandle(
+  arrow: ArrowElement, dx: number, dy: number, snap: number, board: BoardIndex, layoutBox: ElementLayoutBoxResolver,
+): Pick<ArrowElement, 'bow' | 'bowAt'> | undefined {
+  const geometry = arrowGeometry(arrow, board, layoutBox);
+  if (!geometry || arrowBow(arrow) === undefined) return undefined;
+  const vx = geometry.x2 - geometry.x1, vy = geometry.y2 - geometry.y1;
+  const length = Math.hypot(vx, vy);
+  if (length < 1e-6) return { bow: arrow.bow, bowAt: arrow.bowAt };
+  const shift = (dx * vx + dy * vy) / (length * length);
+  const start = arrow.bow ? (arrow.bowAt ?? 0.5) : 0.5;
+  const fraction = Math.abs(start + shift - 0.5) * length < snap ? 0.5 : start + shift;
+  const bound = MAX_ARROW_BOW / 2;
+  const bowAt = Math.round(Math.min(0.5 + bound, Math.max(0.5 - bound, fraction)) * 1000) / 1000;
+  const bow = bowForDraggedHandle({ ...arrow, bowAt }, dx, dy, snap, board, layoutBox);
+  return bow && bowAt !== 0.5 ? { bow, bowAt } : { bow };
 }

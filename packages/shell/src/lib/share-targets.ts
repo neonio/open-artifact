@@ -172,8 +172,8 @@ export function lockedWords(part: Pick<LockedPart, 'roles' | 'people'>): Message
 }
 
 /**
- * Joins words as a sentence starts: "Comment and edit", "View, comment and edit". `lower` lower-cases all but the first
- * (English; a language without case is left as it is).
+ * Joins words as a sentence starts, as in "Comment and edit" or "Ver, comentar e editar".
+ * `lower` lower-cases all but the first word.
  */
 export function joinWords(words: readonly string[], and: string, comma: string, lower = true): string {
   const shown = words.map((word, i) => (i > 0 && lower ? word.toLocaleLowerCase() : word));
@@ -542,7 +542,7 @@ export function cardSummary(card: ShareSiteView, type?: string): Said {
     if (card.refusal) return card.refusal.code === 'unsupported' && type ? { key: 'shareCardCannotType', vars: { type } } : { key: 'shareCardCannot' };
     const view = card.local;
     if (!view?.lan) return { key: 'onlyThisComputer' };
-    const joined = view.guests?.length ?? 0;
+    const joined = view.guests?.filter((guest) => guest.active !== false).length ?? 0;
     const links = SHARE_ROLES_WIDEST_FIRST.filter((role) => view.links[role]?.on).length;
     if (joined) return { key: joined === 1 ? 'shareCardJoinedOne' : 'shareCardJoined', vars: { count: joined, links } };
     return { key: links === 1 ? 'shareCardLinksOne' : 'shareCardLinks', vars: { count: links } };
@@ -551,6 +551,8 @@ export function cardSummary(card: ShareSiteView, type?: string): Said {
     if (target.state === 'working') return { key: 'shareCardWorking' };
     if (target.state === 'failed') return { key: 'shareCardFailed' };
     if (target.sync === 'snapshot') return { key: 'shareCardSnapshot' };
+    if (target.shared === null) return { key: 'shareUnknown' };
+    if (target.shared === false) return { key: 'syncOnly' };
     return { key: 'shareCardLive' };
   }
   // Automatic sharing has not got it here yet: being shared by itself, or its last try failed.
@@ -589,7 +591,7 @@ export interface LingeringLine {
 export function lingeringLines(view: Pick<SharesView, 'lingering'>): LingeringLine[] {
   return view.lingering
     .filter((card) => card.target)
-    .map((card) => ({ site: card.site.id, name: siteName(card.site), url: card.target!.url, sync: card.target!.sync }));
+    .map((card) => ({ site: card.site.id, name: siteName(card.site), url: card.target!.sync === 'live' ? card.live?.view_url ?? null : card.target!.url, sync: card.target!.sync }));
 }
 
 /** A site's name as the panel shows it ("This network" is the panel's own word, `null` here). */
@@ -609,8 +611,8 @@ export interface SharePlace {
 }
 
 /**
- * Where the artifact is shared, in the sites' order: the panel's view when it has one (every card with a share, then
- * the lingering ones), else the library's `shares`, else (an older daemon) the three older marks.
+ * Where the artifact is shared, in the sites' order. Keep older daemons' marks; syncing or unconfirmed
+ * access alone never lights the button. The tooltip only uses ordinary addresses for live artifacts.
  */
 export function sharePlaces(input: {
   view?: Pick<SharesView, 'sites' | 'lingering'> | null;
@@ -621,11 +623,11 @@ export function sharePlaces(input: {
 }): SharePlace[] {
   if (input.view) {
     return [...input.view.sites, ...input.view.lingering]
-      .filter((card) => card.target)
-      .map((card) => ({ site: card.site.id, name: siteName(card.site), url: isLocal(card) ? null : card.target!.url }));
+      .filter((card) => card.target && card.target.shared !== false && card.target.shared !== null)
+      .map((card) => ({ site: card.site.id, name: siteName(card.site), url: isLocal(card) ? null : card.target!.sync === 'live' ? card.live?.view_url ?? null : card.target!.url }));
   }
   if (input.summaries) {
-    return input.summaries.map((summary) => ({
+    return input.summaries.filter((summary) => summary.shared !== false && summary.shared !== null).map((summary) => ({
       site: summary.site,
       name: summary.site === LOCAL_SITE ? '' : summary.site === OFFICIAL_SITE ? hostLabel(OFFICIAL_SITE_URL) : summary.site,
       url: summary.site === LOCAL_SITE ? null : summary.url,

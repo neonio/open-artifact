@@ -126,7 +126,7 @@ oa.on('event', (event) => { if (event.type === 'embed/origins') update(event); }
 | --- | --- |
 | `daemon` | the daemon itself, `http://127.0.0.1:<port>` (the Shell) |
 | `frame` | the per-artifact origins of static types, a pattern: `http://*.frame.localhost:<port>`; and one per local type server, on its port (frame-host serves each artifact from an origin of its own) |
-| `server` | a local type server |
+| `server` | a local type server; one that answers by name also as `http://<type>.type.localhost:<port>` on the daemon's port, which is the address the daemon gives its pages ([one port](../settings.md#from-another-computer-through-one-port)) |
 | `url` | a URL-entry type's address, which may be anywhere (`remote: true` when it is not loopback) |
 
 Never allow "all of loopback": another program on the computer serves loopback too. Leave `remote: true` entries out
@@ -141,9 +141,11 @@ all of this (`OriginAllowlist`: `follow(oa)`, `allows(url)`, `trust(origin)`).
 | `onNewSession({ prompt, artifact })` | `new_session` | start a session with that prompt (or put it in the input) |
 | `onOpenSession({ session, harness, artifact })` | `open_session` | show the session that owns the artifact (`session` is `null` when none does) |
 | `onCommentSent({ text })` | `comment_summon` | optionally show the session; the comment itself arrives as a wake |
-| `onPlace({ artifact, hash })` | `place` | keep the fragment; send it back with `goto(hash)` |
-| `onClose` | `close` | hide the pane |
+| `onPlace({ artifact, hash })` | `place` | Keep the full fragment for `goto(hash)`. For instance, `#version-vnight1-watch` reopens that Motion cut with the tools hidden. Clear the stored place on an empty `hash`. |
+| `onClose` | `close` | hide the pane (with `home: true`, go back to your library) |
 | `onOpenExternal(url)` | `open_external` | open an `http(s)` link your way (default `window.open`) |
+| `onOpenBrowser(url)` | `open_browser` | open the Shell's address in the computer's browser; passing it sets `caps.browser` |
+| `onSidebar(show)` | `sidebar` | show or hide your sidebar (a motion film's `⌘\` asks it with its side panel); see below |
 | `onSavedFile(path)` | `saved_file` | an export was saved to this file (absolute path) |
 | `onSaved({ state, leaveLosesWork })` | `saved` | the page's save state (`saved`, `saving`, `unsaved`, `reconnecting`, `readonly`, or `null` while none is known); with `leaveLosesWork`, ask the person before you close the view |
 | `onModelUse({ artifact, source, running, calls, tokens, approx })` | `model_use` | with the bar hidden: show that a page uses a model (see below) |
@@ -172,11 +174,38 @@ earlier one set, on the Shell and on the page.
 `destinations: [{ id, label }]` (at most 8) adds places to the Export tab ("Save to project files"). Picking one sends
 the agent a page request that names the destination. Only a declared host's destinations are shown.
 
+`sidebar: true` (or `false` while hidden) says your app has a sidebar beside the view. Call `setSidebar(shown)` when it
+opens or closes; the kit sends `host_hello` again. A page may then ask to show or hide it: a motion film's `⌘\` hides its
+own side panel and your sidebar together, and the next press brings back what it hid. `onSidebar(show)` hears the ask;
+do it and call `setSidebar`. A host that says nothing of a sidebar is never asked.
+
 `toolbar: true` says your app draws its own toolbar; the Shell hides its close button.
 
 `switcher: true` says your app lists and switches artifacts itself (tabs, a sidebar); the Shell's title menu has no
 "Switch artifact" and no "All artifacts", which would navigate the view away from the artifact you opened. The last
 save state is also on the returned object as `saved`.
+
+`home: true` says your app has a home to go back to (its library): the Shell's bar starts with a home button left of
+the title, which calls `onClose` (asking first when leaving loses work), and has no close button at the right. It is
+ignored with `toolbar: true`.
+
+`onOpenBrowser(url)` says your app opens pages in the computer's browser and your view opens no tabs of its own: the
+title menu offers "Open in browser" in place of "Open in new tab", and choosing it hands you the Shell's address with
+the place it shows, without the view ticket. You get it declared or not: it carries only the address you framed and
+the place `onPlace` already tells you.
+
+## Dashboard places and embeds
+
+Opening `#traffic` in a browser tab shows the full dashboard at that card. In a running editor, call
+`goto("#traffic")` to navigate. Keep the full fragment from `onPlace`. To embed a read-only card, create the
+outer iframe with the fragment already on its URL. The author marks the wrapper with `id="traffic"` and
+`data-embeddable`. Use `#view-inline` for the whole read-only page. The link keeps the existing access rules.
+
+For a same-origin iframe that points directly to the Data editor, the host can request a read-only view with
+`data-embed-mode="view"` on the iframe. Use `data-embed-mode="edit"` and the bare editor URL for in-place editing
+by a person who already has permission. The frame uses separate session storage and omits comments. Its toolbar
+appears on pointer entry or focus and stays visible for pending changes. Use `?lang=fr-FR` to request a language
+for the editor. See [places and commands](../spec/embed.md).
 
 ## Page context
 

@@ -7,7 +7,6 @@ import { Button } from '../kit/button.tsx';
 import { Icon } from '../kit/icon.tsx';
 import * as React from 'react';
 import { flushSync } from 'react-dom';
-import { isComposingKey } from '@openartifactsai/ui/keys';
 import { TextInput } from '../kit/text-input.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import {
@@ -19,8 +18,7 @@ import {
   formatShortDate,
 } from './version-text.ts';
 import { showTitleIfTextOverflows } from '../ui/card-rows.tsx';
-import { blockRepeatedEnterOrSpace } from '../ui/repeated-key-guards.ts';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
+import { blockRepeatedEnterOrSpace, useLayerFocusContext, Layers } from '../ui/repeated-key-guards.tsx';
 import { wasFocusDroppedWith } from '../ui/focus-rescue.ts';
 import { revealInSidePane, useSidePaneCaret, focusPaneStart, useKeepCaretInView, SidePane, PaneEmptyState } from '../ui/side-pane/side-pane.tsx';
 import { LOOK_AGAIN_MAX_DELAY_MS, useStartOfToday, blankWhileAwaited } from './cell-history-popover.tsx';
@@ -30,6 +28,8 @@ import type { VersionSummaries, VersionSummary } from './history-reader.ts';
 import { ContentsBox } from '../ui/contents-box.tsx';
 import { TooltipGroup } from '../kit/tooltip.tsx';
 import { InfoTip } from '../kit/info-tip.tsx';
+import { keepFocusOrBlur } from '../grid/zoom-gestures.ts';
+import { isAddressComposing } from '../ui/address-field.tsx';
 
 type ActInVersionHistory = (act: VersionHistoryAct) => void;
 /** The restore offered for a version: whether it is under way, whether it is off for now, and how to start it. */
@@ -92,15 +92,17 @@ interface VersionRowProps {
   isTakingBack: boolean;
   onPicked: (isPicked: boolean) => void;
   onMenuOpenChange: (firstRevision: number, isOpen: boolean) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
   onAct: ActInVersionHistory;
 }
 export function VersionRow(props: VersionRowProps) {
   let { version, nowMs, isFirst, isBeingNamed, onPicked, onMenuOpenChange, onAct } = props;
   let { summary } = props;
   let { atMs, authors, firstRevision, isCurrent, name } = version;
-  const restore = restoreOfVersion(props);
+  let { wasPointerPressedLast } = useLayerFocusContext();
+  const restore = restoreOfVersion({
+    ...props,
+    wasPointerPressedLast,
+  });
   const isExpanded = props.isPicked && restore !== null;
   let menuTriggerId = React.useId();
   const isRestoreInRow = isExpanded && !props.isRestoreInBar;
@@ -174,8 +176,7 @@ export function VersionRow(props: VersionRowProps) {
                   ? <div className="min-w-0 flex-1">{rowContents}</div>
                   : (<button type="button" {...{
                         [PICKS_VERSION_ATTRIBUTE]: true,
-                      }} aria-expanded={isExpanded} aria-controls={isExpanded ? menuTriggerId : undefined} className="min-w-0 flex-1 cursor-(--ui-cursor-interactive) text-start outline-none before:absolute before:inset-0" onKeyDown={blockRepeatedEnterOrSpace} onClick={(event) => {
-                        swallowRestOfPress(event);
+                      }} aria-expanded={isExpanded} aria-controls={isExpanded ? menuTriggerId : undefined} className="min-w-0 flex-1 cursor-(--ui-cursor-interactive) text-start outline-none before:absolute before:inset-0" onKeyDown={blockRepeatedEnterOrSpace} onClick={() => {
                         onPicked(!isExpanded);
                       }}>{rowContents}</button>)}{!isBeingNamed &&
               (<VersionRowMenu id={isRestoreInRow ? undefined : menuTriggerId} restore={isRestoreInRow ? null : restore} isNamed={name !== null} canBeNamed={props.canBeNamed} onNameAsked={onNameAsked} isCaretForField={() => isNameFieldNextRef.current} onNameRemoved={() =>
@@ -183,9 +184,8 @@ export function VersionRow(props: VersionRowProps) {
                     kind: 'setName',
                     of: firstRevision,
                     typed: '',
-                  })} isAlwaysShown={isExpanded || isCurrent} isOpen={isMenuOpen} onOpenChange={changeMenuOpen} whatHasCaretAfter={props.whatHasCaretAfter} wasPointerPressedLast={props.wasPointerPressedLast} />)}{!isBeingNamed &&
+                  })} isAlwaysShown={isExpanded || isCurrent} isOpen={isMenuOpen} onOpenChange={changeMenuOpen} />)}{!isBeingNamed &&
               (<Button variant="ghost" size="xs" iconOnly icon={<Icon name={name === null ? 'Bookmark' : 'BookmarkFilled'} size="sm" />} aria-label={name === null ? versionHistoryMessages.nameVersion() : versionHistoryMessages.renameVersion()} disabled={!props.canBeNamed} tabIndex={-1} className={`absolute end-2 top-2 ${name === null ? 'text-secondary' : 'text-accent'} ${name !== null || isExpanded || isCurrent || isMenuOpen ? '' : 'invisible group-hover/version:visible'}`} onClick={(event) => {
-                  swallowRestOfPress(event);
                   event.stopPropagation();
                   onNameAsked();
                 }} />)}</div>{isRestoreInRow &&
@@ -213,10 +213,14 @@ export function VersionNameInput({ name, offered, onEnd }: VersionNameInputProps
     });
     inputRef.current?.select();
   }, []);
-  return <TextInput ref={inputRef} fullWidth size="sm" aria-label={versionHistoryMessages.versionName()} placeholder={versionHistoryMessages.versionName()} autoComplete="off" maxLength={MOST_VERSION_NAME_LENGTH} defaultValue={startingText} onBlur={({ currentTarget: input }) => {
-      if (input.ownerDocument.activeElement !== input) end(input.value === startingText ? null : input.value, false);
+  return <TextInput ref={inputRef} fullWidth size="sm" aria-label={versionHistoryMessages.versionName()} placeholder={versionHistoryMessages.versionName()} autoComplete="off" maxLength={MOST_VERSION_NAME_LENGTH} defaultValue={startingText} onBlur={({ currentTarget: input, relatedTarget }) => {
+      if (input.ownerDocument.activeElement === input) return;
+      let endTyping = () => end(input.value === startingText ? null : input.value, false);
+      // With the caret gone nowhere (the window left), the field keeps it if it comes back.
+      if (relatedTarget === null) keepFocusOrBlur(input, endTyping);
+      else endTyping();
     }} onKeyDown={(event) => {
-      if (isComposingKey(event.nativeEvent)) return;
+      if (isAddressComposing(event.nativeEvent)) return;
       if (event.key !== 'Enter' && event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
@@ -236,8 +240,6 @@ interface VersionRowMenuProps {
   isAlwaysShown: boolean;
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
 }
 export function VersionRowMenu({
   id,
@@ -250,9 +252,8 @@ export function VersionRowMenu({
   isAlwaysShown,
   isOpen,
   onOpenChange,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
 }: VersionRowMenuProps) {
+  let { afterClose: whatHasCaretAfter, wasPointerPressedLast } = useLayerFocusContext();
   let triggerRef = React.useRef<HTMLElement | null>(null);
   let isOpenRef = React.useRef(isOpen);
   let [isTriggerShown, setTriggerShown] = React.useState(false);
@@ -269,18 +270,15 @@ export function VersionRowMenu({
       });
     }}><Menu.Trigger render={<Button ref={triggerRef} id={id} variant="ghost" size="xs" iconOnly icon={<Icon name="DotsHorizontal" size="sm" />} aria-label={versionHistoryMessages.moreActions()} busy={restore?.isBusy === true} className={`absolute end-8 top-2 text-secondary ${isTriggerShown || isAlwaysShown || restore?.isBusy === true ? '' : 'invisible group-hover/version:visible'}`} onFocus={() => setTriggerShown(true)} onBlur={() => {
             if (!isOpenRef.current) setTriggerShown(false);
-          }} />} /><Menu.Popup align="end" finalFocus={() => (isCaretForField() ? false : wasPointerPressedLast() ? whatHasCaretAfter() : true)} onKeyDownCapture={blockRepeatedEnterOrSpace}>{restore !== null &&
-            (<Menu.Item disabled={restore.isOff || restore.isBusy} onClick={(event) => {
-                swallowRestOfPress(event);
+          }} />} /><Layers.Menu align="end" finalFocus={() => (isCaretForField() ? false : wasPointerPressedLast() ? whatHasCaretAfter() : true)}>{restore !== null &&
+            (<Menu.Item disabled={restore.isOff || restore.isBusy} onClick={() => {
                 restore.go();
-              }}>{versionHistoryMessages.restore()}</Menu.Item>)}<Menu.Item disabled={!canBeNamed} onClick={(event) => {
-              swallowRestOfPress(event);
+              }}>{versionHistoryMessages.restore()}</Menu.Item>)}<Menu.Item disabled={!canBeNamed} onClick={() => {
               onNameAsked();
             }}>{isNamed ? versionHistoryMessages.renameVersion() : versionHistoryMessages.nameVersion()}</Menu.Item>{isNamed &&
-            (<Menu.Item disabled={!canBeNamed} onClick={(event) => {
-                swallowRestOfPress(event);
+            (<Menu.Item disabled={!canBeNamed} onClick={() => {
                 onNameRemoved();
-              }}>{versionHistoryMessages.removeName()}</Menu.Item>)}</Menu.Popup></Menu.Root>;
+              }}>{versionHistoryMessages.removeName()}</Menu.Item>)}</Layers.Menu></Menu.Root>;
 }
 export function VersionListSkeleton() {
   return <SkeletonGroup label={versionHistoryMessages.loading()} className="flex flex-col gap-5 py-5 ps-lg pe-md">{VERSION_SKELETON_ROWS.map(
@@ -289,11 +287,8 @@ export function VersionListSkeleton() {
     )}</SkeletonGroup>;
 }
 /** Keeps the caret on the version list as versions come in, and returns the props that note which row has it. */
-export function useVersionListFocusKeeping({
-  history: versionHistory,
-  paneRef,
-  wasPointerPressedLast,
-}: Pick<VersionHistoryPaneProps, 'history' | 'paneRef' | 'wasPointerPressedLast'>) {
+export function useVersionListFocusKeeping({ history: versionHistory, paneRef }: Pick<VersionHistoryPaneProps, 'history' | 'paneRef'>) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
   let focusedRowRef = React.useRef<HTMLElement | null>(null);
   let awaited = versionHistory?.awaited ?? null;
   let lastAwaitedRef = React.useRef(awaited);
@@ -350,21 +345,23 @@ interface NamedVersionRowProps {
   isRestoreInBar: boolean;
   isTakingBack: boolean;
   onPicked: (isPicked: boolean) => void;
-  wasPointerPressedLast: () => boolean;
   onAct: ActInVersionHistory;
 }
 /** A row of the named versions: its name and date; picking it looks at it and offers its restore. */
 export function NamedVersionRow(props: NamedVersionRowProps) {
   let { version, nowMs, onPicked } = props;
-  const restore = restoreOfVersion(props);
+  let { wasPointerPressedLast } = useLayerFocusContext();
+  const restore = restoreOfVersion({
+    ...props,
+    wasPointerPressedLast,
+  });
   const isExpanded = props.isPicked && restore !== null;
   let children = <><Icon name="BookmarkFilled" size="sm" className="mt-0.5 shrink-0 text-accent" /><span className={`min-w-0 flex-1 text-body-semibold text-primary ${isExpanded ? 'wrap-anywhere' : 'truncate'}`} onPointerEnter={showTitleIfTextOverflows}><bdi>{version.name}</bdi>{' '}</span><span className="shrink-0 text-caption leading-5 text-secondary tabular-nums">{version.isCurrent ? versionHistoryMessages.currentVersion() : formatShortDate(version.atMs, nowMs)}</span></>;
   return <li {...{
       [NAMED_VERSION_ROW_ATTRIBUTE]: version.firstRevision,
     }} className="px-sm"><div className={isExpanded ? 'rounded-lg bg-fill-ghost-hover outline-1 -outline-offset-1 outline-transparent' : undefined}>{restore === null && !props.isAnotherPicked
           ? <div {...NAMED_VERSION_ROW_PROPS}>{children}</div>
-          : (<button type="button" aria-pressed={isExpanded} className={`${NAMED_VERSION_ROW_PROPS.className} cursor-(--ui-cursor-interactive) -outline-offset-2 outline-transparent focus-visible:shadow-focus focus-visible:outline-2 ${isExpanded ? '' : 'hover:bg-fill-ghost-hover'}`} onKeyDown={blockRepeatedEnterOrSpace} onClick={(event) => {
-                swallowRestOfPress(event);
+          : (<button type="button" aria-pressed={isExpanded} className={`${NAMED_VERSION_ROW_PROPS.className} cursor-(--ui-cursor-interactive) -outline-offset-2 outline-transparent focus-visible:shadow-focus focus-visible:outline-2 ${isExpanded ? '' : 'hover:bg-fill-ghost-hover'}`} onKeyDown={blockRepeatedEnterOrSpace} onClick={() => {
                 onPicked(restore !== null && !isExpanded);
               }}>{children}</button>)}{isExpanded &&
           !props.isRestoreInBar &&
@@ -426,12 +423,9 @@ interface VersionHistoryPaneProps {
   summaries?: SummariesOfPane;
   timesAsked: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
   onKeyDownInPane: (event: React.KeyboardEvent) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
   onAct: ActInVersionHistory;
   /** Whether the restore of the version looked at is in the bar over the cells, and so not in its row. */
   isRestoreInBar: boolean;
@@ -441,14 +435,8 @@ interface VersionHistoryPaneProps {
   onShut: () => void;
 }
 export const VersionHistoryPane = React.memo(function (props: VersionHistoryPaneProps) {
-  let {
-    history: versionHistory,
-    timesAsked,
-    paneRef,
-    whatHasCaretAfter,
-    wasPointerPressedLast,
-  } = props;
-  let { onAct, onLookAgain } = props;
+  let { history: versionHistory, timesAsked, paneRef, onAct, onLookAgain } = props;
+  let { wasPointerPressedLast } = useLayerFocusContext();
   useSidePaneCaret({
     isOpen: versionHistory !== null,
     isCaretLeftAsItOpens: versionHistory?.isCaretForCells === true,
@@ -458,10 +446,10 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
       let pickedButton =
         versionHistory === null
           ? null
-          : (paneRef.current?.querySelector<HTMLElement>(
+          : paneRef.current?.querySelector<HTMLElement>(
               `${versionRowPickSelector(versionHistory, versionHistory.picked ?? versionHistory.pickedLast)} button`,
-            ) ?? null);
-      if (pickedButton !== null) {
+            );
+      if (pickedButton !== null && pickedButton !== undefined) {
         pickedButton.focus({
           preventScroll: true,
           focusVisible: !wasPointerPressedLast(),
@@ -472,7 +460,6 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
         isByPointer: wasPointerPressedLast(),
       });
     },
-    whatHasCaretAfter,
   });
   let openMenuRowRef = React.useRef<number | null>(null);
   let onRowMenuOpenChange = React.useCallback((revision: number, isOpen: boolean) => {
@@ -493,9 +480,8 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
   let focusKeepingProps = useVersionListFocusKeeping({
     history: versionHistory,
     paneRef,
-    wasPointerPressedLast,
   });
-  useKeepCaretInView(paneRef, versionHistory !== null, wasPointerPressedLast);
+  useKeepCaretInView(paneRef, versionHistory !== null);
   let isAwaitingOlder = versionHistory?.awaited === 'older';
   let todayMs = useStartOfToday();
   let pickedRevision = versionHistory?.picked ?? null;
@@ -530,11 +516,22 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
   let pickVersion = (version: ShownVersion, isPicked: boolean, isAmongNamed: boolean) =>
     onAct(
       isPicked
-        ? { kind: 'look', revision: version.revision, ...(isAmongNamed ? { isAmongNamed: true } : {}) }
-        : { kind: 'endLook', ...(wasPointerUsedWithKeyboard(wasPointerPressedLast) ? { isByPointer: true } : {}) },
+        ? {
+            kind: 'look',
+            revision: version.revision,
+            ...(isAmongNamed && {
+              isAmongNamed,
+            }),
+          }
+        : {
+            kind: 'endLook',
+            ...(wasPointerUsedWithKeyboard(wasPointerPressedLast) && {
+              isByPointer: true,
+            }),
+          },
     );
   let whyNotWords = whyNotRead === null ? null : versionHistoryFailureText(whyNotRead);
-  return <SidePane ref={paneRef} title={versionHistoryMessages.title()} takesNoTyping={props.takesNoTyping} width={props.paneWidth} onWidthChange={props.onPaneWidthChange} onClose={props.onShut} onKeyDown={(event: React.KeyboardEvent) => {
+  return <SidePane ref={paneRef} title={versionHistoryMessages.title()} width={props.paneWidth} onWidthChange={props.onPaneWidthChange} onClose={props.onShut} onKeyDown={(event: React.KeyboardEvent) => {
       if (event.key === 'Escape' && pickedRevision !== null) {
         event.preventDefault();
         return onAct({
@@ -544,16 +541,15 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
       return props.onKeyDownInPane(event);
     }} onPressed={() => {
       if (openMenuRowRef.current === null && !isNameBeingTyped) props.onPressed();
-    }} wasPointerPressedLast={wasPointerPressedLast}>{versions === null && whyNotWords === null && <VersionListSkeleton />}{versions === null &&
+    }}>{versions === null && whyNotWords === null && <VersionListSkeleton />}{versions === null &&
         (<PaneEmptyState isSaid title={versionHistory.awaited === null ? (whyNotWords?.title ?? '') : blankWhileAwaited(whyNotWords?.title)} hint={versionHistory.awaited === null ? (whyNotWords?.hint ?? '') : blankWhileAwaited(whyNotWords?.hint)} action={whyNotWords?.canTryAgain === true &&
             (<Button {...focusKeepingProps} variant="secondary" size="sm" busy={versionHistory.awaited !== null} busyLabel={versionHistoryMessages.loading()} onClick={() =>
                 onAct({
                   kind: 'tryAgain',
                 })}>{versionHistoryMessages.tryAgain()}</Button>)} />)}{named.length > 0 &&(<section aria-labelledby={namedHeadingId} className="flex shrink-0 flex-col border-b border-alpha-2 bg-alpha-1 py-3"><h3 id={namedHeadingId} className={`ps-lg pe-md pb-1 ${VERSION_SECTION_HEADING_PROPS.className}`}>{versionHistoryMessages.namedVersions()}</h3><ul className="flex min-w-0 flex-col">{namedShown.map((namedVersion) =>
-                <NamedVersionRow key={namedVersion.firstRevision} version={namedVersion} nowMs={todayMs} isPicked={isPickAmongNamed && pickedRevision === namedVersion.firstRevision} isAnotherPicked={pickedRevision !== null && pickedRevision !== namedVersion.firstRevision} isRestoreInBar={props.isRestoreInBar} isTakingBack={isTakingBack} onPicked={(isPicked) => pickVersion(namedVersion, isPicked, true)} wasPointerPressedLast={wasPointerPressedLast} onAct={onAct} />,
+                <NamedVersionRow key={namedVersion.firstRevision} version={namedVersion} nowMs={todayMs} isPicked={isPickAmongNamed && pickedRevision === namedVersion.firstRevision} isAnotherPicked={pickedRevision !== null && pickedRevision !== namedVersion.firstRevision} isRestoreInBar={props.isRestoreInBar} isTakingBack={isTakingBack} onPicked={(isPicked) => pickVersion(namedVersion, isPicked, true)} onAct={onAct} />,
               )}</ul>{named.length > INITIAL_NAMED_VERSION_COUNT &&
-              (<div className="flex ps-lg pe-md pt-1"><Button variant="ghost" size="xs" flush aria-expanded={areAllNamedShown} onClick={(event) => {
-                    swallowRestOfPress(event);
+              (<div className="flex ps-lg pe-md pt-1"><Button variant="ghost" size="xs" flush aria-expanded={areAllNamedShown} onClick={() => {
                     onAct({
                       kind: 'toggleAllNamed',
                     });
@@ -567,7 +563,7 @@ export const VersionHistoryPane = React.memo(function (props: VersionHistoryPane
                     if (!isOpen && note?.contains(note.ownerDocument.activeElement) === true) props.onPressed();
                   }} /></ContentsBox>)}</div>)}<LiveAnnouncer words={summariesAwaitedNow !== null && VERSION_SUMMARY_STATUS[summariesAwaitedNow.end]()} />{versions !== null &&
         (<TooltipGroup><ul className="flex min-w-0 shrink-0 flex-col py-3">{versions.map(
-            (version, at) =><VersionRow key={version.firstRevision} version={version} summary={summaryOf(version)} nowMs={todayMs} isFirst={at === 0} isPicked={!isPickAmongNamed && pickedRevision === version.firstRevision} isAnotherPicked={pickedRevision !== null && pickedRevision !== version.firstRevision} isRestoreInBar={props.isRestoreInBar} isTakingBack={isTakingBack} onPicked={(isPicked) => pickVersion(version, isPicked, false)} isBeingNamed={versionHistory.nameTypedFor === version.firstRevision} canBeNamed={versionHistory.canBeNamed} onMenuOpenChange={onRowMenuOpenChange} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onAct} />,
+            (version, at) =><VersionRow key={version.firstRevision} version={version} summary={summaryOf(version)} nowMs={todayMs} isFirst={at === 0} isPicked={!isPickAmongNamed && pickedRevision === version.firstRevision} isAnotherPicked={pickedRevision !== null && pickedRevision !== version.firstRevision} isRestoreInBar={props.isRestoreInBar} isTakingBack={isTakingBack} onPicked={(isPicked) => pickVersion(version, isPicked, false)} isBeingNamed={versionHistory.nameTypedFor === version.firstRevision} canBeNamed={versionHistory.canBeNamed} onMenuOpenChange={onRowMenuOpenChange} onAct={onAct} />,
           )}</ul></TooltipGroup>)}{versions !== null &&
         (whyNotWords !== null || versionHistory.hasOlder) &&
         (<div className={`flex shrink-0 flex-col items-start border-t border-alpha-2 py-md ps-lg pe-md ${whyNotWords?.canTryAgain === true ? 'gap-sm' : ''}`}><output className={`text-footnote text-secondary ${whyNotWords?.canTryAgain === true ? 'min-h-[1lh]' : ''}`}>{whyNotWords !== null && !isAwaitingOlder && versionHistoryMessages.olderVersionsNotLoaded()}</output>{whyNotWords?.canTryAgain !== false &&

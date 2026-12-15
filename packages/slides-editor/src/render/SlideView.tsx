@@ -11,6 +11,9 @@
  * and export captures; `RenderOptions` says which.
  */
 
+import { uiText } from '../i18n/locale.ts';
+import { LinkedCard } from './LinkedCard.tsx';
+import { previewAllowed } from '../lib/cards.ts';
 import {
   createContext,
   memo,
@@ -26,9 +29,13 @@ import {
 } from 'react';
 import {
   isPinned,
+  toRgba,
+  composite,
+  contrastRatio,
   pathKey,
   videoEmbedUrl,
   videoThumbnailUrl,
+  WORDS_LOOK_PROPERTIES,
   type BuildSpec,
   type ConnectorNode,
   type IconNode,
@@ -36,20 +43,25 @@ import {
   type ListNode,
   type NodePath,
   type Run,
+  linkPhrases,
   type ShapeNode,
   type Slide,
   type SlideNode,
   type StyleMap,
+  svgDescription,
   type SvgNode,
+  tableCellStyles,
   type TableNode,
   type TextBoxNode,
   type TextNode,
   type EmbedNode,
+  type WordsLook,
 } from '@openartifactsai/slides-core';
-import { ImageIcon, Video } from 'lucide-react';
+import { Video } from 'lucide-react';
 import { ClipPlayButton, ClipPlayer, ClipSign } from './clip.tsx';
 import { SECTION_LAYOUT, SLIDE_CLASS, toReactStyle, installSlideStyles, withItemMargin } from './css.ts';
 import { embedDocument, mountEmbedStill } from './embed-still.ts';
+import { useDrawnConnector } from './anchors.ts';
 import { useTextFit } from './fit.ts';
 import { guardSmil } from '../services/motion.ts';
 import { ICON_GLYPHS } from './icons.tsx';
@@ -60,7 +72,7 @@ import {
   headWings,
   parseStroke,
   polylineData,
-  shaftPoints,
+  connectorData,
   SHAPE_POLYGONS,
 } from './geometry.ts';
 
@@ -80,6 +92,8 @@ export type BuildPhases = ReadonlyMap<number, BuildPhase>;
 /** How a slide is drawn. */
 export interface RenderOptions {
   mode: RenderMode;
+  /** Live thumbnails may wait for the viewport. Snapshots also use thumb mode, but render off screen. */
+  lazyImages?: boolean;
   /** Capture embeds when an export needs a static picture. */
   captureEmbeds?: boolean;
   /** Turns an asset reference (`/_blob/…`, `project/ds/…`) into a URL. */
@@ -106,6 +120,7 @@ function linksLive(options: RenderOptions): boolean {
   return options.mode === 'present' && options.showWindow !== true;
 }
 const DEFAULT_OPTIONS: RenderOptions = { mode: 'edit', resolveSrc: identity };
+const LiveCards = createContext(false);
 const OptionsContext = createContext<RenderOptions>(DEFAULT_OPTIONS);
 
 /** Clips that may play at once on one slide (uploaded and hosted alike). */
@@ -252,12 +267,13 @@ interface NodeFrame {
   className?: string;
   'data-open-artifacts-path': string;
   'data-open-artifacts-kind': SlideNode['kind'];
+  'data-slide-anchor'?: string;
 }
 
 function frameOf(node: SlideNode, path: NodePath, className: string | undefined, phase?: BuildPhase): NodeFrame {
   const build = path.length === 1 ? buildClass(phase, node.buildIn, node.buildOut) : undefined;
   const classes = [className, build].filter(Boolean).join(' ');
-  return { className: classes || undefined, 'data-open-artifacts-path': pathKey(path), 'data-open-artifacts-kind': node.kind };
+  return { className: classes || undefined, 'data-open-artifacts-path': pathKey(path), 'data-open-artifacts-kind': node.kind, 'data-slide-anchor': node.kind === 'connector' ? undefined : node.id };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -266,34 +282,41 @@ function frameOf(node: SlideNode, path: NodePath, className: string | undefined,
 
 /** Draws runs: marks as inline elements, `\n` as line breaks. */
 export function RunsView({ runs, linkable }: { runs: readonly Run[]; linkable: boolean }): ReactNode {
-  const out: ReactNode[] = [];
-  runs.forEach((run, i) => {
-    const lines = run.text.split('\n');
-    let content: ReactNode = lines.flatMap((line, j) => (j === 0 ? [line] : [<br key={`br${j}`} />, line]));
-    const marks = run.marks;
-    if (marks?.color || marks?.regular) content = <span style={{ color: marks.color, fontWeight: marks.regular && !marks.b ? 400 : undefined }}>{content}</span>;
-    if (marks?.u) content = <u>{content}</u>;
-    if (marks?.i) content = <i>{content}</i>;
-    if (marks?.b) content = <b>{content}</b>;
-    if (marks?.href) {
-      content = linkable ? (
-        <a href={marks.href} target="_blank" rel="noopener noreferrer">
-          {content}
-        </a>
-      ) : (
-        // Off the presenter a link only shows: neither a click nor a middle click follows it.
-        <a href={marks.href} onClick={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} tabIndex={-1}>
-          {content}
-        </a>
-      );
-    }
-    out.push(<RunFragment key={i}>{content}</RunFragment>);
+  const out: ReactNode[] = linkPhrases(runs).map(({ href, runs }, index) => {
+    const phrase = runs.map((run, part) => {
+      const lines = run.text.split('\n');
+      let content: ReactNode = lines.flatMap((line, j) => (j === 0 ? [line] : [<br key={`br${j}`} />, line]));
+      const marks = run.marks;
+      if (marks?.look) content = <span data-words="" style={wordsStyle(marks.look)}>{content}</span>;
+      if (marks?.color || marks?.regular) content = <span style={{ color: marks.color, fontWeight: marks.regular && !marks.b ? 400 : undefined }}>{content}</span>;
+      if (marks?.u) content = <u>{content}</u>;
+      if (marks?.i) content = <i>{content}</i>;
+      if (marks?.b) content = <b>{content}</b>;
+      return <RunFragment key={part}>{content}</RunFragment>;
+    });
+    if (!href) return <RunFragment key={index}>{phrase}</RunFragment>;
+    return linkable ? (
+      <a key={index} href={href} target="_blank" rel="noopener noreferrer">{phrase}</a>
+    ) : (
+      // Off the presenter a link only shows: neither a click nor a middle click follows it.
+      <a key={index} href={href} onClick={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()} tabIndex={-1}>{phrase}</a>
+    );
   });
   // A trailing line break needs something after it to show the empty line.
   const last = runs[runs.length - 1];
   if (last && last.text.endsWith('\n')) out.push(<br key="tail" />);
   if (runs.length === 0 || (runs.length === 1 && runs[0]!.text === '')) out.push(<br key="empty" />);
   return out;
+}
+
+/** The React style of a `<span data-words>`'s look. */
+function wordsStyle(look: WordsLook): CSSProperties {
+  const style: Record<string, string> = {};
+  for (const property of WORDS_LOOK_PROPERTIES) {
+    const value = look[property];
+    if (value) style[property.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())] = value;
+  }
+  return style;
 }
 
 function RunFragment({ children }: { children: ReactNode }): ReactNode {
@@ -309,7 +332,7 @@ interface NodeProps<N extends SlideNode = SlideNode> {
   path: NodePath;
 }
 
-function TextView({ node, path }: NodeProps<TextNode>): ReactNode {
+function TextView({ node, path, label }: NodeProps<TextNode> & { label?: boolean }): ReactNode {
   const ref = useRef<HTMLElement>(null);
   const options = useRenderOptions();
   useTextFit(ref, node.fit, [node]);
@@ -317,13 +340,13 @@ function TextView({ node, path }: NodeProps<TextNode>): ReactNode {
   const style = toReactStyle(node.style, { resolveUrl: options.resolveSrc });
   if (node.fit === 'grow') style.flexShrink = 0;
   return (
-    <Tag ref={ref as RefObject<HTMLHeadingElement>} {...frameOf(node, path, 'open-artifacts-text', options.builds?.get(path[0]!))} style={style}>
+    <Tag ref={ref as RefObject<HTMLHeadingElement>} {...(label ? { className: 'open-artifacts-text' } : frameOf(node, path, 'open-artifacts-text', options.builds?.get(path[0]!)))} lang={node.lang} dir={node.dir} style={style}>
       <RunsView runs={node.runs} linkable={linksLive(options)} />
     </Tag>
   );
 }
 
-function ListView({ node, path, inBox }: NodeProps<ListNode> & { inBox?: boolean }): ReactNode {
+function ListView({ node, path, inBox, label }: NodeProps<ListNode> & { inBox?: boolean; label?: boolean }): ReactNode {
   const ref = useRef<HTMLElement>(null);
   const options = useRenderOptions();
   useTextFit(ref, inBox ? 'none' : node.fit, [node]);
@@ -331,8 +354,8 @@ function ListView({ node, path, inBox }: NodeProps<ListNode> & { inBox?: boolean
   const style = withItemMargin(toReactStyle(node.style, { resolveUrl: options.resolveSrc }), node.itemMargin);
   if (node.fit === 'grow') style.flexShrink = 0;
   return (
-    <Tag ref={ref as RefObject<never>} {...frameOf(node, path, 'open-artifacts-list', options.builds?.get(path[0]!))} style={style} start={node.start} reversed={node.reversed}>
-      {listLevel(node.items, 0, 0, Tag, linksLive(options), node.levels).nodes}
+    <Tag ref={ref as RefObject<never>} {...(label ? { className: 'open-artifacts-list' } : frameOf(node, path, 'open-artifacts-list', options.builds?.get(path[0]!)))} lang={node.lang} style={style} start={node.start} reversed={node.reversed}>
+      {listLevel(node, 0, 0, linksLive(options)).nodes}
     </Tag>
   );
 }
@@ -342,15 +365,19 @@ function ListView({ node, path, inBox }: NodeProps<ListNode> & { inBox?: boolean
  * deeper items nested in a list of the same tag. A skipped level is a
  * markerless item holding the deeper list.
  */
-function listLevel(items: ListNode['items'], start: number, level: number, Tag: 'ul' | 'ol', linkable: boolean, levels?: ListNode['levels']): { nodes: ReactNode[]; next: number } {
-  const look = levels?.[level + 1] ? toReactStyle(levels[level + 1]!) : undefined;
+function listLevel(list: ListNode, start: number, level: number, linkable: boolean, offset = 0): { nodes: ReactNode[]; next: number } {
+  const { items } = list;
+  const Tag = list.levelTags?.[level + 1] ?? list.tag;
+  const look = withItemMargin(toReactStyle(list.levels?.[level + 1] ?? {}), list.levelMargins?.[level + 1] ?? list.itemMargin);
+  const color = list.markerColors?.[level];
+  const marker = color ? { '--open-artifacts-marker': color } as CSSProperties : undefined;
   const nodes: ReactNode[] = [];
   let i = start;
   while (i < items.length) {
     const at = items[i]!.level ?? 0;
     if (at < level) break;
     if (at > level) {
-      const inner = listLevel(items, i, level + 1, Tag, linkable, levels);
+      const inner = listLevel(list, i, level + 1, linkable, offset);
       nodes.push(
         <li key={`skip-${i}`} style={{ listStyleType: 'none', marginTop: 0, marginBottom: 0 }}>
           <Tag style={look}>{inner.nodes}</Tag>
@@ -364,12 +391,12 @@ function listLevel(items: ListNode['items'], start: number, level: number, Tag: 
     i++;
     let nested: ReactNode = null;
     if (i < items.length && (items[i]!.level ?? 0) > level) {
-      const inner = listLevel(items, i, level + 1, Tag, linkable, levels);
+      const inner = listLevel(list, i, level + 1, linkable, offset);
       nested = <Tag style={look}>{inner.nodes}</Tag>;
       i = inner.next;
     }
     nodes.push(
-      <li key={key} data-open-artifacts-item={key}>
+      <li key={key} data-open-artifacts-item={offset + key} style={marker}>
         <RunsView runs={runs} linkable={linkable} />
         {nested}
       </li>,
@@ -393,7 +420,7 @@ function TextBoxView({ node, path }: NodeProps<TextBoxNode>): ReactNode {
     return first;
   });
   return (
-    <div ref={ref} {...frameOf(node, path, 'open-artifacts-textbox', options.builds?.get(path[0]!))} style={style}>
+    <div ref={ref} {...frameOf(node, path, 'open-artifacts-textbox', options.builds?.get(path[0]!))} lang={node.lang} dir={node.dir} style={style}>
       {node.blocks.map((block, i) => {
         const blockStyle = toReactStyle(block.style);
         if (block.kind === 'text') {
@@ -407,11 +434,7 @@ function TextBoxView({ node, path }: NodeProps<TextBoxNode>): ReactNode {
         const Tag = block.tag;
         return (
           <Tag key={i} data-open-artifacts-block={i} style={blockStyle}>
-            {block.items.map((item, j) => (
-              <li key={j} data-open-artifacts-item={firstItem[i]! + j}>
-                <RunsView runs={item.runs} linkable={linksLive(options)} />
-              </li>
-            ))}
+            {listLevel(block, 0, 0, linksLive(options), firstItem[i]!).nodes}
           </Tag>
         );
       })}
@@ -422,11 +445,16 @@ function TextBoxView({ node, path }: NodeProps<TextBoxNode>): ReactNode {
 function BoxView({ node, path }: NodeProps<Extract<SlideNode, { kind: 'box' }>>): ReactNode {
   const options = useRenderOptions();
   const style = toReactStyle(node.style, { resolveUrl: options.resolveSrc });
+  const live = useContext(LiveCards);
+  const body = node.children.map((child, i) => <NodeView key={i} node={child} path={[...path, i]} />);
+  const card = node.artifact;
   return (
     <div {...frameOf(node, path, node.group ? 'open-artifacts-box open-artifacts-group' : 'open-artifacts-box', options.builds?.get(path[0]!))} style={style}>
-      {node.children.map((child, i) => (
-        <NodeView key={i} node={child} path={[...path, i]} />
-      ))}
+      {card && (options.mode === 'edit' || options.mode === 'present') ? (
+        <LinkedCard card={card} path={path} presenting={options.mode === 'present'} allowFrame={live && path.length === 1 && node.style.position === 'absolute'}>
+          {body}
+        </LinkedCard>
+      ) : body}
     </div>
   );
 }
@@ -467,11 +495,11 @@ function ImageView({ node, path }: NodeProps<ImageNode>): ReactNode {
   if (node.video && options.mode === 'present') {
     media = <ClipView node={node} clipKey={key} poster={src} />;
   } else if (src) {
-    media = <img src={src} alt={node.alt ?? ''} draggable={false} style={sized ? pictureStyle(node) : { width: '100%', height: 'auto', position: 'static' }} />;
+    media = <img loading={options.lazyImages ? 'lazy' : undefined} src={src} alt={node.alt ?? ''} draggable={false} style={sized ? pictureStyle(node) : { width: '100%', height: 'auto', position: 'static' }} />;
   } else if (node.video?.link) {
     const thumb = videoThumbnailUrl(node.video.link);
     media = thumb ? <img src={thumb} alt={node.alt ?? ''} draggable={false} style={pictureStyle(node)} /> : <MediaPlaceholder video />;
-  } else if (options.mode === 'edit' || options.mode === 'thumb') {
+  } else if ((options.mode === 'edit' || options.mode === 'thumb') && !style.background && !style.backgroundColor && !style.backgroundImage) {
     media = <MediaPlaceholder video={Boolean(node.video)} />;
   }
   if (!sized && !style.height && !src) style.height = 240;
@@ -486,7 +514,7 @@ function ImageView({ node, path }: NodeProps<ImageNode>): ReactNode {
 
 /** A visible stand-in for an empty picture or video frame while editing. */
 function MediaPlaceholder({ video }: { video?: boolean }): ReactNode {
-  return <span className="open-artifacts-media-empty">{video ? <Video size={64} strokeWidth={1.5} /> : <ImageIcon size={64} strokeWidth={1.5} />}</span>;
+  return <span className="open-artifacts-media-empty">{video && <Video size={64} strokeWidth={1.5} />}</span>;
 }
 
 /**
@@ -515,6 +543,7 @@ function ClipView({ node, clipKey, poster }: { node: ImageNode; clipKey: string;
         {still ? <img src={still} alt="" style={pictureStyle(node)} /> : null}
         {waiting ? (
           <ClipPlayButton
+            waiting
             onPlay={() => {
               setClicked(true);
               options.onStartClip?.(clipKey);
@@ -532,7 +561,7 @@ function ClipView({ node, clipKey, poster }: { node: ImageNode; clipKey: string;
   return (
     <iframe
       src={autoplayUrl(url)}
-      title={node.alt || 'Video'}
+      title={node.alt || uiText('Video')}
       allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
       // The provider needs the page's origin to play an embed (YouTube refuses one with no Referer); the page's own
       // policy sends none across origins. The path, which holds the page's token, still stays here.
@@ -552,6 +581,7 @@ function autoplayUrl(url: string): string {
 }
 
 function TableView({ node, path }: NodeProps<TableNode>): ReactNode {
+  const styles = tableCellStyles(node);
   const ref = useRef<HTMLDivElement>(null);
   const options = useRenderOptions();
   useTextFit(ref, node.fit, [node]);
@@ -566,7 +596,7 @@ function TableView({ node, path }: NodeProps<TableNode>): ReactNode {
               {row.cells.map((cell, c) => {
                 const Cell = cell.tag;
                 return (
-                  <Cell key={c} data-open-artifacts-cell={`${r}:${c}`} style={toReactStyle(cell.style)}>
+                  <Cell key={c} data-open-artifacts-cell={`${r}:${c}`} style={toReactStyle(styles(r, c))}>
                     <RunsView runs={cell.runs} linkable={linksLive(options)} />
                   </Cell>
                 );
@@ -583,23 +613,52 @@ function SvgView({ node, path }: NodeProps<SvgNode>): ReactNode {
   const options = useRenderOptions();
   const frame = frameOf(node, path, 'open-artifacts-svg', options.builds?.get(path[0]!));
   const html = useMemo(() => {
-    const attrs = ` data-open-artifacts-path="${frame['data-open-artifacts-path']}" data-open-artifacts-kind="svg"${frame.className ? ` class="${frame.className}"` : ''} style="${cssText(node.style).replace(/"/g, '&quot;')}"`;
+    const anchor = node.id ? ` data-slide-anchor="${node.id}"` : '';
+    const attrs = `${anchor} data-open-artifacts-path="${frame['data-open-artifacts-path']}" data-open-artifacts-kind="svg"${frame.className ? ` class="${frame.className}"` : ''} style="${cssText(node.style).replace(/"/g, '&quot;')}"`;
     // SMIL plays only when presenting, with motion allowed and nothing flashing.
     const play = options.mode === 'present' && !(typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
-    return guardSmil(node.markup, play).replace(/^<svg/i, `<svg${attrs}`);
-  }, [node.markup, node.style, frame['data-open-artifacts-path'], frame.className, options.mode]);
+    return guardSmil(node.markup, play).replace(/^<svg/i, () => `<svg${attrs}${svgDescription(node, true)}`);
+  }, [node, frame['data-open-artifacts-path'], frame.className, options.mode]);
   return <span className="open-artifacts-contents" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function ShapeView({ node, path }: NodeProps<ShapeNode>): ReactNode {
+const Backdrop = createContext<string | undefined>(undefined);
+
+const INSETS: Partial<Record<ShapeNode['shape'], string>> = {
+  diamond: '22%', ellipse: '14%',
+  'arrow-left': '25% 4% 25% 20%', 'arrow-right': '25% 20% 25% 4%',
+  'arrow-up': '20% 25% 4%', 'arrow-down': '4% 25% 20%',
+};
+
+/** Derive readable ink at paint time, including transparent shapes. */
+export function shapeInk(fill?: string, background?: string): string {
+  const paper = toRgba('#fff')!;
+  const dark = toRgba('#000')!;
+  const under = composite(toRgba(background ?? '') ?? paper, paper);
+  const top = toRgba(fill ?? '');
+  const surface = top ? composite(top, under) : under;
+  return contrastRatio(paper, surface) >= contrastRatio(dark, surface) ? '#fff' : '#000';
+}
+
+function ShapeView({ node, path, editor }: NodeProps<ShapeNode> & { editor?: ReactNode }): ReactNode {
   const options = useRenderOptions();
   const frame = frameOf(node, path, 'open-artifacts-shape', options.builds?.get(path[0]!));
   const shape = node.shape;
+  const background = useContext(Backdrop);
+  const label = node.label;
+  const content = editor ?? (label?.kind === 'text' ? <TextView node={label} path={path} label /> :
+    label?.kind === 'list' ? <ListView node={label} path={path} label /> : null);
+  const words = content ? (
+    <div data-shape-label style={{ position: 'absolute', inset: INSETS[shape] ?? '6%', display: 'flex', justifyContent: 'center', flexDirection: 'column', color: shapeInk(node.style.background, background) }}>
+      {content}
+    </div>
+  ) : null;
   if (shape === 'rect' || shape === 'rounded' || shape === 'ellipse') {
     const style = toReactStyle(node.style);
     if (shape === 'ellipse') style.borderRadius = '50%';
     else if (shape === 'rounded' && !node.style['border-radius']) style.borderRadius = 24;
-    return <div {...frame} style={style} />;
+    if (words) style.position ??= 'relative';
+    return <div {...frame} style={style}>{words}</div>;
   }
   const stroke = parseStroke(node.style.border);
   const filters = [node.style.filter, dropShadows(node.style['box-shadow'])].filter(Boolean).join(' ');
@@ -615,8 +674,8 @@ function ShapeView({ node, path }: NodeProps<ShapeNode>): ReactNode {
       </svg>
     );
   }
-  return (
-    <svg {...frame} style={style} viewBox="0 0 100 100" preserveAspectRatio="none">
+  const polygon = (
+    <svg {...(words ? { 'data-shape-face': '' } : frame)} style={words ? { position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' } : style} viewBox="0 0 100 100" preserveAspectRatio="none">
       <polygon
         points={SHAPE_POLYGONS[shape] ?? ''}
         fill={node.style.background ?? 'none'}
@@ -628,6 +687,9 @@ function ShapeView({ node, path }: NodeProps<ShapeNode>): ReactNode {
       />
     </svg>
   );
+  if (!words) return polygon;
+  style.position ??= 'relative';
+  return <div {...frame} style={style}>{polygon}{words}</div>;
 }
 
 function IconView({ node, path }: NodeProps<IconNode>): ReactNode {
@@ -658,14 +720,15 @@ function ConnectorView({ node, path }: NodeProps<ConnectorNode>): ReactNode {
   if (node.style.opacity) style.opacity = Number(node.style.opacity);
   const w = size?.w ?? 0;
   const h = size?.h ?? 0;
-  const geometry = w > 0 || h > 0 || pinned ? connectorGeometry(node, w, h) : null;
+  const drawn = useDrawnConnector(ref, node, w, h);
+  const geometry = w > 0 || h > 0 || pinned ? connectorGeometry(drawn, w, h) : null;
   return (
     <svg ref={ref} {...frameOf(node, path, 'open-artifacts-connector', options.builds?.get(path[0]!))} style={style} viewBox={`0 0 ${Math.max(w, 1)} ${Math.max(h, 1)}`} preserveAspectRatio="none">
       {geometry ? (
         <>
-          <path d={polylineData(geometry.points)} fill="none" stroke="transparent" strokeWidth={Math.max(16, stroke + 12)} style={{ pointerEvents: options.mode === 'edit' ? 'stroke' : 'none' }} />
+          <path d={connectorData(geometry)} fill="none" stroke="transparent" strokeWidth={Math.max(16, stroke + 12)} style={{ pointerEvents: options.mode === 'edit' ? 'stroke' : 'none' }} />
           <path
-            d={polylineData(shaftPoints(geometry, stroke))}
+            d={connectorData(geometry, stroke)}
             fill="none"
             stroke={color}
             strokeWidth={stroke}
@@ -704,7 +767,7 @@ function EmbedView({ node, path }: NodeProps<EmbedNode>): ReactNode {
   return (
     <iframe
       {...frame}
-      title="Embedded page"
+      title={uiText('Embedded page')}
       sandbox="allow-scripts"
       srcDoc={embedDocument(node.html)}
       style={{ ...style, pointerEvents: 'none' }}
@@ -722,7 +785,7 @@ function RuleView({ node, path }: NodeProps<Extract<SlideNode, { kind: 'rule' }>
 export const NodeView = memo(function NodeView({ node, path }: NodeProps): ReactNode {
   const options = useRenderOptions();
   const replaced = options.override?.(node, path);
-  if (replaced !== undefined) return replaced;
+  if (replaced !== undefined) return node.kind === 'shape' ? <ShapeView node={node} path={path} editor={replaced} /> : replaced;
   switch (node.kind) {
     case 'text':
       return <TextView node={node} path={path} />;
@@ -794,8 +857,10 @@ export const SlideView = memo(function SlideView({ slide, options = DEFAULT_OPTI
   return (
     <OptionsContext.Provider value={options}>
       <ClipCapacityContext.Provider value={capacity}>
-        <div ref={rootRef} className={[SLIDE_CLASS, className].filter(Boolean).join(' ')} data-open-artifacts-slide={slide.id} data-open-artifacts-mode={options.mode} style={{ ...sectionStyle, ...style }}>
-          {layers}
+        <div ref={rootRef} className={[SLIDE_CLASS, className].filter(Boolean).join(' ')} data-open-artifacts-slide={slide.id} data-open-artifacts-mode={options.mode} lang={slide.lang} dir={slide.dir} style={{ ...sectionStyle, ...style }}>
+          <LiveCards.Provider value={previewAllowed(slide)}>
+            <Backdrop.Provider value={slide.style.background}>{layers}</Backdrop.Provider>
+          </LiveCards.Provider>
         </div>
       </ClipCapacityContext.Provider>
     </OptionsContext.Provider>

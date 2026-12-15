@@ -1,5 +1,5 @@
 import { layoutOfView } from '../grid/layout.ts';
-import { rangeSpansOnScreen, frozenColumnsWidth, frozenRowsHeight } from '../grid/geometry.ts';
+import { rangeSpansOnScreen, frozenColumnsWidth, frozenRowsHeight, withSideCardWidthGiven } from '../grid/geometry.ts';
 import { cutSidesOfTableSpans } from './table-drawing.ts';
 import { drawnOwnFiltersOfSheet, ownFilterNotDrawnYet } from './own-filters.ts';
 import { areaOfFilteredTable } from './finding.ts';
@@ -117,7 +117,7 @@ export function tableOutlinesOf<More extends object>(
   if (tables.length === 0) return NO_TABLE_OUTLINES;
   let layout = layoutOfView(view, reads);
   return tables.flatMap(({ key, where, more }): (TableOutline & More)[] => {
-    let spans = where === null ? null : rangeSpansOnScreen(where, view, layout, view);
+    let spans = where === null ? null : rangeSpansOnScreen(where, view, layout, withSideCardWidthGiven( view));
     let [across, down] = spans === null ? [null, null] : [clipOutlineSpan(spans.across), clipOutlineSpan(spans.down)];
     if (across === null || down === null) return [];
     let [[leftX, rightX, cutAtLeft], [topY, bottomY, cutAtTop]] = [across, down];

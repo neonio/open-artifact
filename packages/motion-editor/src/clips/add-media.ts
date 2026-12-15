@@ -7,7 +7,7 @@ import { announce } from '@openartifactsai/editor-kit';
 import type { DocumentValue } from '@openartifactsai/live-store';
 import {
   FILM_SCRIPT_PATH,
-  MAX_VIDEO_UPLOAD_BYTES,
+  MAX_PAGE_VIDEO_BYTES,
   MIN_CLIP_SCENE_SECONDS,
   PHOTO_DEFAULT_SECONDS,
   SCENES_MODULE,
@@ -33,7 +33,8 @@ import {
   type AddVideoFilm,
   type AddedMediaKind,
 } from '@openartifactsai/motion-core';
-import { VideoPartError, convertVideoPart, readVideoFile } from '@openartifactsai/motion-export';
+import { prepareVideo } from '../footage/prepare.ts';
+import { VideoPartError, readVideoFile } from '@openartifactsai/motion-export';
 import { sendAgentRequest, type RequestOutcome } from '../agent/send.ts';
 import { filmSource, type FilmDocuments } from '../host/live-film.ts';
 import { maybeSession } from '../host/session.ts';
@@ -61,6 +62,7 @@ import { addedSummary, blockNote, fitRows, isReady, moveRowUp, rowRoom } from '.
 import { moduleDocuments, writeStep } from './edits.ts';
 import { isPhotoFileLike } from './media-kinds.ts';
 import * as words from './words.ts';
+import { layFilesInTurn, layPhotoPart, planInTurn, type FileInTurn } from '../laid/add.ts';
 
 /** The longest side a stored photo keeps. */
 const PHOTO_LONG_SIDE = 3840;
@@ -150,7 +152,7 @@ async function encodePhoto(bitmap: ImageBitmap, clear: boolean): Promise<{ blob:
         blob !== null && blob.type === 'image/webp'
           ? blob
           : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, clear ? 'image/png' : 'image/jpeg', quality));
-      if (usable !== null && usable.size <= MAX_VIDEO_UPLOAD_BYTES) return { blob: usable, mime: usable.type, width: canvas.width, height: canvas.height };
+      if (usable !== null && usable.size <= MAX_PAGE_VIDEO_BYTES) return { blob: usable, mime: usable.type, width: canvas.width, height: canvas.height };
     }
   }
   throw new PhotoProblem(words.PICTURE_TOO_LARGE);
@@ -286,6 +288,14 @@ export async function addPhoto(): Promise<void> {
     endRun(controller);
     useAddVideo.setState({ phase: 'photo', error: said });
   };
+  if (state.toRow) {
+    const laid = await layPhotoPart(photo.file, { w: photo.width, h: photo.height, logo: photo.logo }, photo.length, cleanPhotoDesc(photo.desc), words.PHOTO_ADDED_ON_ROW);
+    if (!isRunning(controller)) return;
+    if ('problem' in laid) return fail(laid.problem);
+    endRun(controller);
+    useAddVideo.setState({ phase: 'added', progress: 1, added: { scene: 0, blank: false, row: true, photo: true } });
+    return;
+  }
   let written: Written | string;
   try {
     written = await photoChanges({ ...photo, desc: cleanPhotoDesc(photo.desc) }, photo.length, state.after);
@@ -300,7 +310,7 @@ export async function addPhoto(): Promise<void> {
   const scene = placeOf(filmSource.documents(), written.id);
   const blank = written.film.script.trim() === '' && written.film.scenes === null;
   announce(words.photoAddedAs(scene));
-  useAddVideo.setState({ phase: 'added', progress: 1, added: { scene, blank, photo: true } });
+  useAddVideo.setState({ phase: 'added', progress: 1, added: { scene, blank, photo: true, sceneId: written.id } });
 }
 
 /** Reads what was picked or dropped: one video or photo as before, several as a list to add at once. */
@@ -385,6 +395,10 @@ export async function addBatch(): Promise<void> {
     useAddVideo.setState({ error: words.AGENT_WORKING_MEDIA(agentName()) });
     return;
   }
+  if (state.toRow && planInTurn(batch.map((item) => ({ seconds: item.seconds, photo: item.kind === 'photo' }))) !== null) {
+    await addBatchOnRows(picked, batch);
+    return;
+  }
   const controller = startRun();
   const before = filmFor(filmSource.documents());
   const all = new Map<string, DocumentValue | null>();
@@ -452,7 +466,7 @@ export async function addBatch(): Promise<void> {
           note(item, blockNote(room.reason));
           continue;
         }
-        const part = await convertVideoPart(item.file, {
+        const part = await prepareVideo(item.file, {
           start: item.start,
           end: item.start + item.seconds,
           facts: item.facts,
@@ -469,15 +483,15 @@ export async function addBatch(): Promise<void> {
           note(item, words.ROW_NOTES.failed);
           continue;
         }
-        const url = (await assets.upload(new Blob([part.bytes], { type: 'video/mp4' }), { name: videoSceneAsset(id) })).url;
+        const url = part.local?.ref ?? (await assets.upload(part.file, { name: videoSceneAsset(id) })).url;
         const film = filmFor(view);
-        const texts = addVideoScene(film, { id, dur: item.seconds, width: part.width, height: part.height, after });
+        const texts = addVideoScene(film, { id, from: part.from, dur: item.seconds, width: part.width, height: part.height, after });
         if (texts === null) {
           const now = addVideoRoom(film);
           note(item, now.ok ? words.ROW_NOTES.failed : blockNote(now.reason));
           continue;
         }
-        all.set(assetDocumentPath(videoSceneAsset(id)), { ref: url, mime: 'video/mp4', w: part.width, h: part.height });
+        all.set(assetDocumentPath(videoSceneAsset(id)), part.local ?? { ref: url, mime: 'video/mp4', w: part.width, h: part.height });
         take(view, id, texts);
         if (item.facts.hasSound && !part.sound) note(item, words.ADDED_WITHOUT_SOUND, false);
       }
@@ -514,8 +528,73 @@ export async function addBatch(): Promise<void> {
     phase: 'added',
     progress: 1,
     notes: inOrder,
-    added: { scene: first, blank, count: ids.length, photo: photos === ids.length, videos: videosOnly },
+    added: { scene: first, blank, count: ids.length, photo: photos === ids.length, videos: videosOnly, sceneId: ids[0] },
   });
+}
+
+/**
+ * Adds the batch's files on rows of their own, one after another from the playhead, as one undo step. A file that
+ * cannot be prepared is noted on its own row and the rest still go in.
+ */
+async function addBatchOnRows(picked: readonly BatchFile[], batch: readonly BatchFile[]): Promise<void> {
+  const controller = startRun();
+  const notes = new Map<number, BatchNote>();
+  const note = (item: BatchFile, said: string, off = true): void => void notes.set(item.key, { key: item.key, name: item.file.name, said, off });
+  const ready: FileInTurn[] = [];
+  for (const [index, item] of batch.entries()) {
+    if (!isRunning(controller)) return;
+    useAddVideo.setState({ phase: 'preparing', batchAt: index + 1, progress: 0 });
+    try {
+      if (item.kind === 'photo') {
+        const bitmap = await pictureOf(item.file);
+        const look = lookOf(bitmap);
+        const encoded = await encodePhoto(bitmap, look.logo).finally(() => bitmap.close());
+        ready.push({ file: encoded.blob, kind: 'photo', w: encoded.width, h: encoded.height, seconds: item.seconds, logo: look.logo, desc: cleanPhotoDesc(item.desc) });
+      } else if (item.facts !== null) {
+        const part = await prepareVideo(item.file, {
+          start: item.start,
+          end: item.start + item.seconds,
+          facts: item.facts,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (isRunning(controller)) useAddVideo.setState({ progress });
+          },
+        });
+        if (!isRunning(controller)) return;
+        ready.push({
+          file: part.file,
+          ...(part.local ? { local: part.local, from: part.from } : {}),
+          kind: 'video',
+          w: part.width,
+          h: part.height,
+          seconds: item.seconds,
+        });
+        if (item.facts.hasSound && !part.sound) note(item, words.ADDED_WITHOUT_SOUND, false);
+      }
+    } catch (error) {
+      if (controller.signal.aborted || !isRunning(controller)) return;
+      note(item, await rowProblem(error, item.file));
+    }
+  }
+  if (!isRunning(controller)) return;
+  useAddVideo.setState({ phase: 'saving' });
+  const listed = [...notes.values()];
+  const silent = listed.filter((each) => !each.off).length;
+  const skipped = listed.length - silent + picked.filter((item) => !isReady(item) && item.skip !== words.LEFT_OUT).length;
+  const order = picked.map((item) => item.key);
+  const inOrder = listed.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  const videosOnly = ready.every((file) => file.kind === 'video');
+  const photos = ready.every((file) => file.kind === 'photo');
+  const laid = ready.length === 0 ? { ids: [] } : await layFilesInTurn(ready, words.ADD_FILES);
+  if (!isRunning(controller)) return;
+  endRun(controller);
+  if (laid === null || 'problem' in laid) {
+    useAddVideo.setState({ phase: 'batch', progress: 0, batchAt: 0, error: laid === null ? words.COULDNT_ADD : laid.problem });
+    return;
+  }
+  const count = laid.ids.length;
+  announce(count === 0 ? addedSummary({ count: 0, first: 0, skipped, silent: 0, videosOnly }) : photos && skipped === 0 && count === 1 ? words.PHOTO_ADDED_ON_ROW : words.rowsAdded(count, skipped, silent, videosOnly));
+  useAddVideo.setState({ phase: 'added', progress: 1, notes: inOrder, added: { scene: 0, blank: false, count, row: count > 0, photo: count > 0 && photos, videos: videosOnly } });
 }
 
 /** Leaves one file of the batch out, or puts it back. */

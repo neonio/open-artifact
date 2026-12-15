@@ -24,6 +24,36 @@ export const REVEAL_FOCUS_EVENT = 'open-artifacts-slides:reveal-focus';
 /** Sent just before a zoom step, so the stage can keep in view what was in view. */
 export const ZOOM_STEP_EVENT = 'open-artifacts-slides:zoom-step';
 
+/** Asks the stage to zoom to the selection. */
+export const ZOOM_SELECTION_EVENT = 'open-artifacts-slides:zoom-selection';
+
+/** Room left around the selection when the stage zooms to it, in screen pixels. */
+const SELECTION_ROOM = 48;
+
+/**
+ * The scale that makes `box` (on screen at `scale`) fill `view` with some
+ * room around it, kept within `min` and `max`.
+ */
+export function scaleToShow(view: Box, box: Box, scale: number, min: number, max: number): number {
+  const width = Math.max(1, box.right - box.left);
+  const height = Math.max(1, box.bottom - box.top);
+  const roomX = Math.max(1, view.right - view.left - SELECTION_ROOM * 2);
+  const roomY = Math.max(1, view.bottom - view.top - SELECTION_ROOM * 2);
+  const next = scale * Math.min(roomX / width, roomY / height);
+  return Math.min(max, Math.max(min, next));
+}
+
+/** The smallest box holding every box given, or null for none. */
+export function unionBox(boxes: readonly Box[]): Box | null {
+  if (!boxes.length) return null;
+  return boxes.reduce((all, box) => ({
+    left: Math.min(all.left, box.left),
+    top: Math.min(all.top, box.top),
+    right: Math.max(all.right, box.right),
+    bottom: Math.max(all.bottom, box.bottom),
+  }));
+}
+
 /** `box` shrunk by `inset` on each side. */
 export function insetBox(box: Box, inset: Partial<Box>): Box {
   return {

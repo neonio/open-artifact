@@ -1,5 +1,6 @@
 /** What the export dialog offers and advises, worked out from the film and the person's picks. */
 
+import { maybeSession } from '../host/session.ts';
 import { SEND_SETTINGS, parseCssColor, type VideoFlags } from '@openartifactsai/motion-core';
 import { fitExportDimensions, storesWholeFrames } from '@openartifactsai/motion-export';
 import type { ExportDimensions, ExportEstimate, GifPresetName, HeldFrames, VideoHeight, VideoQuality } from '@openartifactsai/motion-export';
@@ -12,8 +13,12 @@ export const EXPORT_FORMATS = ['video', 'gif', 'mov', 'zip', 'html'] as const;
 export type ExportFormatId = (typeof EXPORT_FORMATS)[number];
 
 /** The formats this page offers: MOV only while its flag is on. */
-export const offeredFormats = (flags: Pick<VideoFlags, 'movExport'> = videoFlags()): readonly ExportFormatId[] =>
-  EXPORT_FORMATS.filter((format) => format !== 'mov' || flags.movExport);
+export const offeredFormats = (flags: Pick<VideoFlags, 'movExport' | 'sourceExport'> = videoFlags()): readonly ExportFormatId[] =>
+  EXPORT_FORMATS.filter((format) => {
+    if (format === 'mov') return flags.movExport;
+    if (format === 'zip' || format === 'html') return flags.sourceExport && maybeSession()?.canEdit !== false;
+    return true;
+  });
 
 /** Formats an estimate is made for: the ones drawn frame by frame. */
 export const isMeasured = (format: ExportFormatId): format is 'video' | 'gif' | 'mov' => format === 'video' || format === 'gif' || format === 'mov';
@@ -133,3 +138,29 @@ export function heldWhere(held: HeldFrames): string {
 }
 
 export const progressPercent = (done: number, total: number): number => (total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0);
+
+/** How far back the frame rate shown while an export draws its frames looks. */
+export const FRAME_RATE_WINDOW_MS = 2000;
+/** The shortest span the frame rate is worked out over: before it, none is shown. */
+export const FRAME_RATE_LEAST_MS = 500;
+
+/**
+ * The frames a second an export is drawing, over about the last `windowMs`: give it how many frames are done and
+ * when; null until it has a span to measure. Fewer frames done than before (a new try of the encoder starts over)
+ * start it again.
+ */
+export function frameRateMeter(windowMs = FRAME_RATE_WINDOW_MS): (done: number, at: number) => number | null {
+  let samples: { done: number; at: number }[] = [];
+  return (done, at) => {
+    if (done < (samples.at(-1)?.done ?? 0)) samples = [];
+    samples.push({ done, at });
+    // The oldest goes once the one after it is far enough back on its own.
+    while (samples.length > 2 && at - samples[1].at >= windowMs) samples.shift();
+    const first = samples[0];
+    const span = at - first.at;
+    return span < FRAME_RATE_LEAST_MS ? null : ((done - first.done) * 1000) / span;
+  };
+}
+
+/** A frame rate as the progress says it: whole frames a second, with a tenth under ten. */
+export const formatFrameRate = (fps: number): string => (fps >= 10 ? String(Math.round(fps)) : (Math.round(fps * 10) / 10).toFixed(1));

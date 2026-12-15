@@ -6,6 +6,7 @@
  */
 
 import { isFontHref, type DeckFace } from '@openartifactsai/slides-core';
+import { watchFonts, type FontRequest } from './recover-fonts.ts';
 
 const MARK = 'data-open-artifacts-face';
 
@@ -21,11 +22,14 @@ export function fontFaceRule(face: DeckFace, url: string): string {
 
 /** Brings a document's face elements in line with the deck's faces. */
 export function syncDeckFonts(faces: Readonly<Record<string, DeckFace>>, resolveSrc: (src: string) => string, doc: Document = document): void {
+  const requests = new Map<string, FontRequest>();
   const wanted = new Map<string, () => HTMLElement>();
   for (const [key, face] of Object.entries(faces)) {
     if (face.href && isFontHref(face.href)) {
       const href = face.href;
-      wanted.set(`${key}|href|${href}`, () => {
+      const id = JSON.stringify([key, face.family, href]);
+      requests.set(id, { family: face.family, url: href, sheet: true });
+      wanted.set(id, () => {
         const link = doc.createElement('link');
         link.rel = 'stylesheet';
         link.href = href;
@@ -33,7 +37,9 @@ export function syncDeckFonts(faces: Readonly<Record<string, DeckFace>>, resolve
       });
     } else if (face.src) {
       const url = resolveSrc(face.src);
-      wanted.set(`${key}|src|${url}`, () => {
+      const id = JSON.stringify([key, face.family, url]);
+      requests.set(id, { family: face.family, url, sheet: false });
+      wanted.set(id, () => {
         const style = doc.createElement('style');
         style.textContent = fontFaceRule(face, url);
         return style;
@@ -50,6 +56,7 @@ export function syncDeckFonts(faces: Readonly<Record<string, DeckFace>>, resolve
     el.setAttribute(MARK, id);
     doc.head.appendChild(el);
   }
+  watchFonts(doc, requests);
 }
 
 /** The families of the faces still loading, unquoted, each once. */
